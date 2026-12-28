@@ -324,7 +324,7 @@ func closePebbleDBs(dbs []*pebblestore.DB) {
 func (rt *pebbleRuntime) openRaft() error {
 	rt.raftNodes = make([]*raftpkg.DB, len(rt.dbs))
 	if !rt.cfg.Raft.Enabled {
-		return nil
+		return rt.stayAlone()
 	}
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
 	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))

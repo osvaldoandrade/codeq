@@ -37,33 +37,54 @@ const (
 )
 
 // readFirstStart finds out what this node holds, before Raft writes anything into its
-// stores. A node that holds nothing of a cluster waits to be added when raft.join says
-// so, and asks the others otherwise.
+// stores.
 func (rt *pebbleRuntime) readFirstStart() error {
 	held, err := holdsState(rt.dbs)
 	if err != nil {
 		return err
 	}
 	rt.member.empty.Store(!held)
-	join := len(rt.cfg.Raft.Join) > 0
-	if join && !held {
-		if err := rt.checkOwnData(rt.cfg.Raft.Join[0]); err != nil {
+	outside := false
+	if !held {
+		if outside, err = rt.beginEmpty(); err != nil {
 			return err
 		}
 	}
-	joining, err := datadir.Joining(rt.dbs[0].Raw(), !held, join)
+	marked, err := datadir.Joining(rt.dbs[0].Raw(), !held, outside)
 	if err != nil {
 		return err
 	}
-	rt.joining.Store(joining)
-	if held || joining {
-		return nil
+	rt.joining.Store(marked && rt.asking.Load() == nil)
+	return nil
+}
+
+// beginEmpty has a node that holds nothing of a cluster wait to be added when raft.join
+// says so, and ask the others otherwise. outside says that no older release may start on
+// its directory, which would let it take part at once (datadir.Joining). One with tasks
+// from a time without Raft stays open to it: they are nowhere else.
+func (rt *pebbleRuntime) beginEmpty() (outside bool, err error) {
+	if join := rt.cfg.Raft.Join; len(join) > 0 {
+		return true, rt.checkOwnData(join[0])
 	}
 	rt.warnCannotAsk()
-	if do, silent := rt.firstStart(nil).Decide(); do == membership.Undecided {
-		rt.asking.Store(&membership.UndecidedError{Silent: silent})
+	do, silent := rt.firstStart(nil).Decide()
+	if do != membership.Undecided {
+		return false, nil
 	}
-	return nil
+	rt.asking.Store(&membership.UndecidedError{Silent: silent})
+	own, err := rt.holdsOwnTasks()
+	return !own, err
+}
+
+// stayAlone is the start of a node without Raft. It joins nothing, whatever it was to
+// do before, and what it stores from here on is all there is.
+func (rt *pebbleRuntime) stayAlone() error {
+	held, err := holdsState(rt.dbs)
+	if err != nil {
+		return err
+	}
+	_, err = datadir.Joining(rt.dbs[0].Raw(), !held, false)
+	return err
 }
 
 // firstStart is what this node knows when it holds nothing of a cluster and the
@@ -92,20 +113,26 @@ func holdsState(stores []*pebblestore.DB) (bool, error) {
 // checkOwnData refuses to join the cluster of another node with tasks that this one
 // has stored without Raft.
 func (rt *pebbleRuntime) checkOwnData(by string) error {
+	own, err := rt.holdsOwnTasks()
+	if err == nil && own {
+		err = &membership.OwnDataError{By: by}
+	}
+	return err
+}
+
+// holdsOwnTasks reports whether this node, which holds nothing of a cluster, has stored
+// tasks without Raft.
+func (rt *pebbleRuntime) holdsOwnTasks() (own bool, err error) {
 	for _, db := range rt.dbs {
-		tasks := false
-		err := db.WhileOpen(func(store *pebbledb.DB) (err error) {
-			tasks, err = datadir.HoldsTasks(store)
+		err = db.WhileOpen(func(store *pebbledb.DB) (err error) {
+			own, err = datadir.HoldsTasks(store)
 			return err
 		})
-		if err != nil {
-			return err
-		}
-		if tasks {
-			return &membership.OwnDataError{By: by}
+		if own || err != nil {
+			return own, err
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // warnCannotAsk names the nodes that nobody has given this one an HTTP address of.
@@ -173,7 +200,20 @@ func (f *firstStart) ask() (again bool, err error) {
 			return false, err
 		}
 	}
-	switch do, from := rt.firstStart(answers).Decide(); do {
+	do, from := rt.firstStart(answers).Decide()
+	if do == membership.FormsCluster || do == membership.IsFounder {
+		// The mark goes before the node gets anything. With a part of the state and
+		// the mark, the next start would take it for one that is being added.
+		//
+		// If the process dies right after this, its directory is that of a node that
+		// has never started. This release asks again then. An older one takes part at
+		// once, and nothing is lost by it: every other node has just said that it holds
+		// nothing, or is at version 0.
+		if err := rt.dbs[0].WhileOpen(datadir.Joined); err != nil {
+			return false, err
+		}
+	}
+	switch do {
 	case membership.FormsCluster:
 		return false, rt.formCluster()
 	case membership.IsFounder:
@@ -230,19 +270,13 @@ func (rt *pebbleRuntime) takePart() error {
 	return nil
 }
 
-// waitToBeAdded makes this node one that joins a cluster, as raft.join does.
+// waitToBeAdded makes this node one that joins a cluster, as raft.join does. Its
+// directory has had the mark for that since it began to ask.
 func (rt *pebbleRuntime) waitToBeAdded(formed []string, answers map[string]clusterversion.Report) error {
 	if err := rt.checkOwnData(formed[0]); err != nil {
 		return err
 	}
 	if err := rt.checkJoin(answers); err != nil {
-		return err
-	}
-	err := rt.dbs[0].WhileOpen(func(first *pebbledb.DB) error {
-		_, err := datadir.Joining(first, true, true)
-		return err
-	})
-	if err != nil {
 		return err
 	}
 	rt.joining.Store(true)
