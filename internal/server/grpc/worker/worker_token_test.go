@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -212,6 +213,7 @@ type session struct {
 // hello opens a stream for a worker of this name, under the name of the service in v1
 // or under the old one.
 func hello(srv *Server, workerID string, old bool) session {
+	srv.Logger = slog.New(slog.DiscardHandler)
 	stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
 		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
 	}}

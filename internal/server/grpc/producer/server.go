@@ -80,6 +80,8 @@ type Server struct {
 	// Leaders knows whether this node can store tasks, and which one can when it
 	// cannot. nil is for a node without Raft.
 	Leaders *leaders.Guide
+
+	oldName oldnames.Warning // about the clients that open the stream by it
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -230,6 +232,7 @@ func (s *Server) serve(stream producerv1.ProducerStream_StreamServer, old bool) 
 
 	guide := s.Leaders
 	if old {
+		s.oldName.Log(sess.ctx, s.Logger, streamRoute, sess.tenantID)
 		guide = nil // the stream stays, as it always has, and each create is refused
 	}
 	over, serves := guide.Serves()

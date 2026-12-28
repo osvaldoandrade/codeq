@@ -101,6 +101,8 @@ type Server struct {
 	// Leaders knows whether this node has tasks to hand out, and which one has when
 	// it does not. nil is for a node without Raft.
 	Leaders *leaders.Guide
+
+	oldName oldnames.Warning // about the clients that open the stream by it
 }
 
 // begin returns the context of one message that is not a Ready, in which the
@@ -128,6 +130,9 @@ func (s *Server) confirmed(ctx context.Context, err error) error {
 
 // New builds a Server.
 func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Server{
 		Scheduler:    scheduler,
 		Results:      results,
@@ -269,6 +274,7 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) erro
 
 	guide := s.Leaders
 	if old {
+		s.oldName.Log(sess.ctx, s.Logger, streamRoute, sess.tenantID)
 		guide = nil // the stream stays, as it always has, and gets no tasks
 	}
 	over, serves := guide.Serves()
