@@ -47,6 +47,9 @@ type resultCallbackService struct {
 	client *http.Client
 }
 
+// NewResultCallbackService returns the service of a cluster that does not store its
+// callbacks yet (ADR 0026). Without a limit it makes five attempts, and not as many
+// as fit into a day: what waits here is lost when the node stops.
 func NewResultCallbackService(logger *slog.Logger, secret string, maxAttempts int, baseDelaySeconds int, maxDelaySeconds int, limiter ratelimit.Limiter, bucket ratelimit.Bucket, client *http.Client) ResultCallbackService {
 	if maxAttempts <= 0 {
 		maxAttempts = 5

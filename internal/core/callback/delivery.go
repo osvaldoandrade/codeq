@@ -109,7 +109,7 @@ func (d Delivery) Again(now time.Time) Delivery {
 
 // Policy says how long an event is tried.
 type Policy struct {
-	// MaxAttempts bounds the attempts of a round.
+	// MaxAttempts bounds the attempts of a round. 0 leaves that to the window.
 	MaxAttempts int
 	// Window is how long after the beginning of a round an attempt may start.
 	Window time.Duration
@@ -131,7 +131,8 @@ func (p Policy) After(d Delivery, failure *Failure, at time.Time, delay time.Dur
 	d.RoundAttempts++
 	d.LastAttemptAt, d.LastError = at.UTC(), failure.Reason
 	d.DueAt = d.LastAttemptAt.Add(delay)
-	return d, !failure.Final && d.RoundAttempts < p.MaxAttempts && !p.Late(d, d.DueAt)
+	usedUp := p.MaxAttempts > 0 && d.RoundAttempts >= p.MaxAttempts
+	return d, !failure.Final && !usedUp && !p.Late(d, d.DueAt)
 }
 
 // Failure is why an attempt did not deliver an event.

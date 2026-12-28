@@ -119,6 +119,9 @@ func expectFields(t *testing.T, what string, got, want map[string]any) {
 	}
 }
 
+// noLimit leaves it to the window how often a callback is sent, as the default does.
+const noLimit = 0
+
 // tellsReceivers makes a server call the receivers of a test, and try each
 // callback as often as given.
 func tellsReceivers(attempts int) func(*config.Config) {
@@ -143,7 +146,7 @@ func (s *wakeupServer) nextDelivery(t *testing.T, command string) func() bool {
 // for a receiver written before there were events, the fields that it reads.
 func TestACallbackIsAnEventE2E(t *testing.T) {
 	const command = "event-of-a-task"
-	s := startWakeupServerAt(t, t.TempDir(), 2, tellsReceivers(10))
+	s := startWakeupServerAt(t, t.TempDir(), 2, tellsReceivers(noLimit))
 	hook := newEventReceiver(t, http.StatusServiceUnavailable)
 	id := s.create(t, map[string]any{keyCommand: command, keyWebhook: hook.url, keyMetadata: map[string]string{"owner": "billing"}})
 	s.take(t, command)
@@ -185,7 +188,7 @@ func TestACallbackIsAnEventE2E(t *testing.T) {
 func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	const command = "event-after-a-restart"
 	dir := t.TempDir()
-	s := startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	s := startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit))
 	hook := newEventReceiver(t, http.StatusServiceUnavailable)
 	id := s.create(t, map[string]any{keyCommand: command, keyWebhook: hook.url})
 	s.take(t, command)
@@ -193,7 +196,7 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	first := hook.wait(t, id, 1)[0]
 	s.stop()
 
-	s = startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	s = startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit))
 	wait.Until(t, wakeupTimeout, "the server to count the callback it owes", func() bool {
 		return s.metric(t, `codeq_callbacks{shard="0",state="pending"}`) == 1 && s.metric(t, `codeq_callback_oldest_pending_age_seconds{shard="0"}`) > 0
 	})
@@ -282,7 +285,7 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 	const command = "event-to-a-forbidden-place"
 	dir := t.TempDir()
 	hook := newEventReceiver(t, http.StatusServiceUnavailable)
-	s := startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	s := startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit))
 	task := map[string]any{keyCommand: command, keyWebhook: hook.url + "/?key=s3cret"}
 	id := s.create(t, task)
 	s.take(t, command)
@@ -291,7 +294,7 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 	s.stop()
 
 	hook.answer(http.StatusNoContent)
-	s = startWakeupServerAt(t, dir, 1, tellsReceivers(100), func(cfg *config.Config) { cfg.Webhooks = config.WebhooksConfig{} })
+	s = startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit), func(cfg *config.Config) { cfg.Webhooks = config.WebhooksConfig{} })
 	if r := s.call(t, http.MethodPost, pathTasks, map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: task[keyWebhook]}); r.status != http.StatusBadRequest {
 		t.Errorf("create with a webhook that is not allowed: status %d, %s", r.status, r.raw)
 	}
@@ -305,7 +308,7 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 	}
 	s.stop()
 
-	s = startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	s = startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit))
 	event, _ := given[keyID].(string)
 	if r := s.call(t, http.MethodPost, pathCallbacks+"/"+event+"/redeliver", nil); r.status != http.StatusAccepted {
 		t.Fatalf("redeliver: status %d, %s", r.status, r.raw)

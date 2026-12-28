@@ -101,39 +101,41 @@ installation.
    ```
 
 2. **Answer with a `2xx` within 15 seconds.** Only the status counts. Work that
-   takes longer comes after the answer.
+   takes longer comes after the answer. Answer with a `2xx` to an event that you do
+   not want, too: with any other answer it comes back about 70 times in a day.
 3. **Expect an event more than once.** When the answer is lost, or the leader
    changes at that moment, the event is sent again. Remember the `id` of the events
-   that were handled, for as long as attempts can go on, and answer a repeat with
-   a `2xx`.
+   that were handled, for as long as attempts can go on, which is a day by default,
+   and answer a repeat with a `2xx`.
 4. **Do not rely on the order.** The events of different tasks overtake each
    other. A dead letter that is requeued ends again and has another event, with
    another `id`. Its `occurredAt` tells which one is later.
 
 ## Attempts
 
-An attempt has failed when the answer is not a `2xx`, or when there is none within
-15 seconds. The next one follows after a pause that doubles each time. Half of the
-pause is random, so that the callbacks a receiver has missed do not all come back
-at once.
+**codeQ sends a callback until the receiver answers `2xx`, for 24 hours at most.**
+
+An attempt has failed when there is another answer, or none within 15 seconds. The
+next one follows after a pause that doubles each time, from 2 seconds to half an
+hour. Half of the pause is random, so that the callbacks a receiver has missed do not
+all come back at once.
 
 | Setting | Environment | Default | Meaning |
 |---|---|---|---|
-| `resultWebhookMaxAttempts` | `RESULT_WEBHOOK_MAX_ATTEMPTS` | `5` | Attempts before the callback is given up |
-| `resultWebhookBaseBackoffSeconds` | `RESULT_WEBHOOK_BASE_BACKOFF_SECONDS` | `2` | The first pause |
-| `resultWebhookMaxBackoffSeconds` | `RESULT_WEBHOOK_MAX_BACKOFF_SECONDS` | `60` | The longest pause |
 | `resultWebhookWindowSeconds` | `RESULT_WEBHOOK_WINDOW_SECONDS` | `86400` | How long after the end of the task an attempt may start |
+| `resultWebhookMaxAttempts` | `RESULT_WEBHOOK_MAX_ATTEMPTS` | `0` | Attempts before the callback is given up. `0` leaves that to the window |
+| `resultWebhookBaseBackoffSeconds` | `RESULT_WEBHOOK_BASE_BACKOFF_SECONDS` | `2` | The first pause |
+| `resultWebhookMaxBackoffSeconds` | `RESULT_WEBHOOK_MAX_BACKOFF_SECONDS` | `1800` | The longest pause |
 
-**With the defaults a receiver that refuses has had its last attempt after half a
-minute.** That covers its restart and no outage. To keep trying for a day, raise
-the attempts and the longest pause:
+With the defaults a receiver that is down all day gets each callback about 70 times.
+Once it is back, it hears of the tasks that end from then on at once, and of the ones
+before within half an hour. A shorter longest pause brings those sooner and costs
+attempts: with 60 seconds there are about 1,900 in a day.
 
-```yaml
-resultWebhookMaxAttempts: 100
-resultWebhookMaxBackoffSeconds: 3600
-```
-
-About 40 attempts then fit into the window, and the window ends them.
+Before v0.9.0 the defaults were five attempts and a longest pause of 60 seconds, so a
+receiver that was down for more than half a minute missed its callbacks. A value that
+you have set still counts. `resultWebhookMaxAttempts: 5` came with the example
+configuration of v0.8 and earlier: delete it to have the day.
 
 The window also runs while a callback cannot go out: when no node leads, or when
 there are more callbacks than the receiver takes. A callback whose turn comes after
@@ -176,8 +178,8 @@ curl 'http://localhost:8080/v1/codeq/admin/callbacks?state=failed&limit=100' \
     {
       "id": "evt-9f2c51d07a3be846-4f0c…", "type": "task.completed", "state": "failed",
       "taskId": "4f0c…", "command": "GENERATE_MASTER", "webhook": "https://app.example.com/codeq",
-      "occurredAt": "2026-12-25T10:00:21.4Z", "attempts": 5,
-      "lastAttemptAt": "2026-12-25T10:00:46.9Z", "lastError": "answered 503"
+      "occurredAt": "2026-12-25T10:00:21.4Z", "attempts": 74,
+      "lastAttemptAt": "2026-12-26T09:48:03.2Z", "lastError": "answered 503"
     }
   ],
   "nextCursor": "…"
@@ -195,10 +197,10 @@ curl -X POST http://localhost:8080/v1/codeq/admin/callbacks/evt-9f2c51d07a3be846
   -H 'Authorization: Bearer <admin-token>'
 ```
 
-The answer is `202` before the attempt is made. The callback gets all its attempts
-and a whole window again, with the same `id` and the same body. One that is
-`pending` stays as it is. The answer for a callback that has arrived, or whose task
-is gone, is `404 not_found`.
+The answer is `202` before the attempt is made. The callback gets a whole window
+again, and all its attempts if they have a limit, with the same `id` and the same
+event. One that is `pending` stays as it is. The answer for a callback that has
+arrived, or whose task is gone, is `404 not_found`.
 
 `lastError` says in words what became of the last attempt. It is for people, and
 the words may change in any release:
@@ -246,6 +248,8 @@ itself once every node runs v0.9.0. Until then callbacks work as in v0.8:
 
 - they are kept in memory, and a node that restarts loses the ones it has not
   delivered, also when it restarts for the upgrade;
+- they get five attempts, or as many as you have set. From the seventh one on the
+  pauses are longer than in v0.8, unless you have set the longest pause;
 - the body is the older one;
 - the two routes above answer `503 feature_unavailable`.
 
@@ -267,7 +271,9 @@ that had finished after the backup runs again, and its new end has an event of i
 | `codeq_callback_attempts_total{outcome}` | Attempts: `delivered`, `rejected` (an answer other than `2xx`), `unanswered`, or `refused` by the outbound policy |
 | `codeq_webhook_deliveries_total{kind="task_result",command,outcome}` | Callbacks that ended with `success`, or with `failure` because they were given up |
 
-The first two are counted every 15 seconds.
+The first two are counted every 15 seconds. A callback is given up a day after the end
+of its task by default, and counts as a `failure` only then. To hear sooner that a
+receiver is down, watch the age of the oldest pending callback.
 
 The server logs a warning with the event `codeq_callback_given_up` for each
 callback that it gives up, with the `id`, the task, the command, the tenant, the

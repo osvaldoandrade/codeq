@@ -73,8 +73,8 @@ type Sender interface {
 	Send(ctx context.Context, owed callback.Owed) *callback.Failure
 }
 
-// Options say how a Courier works. A number that is not positive stands for its
-// default.
+// Options say how a Courier works. A duration that is not positive stands for its
+// default. With the defaults a receiver has a day to take a callback.
 type Options struct {
 	Policy callback.Policy
 	// BaseDelay and MaxDelay bound the pause after a failed attempt, which
@@ -87,9 +87,6 @@ type Options struct {
 }
 
 func (o Options) withDefaults() Options {
-	if o.Policy.MaxAttempts <= 0 {
-		o.Policy.MaxAttempts = 5
-	}
 	if o.Policy.Window <= 0 {
 		o.Policy.Window = 24 * time.Hour
 	}
@@ -97,7 +94,7 @@ func (o Options) withDefaults() Options {
 		o.BaseDelay = 2 * time.Second
 	}
 	if o.MaxDelay <= 0 {
-		o.MaxDelay = time.Minute
+		o.MaxDelay = 30 * time.Minute
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()

@@ -222,6 +222,19 @@ Settled on 2026-12-25, with the implementation (#793).
    backup has the entries that were pending, and a cluster restored from it
    sends them again, with the same IDs.
 
+8. How many attempts does a callback get within its window?
+
+   *Answer* (2026-12-28): As many as fit. The defaults of before, five
+   attempts with a minute between two of them at most, would give a stored
+   callback up after half a minute, and a receiver that is deployed anew
+   takes longer than that. So `resultWebhookMaxAttempts` has no limit by
+   default (`0`), and the window ends the attempts. The default of
+   `resultWebhookMaxBackoffSeconds` is 1800 instead of 60, which makes about
+   70 attempts of a day and not thousands. Who has set one of them keeps
+   what is set. Below the cluster version a callback lives in memory, where
+   a longer life only loses more of them at a restart, so those keep their
+   five attempts.
+
 ## References
 
 - ADR 0010 (absolute expiry), ADR 0016 (failures), ADR 0019

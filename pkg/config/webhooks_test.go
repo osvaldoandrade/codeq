@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,30 +33,51 @@ func TestWebhooksDefaults(t *testing.T) {
 	}
 }
 
-// TestHowLongAResultWebhookIsTried: a callback has 24 hours unless the file or
-// the environment says otherwise. Nothing turns the window off.
+// TestHowLongAResultWebhookIsTried: a callback has 24 hours, and as many attempts as
+// fit into them, unless the file or the environment says otherwise. Each setting
+// stands for itself, and nothing turns the window off.
 func TestHowLongAResultWebhookIsTried(t *testing.T) {
-	const file = "resultWebhookWindowSeconds: 3600"
+	type limits struct{ attempts, longestPause, window int }
+	const file = "resultWebhookMaxAttempts: 5\nresultWebhookMaxBackoffSeconds: 60\nresultWebhookWindowSeconds: 3600"
 	for name, tc := range map[string]struct {
-		file, variable string
-		want           int
+		file, attempts, longestPause, window string
+		want                                 limits
 	}{
-		"nothing is set":    {"", "", 86_400},
-		"the file":          {file, "", 3600},
-		"the variable":      {"", "600", 600},
-		"the variable wins": {file, "600", 600},
-		"zero":              {"resultWebhookWindowSeconds: 0", "", 86_400},
+		"nothing is set":         {want: limits{0, 1800, 86_400}},
+		"the file":               {file: file, want: limits{5, 60, 3600}},
+		"only the attempts":      {file: "resultWebhookMaxAttempts: 5", want: limits{5, 1800, 86_400}},
+		"only the longest pause": {file: "resultWebhookMaxBackoffSeconds: 60", want: limits{0, 60, 86_400}},
+		"the variables":          {attempts: "7", longestPause: "300", window: "600", want: limits{7, 300, 600}},
+		"the variables win":      {file: file, attempts: "0", longestPause: "300", window: "600", want: limits{0, 300, 600}},
+		"zero and less": {
+			file: "resultWebhookMaxAttempts: -1\nresultWebhookMaxBackoffSeconds: 0\nresultWebhookWindowSeconds: 0",
+			want: limits{0, 1800, 86_400},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("RESULT_WEBHOOK_WINDOW_SECONDS", tc.variable)
+			t.Setenv("RESULT_WEBHOOK_MAX_ATTEMPTS", tc.attempts)
+			t.Setenv("RESULT_WEBHOOK_MAX_BACKOFF_SECONDS", tc.longestPause)
+			t.Setenv("RESULT_WEBHOOK_WINDOW_SECONDS", tc.window)
 			cfg, err := LoadConfig(writeConfig(t, tc.file))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.ResultWebhookWindowSeconds != tc.want {
-				t.Errorf("the window is %d seconds, want %d", cfg.ResultWebhookWindowSeconds, tc.want)
+			if got := (limits{cfg.ResultWebhookMaxAttempts, cfg.ResultWebhookMaxBackoffSeconds, cfg.ResultWebhookWindowSeconds}); got != tc.want {
+				t.Errorf("a callback has %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestProductionSignsItsCallbacks: they have no limit for their attempts by default,
+// which does not mean that there are none.
+func TestProductionSignsItsCallbacks(t *testing.T) {
+	cfg := &Config{Env: envProd, ResultWebhookWindowSeconds: 86_400}
+	if !slices.ContainsFunc(cfg.problems(), func(err error) bool {
+		var value *ValueError
+		return errors.As(err, &value) && value.Key == "webhookHmacSecret"
+	}) {
+		t.Errorf("production without a secret has the problems %v", cfg.problems())
 	}
 }
 

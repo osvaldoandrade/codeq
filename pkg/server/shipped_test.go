@@ -51,6 +51,11 @@ func expectOutboundPolicy(t *testing.T, got map[string]any, denyPrivate bool) {
 	expect(t, webhooks, map[string]any{"denyPrivateNetworks": denyPrivate})
 }
 
+// callbacksHaveADay are the settings with which a result callback is sent for 24
+// hours. A file that people start from and that limits the attempts takes that away
+// from them without a word.
+var callbacksHaveADay = map[string]any{"resultWebhookMaxAttempts": 0, "resultWebhookMaxBackoffSeconds": 1800, "resultWebhookWindowSeconds": 86400}
+
 func exampleFiles(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob(shipped.Path("deploy", "config", "*.y*ml"))
@@ -69,6 +74,7 @@ func TestEveryExampleConfigurationIsValid(t *testing.T) {
 				t.Errorf("persistenceConfig = %v, want the data directory of the example", block)
 			}
 			expectOutboundPolicy(t, got, got["env"] == "prod")
+			expect(t, got, callbacksHaveADay)
 		})
 	}
 }
@@ -439,6 +445,7 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 		t.Fatalf("values.yaml: %v, %v", values, err)
 	}
 	expect(t, got, values.Config)
+	expect(t, got, callbacksHaveADay)
 	block, _ := got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": values.Persistence.Pebble.Path})
 

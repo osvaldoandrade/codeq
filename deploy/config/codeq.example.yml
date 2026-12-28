@@ -149,13 +149,14 @@ backoffMaxSeconds: 900
 # === Webhooks ===
 webhookHmacSecret: "your-webhook-secret"
 
-# Result webhooks: the callback that tells how a task has ended. An attempt that
-# fails is made again after a pause that doubles each time, between the two
-# bounds. The callback is given up after the last attempt, or once the window has
-# passed, whichever comes first. See docs/callbacks.md.
-resultWebhookMaxAttempts: 5
+# Result webhooks: the callback that tells how a task has ended. It is sent until
+# the receiver answers 2xx, for the time of the window at most. The pause after an
+# attempt that failed doubles each time, between the two bounds. See
+# docs/callbacks.md.
+# A number above 0 also gives the callback up after that many attempts.
+resultWebhookMaxAttempts: 0
 resultWebhookBaseBackoffSeconds: 5
-resultWebhookMaxBackoffSeconds: 300
+resultWebhookMaxBackoffSeconds: 1800
 # v0.8 and earlier refuse a file with this key: set it once every node runs
 # v0.9.0 or later. Default: 86400, which is 24 hours.
 # Env: RESULT_WEBHOOK_WINDOW_SECONDS.

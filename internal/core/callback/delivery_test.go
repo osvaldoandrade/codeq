@@ -102,6 +102,19 @@ func TestPolicyEndsARound(t *testing.T) {
 	}
 }
 
+// TestARoundWithoutALimit: nothing but the window ends it.
+func TestARoundWithoutALimit(t *testing.T) {
+	t.Parallel()
+	policy := Policy{Window: time.Hour}
+	d, again := owed(), true
+	for now := ended; again; now = d.DueAt {
+		d, again = policy.After(d, &Failure{Reason: "answered 503", Answered: true}, now, time.Second)
+	}
+	if d.RoundAttempts != 3601 || !d.LastAttemptAt.Equal(ended.Add(time.Hour)) {
+		t.Fatalf("%d attempts until %s, want one in every second of the hour", d.RoundAttempts, d.LastAttemptAt)
+	}
+}
+
 func TestARedeliveryStartsANewRound(t *testing.T) {
 	t.Parallel()
 	policy := Policy{MaxAttempts: 1, Window: time.Hour}

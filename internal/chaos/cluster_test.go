@@ -365,12 +365,11 @@ func (c *Cluster) environment(id string, shards int) []string {
 		"BACKOFF_POLICY=fixed",
 		"BACKOFF_BASE_SECONDS=1",
 		"BACKOFF_MAX_SECONDS=1",
-		// The receiver of the callbacks is on this machine. What it does not take
-		// comes back soon, and no run is long enough to give a callback up.
+		// The receiver of the callbacks is on this machine, and what it does not
+		// take comes back soon.
 		"WEBHOOKS_DENY_PRIVATE_NETWORKS=false",
 		"RESULT_WEBHOOK_BASE_BACKOFF_SECONDS=1",
 		"RESULT_WEBHOOK_MAX_BACKOFF_SECONDS=2",
-		"RESULT_WEBHOOK_MAX_ATTEMPTS=100000",
 		// The data volume of a developer machine or a CI runner is often
 		// above the default 80% admission threshold; the harness tests
 		// faults, not a full disk, and needs no 64 MiB ballast per node.

@@ -536,19 +536,24 @@ func applyDefaults(c *Config) {
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000
 	}
-	if c.ResultWebhookMaxAttempts <= 0 {
-		c.ResultWebhookMaxAttempts = 5
-	}
+	applyCallbackDefaults(c)
+	applyRateLimitDefaults(c)
+}
+
+// applyCallbackDefaults gives a callback a day to arrive (ADR 0026). The attempts
+// have no limit of their own then, which 0 says, and the longest pause keeps them
+// below a hundred.
+func applyCallbackDefaults(c *Config) {
+	c.ResultWebhookMaxAttempts = max(c.ResultWebhookMaxAttempts, 0)
 	if c.ResultWebhookBaseBackoffSeconds <= 0 {
 		c.ResultWebhookBaseBackoffSeconds = 2
 	}
 	if c.ResultWebhookMaxBackoffSeconds <= 0 {
-		c.ResultWebhookMaxBackoffSeconds = 60
+		c.ResultWebhookMaxBackoffSeconds = 1800
 	}
 	if c.ResultWebhookWindowSeconds <= 0 {
 		c.ResultWebhookWindowSeconds = 86_400
 	}
-	applyRateLimitDefaults(c)
 }
 
 // Validate reports every setting the server cannot run with, joined in one
@@ -706,7 +711,7 @@ func missingInProd(c *Config) []error {
 	)
 	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
 	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
-	webhooks := c.ResultWebhookMaxAttempts > 0
+	webhooks := c.ResultWebhookWindowSeconds > 0
 	var errs []error
 	for _, setting := range []struct {
 		needed     bool

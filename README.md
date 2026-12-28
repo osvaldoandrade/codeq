@@ -498,15 +498,15 @@ create. When the task ends, codeQ posts an event to it:
  "occurredAt": "2026-12-25T10:00:21.4Z", "tenantId": "acme",
  "task": {"id": "4f0c…", "command": "GENERATE_MASTER", "status": "COMPLETED",
           "attempts": 1, "deferrals": 0, "metadata": {}},
- "result": {"ok": true}, "error": ""}
+ "result": {"ok": true}, "error": "", "artifacts": []}
 ```
 
 `type` is `task.completed`, `task.failed`, `task.dead_lettered`, `task.cancelled`
 or `task.expired`. The commit that ends the task stores the callback too, so a
-restart or a change of the leader does not lose it. codeQ sends it again when the
-receiver does not answer with a `2xx`, so it can arrive more than once, always with
-the same `id`. An admin, or a token with `codeq:dlq:manage`, can list the callbacks
-that were given up after their last attempt, and have one sent again:
+restart or a change of the leader does not lose it. codeQ sends it until the receiver
+answers `2xx`, for 24 hours at most. It can arrive more than once, always with the
+same `id`. An admin, or a token with `codeq:dlq:manage`, can list the callbacks that
+were given up, and have one sent again:
 
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/callbacks?state=failed' \
@@ -520,7 +520,7 @@ In a Raft cluster this turns on by itself at
 [cluster version](docs/upgrading.md#the-cluster-version) 4, when no node runs a
 release before v0.9.0 any more. Until then the callbacks are kept in memory, and
 their body is the one of v0.8. [docs/callbacks.md](docs/callbacks.md) has the
-headers, how to check the signature, and how long codeQ tries.
+headers, how to check the signature, and the settings for the attempts.
 
 ### Errors and limits
 

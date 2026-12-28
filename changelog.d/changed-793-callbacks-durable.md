@@ -9,14 +9,22 @@
   `state=pending` lists the ones still on their way. Both routes need the scope
   `codeq:dlq:manage` or `codeq:admin`
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
-- The new setting `resultWebhookWindowSeconds` (`RESULT_WEBHOOK_WINDOW_SECONDS`,
-  24 hours by default) bounds how long after the end of a task codeQ tries to
-  deliver its callback. The number of attempts and the pauses between them have the
-  same defaults as before, so a receiver that is down for more than half a minute
-  still misses callbacks. Raise `resultWebhookMaxAttempts` and
-  `resultWebhookMaxBackoffSeconds` to use the window (`docs/callbacks.md` has an
-  example). v0.8 refuses a configuration file with the new key: set it once every
-  node runs v0.9.0, and delete it before a node goes back
+- codeQ sends a callback until the receiver answers `2xx`, for 24 hours at most. It
+  used to give up after five attempts, about half a minute after the end of the task.
+  `resultWebhookMaxAttempts` is `0` by default now, which sets no limit, and
+  `resultWebhookMaxBackoffSeconds` is 1800 instead of 60, so a receiver that is down
+  all day gets a callback about 70 times. A value that you have set still counts, also
+  one that came with `deploy/config/codeq.example.yml`: delete it to have the new
+  default, or set `resultWebhookMaxAttempts` to `5` to keep five attempts
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The new setting `resultWebhookWindowSeconds` (`RESULT_WEBHOOK_WINDOW_SECONDS`) says
+  how long codeQ sends a callback, 86400 seconds by default. v0.8 refuses a
+  configuration file with the new key: set it once every node runs v0.9.0, and delete
+  it before a node goes back
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- `codeq_webhook_deliveries_total{kind="task_result",outcome="failure"}` counts a
+  callback when it is given up, which can be a day after the end of its task. To hear
+  sooner that a receiver is down, watch `codeq_callback_oldest_pending_age_seconds`
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - A result callback follows only the redirects `307` and `308`. After a `301`, `302`
   or `303` the server used to send a `GET` without a body to the new URL and to count

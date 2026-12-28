@@ -374,11 +374,12 @@ func TestACallbackIsSentAtOnce(t *testing.T) {
 	})
 }
 
-// TestAFailedAttemptIsRepeated: the pauses double, up to a limit, half of each is
-// left to chance, and after the last attempt the callback is given up.
+// TestAFailedAttemptIsRepeated: the pauses double, up to a limit, and half of each
+// is left to chance. Where the operator has limited the attempts, the callback is
+// given up after the last one.
 func TestAFailedAttemptIsRepeated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := startCourier(t, func(opts *Options, _ *fixture) { opts.MaxDelay = 6 * time.Second })
+		f := startCourier(t, func(opts *Options, _ *fixture) { opts.MaxDelay, opts.Policy.MaxAttempts = 6*time.Second, 5 })
 		f.sender.answer = func(callback.Owed) *callback.Failure {
 			return &callback.Failure{Reason: "answered 503", Answered: true}
 		}
@@ -424,6 +425,40 @@ func TestACallbackArrivesAfterFailures(t *testing.T) {
 		f.expect(0, 0)
 		if n := len(f.sender.seen(d.ID)); n != 4 || f.sender.hasArrived(d.ID) != 1 {
 			t.Fatalf("%d attempts, arrived %d times", n, f.sender.hasArrived(d.ID))
+		}
+	})
+}
+
+// TestAReceiverHasADay is the promise of the defaults: a callback is sent until the
+// receiver takes it, for 24 hours at most. A receiver that comes back after 23 has
+// what it missed within the longest pause. All of that takes some seventy attempts
+// and not thousands.
+func TestAReceiverHasADay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const day, longestPause = 24 * time.Hour, 30 * time.Minute
+		f := startCourier(t, nil)
+		f.sender.answer = func(owed callback.Owed) *callback.Failure {
+			if strings.Contains(owed.Webhook, "back") && time.Since(f.sender.began) >= day-time.Hour {
+				return nil
+			}
+			return &callback.Failure{Reason: "answered 503", Answered: true}
+		}
+		late, never := f.owe("acme", "back"), f.owe("acme", "gone")
+		f.pass(day - time.Hour)
+		f.expect(2, 0)
+		f.pass(longestPause + f.sender.took)
+		if f.expect(1, 0); f.sender.hasArrived(late.ID) != 1 {
+			t.Fatalf("arrived %d times", f.sender.hasArrived(late.ID))
+		}
+		f.pass(longestPause)
+		f.expect(0, 1)
+		given := f.outbox.failed[never.ID]
+		// All pauses may be as long as they can be, or half of that.
+		if given.Attempts < 57 || given.Attempts > 105 {
+			t.Errorf("%d attempts in a day", given.Attempts)
+		}
+		if last := given.LastAttemptAt.Sub(f.sender.began); last < day-longestPause || last > day+f.sender.took {
+			t.Errorf("the last attempt was after %s, want it at the end of the day", last)
 		}
 	})
 }

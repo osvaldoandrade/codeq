@@ -129,7 +129,7 @@ func (l raftLinks) heal() {
 // owes callbacks that their receiver has refused so far. Whoever leads a shard next
 // finds those of its tasks and delivers the same events.
 func TestTheNextLeaderDeliversWhatIsOwed(t *testing.T) {
-	c := startCallbackCluster(t, 2, 100)
+	c := startCallbackCluster(t, 2, noLimit)
 	leader := c.waitLeaderOfAll(20 * time.Second)
 	refused := c.owe(leader, 8, "event-of-a-lost-leader")
 
@@ -147,7 +147,7 @@ func TestTheNextLeaderDeliversWhatIsOwed(t *testing.T) {
 // the other one owes.
 func TestCallbacksFollowTheLeadership(t *testing.T) {
 	const command = "event-of-two-leaders"
-	c := startCallbackCluster(t, 1, 100)
+	c := startCallbackCluster(t, 1, noLimit)
 	first := c.waitLeaderOfAll(20 * time.Second)
 	refused := c.owe(first, 6, command)
 
