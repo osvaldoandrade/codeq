@@ -237,6 +237,30 @@ func TestChaos_ReplaceMember(t *testing.T) {
 	})
 }
 
+// A node loses its disk at the worst moment: it is one of the two that have the
+// last writes. The other one is down, and the third was cut off meanwhile. It
+// starts with the settings of its first day. If it took part as the member that it
+// was, the two would go on without those writes.
+func TestChaos_LoseDisk(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			other := s.pick(s.cluster.Others(leader))
+			node, behind := leader, s.cluster.Others(leader, other)[0]
+			if round%2 == 1 {
+				node, other = other, node
+			}
+			if !s.loseDisk(node, other, behind) || !s.giveBack(node) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
 // finishedSoFar returns the tasks whose result the server has acknowledged:
 // tasks every node must end up holding as finished.
 func (s *scenario) finishedSoFar() []string {
