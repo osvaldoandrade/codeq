@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -158,15 +159,40 @@ func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 
 // Shards move while tasks are created on every node. A create that is refused in that
 // moment works when it is repeated once, and every task is there once.
+//
+// Each create is sent again with its key. The server answers that one from its store,
+// without a write. When the shard moves before the answer is out, nothing was written
+// and the client has to hear so, not that nobody knows.
 func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
+	const repeats = 5
 	c := startGatheringCluster(t, nil)
 	c.waitLeaderOfAll(gatherTimeout)
 	var (
 		mu       sync.Mutex
 		accepted = map[string]string{} // by idempotency key
-		refused  = map[string]int{}    // by status and error
+		refused  = map[string]int{}    // by what was asked for, status and error
 		creators sync.WaitGroup
 	)
+	// send creates a task and returns its ID, or "" when the server refuses twice.
+	send := func(node int, key, what string) string {
+		body := map[string]any{keyCommand: fwdCommand, keyPayload: 1, keyIdempotency: key}
+		r := c.call(node, http.MethodPost, pathTasks, fwdToken, body, nil)
+		if r.status != http.StatusAccepted {
+			mu.Lock()
+			refused[fmt.Sprintf("%s: %d %v", what, r.status, r.body["error"])]++
+			mu.Unlock()
+			// The server says how long to wait.
+			seconds, _ := strconv.Atoi(r.header.Get(fwdRetryAfter))
+			time.Sleep(time.Duration(seconds) * time.Second)
+			r = c.call(node, http.MethodPost, pathTasks, fwdToken, body, nil)
+		}
+		if r.status != http.StatusAccepted {
+			t.Errorf("the %s %s fails twice: %d %s", what, key, r.status, r.raw)
+			return ""
+		}
+		id, _ := r.body[keyID].(string)
+		return id
+	}
 	stop := make(chan struct{})
 	for node := range c.nodes {
 		creators.Go(func() {
@@ -177,25 +203,15 @@ func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
 				default:
 				}
 				key := fmt.Sprintf("%s-%d", c.nodes[node].id, i)
-				create := func() fwdResp {
-					return c.call(node, http.MethodPost, pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1, keyIdempotency: key}, nil)
-				}
-				r := create()
-				if r.status != http.StatusAccepted {
-					mu.Lock()
-					refused[fmt.Sprintf("%d %v", r.status, r.body["error"])]++
-					mu.Unlock()
-					// The server says how long to wait.
-					seconds, _ := strconv.Atoi(r.header.Get(fwdRetryAfter))
-					time.Sleep(time.Duration(seconds) * time.Second)
-					r = create()
-				}
-				if r.status != http.StatusAccepted {
-					t.Errorf("create %s fails twice: %d %s", key, r.status, r.raw)
-					return
+				id := send(node, key, "create")
+				for range repeats {
+					if again := send(node, key, "repeat"); id == "" || again != id {
+						t.Errorf("the task of %s is %q, and %q when it is asked for again", key, id, again)
+						return
+					}
 				}
 				mu.Lock()
-				accepted[key] = r.body[keyID].(string)
+				accepted[key] = id
 				mu.Unlock()
 			}
 		})
@@ -210,6 +226,11 @@ func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
 	close(stop)
 	creators.Wait()
 	t.Logf("%d tasks, refused at first: %v", len(accepted), refused)
+	for answer := range refused {
+		if strings.HasPrefix(answer, "repeat") && answer != "repeat: 503 "+fwdUnavailable {
+			t.Errorf("%q, although nothing was written", answer)
+		}
+	}
 
 	want := map[string]bool{}
 	for key, id := range accepted {
