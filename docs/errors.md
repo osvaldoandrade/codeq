@@ -123,11 +123,17 @@ The whole batch is refused, with the body of any other error, when
 - nothing of it was written because no leader can take it
   (`leader_unavailable`), or
 - it is a batch of results of which none was stored because the server failed
-  (`internal`, `outcome_unknown`). The tasks of a batch create are written one
-  after the other, so there each item has its own answer.
+  (`internal`, `outcome_unknown`). In a batch create each item has its own answer
+  then.
 
 Any other refusal is the answer to its item alone, even when every item of the
 batch is refused.
+
+The tasks of a batch create are written together, with one write for each shard.
+When a write fails, every task in it has the same `error`, and the tasks of another
+write are not affected. After `outcome_unknown` each of them may have been created,
+so send such an item again as you would a single create: only with the same `taskId`
+or `idempotencyKey`.
 
 An item that was written keeps its answer whatever happens to the others. An
 item that was answered from what is stored, a task that a create joined or a

@@ -168,6 +168,11 @@ the wait:
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
 
+The tasks of one request need no merging. `POST /tasks/batch`, a `CreateTaskBatch`
+on the producer stream, a batch claim and a batch of results make one write for each
+shard they touch, not one for each task
+([what that saves](docs/performance.md#a-cluster-with-and-without-the-syncs)).
+
 ## Deployment modes and measured throughput
 
 The figures come from benchmarks in this repository, which run the nodes, the
