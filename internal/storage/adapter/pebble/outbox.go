@@ -12,6 +12,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -356,7 +357,8 @@ func (o *Outbox) List(ctx context.Context, tenantID string, state callback.State
 var ErrNoCallback = domain.ErrNotFound.Withf("no such callback")
 
 // Redeliver starts a new round of attempts for a callback of a tenant that was
-// given up. One that is pending is left as it is.
+// given up, in one commit with the audit record of the administrator who asks for
+// it. One that is pending is left as it is.
 func (o *Outbox) Redeliver(ctx context.Context, tenantID, eventID string) error {
 	taskID, ok := callback.TaskOf(eventID)
 	if !ok {
@@ -373,8 +375,10 @@ func (o *Outbox) Redeliver(ctx context.Context, tenantID, eventID string) error 
 		return err
 	}
 	if d == nil {
+		audit.FromContext(ctx).Unchanged()
 		return o.requirePending(tenantID, eventID)
 	}
+	audit.FromContext(ctx).Text(audit.DetailTaskID, taskID)
 	held, release, err := o.holdTask(d)
 	defer release()
 	if err != nil {
@@ -389,9 +393,10 @@ func (o *Outbox) Redeliver(ctx context.Context, tenantID, eventID string) error 
 	if err := errors.Join(b.Delete(failed, nil), stageOwed(b, &again)); err != nil {
 		return err
 	}
-	if err := o.db.commitBatchRaw(b); err != nil {
+	if err := commitAuditedWith(ctx, b, o.db.commitBatchRaw); err != nil {
 		return err
 	}
+	o.db.stored(ctx)
 	o.db.noteOwed(&again)
 	return nil
 }

@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -131,6 +132,7 @@ type unsureNode struct {
 	engine   http.Handler
 	groups   []*unsure
 	tasks    *pebblestore.ShardedTaskRepository
+	outboxes pebblestore.Outboxes
 	producer string
 	worker   string
 }
@@ -159,6 +161,8 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		db.AttachReplicator(g)
 		tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
 		must(err)
+		db.SetCallbackOutbox(func() bool { return true })
+		n.outboxes = append(n.outboxes, pebblestore.NewOutbox(db))
 		n.groups = append(n.groups, g)
 		leadership = append(leadership, db)
 		taskShards = append(taskShards, tasks)
@@ -186,6 +190,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(dbs[0]), time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), func() bool { return true }, time.Now, discard),
+		Callbacks: callbacksapp.NewService(n.outboxes, func() error { return nil }),
 		Logger:    discard,
 		ProducerValidator: claimsByToken{"producer": {
 			Subject: "producer", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": unsureTenant},
@@ -673,13 +678,17 @@ func TestAWriteKeepsItsAnswerWhenTheLeadershipEndsRightAfter(t *testing.T) {
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 
 	// The world before: a task for every action of a worker, one to cancel,
-	// two dead letters, a topic, a schedule and a paused queue.
-	actions := []string{"result", "batch-result", "nack", "heartbeat", "abandon", "defer", "progress", "dead", "dead-too"}
+	// two dead letters, a callback that was given up, a topic, a schedule and a
+	// paused queue.
+	actions := []string{"result", "batch-result", "nack", "heartbeat", "abandon", "defer", "progress", "dead", "dead-too", "callback"}
 	held := map[string]string{}
 	var ids []string
 	for _, action := range actions {
 		body := named("held-for-" + action)
 		body["maxAttempts"] = 1
+		if action == "callback" {
+			body[keyWebhook] = "https://example.com/ended"
+		}
 		held[action] = n.create(body)
 		ids = append(ids, held[action])
 	}
@@ -689,6 +698,10 @@ func TestAWriteKeepsItsAnswerWhenTheLeadershipEndsRightAfter(t *testing.T) {
 			t.Fatalf("nack %s: %d %s", dead, status, raw)
 		}
 	}
+	if status, _, raw := n.call(http.MethodPost, of(held["callback"], "result"), unsureWorker, done); status != http.StatusOK {
+		t.Fatalf("finish %s: %d %s", held["callback"], status, raw)
+	}
+	undelivered := giveUpCallback(t, n.outboxes[0])
 	toCancel := n.create(named("to-cancel"))
 	before := []struct {
 		method, path string
@@ -724,6 +737,7 @@ func TestAWriteKeepsItsAnswerWhenTheLeadershipEndsRightAfter(t *testing.T) {
 		{"the resume of a queue", "producer", http.MethodPost, pathAdminQueues + "/UNSURE_PAUSED/resume", nil},
 		{"the requeue of a dead letter", "producer", http.MethodPost, pathAdmin + "/tasks/" + held["dead"] + "/requeue", nil},
 		{"the deletion of a dead letter", "producer", http.MethodDelete, pathAdmin + "/tasks/" + held["dead-too"], nil},
+		{"the redelivery of a callback", "producer", http.MethodPost, pathCallbacks + "/" + undelivered + "/redeliver", nil},
 		{"a new topic", "producer", http.MethodPut, pathAdmin + "/topics/new-topic", formerPolicy(5)},
 		{"the deletion of a topic", "producer", http.MethodDelete, pathAdmin + "/topics/old-topic?deletionPolicy=Delete", nil},
 		{"a new schedule", "producer", http.MethodPut, pathSchedules + "/new-schedule", formerCron("@yearly")},

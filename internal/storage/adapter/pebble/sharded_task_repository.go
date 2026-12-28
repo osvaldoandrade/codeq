@@ -69,14 +69,16 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 	return s, nil
 }
 
-// shardOf returns the shard index for the given key (task ID or any
+// shardOf returns which of the shards has the given key (task ID or any
 // stable string). FNV-1a 64-bit is cheap and uniform — task IDs are
 // UUID v4 strings, so any decent hash gives near-uniform balance.
-func (s *ShardedTaskRepository) shardOf(key string) int {
+func shardOf(key string, shards int) int {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key))
-	return int(h.Sum64() % uint64(len(s.shards))) // #nosec G115 -- modulo bounds the shard index.
+	return int(h.Sum64() % uint64(shards)) // #nosec G115 -- modulo bounds the shard index.
 }
+
+func (s *ShardedTaskRepository) shardOf(key string) int { return shardOf(key, len(s.shards)) }
 
 // shardWith returns the shard of the store that has name, the ID of a task or an
 // idempotency key: r itself, unless the store has several.
@@ -335,14 +337,19 @@ func (s *ShardedTaskRepository) listTasks(ctx context.Context, cmd domain.Comman
 	if status, finished := state.FinishedStatus(); finished {
 		return s.listFinished(cmd, tenantID, status, metadata, limit, cursor, reads)
 	}
-	partitions := make([]string, len(s.shards))
-	for i := range s.shards {
-		partitions[i] = strconv.Itoa(i)
-	}
-	return repository.ListAcrossPartitions(ctx, partitions, limit, cursor, func(_ context.Context, partition string, limit int, cursor string) (*domain.TaskPage, error) {
-		idx, _ := strconv.Atoi(partition) // partition names come from the slice above
+	return repository.ListAcrossPartitions(ctx, shardNames(len(s.shards)), limit, cursor, func(_ context.Context, partition string, limit int, cursor string) (*domain.TaskPage, error) {
+		idx, _ := strconv.Atoi(partition) // one of shardNames
 		return s.shards[idx].listTasks(cmd, tenantID, state, metadata, limit, cursor, reads)
 	})
+}
+
+// shardNames are the names of the shards in the cursor of a listing across them.
+func shardNames(shards int) []string {
+	names := make([]string, shards)
+	for i := range names {
+		names[i] = strconv.Itoa(i)
+	}
+	return names
 }
 
 // CleanupExpired runs the retention sweep across tenants on every shard this

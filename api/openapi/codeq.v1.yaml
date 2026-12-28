@@ -120,6 +120,9 @@ tags:
       `codeq:queues:read` for what only reads.
   - name: schedules
     description: Create a task at every slot of a cron rule.
+  - name: callbacks
+    description: >-
+      See which webhooks have not heard yet how a task ended, and tell them again.
   - name: audit
     description: See what administrators did, when, and what came of it.
   - name: cluster
@@ -1753,6 +1756,99 @@ paths:
         '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
+  # --------------------------------------------------------------- callbacks
+
+  /v1/codeq/admin/callbacks:
+    get:
+      operationId: listCallbacks
+      tags: [callbacks]
+      summary: List the callbacks that have not arrived
+      description: |
+        Returns one page of the callbacks of the tenant that are in one state. It
+        needs the scope `codeq:dlq:manage`.
+
+        A callback tells the `webhook` of a task how the task ended. One that has
+        arrived is not listed any more.
+        [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
+        says what the server sends, and how long it tries.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: state
+          in: query
+          required: true
+          description: |
+            - `pending`: the callbacks that the server still tries to deliver.
+            - `failed`: the ones that were given up, because their time ran out or
+              because the server may not call the webhook.
+          schema: {$ref: '#/components/schemas/CallbackState'}
+          example: failed
+        - name: limit
+          in: query
+          description: The largest number of callbacks on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before, from the same state.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of callbacks.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CallbackPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  /v1/codeq/admin/callbacks/{id}/redeliver:
+    parameters:
+      - $ref: '#/components/parameters/CallbackID'
+    post:
+      operationId: redeliverCallback
+      tags: [callbacks]
+      summary: Send a callback again
+      description: |
+        Has a callback that was given up sent again, under the same `id`. The server
+        tries as long as it did before, and it answers this request before the first
+        attempt. A callback that is `pending` goes on as it was. It needs the scope
+        `codeq:dlq:manage`.
+
+        A callback that has arrived, or whose task is gone, is answered with `404`.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '202':
+          description: The server sends the callback.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RedeliveredCallback'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
   # ------------------------------------------------------------------- audit
 
   /v1/codeq/admin/audit:
@@ -2274,6 +2370,13 @@ components:
         with a letter or a digit at both ends.
       schema: {type: string, maxLength: 200, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
       example: nightly-sync
+    CallbackID:
+      name: id
+      in: path
+      required: true
+      description: The `id` of the callback, which is the one of its event.
+      schema: {type: string}
+      example: evt-9f2c51d07a3be846-ws-1.export-42
     MemberID:
       name: id
       in: path
@@ -4664,6 +4767,83 @@ components:
             an answer with all schedules.
           type: string
 
+    # ------------------------------------------------------------- callbacks
+
+    CallbackPage:
+      type: object
+      required: [callbacks]
+      properties:
+        callbacks:
+          type: array
+          items: {$ref: '#/components/schemas/Callback'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+    CallbackState:
+      description: Whether the server still tries to deliver the callback.
+      type: string
+      enum: [pending, failed]
+    Callback:
+      description: A callback that has not arrived.
+      type: object
+      required: [id, type, state, taskId, command, webhook, occurredAt, attempts]
+      properties:
+        id:
+          description: The ID of the event. The receiver gets it in the header `X-CodeQ-Event-Id`.
+          type: string
+        type:
+          description: How the task ended.
+          type: string
+          enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
+        state: {$ref: '#/components/schemas/CallbackState'}
+        taskId:
+          description: The task that has ended.
+          type: string
+        command:
+          description: Its command.
+          type: string
+        webhook:
+          description: Where the callback goes. It is the `webhook` of the task.
+          type: string
+        occurredAt:
+          description: When the task ended.
+          type: string
+          format: date-time
+        attempts:
+          description: How often the server has tried to deliver it, before a redelivery too.
+          type: integer
+          minimum: 0
+        lastAttemptAt:
+          description: When the last attempt failed. Left out before the first one.
+          type: string
+          format: date-time
+        lastError:
+          description: Why it failed, for people. The text can change in any release.
+          type: string
+        nextAttemptAt:
+          description: When the next attempt is due. Only a `pending` callback has it.
+          type: string
+          format: date-time
+      examples:
+        - id: evt-9f2c51d07a3be846-ws-1.export-42
+          type: task.completed
+          state: failed
+          taskId: ws-1.export-42
+          command: GENERATE_MASTER
+          webhook: https://app.example.com/codeq/results
+          occurredAt: '2026-12-25T10:00:21.4Z'
+          attempts: 74
+          lastAttemptAt: '2026-12-26T09:41:07.3Z'
+          lastError: answered 503
+    RedeliveredCallback:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          description: The ID of the callback.
+          type: string
+        state: {$ref: '#/components/schemas/CallbackState'}
+
     # ----------------------------------------------------------------- audit
 
     AuditPage:
@@ -4717,6 +4897,7 @@ components:
         - task.cancel
         - task.cleanup
         - dlq.requeue
+        - callback.redeliver
         - cluster.member_add
         - cluster.member_remove
         - cluster.transfer
@@ -4744,9 +4925,9 @@ components:
         action: {$ref: '#/components/schemas/AuditAction'}
         target:
           description: |
-            The topic, the schedule, the queue, the task or the node of the cluster.
-            Empty for a cleanup, which is for the whole tenant, and for a backup, which
-            is for all of them.
+            The topic, the schedule, the queue, the task, the callback or the node of
+            the cluster. Empty for a cleanup, which is for the whole tenant, and for a
+            backup, which is for all of them.
           type: string
         requestId:
           description: The `X-Request-Id` of the request. Empty for a message on a gRPC stream.
@@ -4782,7 +4963,7 @@ components:
               description: The command of the task or of the schedule.
               type: string
             taskId:
-              description: The task that a run of a schedule created.
+              description: The task that a run of a schedule created, or the one that a callback tells of.
               type: string
             status:
               description: The status of a task before it was deleted or cancelled.

@@ -32,7 +32,9 @@ override:
     threshold: 90
   - path: ^internal/application/topics/.*\.go$
     threshold: 95
-  - path: ^internal/server/http/(topics|schedules)/.*\.go$
+  - path: ^internal/application/callbacks/.*\.go$
+    threshold: 90
+  - path: ^internal/server/http/(callbacks|topics|schedules)/.*\.go$
     threshold: 90
   - path: ^internal/(authclaims|server/grpc/ending|leaderforward|backoff|cgroup|memlimit|processors|ratelimit|safeint)/.*\.go$
     threshold: 88

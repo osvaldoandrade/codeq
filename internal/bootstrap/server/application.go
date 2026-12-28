@@ -12,6 +12,7 @@ import (
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
+	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -46,6 +47,7 @@ type Application struct {
 	Scheduler         services.SchedulerService
 	Results           services.ResultsService
 	Queues            *queuesapp.Service
+	Callbacks         *callbacksapp.Service
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service
 	Audit             *auditapp.Trail

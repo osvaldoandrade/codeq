@@ -655,7 +655,6 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.startTracing()
 	callback := rt.newResultCallback()
 	rt.startReapers(callback)
-	rt.startCallbacks()
 	rt.sweepWorkerSubscriptions()
 	scheduler := services.NewSchedulerService(
 		rt.taskRepo, callback, rt.loc, time.Now,
@@ -674,6 +673,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Schedules = rt.startSchedules(callback)
+	app.Callbacks = rt.startCallbacks()
 	app.Queues = rt.newQueueService()
 	app.downloads, app.endDownloads = context.WithCancel(rt.bgCtx)
 	app.Backups = rt.startBackups(app.downloads, app.Audit.Announce)

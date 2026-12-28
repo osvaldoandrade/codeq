@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/download"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
 	backuphttp "github.com/osvaldoandrade/codeq/internal/server/http/backup"
+	callbackshttp "github.com/osvaldoandrade/codeq/internal/server/http/callbacks"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
@@ -142,6 +143,13 @@ func SetupMappings(app *Application) {
 		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+
+		// The callbacks that have not arrived (ADR 0026).
+		callbacks := admin(middleware.RequireScope(auth.ScopeDLQManage))
+		callbacks.Use(middleware.RequireAvailable(app.Callbacks.Available))
+		callbackHandler := callbackshttp.NewHandler(app.Callbacks)
+		callbacks.GET("/callbacks", callbackHandler.List)
+		callbacks.POST("/callbacks/:id/redeliver", control, fwd.Single(), callbackHandler.Redeliver)
 
 		// A copy of everything the cluster stores, of every tenant, sent by the
 		// node that leads every shard. That one takes it at every cluster version: a

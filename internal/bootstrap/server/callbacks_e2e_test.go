@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The clusters of this package keep the callbacks they owe in the outbox from
@@ -201,6 +202,60 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	}
 }
 
+// TestRedeliverACallbackE2E: the server gives up on a receiver that is down. An
+// administrator finds the callback, with the reason, and once the receiver is back
+// has it delivered: the same event under the same ID.
+func TestRedeliverACallbackE2E(t *testing.T) {
+	const command = "event-given-up"
+	s := startWakeupServerAt(t, t.TempDir(), 2, tellsReceivers(2))
+	hook := newEventReceiver(t, http.StatusServiceUnavailable)
+	webhook := hook.url + "/hook?key=k"
+	id := s.create(t, map[string]any{keyCommand: command, keyWebhook: webhook})
+	s.take(t, command)
+	s.complete(t, id)
+
+	listed := func(state callback.State) []any {
+		t.Helper()
+		r := s.call(t, http.MethodGet, pathCallbacks+"?state="+string(state), nil)
+		all, isList := r.body["callbacks"].([]any)
+		if r.status != http.StatusOK || !isList {
+			t.Fatalf("%s callbacks: status %d, %s", state, r.status, r.raw)
+		}
+		return all
+	}
+	var given []any
+	wait.Until(t, wakeupTimeout, "the callback to be given up", func() bool {
+		given = listed(callback.StateFailed)
+		return len(given) > 0
+	})
+	told := hook.of(id)
+	if len(given) != 1 || len(told) != 2 || len(listed(callback.StatePending)) != 0 {
+		t.Fatalf("given up after %d attempts: %v", len(told), given)
+	}
+	event := told[0].eventID()
+	entry, _ := given[0].(map[string]any)
+	expectFields(t, "the callback", entry, map[string]any{
+		keyID: event, "type": string(callback.TaskCompleted), "state": "failed", fwdTaskID: id, keyCommand: command,
+		keyWebhook: webhook, keyAttempts: 2, "lastError": "answered 503", "occurredAt": told[0].body["occurredAt"],
+	})
+
+	hook.answer(http.StatusNoContent)
+	path := pathCallbacks + "/" + event + "/redeliver"
+	if r := s.call(t, http.MethodPost, path, nil); r.status != http.StatusAccepted || r.raw != `{"id":"`+event+`","state":"pending"}` {
+		t.Fatalf("redeliver: status %d, %s", r.status, r.raw)
+	}
+	last := hook.wait(t, id, 3)[2]
+	if last.raw != told[0].raw || last.eventID() != event || last.attempt() != 3 {
+		t.Errorf("redelivered as attempt %d of %s:\n%s\nand first as %s:\n%s", last.attempt(), last.eventID(), last.raw, event, told[0].raw)
+	}
+	wait.Until(t, wakeupTimeout, "the callback to be gone", func() bool {
+		return len(listed(callback.StatePending))+len(listed(callback.StateFailed)) == 0
+	})
+	if r := s.call(t, http.MethodPost, path, nil); r.status != http.StatusNotFound {
+		t.Errorf("redeliver a callback that has arrived: status %d, %s", r.status, r.raw)
+	}
+}
+
 // TestCallbacksBelowTheClusterVersionE2E: a cluster that may still have members of
 // the previous release, or that is pinned to be able to go back to it, calls its
 // receivers as that release does. It writes nothing into the outbox. Without the
@@ -221,6 +276,14 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 	s := startWakeupServerAt(t, dir, 1, tellsReceivers(3), pinAt(previous))
 	before := complete(s)
 	before.expectSigned(t)
+	for _, r := range []apiResult{
+		s.call(t, http.MethodGet, pathCallbacks+"?state=failed", nil),
+		s.call(t, http.MethodPost, pathCallbacks+"/none/redeliver", nil),
+	} {
+		if r.status != http.StatusServiceUnavailable || r.body[keyError] != domain.ErrFeatureUnavailable.Code {
+			t.Errorf("below the version an administrator gets %d, %s", r.status, r.raw)
+		}
+	}
 	fields := slices.Sorted(maps.Keys(before.body))
 	if want := []string{"artifacts", "completedAt", keyError, "eventType", keyResult, keyStatus, fwdTaskID}; !slices.Equal(fields, want) || before.eventID() != "" {
 		t.Errorf("below the version the callback %q has the fields %v, want %v and no ID", before.eventID(), fields, want)

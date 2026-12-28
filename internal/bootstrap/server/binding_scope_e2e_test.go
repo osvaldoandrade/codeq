@@ -562,6 +562,8 @@ func (s *bindingSuite) routeAllowList(publish, subscribe string) {
 		{http.MethodGet, "/v1/codeq/admin/queues"},
 		{http.MethodGet, "/v1/codeq/admin/queues/" + bindingTopic},
 		{http.MethodPost, "/v1/codeq/admin/tasks/cleanup"},
+		{http.MethodGet, pathCallbacks + "?state=failed"},
+		{http.MethodPost, pathCallbacks + "/x/redeliver"},
 		{http.MethodPut, "/v1/codeq/admin/topics/" + bindingTopic},
 		{http.MethodGet, "/v1/codeq/admin/topics/" + bindingTopic},
 		{http.MethodDelete, "/v1/codeq/admin/topics/" + bindingTopic},

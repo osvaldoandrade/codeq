@@ -87,21 +87,27 @@ type auditStep struct {
 type auditWorld struct {
 	*bindingSuite
 	producer, worker, admin string
-	// webhook is a receiver on this machine. Its URL has the secret twice.
+	// webhook is a receiver on this machine that refuses every callback. Its URL
+	// has the secret twice.
 	webhook string
 	// dead are three dead letters of the command DEAD. waiting is a ready task,
 	// held one that a worker has, and done one that has a result.
 	dead                []string
 	waiting, held, done string
+	// unheard is the callback of done, which was given up.
+	unheard string
 	// withdrawn is a ready task that an administrator cancels.
 	withdrawn string
 }
 
 func newAuditWorld(t *testing.T, prepare func(*config.Config)) *auditWorld {
 	t.Helper()
-	_, receiver := newCallbacks(t)
-	w := &auditWorld{bindingSuite: newBindingSuiteWith(t, prepare)}
-	w.webhook = strings.Replace(receiver, "://", "://svc:"+auditSecret+"@", 1) + "/notify?key=" + auditSecret
+	receiver := newEventReceiver(t, http.StatusServiceUnavailable)
+	w := &auditWorld{bindingSuite: newBindingSuiteWith(t, func(cfg *config.Config) {
+		cfg.ResultWebhookMaxAttempts = 1
+		prepare(cfg)
+	})}
+	w.webhook = strings.Replace(receiver.url, "://", "://svc:"+auditSecret+"@", 1) + "/notify?key=" + auditSecret
 	w.producer, w.worker, w.admin = w.producerToken(isoTenantA), w.workerToken(isoTenantA, "worker"), w.adminToken(isoTenantA)
 	return w
 }
@@ -144,6 +150,7 @@ func (w *auditWorld) fill() {
 	w.claim("DONE", w.done)
 	result := map[string]any{keyStatus: statusCompleted, keyResult: map[string]any{"secret": auditSecret}}
 	w.expect(w.call(http.MethodPost, pathTasks+"/"+w.done+"/result", w.worker, result), http.StatusOK, "", "finish")
+	w.unheard = w.givenUp(w.admin, w.done)
 }
 
 // Routes of the administrative writes.
@@ -161,6 +168,7 @@ const (
 	requeueDLQRoute     = "POST /v1/codeq/admin/queues/:command/dlq/requeue"
 	cleanupRoute        = "POST /v1/codeq/admin/tasks/cleanup"
 	cancelTaskRoute     = "POST /v1/codeq/tasks/:id/cancel"
+	redeliverRoute      = "POST /v1/codeq/admin/callbacks/:id/redeliver"
 )
 
 // clusterWrites are the ones about the cluster. An administrator of a tenant
@@ -187,6 +195,7 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 	}
 	never := nightly(false)
 	never[keyCron] = "never"
+	const unheardOf = "evt-0123456789abcdef-no-such-task"
 	forDead, queue := map[string]any{"command": "DEAD"}, pathAdminQueues+"/DEAD/"
 	purge := queue + "purge?state=ready"
 	purged := func(n int, remaining bool) audit.Record {
@@ -244,6 +253,9 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 		{purgeQueueRoute, purge, nil, http.StatusOK, purged(2, false)},
 		{purgeQueueRoute, purge, nil, http.StatusOK, audit.Record{}},
 		{purgeQueueRoute, queue + "purge?state=inprogress", nil, http.StatusBadRequest, audit.Record{}},
+
+		{redeliverRoute, pathCallbacks + "/" + w.unheard + "/redeliver", nil, http.StatusAccepted, audit.Record{Action: audit.CallbackRedeliver, Target: w.unheard, Detail: map[string]any{"taskId": w.done}}},
+		{redeliverRoute, pathCallbacks + "/" + unheardOf + "/redeliver", nil, http.StatusNotFound, refusal(audit.CallbackRedeliver, unheardOf, "not_found", nil)},
 
 		{deleteTaskRoute, pathAdminTask(w.waiting), nil, http.StatusNoContent, audit.Record{Action: audit.TaskDelete, Target: w.waiting, Detail: map[string]any{"command": "WAITING", "status": "PENDING"}}},
 		{deleteTaskRoute, pathAdminTask(w.done), nil, http.StatusNoContent, audit.Record{Action: audit.TaskDelete, Target: w.done, Detail: map[string]any{"command": "DONE", "status": "COMPLETED"}}},

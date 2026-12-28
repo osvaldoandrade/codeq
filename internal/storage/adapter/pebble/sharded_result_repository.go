@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"hash/fnv"
 	"strings"
 	"sync"
 
@@ -30,11 +29,7 @@ func NewShardedResultRepository(shards []*ResultRepository) (*ShardedResultRepos
 	return &ShardedResultRepository{shards: shards}, nil
 }
 
-func (s *ShardedResultRepository) shardOf(key string) int {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(key))
-	return int(h.Sum64() % uint64(len(s.shards))) // #nosec G115 -- modulo bounds the shard index.
-}
+func (s *ShardedResultRepository) shardOf(key string) int { return shardOf(key, len(s.shards)) }
 
 func (s *ShardedResultRepository) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	return s.shards[s.shardOf(id)].GetTask(ctx, id)

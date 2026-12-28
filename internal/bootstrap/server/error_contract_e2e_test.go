@@ -269,6 +269,16 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "unknown task", path: pathAdminTask("no-such-task"), token: admin, code: domain.ErrTaskNotFound},
 			{name: "task in progress", path: pathAdminTask(tasks.held), token: admin, code: domain.ErrTaskInProgress},
 		},
+		"GET /v1/codeq/admin/callbacks": {
+			{name: "no state", path: pathCallbacks, token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit out of range", path: pathCallbacks + "?state=failed&limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: pathCallbacks + "?state=pending&cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: pathCallbacks + "?state=failed", token: producer, code: domain.ErrForbidden},
+		},
+		"POST /v1/codeq/admin/callbacks/:id/redeliver": {
+			{name: "unknown callback", path: pathCallbacks + "/none/redeliver", token: admin, code: domain.ErrNotFound},
+			{name: "no administrator", path: pathCallbacks + "/none/redeliver", token: producer, code: domain.ErrForbidden},
+		},
 		"POST /v1/codeq/admin/tasks/cleanup": {
 			{name: "cutoff in the future", path: pathCleanup, token: admin, body: map[string]any{keyBefore: "2999-01-01T00:00:00Z"}, code: domain.ErrInvalidRequest},
 			{name: "malformed body", path: pathCleanup, token: admin, body: malformed, code: domain.ErrInvalidRequest},

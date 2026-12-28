@@ -29,6 +29,8 @@ var (
 	TaskCleanup    = declare("task.cleanup")
 	DLQRequeue     = declare("dlq.requeue")
 
+	CallbackRedeliver = declare("callback.redeliver")
+
 	ClusterMemberAdd    = declare("cluster.member_add")
 	ClusterMemberRemove = declare("cluster.member_remove")
 	ClusterTransfer     = declare("cluster.transfer")
@@ -80,7 +82,8 @@ type Record struct {
 	Actor  string `json:"actor"`
 	Action Action `json:"action"`
 	// Target names what the action was for: a topic, a schedule, a task, a
-	// command or a node. It is empty for an action on the whole tenant.
+	// command, a callback or a node. It is empty for an action on the whole
+	// tenant.
 	Target    string  `json:"target"`
 	RequestID string  `json:"requestId"`
 	Outcome   Outcome `json:"outcome"`
@@ -100,7 +103,8 @@ type Record struct {
 const (
 	// DetailCommand is the command of the queue that the action was about.
 	DetailCommand = "command"
-	// DetailTaskID is the task that a run of a schedule created.
+	// DetailTaskID is the task that a run of a schedule created, or the one whose
+	// end a callback tells of.
 	DetailTaskID = "taskId"
 	// DetailStatus is the status that a task had before it was deleted or
 	// cancelled.

@@ -20,6 +20,7 @@ const (
 	isoWorkerScopes = "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result"
 	pathAdminQueues = pathAdmin + "/queues"
 	pathCleanup     = pathAdmin + "/tasks/cleanup"
+	pathCallbacks   = pathAdmin + "/callbacks"
 	keyLimit        = "limit"
 	keyBefore       = "before"
 	keyDeleted      = "deleted"

@@ -26,6 +26,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -335,7 +336,11 @@ func TestOpenAPIParametersAreRead(t *testing.T) {
 // single example that needs another one.
 func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 	const command, idle = "GENERATE_MASTER", "idle"
-	s := newBindingSuite(t, true)
+	refusing := newEventReceiver(t, http.StatusServiceUnavailable)
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		durable(cfg)
+		cfg.ResultWebhookMaxAttempts = 1
+	})
 	worker := s.workerToken("local-tenant", "examples-worker", command, "SEND_INVOICE", idle)
 	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 	created := func() string { return s.createTask(staticProducerTok, command) }
@@ -359,6 +364,13 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 			return id
 		}
 	}
+	unheard := func() string {
+		r := s.call(http.MethodPost, pathTasks, staticProducerTok, map[string]any{keyCommand: idle, keyPayload: 1, keyWebhook: refusing.url})
+		s.expect(r, http.StatusAccepted, "", "create a task with a webhook")
+		id, _ := r.body[keyID].(string)
+		s.withdraw(id, "")
+		return s.givenUp(staticProducerTok, id)
+	}
 	stored := func(path string, body any) func() string {
 		return func() string {
 			if r := s.call(http.MethodPut, path, staticProducerTok, body); r.status >= http.StatusMultipleChoices {
@@ -372,9 +384,10 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		"heartbeatTask": claimed, "reportProgress": claimed, "submitResult": claimed, "submitResult cancelled": withdrawn,
 		"nackTask": claimed, "deferTask": claimed, "abandonTask": claimed,
 		"getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
-		"getTopic":    stored(topicPath("payments-events"), topicBody(1)),
-		"getSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
-		"runSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"getTopic":          stored(topicPath("payments-events"), topicBody(1)),
+		"getSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"runSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"redeliverCallback": unheard,
 	}
 	// A server without Raft leads nothing and has no members. The test of the Raft
 	// readiness has the answer of a leader.
