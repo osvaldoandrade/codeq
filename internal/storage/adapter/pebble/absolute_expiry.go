@@ -15,6 +15,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -268,10 +269,10 @@ func (d *DB) limitTaskLease(task *domain.Task, until time.Time) (time.Time, erro
 // second at which the server ends it. A task with an absolute deadline shows
 // the exact end, which never passes the deadline.
 func taskLeaseText(task *domain.Task, until time.Time) string {
-	if task.ExpiresAt != nil {
-		return until.UTC().Format(time.RFC3339Nano)
+	if task.ExpiresAt == nil {
+		until = wholeSecond(until)
 	}
-	return wholeSecond(until).UTC().Format(time.RFC3339)
+	return coretask.LeaseText(until)
 }
 
 // taskLeaseUnix is the end of a lease in the lease table.

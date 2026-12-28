@@ -23,9 +23,11 @@ type claimingBackend struct {
 
 func (b *claimingBackend) AwaitTask(_, _ context.Context, workerID string, commands []domain.Command, _ int, tenantID string) (*domain.Task, error) {
 	n := len(b.claimed) + 1
+	// Every other lease ends within a second, as the one of a task with a deadline.
+	leases := []string{"2026-01-01T00:00:%02d.000000001Z", "2026-01-01T00:00:%02dZ"}
 	task := &domain.Task{
 		ID: fmt.Sprintf("t%d", n), Command: commands[0], TenantID: tenantID, WorkerID: workerID,
-		LeaseUntil: fmt.Sprintf("2026-01-01T00:00:%02dZ", n), Attempts: n, Deferrals: n + 1,
+		LeaseUntil: fmt.Sprintf(leases[n%2], n), Attempts: n, Deferrals: n + 1,
 	}
 	b.claimed = append(b.claimed, task)
 	b.onClaim()

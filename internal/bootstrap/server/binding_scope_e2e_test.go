@@ -117,6 +117,15 @@ func durable(cfg *config.Config) {
 	cfg.PersistenceConfig, _ = json.Marshal(persistence)
 }
 
+// queueWithDeadlines makes command a queue of the static tokens whose tasks have an
+// expiresAt, and returns one for a task.
+func (s *bindingSuite) queueWithDeadlines(command string) string {
+	s.t.Helper()
+	policy := map[string]any{logsPrioritiesKey: []int{0}, logsAttemptsKey: 1, logsDLQKey: command + "-dlq", logsRetentionKey: 3600, logsAbsoluteFlag: true}
+	s.expect(s.call(http.MethodPut, "/v1/codeq/admin/topics/"+command, staticProducerTok, policy), http.StatusCreated, "", "a queue with deadlines")
+	return time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339Nano)
+}
+
 // newBindingSuiteWith builds the suite after prepare has seen its
 // configuration. prepare may change a setting, or write to the data
 // directory the server is about to open. Each of adapt sees the application

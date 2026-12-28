@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
@@ -77,21 +79,47 @@ func refusedWorkerEvents() map[*workerv1.ServerEvent]*workerpb.ServerEvent {
 	}
 }
 
+// tasks returns a task as v1 has it and as an old client reads it, with something in
+// every field that the old one has.
+func tasks() (*workerv1.Task, *workerpb.Task) {
+	at := func(minute int) *timestamppb.Timestamp {
+		return timestamppb.New(time.Date(2026, 12, 28, 10, minute, 0, 250_000_000, time.UTC))
+	}
+	return &workerv1.Task{
+			Id: "t", TenantId: "acme", Command: "render", Payload: []byte("1"), Priority: 1, Webhook: "https://hooks.example/1",
+			Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state",
+			Status: "IN_PROGRESS", WorkerId: "w", LeaseUntil: at(3), Attempts: 2, MaxAttempts: 3, Deferrals: 4, MaxDeferrals: 5,
+			CreatedAt: at(0), UpdatedAt: at(1), ExpiresAt: at(9), ConcurrencyKey: "customer-7", ConcurrencyLimit: 6,
+			ClaimedAt: at(2), Progress: []byte("0.5"), DeduplicationKey: "nightly",
+			DeadLetter: &workerv1.DeadLetter{SourceCommand: "encode", TaskId: "t-0", Attempts: 7, Error: "no disk", FailedAt: at(4), Path: []string{"scan"}},
+		}, &workerpb.Task{
+			Id: "t", TenantId: "acme", Command: "render", Payload: []byte("1"), Priority: 1, Webhook: "https://hooks.example/1",
+			Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state",
+			Status: "IN_PROGRESS", WorkerId: "w", LeaseUntil: "2026-12-28T10:03:00.25Z", Attempts: 2, MaxAttempts: 3, Deferrals: 4, MaxDeferrals: 5,
+			CreatedAt: at(0), UpdatedAt: at(1), ExpiresAt: at(9), ConcurrencyKey: "customer-7", ConcurrencyLimit: 6,
+			DeadLetter: &workerpb.DeadLetter{SourceCommand: "encode", TaskId: "t-0", Attempts: 7, Error: "no disk", FailedAt: at(4)},
+		}
+}
+
 // The other events of a worker that v1 has in other words, or not at all.
 func otherWorkerEvents() map[*workerv1.ServerEvent]*workerpb.ServerEvent {
 	const task = "t"
+	assigned, wasAssigned := tasks()
 	return map[*workerv1.ServerEvent]*workerpb.ServerEvent{
 		{Event: &workerv1.ServerEvent_HelloAck{HelloAck: &workerv1.HelloAck{WorkerId: "w", TenantId: "acme", MaxMessageBytes: 9}}}: {
 			Event: &workerpb.ServerEvent_HelloAck{HelloAck: &workerpb.HelloAck{WorkerId: "w", TenantId: "acme"}},
 		},
-		{Event: &workerv1.ServerEvent_Task{Task: &workerv1.TaskAssignment{Task: &workerv1.Task{Id: task, Payload: []byte("1")}}}}: {
-			Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: &workerpb.Task{Id: task, Payload: []byte("1")}}},
+		{Event: &workerv1.ServerEvent_Task{Task: &workerv1.TaskAssignment{Task: assigned}}}: {
+			Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: wasAssigned}},
 		},
-		{Event: &workerv1.ServerEvent_TaskBatch{TaskBatch: &workerv1.TaskBatch{Tasks: []*workerv1.Task{{Id: task}}}}}: {
-			Event: &workerpb.ServerEvent_TaskBatch{TaskBatch: &workerpb.TaskBatch{Tasks: []*workerpb.Task{{Id: task}}}},
+		{Event: &workerv1.ServerEvent_TaskBatch{TaskBatch: &workerv1.TaskBatch{Tasks: []*workerv1.Task{{Id: task}, assigned}}}}: {
+			Event: &workerpb.ServerEvent_TaskBatch{TaskBatch: &workerpb.TaskBatch{Tasks: []*workerpb.Task{{Id: task}, wasAssigned}}},
 		},
 		{Event: &workerv1.ServerEvent_TaskCancel{TaskCancel: &workerv1.TaskCancel{TaskId: task, Reason: "too late"}}}: {
 			Event: &workerpb.ServerEvent_TaskCancel{TaskCancel: &workerpb.TaskCancel{TaskId: task, Reason: "too late"}},
+		},
+		{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{GraceSeconds: 15, LeaderAddr: "n2:9091"}}}: {
+			Event: &workerpb.ServerEvent_Drain{Drain: &workerpb.Drain{GraceSeconds: 15}},
 		},
 		{Event: &workerv1.ServerEvent_ResultAck{ResultAck: &workerv1.ResultAck{TaskId: task, Ok: true}}}: {
 			Event: &workerpb.ServerEvent_ResultAck{ResultAck: &workerpb.ResultAck{TaskId: task, Ok: true}},
@@ -128,6 +156,9 @@ func producerEvents() map[*producerv1.ServerEvent]*producerpb.ServerEvent {
 		},
 		{Event: &producerv1.ServerEvent_Error{Error: &producerv1.ServerError{Refusal: why}}}: {
 			Event: &producerpb.ServerEvent_Error{Error: &producerpb.ServerError{Code: code, Message: why.Message}},
+		},
+		{Event: &producerv1.ServerEvent_Drain{Drain: &producerv1.Drain{GraceSeconds: 15, LeaderAddr: "n2:9092"}}}: {
+			Event: &producerpb.ServerEvent_Drain{Drain: &producerpb.Drain{GraceSeconds: 15}},
 		},
 		{Event: &producerv1.ServerEvent_CreateAck{CreateAck: refused}}: {Event: &producerpb.ServerEvent_CreateAck{CreateAck: wasRefused}},
 		{Event: &producerv1.ServerEvent_CreateAck{CreateAck: created}}: {Event: &producerpb.ServerEvent_CreateAck{CreateAck: wasCreated}},
@@ -222,6 +253,35 @@ func TestWhatV1SaysInAnotherFieldIsTranslated(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestNothingOfAnOldEventIsForgotten: most events are built anew for an old client, one
+// field after another. So it has to find something in each field that its package has
+// for an event of the server.
+func TestNothingOfAnOldEventIsForgotten(t *testing.T) {
+	t.Parallel()
+	translated := translatedFields(t)
+	for _, file := range []protoreflect.FileDescriptor{workerpb.File_workerpb_proto, producerpb.File_producerpb_proto} {
+		for _, field := range fieldsBelow(file.Messages().ByName("ServerEvent")) {
+			if !slices.Contains(translated, field) {
+				t.Errorf("no old client finds anything in %s", field)
+			}
+		}
+	}
+}
+
+// fieldsBelow returns the names of the fields of message and of the messages in it that
+// are ours.
+func fieldsBelow(message protoreflect.MessageDescriptor) []string {
+	var names []string
+	for i := range message.Fields().Len() {
+		field := message.Fields().Get(i)
+		names = append(names, string(field.FullName()))
+		if inner := field.Message(); inner != nil && !field.IsMap() && inner.ParentFile() == message.ParentFile() {
+			names = append(names, fieldsBelow(inner)...)
+		}
+	}
+	return names
 }
 
 // translatedFields returns the fields that old clients find something in, over all

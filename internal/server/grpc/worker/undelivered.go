@@ -1,6 +1,7 @@
 package worker
 
 import (
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -35,7 +36,7 @@ func claimOf(t *workerv1.Task) *domain.Task {
 		Command:    domain.Command(t.GetCommand()),
 		TenantID:   t.GetTenantId(),
 		WorkerID:   t.GetWorkerId(),
-		LeaseUntil: t.GetLeaseUntil(),
+		LeaseUntil: coretask.LeaseText(t.GetLeaseUntil().AsTime()),
 		Attempts:   int(t.GetAttempts()),
 		Deferrals:  int(t.GetDeferrals()),
 	}

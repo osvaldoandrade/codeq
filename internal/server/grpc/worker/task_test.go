@@ -19,12 +19,13 @@ func TestAWorkerGetsEveryFieldOfATask(t *testing.T) {
 		created = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 		updated = created.Add(time.Minute)
 		claimed = created.Add(2 * time.Minute)
+		leased  = created.Add(3*time.Minute + 250*time.Millisecond)
 		expires = created.Add(time.Hour)
 		failed  = created.Add(-time.Hour)
 	)
 	got := taskToProto(&domain.Task{
 		ID: "t-1", TenantID: "acme", Command: "render", Payload: `{"n":1}`, Priority: 7, Webhook: "https://hooks.example/1",
-		Status: domain.StatusInProgress, WorkerID: "w-1", LeaseUntil: "2026-12-28T10:03:00Z", ClaimedAt: &claimed,
+		Status: domain.StatusInProgress, WorkerID: "w-1", LeaseUntil: "2026-12-28T10:03:00.25Z", ClaimedAt: &claimed,
 		Attempts: 2, MaxAttempts: 5, Deferrals: 3, MaxDeferrals: 9,
 		Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state",
 		ConcurrencyKey: "customer-7", ConcurrencyLimit: 4, DeduplicationKey: "nightly",
@@ -34,7 +35,7 @@ func TestAWorkerGetsEveryFieldOfATask(t *testing.T) {
 	})
 	want := &workerv1.Task{
 		Id: "t-1", TenantId: "acme", Command: "render", Payload: []byte(`{"n":1}`), Priority: 7, Webhook: "https://hooks.example/1",
-		Status: "IN_PROGRESS", WorkerId: "w-1", LeaseUntil: "2026-12-28T10:03:00Z", ClaimedAt: timestamppb.New(claimed),
+		Status: "IN_PROGRESS", WorkerId: "w-1", LeaseUntil: timestamppb.New(leased), ClaimedAt: timestamppb.New(claimed),
 		Attempts: 2, MaxAttempts: 5, Deferrals: 3, MaxDeferrals: 9,
 		Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state",
 		ConcurrencyKey: "customer-7", ConcurrencyLimit: 4, DeduplicationKey: "nightly",

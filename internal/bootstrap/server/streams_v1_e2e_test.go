@@ -59,6 +59,33 @@ func (s *bindingSuite) producerV1(ctx context.Context, token string) producerv1.
 	return stream
 }
 
+// TestTheStreamsSayWhenALeaseEnds: at the time that the task shows over HTTP, which v1
+// has as a time and the old name as the text itself. The lease of a task with a deadline
+// is the one that does not end at a whole second.
+func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
+	s := newBindingSuite(t, true)
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	const plain, withDeadline = "lease-end", "lease-end-deadline"
+	deadline := s.queueWithDeadlines(withDeadline)
+	for command, body := range map[string]map[string]any{plain: {}, withDeadline: {logsExpiryKey: deadline}} {
+		s.accountedTask(command, body)
+		s.accountedTask(command, body)
+		ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
+		task := answerTo(t, s.workerV1(ctx, staticWorkerTok), ready).GetTask().GetTask()
+		if got, want := task.GetLeaseUntil().AsTime().Format(time.RFC3339Nano), s.read(task.GetId())["leaseUntil"]; got != want {
+			t.Errorf("%s: the lease ends at %v on the stream and at %v over HTTP", command, got, want)
+		}
+		before, err := s.streamClaim(staticWorkerTok, command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := before.GetLeaseUntil(), s.read(before.GetId())["leaseUntil"]; got != want {
+			t.Errorf("%s: the lease ends at %q on the stream with the old name and at %v over HTTP", command, got, want)
+		}
+	}
+}
+
 // TestAProducerCancelsOnItsStream: a task that waits ends at once. For one that a
 // worker has, the producer learns that the worker decides, and the worker learns of
 // the cancel on its own stream and with the answer to its progress. The trail has

@@ -519,8 +519,6 @@ type Task struct {
 	MaxAttempts int32  `protobuf:"varint,6,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
 	Status      string `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
 	WorkerId    string `protobuf:"bytes,8,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	// lease_until is when the lease of the worker ends, as RFC 3339 text.
-	LeaseUntil string `protobuf:"bytes,9,opt,name=lease_until,json=leaseUntil,proto3" json:"lease_until,omitempty"`
 	// attempts is the number of this delivery. A nack and an expired lease do
 	// not add to it.
 	Attempts  int32                  `protobuf:"varint,10,opt,name=attempts,proto3" json:"attempts,omitempty"`
@@ -552,9 +550,11 @@ type Task struct {
 	// concurrency_limit is how many that are, when the producer said so and not the
 	// topic. 0 otherwise.
 	ConcurrencyLimit int32 `protobuf:"varint,22,opt,name=concurrency_limit,json=concurrencyLimit,proto3" json:"concurrency_limit,omitempty"`
-	// claimed_at is when the worker got the task. The time from there to lease_until
-	// is the length of the lease, whatever the clock of the worker says.
-	ClaimedAt *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=claimed_at,json=claimedAt,proto3" json:"claimed_at,omitempty"`
+	// claimed_at is when the worker got the task, and lease_until when its lease ends.
+	// The time between them is the length of the lease, whatever the clock of the
+	// worker says.
+	ClaimedAt  *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=claimed_at,json=claimedAt,proto3" json:"claimed_at,omitempty"`
+	LeaseUntil *timestamppb.Timestamp `protobuf:"bytes,28,opt,name=lease_until,json=leaseUntil,proto3" json:"lease_until,omitempty"`
 	// progress is the JSON value of the last Progress for the task, also of a worker
 	// that had it before. It is empty when there was none.
 	Progress []byte `protobuf:"bytes,26,opt,name=progress,proto3" json:"progress,omitempty"`
@@ -646,13 +646,6 @@ func (x *Task) GetStatus() string {
 func (x *Task) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
-	}
-	return ""
-}
-
-func (x *Task) GetLeaseUntil() string {
-	if x != nil {
-		return x.LeaseUntil
 	}
 	return ""
 }
@@ -751,6 +744,13 @@ func (x *Task) GetConcurrencyLimit() int32 {
 func (x *Task) GetClaimedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ClaimedAt
+	}
+	return nil
+}
+
+func (x *Task) GetLeaseUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LeaseUntil
 	}
 	return nil
 }
@@ -2440,7 +2440,7 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\x05drain\x18\f \x01(\v2\x16.codeq.worker.v1.DrainH\x00R\x05drain\x12A\n" +
 	"\fprogress_ack\x18\r \x01(\v2\x1c.codeq.worker.v1.ProgressAckH\x00R\vprogressAck\x12D\n" +
 	"\rready_refused\x18\x0e \x01(\v2\x1d.codeq.worker.v1.ReadyRefusedH\x00R\freadyRefusedB\a\n" +
-	"\x05event\"\x80\b\n" +
+	"\x05event\"\xa2\b\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x18\n" +
@@ -2449,9 +2449,7 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\awebhook\x18\x05 \x01(\tR\awebhook\x12!\n" +
 	"\fmax_attempts\x18\x06 \x01(\x05R\vmaxAttempts\x12\x16\n" +
 	"\x06status\x18\a \x01(\tR\x06status\x12\x1b\n" +
-	"\tworker_id\x18\b \x01(\tR\bworkerId\x12\x1f\n" +
-	"\vlease_until\x18\t \x01(\tR\n" +
-	"leaseUntil\x12\x1a\n" +
+	"\tworker_id\x18\b \x01(\tR\bworkerId\x12\x1a\n" +
 	"\battempts\x18\n" +
 	" \x01(\x05R\battempts\x12\x1b\n" +
 	"\ttenant_id\x18\v \x01(\tR\btenantId\x129\n" +
@@ -2472,12 +2470,15 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\x0fconcurrency_key\x18\x15 \x01(\tR\x0econcurrencyKey\x12+\n" +
 	"\x11concurrency_limit\x18\x16 \x01(\x05R\x10concurrencyLimit\x129\n" +
 	"\n" +
-	"claimed_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampR\tclaimedAt\x12\x1a\n" +
+	"claimed_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampR\tclaimedAt\x12;\n" +
+	"\vlease_until\x18\x1c \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"leaseUntil\x12\x1a\n" +
 	"\bprogress\x18\x1a \x01(\fR\bprogress\x12+\n" +
 	"\x11deduplication_key\x18\x1b \x01(\tR\x10deduplicationKey\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcb\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\t\x10\n" +
+	"\"\xcb\x01\n" +
 	"\n" +
 	"DeadLetter\x12%\n" +
 	"\x0esource_command\x18\x01 \x01(\tR\rsourceCommand\x12\x17\n" +
@@ -2662,27 +2663,28 @@ var file_codeq_worker_v1_worker_proto_depIdxs = []int32{
 	28, // 26: codeq.worker.v1.Task.metadata:type_name -> codeq.worker.v1.Task.MetadataEntry
 	3,  // 27: codeq.worker.v1.Task.dead_letter:type_name -> codeq.worker.v1.DeadLetter
 	29, // 28: codeq.worker.v1.Task.claimed_at:type_name -> google.protobuf.Timestamp
-	29, // 29: codeq.worker.v1.DeadLetter.failed_at:type_name -> google.protobuf.Timestamp
-	6,  // 30: codeq.worker.v1.ResultBatch.results:type_name -> codeq.worker.v1.Result
-	30, // 31: codeq.worker.v1.Refusal.retry_after:type_name -> google.protobuf.Duration
-	2,  // 32: codeq.worker.v1.TaskAssignment.task:type_name -> codeq.worker.v1.Task
-	2,  // 33: codeq.worker.v1.TaskBatch.tasks:type_name -> codeq.worker.v1.Task
-	13, // 34: codeq.worker.v1.ReadyRefused.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 35: codeq.worker.v1.ResultAck.refusal:type_name -> codeq.worker.v1.Refusal
-	18, // 36: codeq.worker.v1.ResultAckBatch.acks:type_name -> codeq.worker.v1.ResultAck
-	13, // 37: codeq.worker.v1.HeartbeatAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 38: codeq.worker.v1.ProgressAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 39: codeq.worker.v1.NackAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 40: codeq.worker.v1.DeferAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 41: codeq.worker.v1.AbandonAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 42: codeq.worker.v1.ServerError.refusal:type_name -> codeq.worker.v1.Refusal
-	0,  // 43: codeq.worker.v1.WorkerStream.Stream:input_type -> codeq.worker.v1.WorkerEvent
-	1,  // 44: codeq.worker.v1.WorkerStream.Stream:output_type -> codeq.worker.v1.ServerEvent
-	44, // [44:45] is the sub-list for method output_type
-	43, // [43:44] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	29, // 29: codeq.worker.v1.Task.lease_until:type_name -> google.protobuf.Timestamp
+	29, // 30: codeq.worker.v1.DeadLetter.failed_at:type_name -> google.protobuf.Timestamp
+	6,  // 31: codeq.worker.v1.ResultBatch.results:type_name -> codeq.worker.v1.Result
+	30, // 32: codeq.worker.v1.Refusal.retry_after:type_name -> google.protobuf.Duration
+	2,  // 33: codeq.worker.v1.TaskAssignment.task:type_name -> codeq.worker.v1.Task
+	2,  // 34: codeq.worker.v1.TaskBatch.tasks:type_name -> codeq.worker.v1.Task
+	13, // 35: codeq.worker.v1.ReadyRefused.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 36: codeq.worker.v1.ResultAck.refusal:type_name -> codeq.worker.v1.Refusal
+	18, // 37: codeq.worker.v1.ResultAckBatch.acks:type_name -> codeq.worker.v1.ResultAck
+	13, // 38: codeq.worker.v1.HeartbeatAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 39: codeq.worker.v1.ProgressAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 40: codeq.worker.v1.NackAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 41: codeq.worker.v1.DeferAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 42: codeq.worker.v1.AbandonAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 43: codeq.worker.v1.ServerError.refusal:type_name -> codeq.worker.v1.Refusal
+	0,  // 44: codeq.worker.v1.WorkerStream.Stream:input_type -> codeq.worker.v1.WorkerEvent
+	1,  // 45: codeq.worker.v1.WorkerStream.Stream:output_type -> codeq.worker.v1.ServerEvent
+	45, // [45:46] is the sub-list for method output_type
+	44, // [44:45] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_codeq_worker_v1_worker_proto_init() }

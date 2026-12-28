@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"google.golang.org/grpc"
@@ -929,6 +930,16 @@ func (s *streamSession) offer(ev *workerv1.ServerEvent) {
 	}
 }
 
+// leaseEnd returns the time in the LeaseUntil of a task, a coretask.LeaseText, and nil
+// for a task without a lease.
+func leaseEnd(text string) *timestamppb.Timestamp {
+	until, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return nil
+	}
+	return timestamppb.New(until)
+}
+
 func taskToProto(t *domain.Task) *workerv1.Task {
 	if t == nil {
 		return nil
@@ -942,7 +953,7 @@ func taskToProto(t *domain.Task) *workerv1.Task {
 		MaxAttempts: safeint.Int32(t.MaxAttempts),
 		Status:      string(t.Status),
 		WorkerId:    t.WorkerID,
-		LeaseUntil:  t.LeaseUntil,
+		LeaseUntil:  leaseEnd(t.LeaseUntil),
 		Attempts:    safeint.Int32(t.Attempts),
 		TenantId:    t.TenantID,
 

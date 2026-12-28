@@ -3,6 +3,7 @@ package task
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -66,6 +67,26 @@ func TestReturnedDeferrals(t *testing.T) {
 	}
 	if got := (Returned{Task: &domain.Task{Deferrals: 3}}).Deferrals(); got != 3 {
 		t.Errorf("%d deferrals, want 3", got)
+	}
+}
+
+// TestALeaseTextIsTheSameAfterTheWayThroughATime: a worker stream gets the time, and
+// what the server learns from it has to match the text in the store.
+func TestALeaseTextIsTheSameAfterTheWayThroughATime(t *testing.T) {
+	west := time.FixedZone("west", -3*60*60)
+	for want, until := range map[string]time.Time{
+		"2026-12-28T10:03:00Z":           time.Date(2026, 12, 28, 10, 3, 0, 0, time.UTC),
+		"2026-12-28T10:03:00.5Z":         time.Date(2026, 12, 28, 7, 3, 0, 500_000_000, west),
+		"2026-12-28T10:03:00.000000001Z": time.Date(2026, 12, 28, 10, 3, 0, 1, time.UTC),
+	} {
+		text := LeaseText(until)
+		if text != want {
+			t.Errorf("the lease until %v is %q, want %q", until, text, want)
+		}
+		again, err := time.Parse(time.RFC3339, text)
+		if err != nil || !again.Equal(until) || LeaseText(again) != text {
+			t.Errorf("%q is read as %v (%v), whose text is %q", text, again, err, LeaseText(again))
+		}
 	}
 }
 

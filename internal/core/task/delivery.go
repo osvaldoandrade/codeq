@@ -1,6 +1,10 @@
 package task
 
-import "github.com/osvaldoandrade/codeq/pkg/domain"
+import (
+	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
 
 // This file holds the rules of delivery accounting (ADR 0016).
 //
@@ -178,6 +182,12 @@ func UndoDelivery(t *domain.Task, limits Limits) bool {
 	t.Deferrals++
 	return true
 }
+
+// LeaseText is how a task says when the lease of its worker ends: in UTC, and with a
+// fraction of a second only when there is one. A text that was read into a time gives
+// the same text again. A worker stream names the lease of a claim in this way, and
+// SameDelivery compares the texts.
+func LeaseText(until time.Time) string { return until.UTC().Format(time.RFC3339Nano) }
 
 // SameDelivery reports whether stored, a task in progress, is still in the
 // delivery that claimed shows: the task as its claim returned it. The worker is

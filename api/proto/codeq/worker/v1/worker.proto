@@ -83,6 +83,7 @@ message ServerEvent {
 
 // Task is a task as the worker gets it, claimed and with a lease.
 message Task {
+  reserved 9;
   string id = 1;
   string command = 2;
   // payload is the JSON value the producer gave the task.
@@ -93,8 +94,6 @@ message Task {
   int32 max_attempts = 6;
   string status = 7;
   string worker_id = 8;
-  // lease_until is when the lease of the worker ends, as RFC 3339 text.
-  string lease_until = 9;
   // attempts is the number of this delivery. A nack and an expired lease do
   // not add to it.
   int32 attempts = 10;
@@ -126,9 +125,11 @@ message Task {
   // concurrency_limit is how many that are, when the producer said so and not the
   // topic. 0 otherwise.
   int32 concurrency_limit = 22;
-  // claimed_at is when the worker got the task. The time from there to lease_until
-  // is the length of the lease, whatever the clock of the worker says.
+  // claimed_at is when the worker got the task, and lease_until when its lease ends.
+  // The time between them is the length of the lease, whatever the clock of the
+  // worker says.
   google.protobuf.Timestamp claimed_at = 25;
+  google.protobuf.Timestamp lease_until = 28;
   // progress is the JSON value of the last Progress for the task, also of a worker
   // that had it before. It is empty when there was none.
   bytes progress = 26;
