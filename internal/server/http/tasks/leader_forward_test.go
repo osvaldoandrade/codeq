@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -103,3 +104,7 @@ type standalone struct{}
 func (standalone) RequireWriteLeader() error { return nil }
 
 func (standalone) RequireCurrentLeader(context.Context) error { return nil }
+
+func (standalone) LeadershipMark() leadership.Mark { return leadership.Mark{} }
+
+func (standalone) ConfirmLeadership(context.Context, leadership.Mark) error { return nil }

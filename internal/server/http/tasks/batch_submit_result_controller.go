@@ -1,12 +1,14 @@
 package tasks
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -83,13 +85,32 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 
 	// Convert to response format
 	batchResults := make([]batchSubmitResult, len(responses))
+	var noLeader error // of the first item that no leader took
+	stored := false    // whether a result is stored, or may be
 	for i, resp := range responses {
+		// A result without an error is stored. A refusal was read from the
+		// store, a task that looks finished for example, and stands only on
+		// a node that a majority takes for the leader.
+		resp.Err = leaderforward.ConfirmRefusal(c, resp.Err)
+		switch domain.CodeOf(resp.Err) {
+		case "", domain.ErrInternal.Code, domain.ErrOutcomeUnknown.Code:
+			stored = true
+		case domain.ErrLeaderUnavailable.Code:
+			noLeader = cmp.Or(noLeader, resp.Err)
+		}
 		if resp.Err != nil {
 			e := apierror.Item(c, resp.Err)
 			batchResults[i] = batchSubmitResult{TaskID: resp.TaskID, Error: e.Code, Message: e.Message}
 		} else {
 			batchResults[i] = batchSubmitResult{TaskID: resp.TaskID, Result: resp.Result}
 		}
+	}
+	if noLeader != nil && !stored {
+		// This node stored none of the results and its leadership was not
+		// confirmed, so the leader can take all of the batch. It refuses
+		// again the results that were refused here for themselves.
+		respondError(c, noLeader)
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"results": batchResults})

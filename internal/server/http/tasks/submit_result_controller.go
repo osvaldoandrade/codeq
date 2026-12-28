@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -44,5 +45,8 @@ func (h *submitResultController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
+	// A result is stored exactly when its task is finished, so this answer
+	// is about what was written.
+	leaderforward.Stored(c)
 	c.JSON(http.StatusOK, rec)
 }

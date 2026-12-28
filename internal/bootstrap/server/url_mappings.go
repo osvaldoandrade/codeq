@@ -63,7 +63,7 @@ func SetupMappings(app *Application) {
 		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
 		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewClaimTaskController(app.Scheduler).Handle)
-		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Batch(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
+		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.BatchClaim(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
 		worker.POST("/tasks/:id/heartbeat", middleware.RequireWorkerScope("codeq:heartbeat"), control, fwd.Single(), taskshttp.NewHeartbeatController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/progress", middleware.RequireWorkerScope("codeq:heartbeat"), control, fwd.Single(), taskshttp.NewProgressController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/abandon", middleware.RequireWorkerScope("codeq:abandon"), control, fwd.Single(), taskshttp.NewAbandonController(app.Scheduler).Handle)
@@ -154,7 +154,7 @@ func SetupMappings(app *Application) {
 		// the cluster version of the other routes, which cannot rise then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
 		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
-		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
+		stalled.GET("", available, fwd.Read(), clusterHandler.Members)
 		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
 			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		// What that leader asks of one node, which can be the one it adds.

@@ -35,6 +35,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 )
 
 // Stable wire values.
@@ -68,6 +70,9 @@ type Leadership interface {
 	// RequireCurrentLeader also waits, right after an election, until this
 	// node's store holds what the previous leaders of the group committed.
 	RequireCurrentLeader(ctx context.Context) error
+	// The group confirms that this node still leads it, before an answer
+	// that needed no commit leaves the node.
+	leadership.Group
 }
 
 // Config builds a Forwarder.
@@ -95,12 +100,14 @@ type Config struct {
 // Forwarder relays requests to the Raft leader. A nil *Forwarder is valid:
 // its middleware passes requests through and a not-leader error becomes 503.
 type Forwarder struct {
-	peers   func() map[string]string
-	selfID  string
-	groups  []Leadership
-	logger  *slog.Logger
-	timeout time.Duration
-	client  *http.Client
+	peers  func() map[string]string
+	selfID string
+	groups []Leadership
+	// confirmable is groups, as the requests this node serves see them.
+	confirmable []leadership.Group
+	logger      *slog.Logger
+	timeout     time.Duration
+	client      *http.Client
 }
 
 // New returns a Forwarder. Peer values that are not absolute http(s) base URLs
@@ -134,6 +141,9 @@ func New(cfg Config) *Forwarder {
 				return http.ErrUseLastResponse
 			},
 		},
+	}
+	for _, g := range f.groups {
+		f.confirmable = append(f.confirmable, g)
 	}
 	for id, addr := range peers() {
 		if !validPeerURL(addr) {
@@ -170,6 +180,15 @@ func validPeerURL(raw string) bool {
 		return false
 	}
 	return u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
+// Groups returns the Raft groups of this node, for whoever answers writes
+// that do not come over HTTP. It is empty on a node without Raft.
+func (f *Forwarder) Groups() []leadership.Group {
+	if f == nil {
+		return nil
+	}
+	return f.confirmable
 }
 
 // allowedTarget reports whether addr is exactly the URL of another node, and

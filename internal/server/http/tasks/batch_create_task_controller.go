@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -54,7 +55,12 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 	var noLeader error // of the first item that no leader took
 	stored := false    // whether an item is stored, or may be
 	for i, t := range req.Tasks {
-		task, err := createTask(c, h.svc, scope, t)
+		// An item that wrote nothing, a task it joined or the replay of a
+		// key, is answered only by a node that a majority takes for the
+		// leader. One that was written keeps its answer.
+		ctx, confirmed := leaderforward.Item(c)
+		task, err := createTask(ctx, c, h.svc, scope, t)
+		err = confirmed(err)
 		switch domain.CodeOf(err) {
 		case "", domain.ErrInternal.Code, domain.ErrOutcomeUnknown.Code:
 			stored = true

@@ -51,8 +51,11 @@ var forwardedRequestHeaders = []string{"Authorization", "Content-Type", "X-Role"
 // relayedResponseHeaders are the only leader response headers copied back.
 var relayedResponseHeaders = []string{"Content-Type", "Retry-After", "WWW-Authenticate"}
 
-// forward applies the loop, target and size rules, then relays.
+// forward applies the loop, target and size rules, then relays. What it
+// writes is the answer of the leader or of this package, so a held answer
+// lets it pass.
 func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
+	st.release()
 	switch {
 	case c.GetHeader(HeaderForwarded) != "":
 		f.refuse(c, resultLoop, target, nil)

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -171,6 +172,9 @@ func (e notLeader) LeaderHTTPAddr() string { return e.url }
 
 func (e notLeader) RequireWriteLeader() error                  { return e }
 func (e notLeader) RequireCurrentLeader(context.Context) error { return e }
+func (e notLeader) LeadershipMark() leadership.Mark            { return leadership.Mark{} }
+
+func (e notLeader) ConfirmLeadership(context.Context, leadership.Mark) error { return e }
 
 // The leader runs a forwarded request itself, so it has the record, whatever it
 // answers. A follower that could not forward it has nothing to record either.
