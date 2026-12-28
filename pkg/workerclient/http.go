@@ -122,7 +122,7 @@ func (t *overHTTP) deliveries(claimed []*domain.Task) []delivery {
 	got := make([]delivery, len(claimed))
 	for i, task := range claimed {
 		t.checkName(task.WorkerID)
-		got[i] = delivery{task: taskOf(task), lease: leaseOf(task.LeaseUntil, claimedAt(task))}
+		got[i] = deliveryOf(taskOf(task), claimedAt(task))
 	}
 	return got
 }

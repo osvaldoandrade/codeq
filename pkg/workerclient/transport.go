@@ -36,6 +36,23 @@ type transport interface {
 type delivery struct {
 	task  Task
 	lease time.Duration
+	// deadline is that of the task, on the clock of this machine. It is zero for a task
+	// without one.
+	deadline time.Time
+}
+
+// deliveryOf returns a task that the server has handed out at claimed. Its clock can
+// differ from the one of this machine.
+func deliveryOf(t Task, claimed time.Time) delivery {
+	d := delivery{task: t, lease: leaseOf(t.LeaseUntil, claimed)}
+	switch {
+	case t.ExpiresAt == nil:
+	case claimed.IsZero():
+		d.deadline = *t.ExpiresAt
+	default:
+		d.deadline = time.Now().Add(t.ExpiresAt.Sub(claimed))
+	}
+	return d
 }
 
 // defaultLease is the length of a lease that nothing says.

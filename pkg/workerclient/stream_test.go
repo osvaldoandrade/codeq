@@ -147,6 +147,29 @@ func TestLeaseOf(t *testing.T) {
 	}
 }
 
+// The clock of the server can be wrong by an hour. What counts is the time that the task
+// had left when it was handed out.
+func TestTheDeadlineOfADelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		there := now.Add(-time.Hour)
+		deadline := there.Add(30 * time.Second)
+		for what, c := range map[string]struct {
+			task    Task
+			claimed time.Time
+			want    time.Time
+		}{
+			"a task without one":                     {Task{}, there, time.Time{}},
+			"a task that was claimed at some time":   {Task{ExpiresAt: &deadline}, there, now.Add(30 * time.Second)},
+			"a server that does not say when it was": {Task{ExpiresAt: &deadline}, time.Time{}, deadline},
+		} {
+			if got := deliveryOf(c.task, c.claimed).deadline; !got.Equal(c.want) {
+				t.Errorf("%s: %v, want %v", what, got, c.want)
+			}
+		}
+	})
+}
+
 // The slot of a Ready that was refused asks again after a pause, for as long as the
 // server wants, and other slots get tasks meanwhile.
 func TestAReadyThatIsRefused(t *testing.T) {

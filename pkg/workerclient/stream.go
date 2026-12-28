@@ -206,7 +206,7 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
 	got := claimed{err: err}
 	for _, task := range tasks {
-		got.tasks = append(got.tasks, delivery{task: taskOnStream(task), lease: leaseOf(leaseText(task), claimedOnStream(task))})
+		got.tasks = append(got.tasks, deliveryOf(taskOnStream(task), claimedOnStream(task)))
 	}
 	t.Lock()
 	defer t.Unlock()

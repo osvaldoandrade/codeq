@@ -125,8 +125,11 @@ func (hs *holdings) close() {
 type holding struct {
 	run  *run
 	task Task
-	// lease is how long the lease lasts from its beginning and from each renewal.
-	lease time.Duration
+	// lease is how long the lease lasts from its beginning and from each renewal. It
+	// ends at the deadline at the latest, because the server removes the task then. The
+	// deadline is zero for a task without one.
+	lease    time.Duration
+	deadline time.Time
 
 	// ctx is the context of the handler, and end ends it.
 	ctx context.Context
@@ -139,7 +142,7 @@ type holding struct {
 	// renewal renews the lease. It is nil once there is no need for that.
 	renewal *time.Timer
 	pause   remote.Backoff
-	// kept is a time until which the lease has not ended for sure.
+	// kept is a time until which the lease has not ended for sure, but for the deadline.
 	kept      time.Time
 	lost      error
 	cancelled bool
@@ -151,7 +154,7 @@ var (
 )
 
 func newHolding(r *run, d delivery) *holding {
-	h := &holding{run: r, task: d.task, lease: d.lease, reporting: make(chan struct{}, 1)}
+	h := &holding{run: r, task: d.task, lease: d.lease, deadline: d.deadline, reporting: make(chan struct{}, 1)}
 	h.ctx, h.end = context.WithCancelCause(inTraceOf(r.handling, d.task))
 	h.task.report = h.report
 	// The lease began before the answer came, but not long before.
@@ -254,7 +257,8 @@ func (h *holding) isLost() error {
 func (h *holding) isKept() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return time.Now().Before(h.kept)
+	now := time.Now()
+	return now.Before(h.kept) && (h.deadline.IsZero() || now.Before(h.deadline))
 }
 
 // askedToCancel is cancel for an answer that does not have the reason.

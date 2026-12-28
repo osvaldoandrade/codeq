@@ -62,12 +62,13 @@ func (s *settling) next(answer error) (done bool, err error) {
 
 // lost returns what err, a refusal of a task that the worker does not hold, says about
 // the ending. After a try without an answer it most often says that this one was
-// applied: nobody but the worker can have ended the task while it had the lease.
+// applied: nobody but the worker can have ended the task while it had the lease. Of a
+// task that has reached its deadline the server keeps nothing that would say so.
 func (s *settling) lost(err error) error {
 	switch {
 	case !s.unclear:
 		return err
-	case s.of.isKept():
+	case s.of.isKept() && !errors.Is(err, domain.ErrTaskExpired):
 		return s.refused
 	default:
 		return &remote.Failure{Sent: true, Err: err}

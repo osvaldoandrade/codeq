@@ -69,6 +69,45 @@ func TestAnAnswerThatIsLost(t *testing.T) {
 	}
 }
 
+// The server removes a task at its deadline, whoever has the lease. What it answers then
+// does not say whether the result was stored before.
+func TestAnAnswerThatIsLostBeforeTheDeadline(t *testing.T) {
+	for name, c := range map[string]struct {
+		left    time.Duration // from the claim to the deadline
+		refusal error         // of the tries after the outage
+		unknown bool
+	}{
+		"it is far away":               {time.Hour, domain.ErrTaskNotFound, false},
+		"it passes":                    {4 * time.Second, domain.ErrTaskNotFound, true},
+		"it has passed for the server": {time.Hour, domain.ErrTaskExpired, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := newQueue("a")
+				q.left = c.left
+				began := time.Now()
+				q.refuse = func(op, _ string) error {
+					switch since := time.Since(began); {
+					case op != "settle":
+						return nil
+					case since < 2*time.Second:
+						return errUnclear
+					case since < 5*time.Second:
+						return errUnsent
+					}
+					return c.refusal
+				}
+				w := q.run(t, Config{}, takes(time.Second, Completed(nil)))
+				after(15 * time.Second) // the lease goes on for longer
+				err := w.onlyEnd(t)
+				if !c.unknown && err != nil || c.unknown && (!errors.Is(err, ErrLeaseLost) || !errors.Is(err, domain.ErrOutcomeUnknown) || !errors.Is(err, c.refusal)) {
+					t.Errorf("OnSettled was told %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestAnEndingThatTheServerRefuses(t *testing.T) {
 	cases := map[string]struct {
 		returned Result

@@ -21,6 +21,7 @@ import (
 type queue struct {
 	lease time.Duration
 	batch int
+	left  time.Duration // from each claim to the deadline of the task; 0 for none
 
 	mu      sync.Mutex
 	waiting []Task
@@ -125,6 +126,9 @@ func (q *queue) handOut() []delivery {
 		t.Attempts++
 		q.tasks[t.ID], q.held[t.ID] = t, time.Now().Add(q.lease)
 		got[i] = delivery{task: t, lease: q.lease}
+		if q.left > 0 {
+			got[i].deadline = time.Now().Add(q.left)
+		}
 	}
 	q.waiting = slices.Clone(q.waiting[n:])
 	return got
