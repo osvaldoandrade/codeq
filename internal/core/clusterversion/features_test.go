@@ -1,7 +1,6 @@
 package clusterversion
 
 import (
-	"cmp"
 	"fmt"
 	"os"
 	"regexp"
@@ -26,7 +25,8 @@ type closedVersion struct {
 //
 // Cutting a minor release closes its version: add a line with the features it
 // has (CONTRIBUTING.md, "Cutting a release"). A minor release that introduced
-// none repeats the line before it under its own number.
+// none repeats the line before it under its own number. From 1.0.0 on the same
+// holds for each release candidate of a minor release.
 var closed = []closedVersion{
 	{version: 1, release: "0.6.0", features: []string{"schedule-catalog", "topic-catalog"}},
 	{version: 2, release: "0.7.0", features: []string{"cancellation", "concurrency-keys", "dispatch-limits", "finished-index", "queue-policy", "queue-state", "schedules-v2"}},
@@ -88,6 +88,36 @@ func TestAReleasedClusterVersionDoesNotChange(t *testing.T) {
 	}
 }
 
+// closing returns the releases of a changelog that close a cluster version: each
+// minor release since there are cluster versions and, from 1.0.0 on, each of its
+// candidates. A cluster runs on such a candidate and goes on to the next one node
+// by node. Before 1.0.0 a candidate is a preview, and nothing is upgraded from it.
+func closing(changelog string) []string {
+	var releases []string
+	for _, heading := range regexp.MustCompile(`(?m)^## \[((\d+)\.(\d+)\.0(-rc\.\d+)?)\]`).FindAllStringSubmatch(changelog, -1) {
+		major, _ := strconv.Atoi(heading[2])
+		minor, _ := strconv.Atoi(heading[3])
+		candidate := heading[4] != ""
+		if major > 0 || minor >= 7 && !candidate {
+			releases = append(releases, heading[1])
+		}
+	}
+	return releases
+}
+
+func TestWhichReleasesCloseAClusterVersion(t *testing.T) {
+	var changelog strings.Builder
+	for _, release := range []string{
+		"2.0.0-rc.1", "1.1.0-rc.10", "1.0.1", "1.0.1-rc.1", "1.0.0", "1.0.0-rc.2", "0.10.0", "0.8.0-rc.2", "0.7.1", "0.7.0", "0.6.0",
+	} {
+		fmt.Fprintf(&changelog, "\n## [%s] - 2027-06-01\n\n### Fixed\n\n- Something of 1.2.0.\n", release)
+	}
+	want := []string{"2.0.0-rc.1", "1.1.0-rc.10", "1.0.0", "1.0.0-rc.2", "0.10.0", "0.7.0"}
+	if got := closing(changelog.String()); !slices.Equal(got, want) {
+		t.Errorf("closing = %q, want %q", got, want)
+	}
+}
+
 // Forgetting to close a version would let the next release add features to
 // it. A release that is cut has its section in the changelog, so this fails
 // in the pull request that cuts it.
@@ -96,13 +126,7 @@ func TestEveryMinorReleaseHasClosedItsClusterVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the changelog: %v", err)
 	}
-	for _, heading := range regexp.MustCompile(`(?m)^## \[(\d+)\.(\d+)\.0\]`).FindAllStringSubmatch(string(changelog), -1) {
-		major, _ := strconv.Atoi(heading[1])
-		minor, _ := strconv.Atoi(heading[2])
-		if cmp.Or(cmp.Compare(major, 0), cmp.Compare(minor, 7)) < 0 {
-			continue // before the cluster version existed
-		}
-		release := fmt.Sprintf("%d.%d.0", major, minor)
+	for _, release := range closing(string(changelog)) {
 		if !slices.ContainsFunc(closed, func(c closedVersion) bool { return c.release == release }) {
 			t.Errorf("v%s is released and its cluster version is still open: add version %d with its features to the list of closed versions in this file", release, open())
 		}

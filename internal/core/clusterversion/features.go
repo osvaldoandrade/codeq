@@ -40,7 +40,8 @@
 // do not know what is added later. The test keeps the closed versions with
 // their features and says which number a new feature takes. Between two
 // releases a cluster must therefore not mix builds of the main branch; only
-// releases carry the promise of an upgrade.
+// releases carry the promise of an upgrade. From v1.0.0 on a release candidate
+// carries it too, so it closes the version as a release does.
 //
 // # Below its version
 //

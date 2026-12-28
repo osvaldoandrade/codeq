@@ -432,7 +432,8 @@ minor release from its branch `release/x.y`:
    This adds the section of the release to `CHANGELOG.md` and to
    `UPGRADING.md`, deletes the fragments it used, and writes the version into
    `helm/codeq/Chart.yaml`.
-   For a minor release, also close its cluster version in the golden list of
+   For a minor release, and from 1.0.0 on for each of its candidates, also close
+   the cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
    Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
    nothing fails when it is wrong.

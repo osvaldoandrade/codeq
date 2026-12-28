@@ -20,7 +20,10 @@ cluster version is, and until when you can go back. The design is
   [Rolling back](#rolling-back)).
 
 The contract holds between releases. A build of the main branch in between
-carries no such promise.
+carries no such promise, and neither does a release candidate of a version before
+v1.0.0: start it on an empty data directory, and do not take that directory to the
+release. From v1.0.0 on the contract holds for candidates as well: from the previous
+minor release to a candidate, from there to the next one, and to the release.
 
 CI holds each change to this: the job `upgrade` runs a three-node cluster
 under load through an upgrade from the latest release, and through a rollback
