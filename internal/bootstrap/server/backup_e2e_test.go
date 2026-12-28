@@ -297,7 +297,7 @@ func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
 		return len(records) == 2 && records[1].Outcome != audit.Unknown
 	})
 	ended := expect(records, 1, left, audit.Partial, "")
-	if sent, _ := ended.Detail[audit.DetailBytes].(float64); sent < 1 || sent >= 40<<20 || ended.ID != begun.ID || !ended.At.Equal(begun.At) {
+	if shards, sent := howMuch(ended); shards > 1 || sent < 1 || sent >= 40<<20 || ended.ID != begun.ID || !ended.At.Equal(begun.At) {
 		t.Fatalf("the backup began as %+v and ended as %+v", begun, ended)
 	}
 
@@ -313,13 +313,20 @@ func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
 		return true
 	})
 	last := expect(records, 0, whole, audit.Succeeded, "")
-	if sent, _ := last.Detail[audit.DetailBytes].(float64); int64(sent) != counted.n {
-		t.Fatalf("the trail counts %v bytes, and the client got %d", last.Detail[audit.DetailBytes], counted.n)
+	if shards, sent := howMuch(last); shards != 2 || sent != counted.n {
+		t.Fatalf("the trail counts %d shards and %d bytes, and the client got %d bytes of 2 shards", shards, sent, counted.n)
 	}
 	// The backup has the records of those before it, and none of itself.
 	if !got.hasRecord(ended) || got.hasRecord(last) {
 		t.Fatalf("the backup has the record of the one before: %t, of itself: %t", got.hasRecord(ended), got.hasRecord(last))
 	}
+}
+
+// howMuch is how many shards and bytes were sent, as the record of a backup has it.
+func howMuch(r audit.Record) (shards, sent int64) {
+	s, _ := r.Detail[audit.DetailShards].(float64)
+	b, _ := r.Detail[audit.DetailBytes].(float64)
+	return int64(s), int64(b)
 }
 
 func (c content) hasRecord(r audit.Record) bool {

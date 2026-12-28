@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
@@ -69,6 +70,7 @@ func (b *Backup) Send(ctx context.Context, w io.Writer) error {
 	took := b.service.opts.Now().Sub(b.began)
 	entry := audit.FromContext(ctx)
 	entry.Count(audit.DetailBytes, int(out.written))
+	entry.Count(audit.DetailShards, len(slices.DeleteFunc(sent.Shards, func(s archive.Shard) bool { return s.SHA256 == "" })))
 	if err != nil {
 		entry.Interrupted()
 		log.Warn("backup ended early", "event", "codeq_backup_failed", "err", err, "sentBytes", out.written, "durationMs", took.Milliseconds())

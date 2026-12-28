@@ -130,8 +130,10 @@ const (
 	// DetailPlanned says that a node goes on without the member when it starts
 	// the next time.
 	DetailPlanned = "planned"
-	// DetailBytes is how much of a backup was sent.
-	DetailBytes = "bytes"
+	// DetailBytes and DetailShards are how much of a backup was sent. A shard counts
+	// once all of it was.
+	DetailBytes  = "bytes"
+	DetailShards = "shards"
 )
 
 // Bounds of the texts of a record, in characters. A path and a request ID come

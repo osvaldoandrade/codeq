@@ -99,7 +99,7 @@ there.
 | `cluster.member_add` | `POST /v1/codeq/admin/cluster/members` | The node | Its `raftAddr`, and `groups`, the number of shard groups in which the request changed something |
 | `cluster.member_remove` | `DELETE /v1/codeq/admin/cluster/members/{id}` | The node | `force`, `groups` as above, and `planned` when the node that was asked goes on without the member [at its next start](cluster-operations.md#when-the-quorum-is-lost-for-good) |
 | `cluster.transfer` | `POST /v1/codeq/admin/cluster/transfer` | The node that leads now | `groups` as above |
-| `cluster.backup` | `POST /v1/codeq/admin/cluster/backup` | Empty: it is for every tenant | `bytes`, how much of the [backup](recovery.md) was sent |
+| `cluster.backup` | `POST /v1/codeq/admin/cluster/backup` | Empty: it is for every tenant | `bytes` and `shards`, how much of the [backup](recovery.md) was sent |
 
 Producers cancel their own tasks with the same request, and that leaves no record.
 Only a cancel by an administrator, or by a token with `codeq:tasks:cancel`, is an

@@ -17,7 +17,8 @@ import (
 // in this order, stream writes the state (statecopy.Write). Write returns the
 // manifest it has written.
 //
-// After an error w holds an archive without its end.
+// After an error w holds an archive without its end, and a shard in the manifest has
+// a checksum when all of it was written.
 func Write(w io.Writer, m Manifest, stream func(shard int, w io.Writer) error) (Manifest, error) {
 	out := entryWriter{tar: tar.NewWriter(w), at: m.CapturedAt()}
 	m.FormatVersion, m.NumShards = FormatVersion, len(m.Shards)

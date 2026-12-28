@@ -40,8 +40,10 @@ type fakeShard struct {
 	record  clusterversion.State
 	leader  string
 	failure error
-	events  *[]string
-	name    string
+	// unreadable is why the state ends in the middle, if there is a reason.
+	unreadable error
+	events     *[]string
+	name       string
 }
 
 func (s *fakeShard) Leader() (string, bool) { return s.leader, s.leader == thisNode }
@@ -63,6 +65,10 @@ func (v *fakeView) Position() (index, term uint64)         { return 40 + uint64(
 func (v *fakeView) Cluster() (clusterversion.State, error) { return v.shard.record, nil }
 func (v *fakeView) Write(w io.Writer) error {
 	*v.shard.events = append(*v.shard.events, "send "+v.shard.name)
+	if v.shard.unreadable != nil {
+		_, err := w.Write([]byte("the beginning of the state"))
+		return errors.Join(err, v.shard.unreadable)
+	}
 	return statecopy.Write(w, v.state)
 }
 
@@ -147,14 +153,16 @@ func (f *fixture) refused(t *testing.T, want error) {
 }
 
 // onRecord returns the context of a request that is in the audit trail, and what the
-// trail says about it at the end: the outcome and how many bytes were sent. The
-// request was answered with a success, like every one that a backup was sent to.
-func onRecord() (ctx context.Context, end func() (outcome audit.Outcome, sent int)) {
+// trail says about it at the end: the outcome, and how many shards and bytes were
+// sent. The request was answered with a success, like every one that a backup was sent
+// to.
+func onRecord() (ctx context.Context, end func() (outcome audit.Outcome, shards, sent int)) {
 	entry := audit.Open(audit.Subject{Action: audit.ClusterBackup}, true, time.Now)
-	return audit.NewContext(context.Background(), entry), func() (audit.Outcome, int) {
+	return audit.NewContext(context.Background(), entry), func() (audit.Outcome, int, int) {
 		r, _ := entry.Close(audit.Answer{})
+		shards, _ := r.Detail[audit.DetailShards].(int)
 		sent, _ := r.Detail[audit.DetailBytes].(int)
-		return r.Outcome, sent
+		return r.Outcome, shards, sent
 	}
 }
 
@@ -174,8 +182,8 @@ func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 	}
 	b.Close()
 	b.Close() // the second time does nothing
-	if got, sent := outcome(); got != audit.Succeeded || sent != out.Len() {
-		t.Fatalf("the audit trail says %q after %d bytes, and %d were sent", got, sent, out.Len())
+	if got, shards, sent := outcome(); got != audit.Succeeded || shards != 2 || sent != out.Len() {
+		t.Fatalf("the audit trail says %q after %d shards and %d bytes, and %d bytes were sent", got, shards, sent, out.Len())
 	}
 
 	keys := map[int][]string{}
@@ -309,8 +317,8 @@ func TestABackupEndsEarly(t *testing.T) {
 			if err := b.Send(ctx, w); !errors.Is(err, tc.want) {
 				t.Fatalf("Send = %v, want %v", err, tc.want)
 			}
-			if got, sent := outcome(); got != audit.Partial || sent < 1<<20 {
-				t.Fatalf("the audit trail says %q after %d bytes", got, sent)
+			if got, shards, sent := outcome(); got != audit.Partial || shards != 0 || sent < 1<<20 {
+				t.Fatalf("the audit trail says %q after %d shards and %d bytes", got, shards, sent)
 			}
 			// The first shard alone has more, and nobody waits for the rest.
 			if w.after < -pieceSize {
@@ -320,6 +328,30 @@ func TestABackupEndsEarly(t *testing.T) {
 				t.Fatalf("log: %s", f.log.String())
 			}
 		})
+	}
+}
+
+// A shard that cannot be read ends the backup. The client was told that it begins, so
+// the archive has no end, and the record says how far it had come.
+func TestABackupEndsAtAShardThatFails(t *testing.T) {
+	f := newFixture(t, 100)
+	broken := errors.New("a block has the wrong checksum")
+	f.shards[1].unreadable = broken
+	b := f.begin(t)
+	defer b.Close()
+	var out bytes.Buffer
+	ctx, outcome := onRecord()
+	if err := b.Send(ctx, &out); !errors.Is(err, broken) {
+		t.Fatalf("Send = %v, want %v", err, broken)
+	}
+	if got, shards, sent := outcome(); got != audit.Partial || shards != 1 || sent != out.Len() {
+		t.Fatalf("the audit trail says %q after %d shards and %d bytes, and %d bytes of the first were sent", got, shards, sent, out.Len())
+	}
+	if m, err := archive.Verify(t.Context(), &out); err == nil {
+		t.Fatalf("the archive counts as whole: %+v", m)
+	}
+	if !strings.Contains(f.log.String(), broken.Error()) {
+		t.Fatalf("log: %s", f.log.String())
 	}
 }
 
