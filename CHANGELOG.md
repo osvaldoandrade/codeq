@@ -9,7 +9,7 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
-## [0.7.0] - 2026-12-25
+## [0.7.0] - 2026-12-28
 
 ### Security
 
