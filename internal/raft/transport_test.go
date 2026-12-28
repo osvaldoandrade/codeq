@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -96,13 +98,11 @@ func (f *forwarder) close() {
 
 func freeLoopbackAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	free, err := ports.Free(1)
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	return "127.0.0.1:" + strconv.Itoa(free[0])
 }
 
 // openDialingNode opens one voter of a two-voter group that reaches its peer

@@ -35,6 +35,35 @@ func TestFreeReturnsPortsAServerCanUse(t *testing.T) {
 	}
 }
 
+func TestRowReturnsPortsThatFollowEachOther(t *testing.T) {
+	// Often enough to pass the end of the block, and with a port in the way.
+	first, err := Row(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", ":"+strconv.Itoa(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	const n = 12
+	for range blockSize / 4 {
+		row, err := Row(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row <= own.first || row+n > own.first+blockSize {
+			t.Fatalf("Row(%d) = %d, outside the block %d-%d", n, row, own.first+1, own.first+blockSize-1)
+		}
+		if row <= first && first < row+n {
+			t.Fatalf("Row(%d) = %d, although a server listens on %d", n, row, first)
+		}
+	}
+	if row, err := Row(blockSize); err == nil {
+		t.Errorf("Row(%d) = %d, want an error: a block has fewer ports", blockSize, row)
+	}
+}
+
 func TestFreePassesOverAPortInUse(t *testing.T) {
 	for name, host := range map[string]string{"on loopback": "127.0.0.1", "on every interface": ""} {
 		t.Run(name, func(t *testing.T) {

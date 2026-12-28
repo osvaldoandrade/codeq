@@ -4,15 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -233,47 +232,12 @@ func waitWritesAccepted(t *testing.T, srv *httptest.Server, timeout time.Duratio
 	return false
 }
 
-// pickContiguousFreePorts returns a base port such that base+0..base+n-1
-// are all currently free on 127.0.0.1. Strategy: probe upward from a
-// random high port, opening a listener at each candidate to confirm
-// availability, then close them.
-//
-// There's a small race between this function returning and the test
-// binding the same ports, but on a single-machine test run with no
-// other listeners in that range, it's effectively zero.
+// pickContiguousFreePorts returns a port that is free together with the n-1 after it.
 func pickContiguousFreePorts(t *testing.T, n int) int {
 	t.Helper()
-	const startRange = 25000
-	const endRange = 30000
-	for range 32 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("seed listener: %v", err)
-		}
-		_, portStr, _ := net.SplitHostPort(l.Addr().String())
-		_ = l.Close()
-		base, _ := strconv.Atoi(portStr)
-		if base < startRange || base > endRange-n {
-			// Re-roll into the high range
-			base = startRange + (base % (endRange - startRange))
-		}
-		listeners := make([]net.Listener, 0, n)
-		ok := true
-		for i := range n {
-			ll, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+i))
-			if err != nil {
-				ok = false
-				break
-			}
-			listeners = append(listeners, ll)
-		}
-		for _, ll := range listeners {
-			_ = ll.Close()
-		}
-		if ok {
-			return base
-		}
+	first, err := ports.Row(n)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("could not find %d contiguous free ports after 32 attempts", n)
-	return 0
+	return first
 }
