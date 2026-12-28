@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 )
 
 // The upgrade scenarios run two builds in one cluster (ADR 0024): the server
@@ -297,8 +300,8 @@ func (u *upgrade) leadFrom(binary string) bool {
 
 // refuses requires that a node that is down does not start with another binary on its
 // data directory, for the reason given.
-func (u *upgrade) refuses(id, binary, reason string) error {
-	n := u.cluster.nodes[id]
+func (c *Cluster) refuses(id, binary, reason string) error {
+	n := c.nodes[id]
 	n.mark("start with %s, which has to refuse the data directory", binary)
 	own := n.binary
 	n.binary = binary
@@ -317,7 +320,7 @@ func (u *upgrade) refuses(id, binary, reason string) error {
 	n.mu.Lock()
 	n.crash = nil // it is what this wants
 	n.mu.Unlock()
-	if said := u.cluster.LogTail(id, 20); !strings.Contains(said, reason) {
+	if said := c.LogTail(id, 20); !strings.Contains(said, reason) {
 		return fmt.Errorf("%s ends for another reason than %q\n%s", id, reason, said)
 	}
 	return nil
@@ -669,7 +672,7 @@ func TestUpgrade_LoseDisk(t *testing.T) {
 			return
 		}
 		if !u.inject("go back", lost, true, func() error {
-			return errors.Join(u.cluster.Kill(lost), u.refuses(lost, u.previous, "has data format 2"), u.cluster.StartOutside(lost))
+			return errors.Join(u.cluster.Kill(lost), u.cluster.refuses(lost, u.previous, "has data format 2"), u.cluster.StartOutside(lost))
 		}) || !u.settle("go back "+lost) {
 			return
 		}
@@ -677,4 +680,97 @@ func TestUpgrade_LoseDisk(t *testing.T) {
 			u.phase("three new nodes, one of them with a new disk")
 		}
 	})
+}
+
+// Only the first store of a directory says that a node has begun empty and is no member
+// yet (datadir.Joining), and a release opens one store after the other. So the previous
+// one has to refuse the directory at the first store, before it changes any of the
+// others: for a node that waits to be added, and for one that still asks. This build goes
+// on with the directory afterwards.
+func TestUpgrade_GoBackWithoutData(t *testing.T) {
+	version, previous := previousRelease(t)
+	var minor int
+	if n, _ := fmt.Sscanf(version, "v0.%d.", &minor); n == 1 && minor < 7 {
+		t.Skipf("%s does not know that a directory can have a format, and starts on any", version)
+	}
+	const shards = 3
+	c, err := startCluster(clusterSpec{binary: serverBinary(t), shards: shards}, scenarioDir(t, *flagSeed), newEnvironment(*flagRate), *flagLatency, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// An empty node takes a cluster at version 0 for one that was formed just now.
+	if u := (&upgrade{scenario: &scenario{t: t, cluster: c}}); !u.awaitVersion(clusterversion.Build().Max) {
+		t.FailNow()
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, two, lost := c.ids[0], c.ids[1], c.ids[2]
+	data := c.nodes[lost].data()
+	for _, tc := range []struct {
+		stop   []string
+		reason string
+	}{
+		{[]string{lost}, "waits to be added"},
+		{[]string{lost, one, two}, "still without an answer: " + one + ", " + two},
+	} {
+		for _, id := range tc.stop {
+			must(c.Kill(id))
+		}
+		must(errors.Join(os.RemoveAll(data), os.MkdirAll(data, 0o755)))
+		must(c.nodes[lost].start())
+		must(c.awaitReason(lost, tc.reason))
+		must(c.Kill(lost))
+
+		before, err := otherStores(data, shards)
+		must(err)
+		must(c.refuses(lost, previous, datadir.ShardPath(data, shards, 0)+" has data format 2"))
+		after, err := otherStores(data, shards)
+		must(err)
+		if len(before) == 0 || !maps.Equal(before, after) {
+			t.Errorf("%s has changed a store after the first one of a node that %s: %d files before, %d after", version, tc.reason, len(before), len(after))
+		}
+		must(c.nodes[lost].start())
+		must(c.awaitReason(lost, tc.reason))
+	}
+}
+
+// awaitReason waits until a node says on /readyz why it is no member.
+func (c *Cluster) awaitReason(id, reason string) error {
+	deadline := time.Now().Add(startTimeout)
+	for {
+		_, body, err := c.get(id, "/readyz", "", time.Second)
+		if err == nil && strings.Contains(string(body), reason) {
+			return nil
+		}
+		if err := c.nodes[id].crashed(); err != nil {
+			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
+		}
+		if time.Now().After(deadline) {
+			return errors.Join(err, fmt.Errorf("GET /readyz of %s does not say %q within %s: %s\n%s", id, reason, startTimeout, body, c.LogTail(id, 40)))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// otherStores returns every file of every store but the first, with what is in it.
+func otherStores(data string, shards int) (map[string]string, error) {
+	files := map[string]string{}
+	for i := 1; i < shards; i++ {
+		if err := filepath.WalkDir(datadir.ShardPath(data, shards, i), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			files[path] = string(content)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }

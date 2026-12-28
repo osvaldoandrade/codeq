@@ -308,13 +308,17 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   new release while another one still runs the old one. The version rises although the
   node waits, the old release does not start on its directory, and the node is removed
   and added.
+- **The way back without data**, when the old release is v0.7.0 or newer: a node starts
+  empty with the new release, and once more while no other node answers. The old release
+  refuses its directory at the first of three stores and leaves the others as they are.
+  This one has no workload.
 
-Each adds a schedule with `catchUp` once the cluster has the version that it asks
+Each of the others adds a schedule with `catchUp` once the cluster has the version that it asks
 for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer
 the topic exists from the start, and the old and the new nodes work on it together. An
 older release does not offer it, so it comes after the raise.
 
-After each run no acknowledged task may be lost, no task finished under a
+After each of those runs no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, the concurrency keys must have held their
 limits and their order, tasks must have been delivered in every phase, and all
 nodes must hold the same state. What happened between the backup and the loss is
