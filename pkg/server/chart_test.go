@@ -166,6 +166,7 @@ func TestWhatRestartsTheNodesOfTheChart(t *testing.T) {
 	for _, args := range [][]string{
 		{"--set", "config.logLevel=debug"},
 		{"--set", "config.persistenceConfig.fsyncOnCommit=false"},
+		{"--set", "tls.raft.mode=permissive"},
 		{"--set", "secrets.webhookHmacSecret=after"},
 		{"--set", "image.tag=1.2.3"},
 	} {
@@ -400,6 +401,14 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"config.persistenceConfig=x", "has to be a mapping"},
 		{"config.raft.bootstrap=false", "raft.bootstrap. Delete it"},
 		{"config.raft.peers.codeq-0=host:7000", "from replicaCount"},
+		{"config.tls.http.certFile=/tls.crt", "belongs under tls"},
+		{"tls.enabled=true", "names a certificate, such as tls.default.secretName"},
+		{"tls.http.secretName=a,tls.http.clientAuth=require", "the kubelet has none for its probes"},
+		{"tls.http.secretName=a,tls.http.clientAuth=Require", "the kubelet has none for its probes"},
+		{"tls.default.secretName=a,tls.default.clientAuth=require", "the kubelet has none for its probes"},
+		{"tls.certManager.enabled=true,tls.default.secretName=a", "tls.certManager.issuerRef.name"},
+		{certManager, "the secretName of a listener"},
+		{certManager + ",tls.certManager.raftIssuerRef.name=nodes-ca,tls.default.secretName=a,tls.raft.mode=strict", "a secretName that tls.default does not have"},
 	} {
 		if refusal := refusalOf(t, "--set", c.set); !strings.Contains(refusal, c.says) {
 			t.Errorf("%s: helm says %q, want it to say %q", c.set, refusal, c.says)

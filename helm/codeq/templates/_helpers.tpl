@@ -121,15 +121,18 @@ storageClassName: {{ . }}
 {{- end -}}
 
 {{/*
-The settings that every pod shares, as YAML: config, and where the volume is
-mounted. allowProducerAsWorker is gone; only false gets here (codeq.checkValues),
-which is what the server does anyway.
+The settings that every pod shares, as YAML: config, the certificates of the
+listeners, and where the volume is mounted. allowProducerAsWorker is gone; only
+false gets here (codeq.checkValues), which is what the server does anyway.
 */}}
 {{- define "codeq.sharedConfig" -}}
 {{- $config := omit (deepCopy .Values.config) "allowProducerAsWorker" -}}
 {{- $persistence := $config.persistenceConfig | default dict -}}
 {{- $_ := set $persistence "path" .Values.persistence.pebble.path -}}
 {{- $_ := set $config "persistenceConfig" $persistence -}}
+{{- with include "codeq.tlsConfig" . -}}
+{{- $_ := set $config "tls" (fromYaml .) -}}
+{{- end -}}
 {{- toYaml $config -}}
 {{- end -}}
 
@@ -144,13 +147,14 @@ who the members are. Called with a dict: root, ordinal, bootstrap.
 {{- $fullname := include "codeq.fullname" $root -}}
 {{- $raftPort := include "codeq.raftPort" $root -}}
 {{- $httpPort := (include "codeq.clientPorts" $root | fromYaml).http | int -}}
+{{- $http := include "codeq.http" $root | fromYaml -}}
 {{- $peers := dict -}}
 {{- $peerHTTPAddrs := dict -}}
 {{- range $i := until (int $root.Values.replicaCount) -}}
 {{- $pod := printf "%s-%d" $fullname $i -}}
 {{- $host := include "codeq.podHost" (dict "root" $root "pod" $pod) -}}
 {{- $_ := set $peers $pod (printf "%s:%s" $host $raftPort) -}}
-{{- $_ := set $peerHTTPAddrs $pod (printf "http://%s:%d" $host $httpPort) -}}
+{{- $_ := set $peerHTTPAddrs $pod (printf "%s://%s:%d" $http.scheme $host $httpPort) -}}
 {{- end -}}
 {{- $raft := $config.raft | default dict -}}
 {{- $_ := set $raft "enabled" true -}}
@@ -160,6 +164,9 @@ who the members are. Called with a dict: root, ordinal, bootstrap.
 {{- $_ := set $raft "bootstrap" (and (eq .bootstrap "true") (eq (int .ordinal) 0)) -}}
 {{- $_ := set $raft "peers" $peers -}}
 {{- $_ := set $raft "peerHTTPAddrs" $peerHTTPAddrs -}}
+{{- if and $http.caFile (not (hasKey $raft "peerHTTPCAFile")) -}}
+{{- $_ := set $raft "peerHTTPCAFile" $http.caFile -}}
+{{- end -}}
 {{- $_ := set $config "raft" $raft -}}
 {{- end -}}
 {{- toYaml $config -}}

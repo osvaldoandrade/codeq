@@ -50,7 +50,9 @@ remains a supported deployment.
 connection present a certificate that chains to `clientCAFile`. The
 transport wraps the existing stream layer: the acceptor hands TLS
 connections to the mux and the dialer uses TLS, so the group prefix
-travels inside the encrypted stream.
+travels inside the encrypted stream. A
+[note of 2026-12-28](#open-questions-settled) says what else that
+certificate needs.
 
 **A live cluster can be switched without downtime.** A plaintext node and
 a TLS node cannot talk, so `tls.raft.mode` has three values:
@@ -119,6 +121,15 @@ ADR changes them.
 
    *Answer*: Chaining to the cluster CA is enough. The CA is the statement
    of who belongs to the cluster.
+
+   *Note of 2026-12-28*: The certificate of a peer also has to be good for a
+   server and for a client. When one `tls.default` is for every listener, the
+   CA of the cluster also signs the certificates of the clients of the API,
+   and each of those clients could have been a peer. The rule costs no node
+   anything: a node is at both ends of its connections, so its certificate
+   needs both uses anyway. A certificate that lists no use at all is good for
+   any, so a CA that signs for the nodes only is still the better protection.
+   Names are not compared, as decided.
 
 2. Should `minVersion` default to 1.3 for Raft, where both ends are
    codeQ?

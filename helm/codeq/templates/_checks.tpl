@@ -50,6 +50,36 @@ it. validate.yaml runs all of them.
 {{- end -}}
 {{- end -}}
 
+{{/* Values under tls that cannot work. */}}
+{{- define "codeq.checkTLS" -}}
+{{- range $block, $settings := .Values.tls -}}
+{{- if and $settings (not (kindIs "map" $settings)) -}}
+{{- fail (printf "tls.%s is no block with settings. A listener has TLS once its block names a certificate, such as tls.default.secretName" $block) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.config.tls -}}
+{{- fail "config.tls belongs under tls, next to config. The chart mounts the Secrets of the listeners and has to know which ones have a certificate, for the probes and for the addresses of the nodes. A block there takes the same settings" -}}
+{{- end -}}
+{{- if eq (include "codeq.http" . | fromYaml).clientAuth "require" -}}
+{{- fail "the HTTP listener would require a certificate of its clients, and the kubelet has none for its probes: Kubernetes would restart the pods for ever. Give tls.http a secretName and clientAuth request, which verifies the certificate of every client that has one; see docs/security/transport.md" -}}
+{{- end -}}
+{{- $certManager := (.Values.tls | default dict).certManager | default dict -}}
+{{- if $certManager.enabled -}}
+{{- if not ($certManager.issuerRef | default dict).name -}}
+{{- fail "tls.certManager.enabled needs tls.certManager.issuerRef.name: the issuer that signs the certificates" -}}
+{{- end -}}
+{{- $secrets := include "codeq.tlsSecrets" . | fromYaml -}}
+{{- if not $secrets -}}
+{{- fail "tls.certManager.enabled needs the secretName of a listener, such as tls.default.secretName: the Secret that cert-manager writes" -}}
+{{- end -}}
+{{- range $listener, $secret := omit $secrets "raft" -}}
+{{- if and ($certManager.raftIssuerRef | default dict).name (eq $secret (include "codeq.raftSecret" $)) -}}
+{{- fail (printf "tls.certManager.raftIssuerRef signs the certificate of the nodes and nothing else. Give tls.raft a secretName that tls.%s does not have" $listener) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 A change that a live release cannot make. Helm answers lookup only when it talks
 to Kubernetes: helm template finds nothing, and neither does this check.
@@ -63,6 +93,20 @@ to Kubernetes: helm template finds nothing, and neither does this check.
 {{- end -}}
 {{- if and $was (not $will) -}}
 {{- fail "this release is a cluster and replicaCount is now 1. One node of a cluster need not have its last writes. Install a single node as a second release; the README of the chart has the steps under \"From a single node to a cluster\", which work in this direction too" -}}
+{{- end -}}
+
+{{- /* A node that speaks only plaintext and one that speaks only TLS do not
+understand each other: the first pod that is replaced would never be ready, and
+the cluster would go on without it. A cluster that never had a ready node has
+nothing to lose. */ -}}
+{{- $set := lookup "apps/v1" "StatefulSet" $.Release.Namespace (include "codeq.fullname" $) -}}
+{{- if and $was $will (gt (($set.status | default dict).readyReplicas | default 0 | int) 0) -}}
+{{- $steps := list "off" "permissive" "permissive with dialTLS" "strict" -}}
+{{- $from := include "codeq.raftTLSStep" ((. | fromYaml).tls | default dict) | int -}}
+{{- $to := include "codeq.raftTLSStep" (include "codeq.tlsConfig" $ | fromYaml) | int -}}
+{{- if gt (max (sub $from $to) (sub $to $from)) 1 -}}
+{{- fail (printf "tls.raft would go from %s to %s, and the nodes with the one do not understand the nodes with the other. The steps are %s: take one with each upgrade, in this order or back. The README of the chart has them under \"TLS in a cluster that runs\"" (index $steps $from) (index $steps $to) (join ", " $steps)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

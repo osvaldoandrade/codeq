@@ -2,5 +2,6 @@
 renders the templates in the reverse order of their names, so this one is the first
 and its messages come before an error in another one. */ -}}
 {{- include "codeq.checkValues" . -}}
+{{- include "codeq.checkTLS" . -}}
 {{- include "codeq.checkUpgrade" . -}}
 {{- include "codeq.checkMove" . -}}

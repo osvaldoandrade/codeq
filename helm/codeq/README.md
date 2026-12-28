@@ -11,7 +11,8 @@ ones. [Verifying a release](../../docs/security/verifying-a-release.md) says how
 check who built it.
 
 - [Install](#install)
-- [Configuration](#configuration), [tokens](#tokens) and [streams](#streams)
+- [Configuration](#configuration), [tokens](#tokens), [streams](#streams) and
+  [TLS](#tls)
 - [Forming the cluster](#forming-the-cluster) and
   [scaling a cluster](#scaling-a-cluster)
 - [Upgrades](#upgrades), and [moving from the chart of v0.7.0](#moving-from-the-chart-of-v070)
@@ -138,6 +139,96 @@ request on to the leader. With a higher `config.persistenceConfig.numShards` the
 shards can have different leaders, for example after an upgrade. A node then serves
 claims and batches only for the shards it leads, and answers `503` if it leads none.
 So let an HTTP worker ask every node too.
+
+### TLS
+
+Everything is plaintext until a listener has a certificate:
+
+```yaml
+tls:
+  default:                    # HTTP and the streams
+    secretName: codeq-tls
+  raft:                       # the nodes among themselves
+    secretName: codeq-raft-tls
+    mode: strict
+```
+
+Each Secret has the certificate in `tls.crt`, its key in `tls.key` and the CA in
+`ca.crt`. `kubectl create secret tls` has no place for the last one, so:
+
+```bash
+kubectl create secret generic codeq-raft-tls --from-file=tls.crt --from-file=tls.key --from-file=ca.crt
+```
+
+`http`, `workerStream` and `producerStream` can have a block of their own. A block
+takes every setting that the block of its name has in the configuration of the
+server, such as `clientAuth`;
+[docs/security/transport.md](../../docs/security/transport.md) explains them. Put
+them here and not into `config`, which the chart refuses, or into variables in
+`extraEnv`, which it does not see: its probes would go on without TLS.
+
+- **Names.** The certificate for HTTP and for the streams has to be good for the
+  names in use: `codeq.<namespace>.svc`, and `*.codeq-headless.<namespace>.svc`,
+  where the nodes of a cluster call each other. The names in the one for `raft` do
+  not matter.
+- **The CA of the nodes signs nothing else.** Whoever has a certificate of it can be
+  a node, and a node reads and writes everything.
+- **HTTP.** The probes, the nodes and the `ServiceMonitor` follow the listener and
+  use HTTPS. Clients need `https://`; set `service.port: 443` if they should not
+  have to name a port. An ingress controller has to use TLS too, for ingress-nginx
+  with the annotation `nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"`.
+- **Certificates of clients.** The kubelet has none for its probes, so the chart
+  refuses `clientAuth: require` for HTTP. Use `request`: it checks the certificate
+  of every client that has one. The streams can use `require`. If another CA signs
+  the certificates of your clients, mount it with `extraVolumes` and
+  `extraVolumeMounts` and name the file in `clientCAFile`.
+- **New certificates.** Change the Secret. Kubernetes can take two minutes to update
+  the files, and the server takes them over without a restart.
+
+Without a certificate for `raft` the nodes replicate in plaintext, and every start
+logs a warning. **From v0.9.0 the server refuses to start like that.** If something
+else protects the port, such as a service mesh, set
+`config.raft.allowInsecure: true`.
+
+When cert-manager runs in Kubernetes it can write the Secrets, with the names from
+above in the certificates:
+
+```yaml
+tls:
+  default:
+    secretName: codeq-tls
+  raft:
+    secretName: codeq-raft-tls
+    mode: strict
+  certManager:
+    enabled: true
+    issuerRef:
+      name: company-ca
+      kind: ClusterIssuer
+    raftIssuerRef:                        # signs for the nodes and for nobody else
+      name: codeq-nodes-ca
+    dnsNames: [codeq.example.com]         # for clients outside Kubernetes
+```
+
+### TLS in a cluster that runs
+
+A node that speaks only plaintext and one that speaks only TLS do not understand
+each other. So a cluster goes from one to the other in three upgrades, and works on
+during each of them. Before the next one, wait until all pods are replaced, with
+`kubectl rollout status statefulset/codeq`:
+
+1. `tls.raft` gets the `secretName` and `mode: permissive`. The nodes take both, and
+   still open plaintext.
+2. `dialTLS: true` comes in. The nodes open TLS.
+3. `mode: strict`, and `dialTLS` goes out. The nodes take nothing but TLS.
+
+The way back is the same in the other direction. The chart refuses an upgrade that
+leaves a step out.
+
+A certificate for HTTP comes in one upgrade. While it lasts, a node cannot pass a
+write on to a leader on the other side of the change and answers `503`
+`leader_unavailable`, and the clients have to change to `https://` with the pods. So
+choose a quiet time.
 
 ## Forming the cluster
 

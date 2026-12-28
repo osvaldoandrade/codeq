@@ -1,0 +1,296 @@
+package server
+
+import (
+	"cmp"
+	"crypto/x509"
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+// certManager are the values that have cert-manager write the Secrets.
+const certManager = "tls.certManager.enabled=true,tls.certManager.issuerRef.name=company-ca,tls.certManager.issuerRef.kind=ClusterIssuer"
+
+// mountedSecrets returns the directories in which the server of the chart finds
+// a Secret, with the name of each.
+func mountedSecrets(t *testing.T, manifests string) map[string]string {
+	t.Helper()
+	pod := at(chartObjects(t, manifests)["StatefulSet/codeq"], "spec", "template", "spec")
+	secrets := make(map[any]string)
+	for _, volume := range list(pod, "volumes") {
+		if name, found := at(volume, "secret", "secretName").(string); found {
+			secrets[at(volume, "name")] = name
+		}
+	}
+	mounted := make(map[string]string)
+	for _, mount := range list(list(pod, "containers")[0], "volumeMounts") {
+		secret, directory := secrets[at(mount, "name")], fmt.Sprint(at(mount, "mountPath"))
+		if secret == "" {
+			continue
+		}
+		if at(mount, "subPath") != nil {
+			t.Errorf("%s is mounted with a subPath, and Kubernetes would not update it", directory)
+		}
+		mounted[directory] = secret
+	}
+	return mounted
+}
+
+// withSecrets makes the Secrets that the pods mount, each with a certificate of
+// a CA of its own. It returns the environment of the pods, in whose configuration
+// the files are the ones on this machine, and the CAs by the name of the Secret.
+func withSecrets(t *testing.T, manifests string) (pods map[string]map[string]string, authorities map[string]*pki.CA) {
+	t.Helper()
+	authorities = make(map[string]*pki.CA)
+	var paths []string
+	for directory, secret := range mountedSecrets(t, manifests) {
+		if authorities[secret] == nil {
+			authorities[secret] = pki.NewCA(t, secret)
+		}
+		files := t.TempDir()
+		pki.Write(t, files, authorities[secret].Issue(t, secret), authorities[secret])
+		paths = append(paths, directory+"/", files+"/")
+	}
+	pods = shipped.Pods(t, manifests)
+	for _, env := range pods {
+		path := env["CODEQ_CONFIG_PATH"]
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.NewReplacer(paths...).Replace(string(data))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pods, authorities
+}
+
+// The server reads its certificates where the chart mounts the Secrets. Here are
+// the files that a pod would find, the configuration that the chart gives it,
+// and a client for every listener. The one for the API presents no certificate,
+// like the kubelet.
+func TestTheChartGivesTheListenersTheirCertificates(t *testing.T) {
+	pods, authorities := withSecrets(t, manifestsOf(t, "codeq", "--set", "tls.default.secretName=codeq-tls,"+
+		"tls.http.secretName=api-tls,tls.http.clientAuth=request,"+
+		"tls.workerStream.secretName=worker-tls,tls.workerStream.clientAuth=require,tls.workerStream.minVersion=1.3,"+
+		"tls.raft.secretName=raft-tls,tls.raft.mode=strict"))
+	if len(authorities) != 4 {
+		t.Fatalf("the chart mounts the Secrets of %d listeners, want 4", len(authorities))
+	}
+	validated(t, pods["codeq-0"])
+	chart, err := config.Check(pods["codeq-0"]["CODEQ_CONFIG_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := singleVoter(t)
+	cfg.TLS = chart.TLS
+	free, err := ports.Free(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.WorkerStreamAddr, cfg.ProducerStreamAddr = fmt.Sprintf("127.0.0.1:%d", free[0]), fmt.Sprintf("127.0.0.1:%d", free[1])
+	r := start(t, WithConfig(cfg))
+	worker := authorities["worker-tls"].Issue(t, "worker")
+	for listener, client := range map[string]*caller{
+		httpListener:     newCaller(t, authorities["api-tls"], nil),
+		workerListener:   newCaller(t, authorities["worker-tls"], &worker),
+		producerListener: newCaller(t, authorities["codeq-tls"], nil),
+	} {
+		if err := client.reach(t, r, cfg, listener); err != nil {
+			t.Errorf("%s: %v", listener, err)
+		}
+	}
+	if err := newCaller(t, authorities["worker-tls"], nil).reach(t, r, cfg, workerListener); err == nil {
+		t.Error("the worker stream took a client without a certificate, and the values say require")
+	}
+}
+
+// The nodes of a cluster send requests on to each other, over HTTPS once the
+// listener has a certificate. Then they have to know its CA, and it has to be
+// good for the names at which they, the clients and Prometheus call it.
+func TestTheNodesOfTheChartTrustEachOther(t *testing.T) {
+	manifests := manifestsOf(t, "codeq", "--namespace", "queues", "-f", shipped.Path("helm", "codeq", raftValues),
+		"--set", certManager+",tls.default.secretName=codeq-tls,tls.raft.secretName=raft-tls,tls.raft.mode=strict,serviceMonitor.enabled=true")
+	all := chartObjects(t, manifests)
+	names := &x509.Certificate{}
+	for _, name := range list(all["Certificate/codeq-tls"], "spec", "dnsNames") {
+		names.DNSNames = append(names.DNSNames, fmt.Sprint(name))
+	}
+	hosts := []string{"codeq", "codeq.queues.svc", "codeq.queues.svc.cluster.local", "codeq-1.codeq-headless.queues.svc.cluster.local"}
+
+	pods, _ := withSecrets(t, manifests)
+	for pod, env := range pods {
+		got := validated(t, env)
+		if ca := at(got, "raft", "peerHTTPCAFile"); ca == "" || ca != at(got, "tls", "default", "clientCAFile") {
+			t.Errorf("%s trusts the CA in %q for the other nodes, want the one of the Secret", pod, ca)
+		}
+		for peer, addr := range at(got, "raft", "peerHTTPAddrs").(map[string]any) {
+			address, err := url.Parse(fmt.Sprint(addr))
+			if err != nil || address.Scheme != "https" {
+				t.Fatalf("%s calls %s at %v, want HTTPS", pod, peer, addr)
+			}
+			hosts = append(hosts, address.Hostname())
+		}
+	}
+	endpoint := list(all["ServiceMonitor/codeq"], "spec", "endpoints")[0]
+	if secret := at(endpoint, "tlsConfig", "ca", "secret", "name"); secret != "codeq-tls" {
+		t.Errorf("Prometheus trusts the CA in the Secret %v, want the one of the listener", secret)
+	}
+	for _, host := range append(hosts, fmt.Sprint(at(endpoint, "tlsConfig", "serverName"))) {
+		if err := names.VerifyHostname(host); err != nil {
+			t.Errorf("the certificate of HTTP: %v", err)
+		}
+	}
+}
+
+// Whoever calls the HTTP listener has to do it the way it speaks. It answers a
+// probe without TLS with a 400, and Kubernetes would restart the pod for ever.
+func TestTheChartCallsTheHTTPListenerTheWayItSpeaks(t *testing.T) {
+	for set, want := range map[string]string{
+		"config.logLevel=info":             "http",
+		"tls=null":                         "http",
+		"tls.http.secretName=api-tls":      "https",
+		"tls.default.secretName=codeq-tls": "https",
+		"tls.http.certFile=/run/spire/tls.crt,tls.http.keyFile=/run/spire/key": "https",
+		"tls.raft.secretName=raft-tls,tls.raft.mode=strict":                    "http",
+		"tls.producerStream.secretName=stream-tls":                             "http",
+		// The streams may require a certificate, as long as HTTP does not.
+		"tls.default.secretName=a,tls.default.clientAuth=require,tls.http.secretName=b,tls.http.clientAuth=request": "https",
+	} {
+		manifests := manifestsOf(t, "codeq", "--set", set, "--set", "replicaCount=3,serviceMonitor.enabled=true")
+		all := chartObjects(t, manifests)
+		schemes := make(map[string]string)
+		server := list(all["StatefulSet/codeq"], "spec", "template", "spec", "containers")[0]
+		for _, probe := range []string{"startupProbe", "livenessProbe", "readinessProbe"} {
+			schemes[probe] = strings.ToLower(fmt.Sprint(at(server, probe, "httpGet", "scheme")))
+		}
+		scraped, _ := at(list(all["ServiceMonitor/codeq"], "spec", "endpoints")[0], "scheme").(string)
+		schemes["Prometheus"] = cmp.Or(scraped, "http")
+		cfg, err := config.Check(shipped.Pods(t, manifests)["codeq-0"]["CODEQ_CONFIG_PATH"])
+		if err != nil {
+			t.Fatalf("%s: %v", set, err)
+		}
+		for peer, addr := range cfg.Raft.PeerHTTPAddrs {
+			schemes[peer], _, _ = strings.Cut(addr, "://")
+		}
+		for who, scheme := range schemes {
+			if scheme != want {
+				t.Errorf("%s: %s calls the listener with %s, want %s", set, who, scheme, want)
+			}
+		}
+	}
+}
+
+// The settings of a block are the server's, and the server refuses what is wrong
+// with them. That needs all of them: a stream that is told to require
+// certificates and does not would look protected.
+func TestTheChartDropsNoSettingOfTLS(t *testing.T) {
+	for set, says := range map[string]string{
+		"tls.default.secretName=a,tls.workerStream.clientAuth=require": "tls.workerStream.certFile is required",
+		"tls.workerstream.secretName=a":                                "workerstream",
+		"tls.raft.secretName=a":                                        "tls.raft.mode is required",
+	} {
+		if _, stderr, status := run(t, chart(t, "--set", set), "--validate"); status != 1 || !strings.Contains(stderr, says) {
+			t.Errorf("%s: exit status %d, errors:\n%s\nwant %q", set, status, stderr, says)
+		}
+	}
+
+	// What the operator sets wins over the files of the Secret. Without quotes
+	// YAML reads the mode off as false.
+	cfg, err := config.Check(chart(t, "--set", "replicaCount=3,config.raft.peerHTTPCAFile=/nodes/ca.crt,tls.raft.mode=false,"+
+		"tls.http.secretName=a,tls.http.clientAuth=request,tls.http.clientCAFile=/clients/ca.crt")["CODEQ_CONFIG_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.TLSConfig{Raft: config.TLSRaftConfig{Mode: config.RaftTLSOff}, HTTP: config.TLSListenerConfig{
+		CertFile: "/etc/codeq/tls/http/tls.crt", KeyFile: "/etc/codeq/tls/http/tls.key", ClientCAFile: "/clients/ca.crt", ClientAuth: "request",
+	}}
+	if cfg.TLS != want || cfg.Raft.PeerHTTPCAFile != "/nodes/ca.crt" {
+		t.Errorf("tls = %+v and peerHTTPCAFile = %s, want %+v and the one that was set", cfg.TLS, cfg.Raft.PeerHTTPCAFile, want)
+	}
+}
+
+// cert-manager writes one Secret for each Certificate, so listeners that share a
+// Secret share the Certificate too.
+func TestTheChartAsksCertManagerForTheSecrets(t *testing.T) {
+	certificates := func(set string) map[string]any {
+		specs := make(map[string]any)
+		for name, object := range chartObjects(t, manifestsOf(t, "codeq", "--set", set)) {
+			if secret, found := strings.CutPrefix(name, "Certificate/"); found {
+				specs[secret] = at(object, "spec")
+			}
+		}
+		return specs
+	}
+	// The nodes show each other the default certificate, and a node is a client
+	// too.
+	shared := certificates(certManager + ",tls.default.secretName=codeq-tls,tls.http.secretName=api-tls,tls.workerStream.secretName=codeq-tls," +
+		"tls.raft.mode=strict,tls.certManager.dnsNames[0]=codeq.example.com,tls.certManager.duration=2160h")
+	for secret, usages := range map[string][]any{"codeq-tls": {"server auth", "client auth"}, "api-tls": {"server auth"}} {
+		spec := shared[secret]
+		if at(spec, "secretName") != secret || at(spec, "issuerRef", "name") != "company-ca" || at(spec, "issuerRef", "kind") != "ClusterIssuer" ||
+			at(spec, "duration") != "2160h" || !slices.Contains(list(spec, "dnsNames"), any("codeq.example.com")) || !slices.Equal(list(spec, "usages"), usages) {
+			t.Errorf("the Certificate for %s is %v, want it for %v", secret, spec, usages)
+		}
+	}
+	if len(shared) != 2 {
+		t.Errorf("the chart asks for the Secrets %v, want two", slices.Collect(maps.Keys(shared)))
+	}
+
+	// The nodes can have a CA of their own.
+	own := certificates(certManager + ",tls.certManager.raftIssuerRef.name=nodes-ca,tls.default.secretName=codeq-tls,tls.raft.secretName=raft-tls,tls.raft.mode=strict")
+	if api, nodes := at(own["codeq-tls"], "issuerRef", "name"), at(own["raft-tls"], "issuerRef", "name"); api != "company-ca" || nodes != "nodes-ca" {
+		t.Errorf("%v signs the certificate of the API and %v the one of the nodes", api, nodes)
+	}
+	if got := certificates("tls.default.secretName=codeq-tls"); len(got) != 0 {
+		t.Errorf("without tls.certManager.enabled the chart asks for %v", got)
+	}
+}
+
+// What the README and values-raft.yaml show is copied, so it has to work.
+func TestTheExamplesOfTLSOfTheChart(t *testing.T) {
+	examples := shipped.Blocks(t, shipped.Path("helm", "codeq", "README.md"), "### TLS", "yaml")
+	data, err := os.ReadFile(shipped.Path("helm", "codeq", raftValues))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(data), "\n# tls:\n")
+	if !found || len(examples) != 2 {
+		t.Fatalf("%s has an example: %v, and the README %d, want two", raftValues, found, len(examples))
+	}
+	var commented strings.Builder
+	commented.WriteString("tls:\n")
+	for line := range strings.Lines(rest) {
+		setting, isComment := strings.CutPrefix(line, "# ")
+		if !isComment {
+			break
+		}
+		commented.WriteString(setting)
+	}
+	for _, example := range append(examples, commented.String()) {
+		values := filepath.Join(t.TempDir(), "my-values.yaml")
+		if err := os.WriteFile(values, []byte(example), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pods, _ := withSecrets(t, manifestsOf(t, "codeq", "-f", shipped.Path("helm", "codeq", raftValues), "-f", values))
+		if len(pods) != 3 {
+			t.Fatalf("the cluster has %d nodes", len(pods))
+		}
+		for pod, env := range pods {
+			if mode := at(validated(t, env), "tls", "raft", "mode"); mode != "strict" {
+				t.Errorf("%s: tls.raft.mode is %v with\n%s", pod, mode, example)
+			}
+		}
+	}
+}

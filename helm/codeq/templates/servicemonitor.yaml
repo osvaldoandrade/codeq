@@ -19,4 +19,21 @@ spec:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}
+      {{- $http := include "codeq.http" . | fromYaml }}
+      {{- if eq $http.scheme "https" }}
+      scheme: https
+      tlsConfig:
+        {{- if .Values.serviceMonitor.tlsConfig }}
+        {{- toYaml .Values.serviceMonitor.tlsConfig | nindent 8 }}
+        {{- else }}
+        # Prometheus calls the pods by their addresses, which no certificate has.
+        serverName: {{ include "codeq.fullname" . }}.{{ .Release.Namespace }}.svc
+        {{- with $http.secretName }}
+        ca:
+          secret:
+            name: {{ . | quote }}
+            key: ca.crt
+        {{- end }}
+        {{- end }}
+      {{- end }}
 {{- end }}

@@ -1,0 +1,46 @@
+{{- /* What cert-manager needs to write the Secrets under tls. Listeners can share
+a Secret, and a Secret has one Certificate, with its name: when two releases want
+to write the same Secret, Helm refuses the second one. */ -}}
+{{- $certManager := (.Values.tls | default dict).certManager | default dict }}
+{{- if $certManager.enabled }}
+{{- $name := include "codeq.fullname" . }}
+{{- $service := printf "%s.%s.svc" $name .Release.Namespace }}
+{{- /* A client that needs one certain node calls it by the name of its pod, and so
+do the nodes of a cluster among themselves. */}}
+{{- $pods := include "codeq.podHost" (dict "root" . "pod" "*") }}
+{{- $names := list $name (printf "%s.%s" $name .Release.Namespace) $service (printf "%s.cluster.local" $service) $pods (printf "%s.cluster.local" $pods) }}
+{{- range $secret := include "codeq.tlsSecrets" . | fromYaml | values | uniq | sortAlpha }}
+{{- $forNodes := eq $secret (include "codeq.raftSecret" $) }}
+{{- $issuer := $certManager.issuerRef }}
+{{- if and $forNodes ($certManager.raftIssuerRef | default dict).name }}
+{{- $issuer = $certManager.raftIssuerRef }}
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret | quote }}
+  labels:
+    {{- include "codeq.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ $secret | quote }}
+  issuerRef:
+    {{- toYaml $issuer | nindent 4 }}
+  dnsNames:
+    {{- concat $names ($certManager.dnsNames | default list) | uniq | toYaml | nindent 4 }}
+  usages:
+    - server auth
+    {{- if $forNodes }}
+    # A node shows it at both ends of a connection.
+    - client auth
+    {{- end }}
+  privateKey:
+    rotationPolicy: Always
+  {{- with $certManager.duration }}
+  duration: {{ . }}
+  {{- end }}
+  {{- with $certManager.renewBefore }}
+  renewBefore: {{ . }}
+  {{- end }}
+{{- end }}
+{{- end }}

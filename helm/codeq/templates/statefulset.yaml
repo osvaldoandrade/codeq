@@ -90,9 +90,17 @@ spec:
               mountPath: {{ .Values.persistence.pebble.path }}
             - name: artifacts
               mountPath: {{ .Values.config.localArtifactsDir | default "/tmp/codeq-artifacts" }}
+            {{- range $listener, $_ := include "codeq.tlsSecrets" . | fromYaml }}
+            # The whole directory. Kubernetes does not update a file that is
+            # mounted by a subPath, and the server would see no new certificate.
+            - name: tls-{{ kebabcase $listener }}
+              mountPath: {{ include "codeq.tlsDirectory" $listener }}
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- $scheme := (include "codeq.http" . | fromYaml).scheme | upper }}
           # The server opens its store and reads its queues before it answers
           # /livez, which takes longer the more it holds. Until then the other
           # two probes do not run.
@@ -100,6 +108,7 @@ spec:
             httpGet:
               path: /livez
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: {{ div (add .Values.startupTimeoutSeconds 4) 5 }}
@@ -110,6 +119,7 @@ spec:
             httpGet:
               path: /livez
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 10
             timeoutSeconds: 3
           # The server answers /readyz within one second. A longer timeout lets
@@ -118,6 +128,7 @@ spec:
             httpGet:
               path: /readyz
               port: http
+              scheme: {{ $scheme }}
             periodSeconds: 5
             timeoutSeconds: 3
           {{- with .Values.resources }}
@@ -138,6 +149,11 @@ spec:
         - name: {{ $volume }}
           emptyDir: {}
         {{- end }}
+        {{- end }}
+        {{- range $listener, $secret := include "codeq.tlsSecrets" . | fromYaml }}
+        - name: tls-{{ kebabcase $listener }}
+          secret:
+            secretName: {{ $secret | quote }}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

@@ -54,6 +54,9 @@ tls:
   not read, or that has expired gives a line with `[WARN]` and does not change
   the exit status, because a configuration is often checked on another machine.
 
+On Kubernetes the [Helm chart](../../helm/codeq/README.md#tls) mounts the Secrets,
+writes these settings, and can ask cert-manager for the certificates.
+
 ## Certificates of clients
 
 | `clientAuth` | A client that presents no certificate | A client that presents one |
@@ -87,7 +90,8 @@ If the HTTP listener has to refuse such clients too, there are two ways:
   on the server.
 - Use `require` with a `tcpSocket` probe. It only says that the port is open, so a
   node that has lost its leader goes on getting traffic. Each probe also leaves a
-  line about a failed handshake in the log.
+  line about a failed handshake in the log. The Helm chart refuses `require` for
+  the HTTP listener, because its probes use `httpGet`.
 
 ## Raft
 
@@ -149,7 +153,9 @@ wait until `GET /readyz` answers `200` before you go on.
 | 3 | `mode: strict`, and no `dialTLS` | refuses whatever is not TLS |
 
 **Finish one restart on every node before you begin the next.** A node that opens
-TLS to one that has not had its first restart gets no answer.
+TLS to one that has not had its first restart gets no answer. With the Helm chart
+each restart is [one upgrade](../../helm/codeq/README.md#tls-in-a-cluster-that-runs),
+and the chart refuses to leave one out.
 
 Before the third, look at
 `codeq_raft_connections_total{direction="dialed",outcome="plaintext"}` on every

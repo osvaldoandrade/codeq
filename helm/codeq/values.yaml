@@ -151,6 +151,54 @@ secrets:
   producerAuthConfig: null
   workerAuthConfig: null
 
+# TLS. Each block is for one listener of the server. The chart mounts the Secret
+# that secretName names, with tls.crt, tls.key and the CA in ca.crt, and gives the
+# server its files. The rest of a block goes to the server as it is, so all the
+# settings of docs/security/transport.md can be here. When a Secret changes the
+# server takes the new certificate over; the pods do not restart.
+tls:
+  # For every listener whose own block is empty. One that finds this one empty too
+  # speaks plaintext.
+  default:
+    secretName: ""
+    # What the listener asks of its clients: none (the default), request (check
+    # the certificate of a client that has one) or require.
+    # clientAuth: request
+    # minVersion: "1.3"
+  # The API, the probes, /metrics and the calls of the nodes to each other. The
+  # kubelet has no certificate, so the chart refuses clientAuth: require here.
+  http:
+    secretName: ""
+  workerStream:
+    secretName: ""
+  producerStream:
+    secretName: ""
+  # Raft: what the nodes of a cluster replicate. They show each other a
+  # certificate, and whoever has one of their CA can be a node. It is plaintext
+  # until there is a mode: strict in a new cluster. A cluster that runs gets there
+  # in three upgrades; see "TLS in a cluster that runs" in README.md.
+  raft:
+    secretName: ""
+    # mode: strict
+  # Lets cert-manager, if it runs in Kubernetes, write the Secrets named above.
+  certManager:
+    enabled: false
+    issuerRef:
+      name: ""
+      kind: Issuer
+      group: cert-manager.io
+    # Another issuer for the Secret of raft, which should sign nothing else. Set
+    # it when clients of the API get certificates from issuerRef.
+    raftIssuerRef:
+      name: ""
+      kind: Issuer
+      group: cert-manager.io
+    # Names that clients use, besides those of the Services.
+    dnsNames: []
+    # Such as 2160h and 720h. Empty leaves them to cert-manager.
+    duration: ""
+    renewBefore: ""
+
 persistence:
   # The tasks.
   pebble:
@@ -180,6 +228,9 @@ serviceMonitor:
   interval: 30s
   # The labels by which your Prometheus finds its ServiceMonitors.
   labels: {}
+  # How Prometheus checks the certificate of HTTP, if it has one. Empty: with the
+  # ca.crt of its Secret, for the name of the client Service.
+  tlsConfig: {}
 
 # Lets in clients on the ports of the client Service, and the nodes of the
 # release among themselves. Needs a network plugin that enforces it.

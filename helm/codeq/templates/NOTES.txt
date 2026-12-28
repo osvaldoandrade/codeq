@@ -12,7 +12,7 @@ Wait until it can serve:
 Addresses inside the Kubernetes cluster:
 {{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
   {{- if eq $name "http" }}
-  http://{{ $fullname }}.{{ $namespace }}.svc:{{ $.Values.service.port }}/v1/codeq
+  {{ (include "codeq.http" $ | fromYaml).scheme }}://{{ $fullname }}.{{ $namespace }}.svc:{{ $.Values.service.port }}/v1/codeq
   {{- else }}
   {{ $fullname }}.{{ $namespace }}.svc:{{ $port }} ({{ $name }})
   {{- end }}
