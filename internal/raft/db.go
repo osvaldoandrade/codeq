@@ -55,6 +55,9 @@ type Config struct {
 	// one (hearing). So no entry from before the recovery has the term of one from
 	// after it, and logs that went different ways are never taken for the same. All
 	// that are left have to be given the same. Zero is a group that never did that.
+	//
+	// A group that begins with the state of a backup begins in this term too, far
+	// above those of the cluster that the backup was taken of (restored.go).
 	Since uint64
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated

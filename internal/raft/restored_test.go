@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +13,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
@@ -53,9 +52,10 @@ func (v *raftVoter) edit(t *testing.T, change func(files *storeopen.Store) error
 }
 
 // restore leaves the store of a voter as a restore does: with a state, and
-// nothing of Raft.
+// nothing of Raft. The group begins in the term that its cluster would get now.
 func (v *raftVoter) restore(t *testing.T, content state) {
 	t.Helper()
+	v.cfg.Since = membership.Begin(time.Now(), captured.Term).Since()
 	v.edit(t, func(files *storeopen.Store) error {
 		b := files.DB().NewBatch()
 		for key, value := range content {
@@ -111,12 +111,10 @@ func TestMembersOfARestoredNodeGetTheBackup(t *testing.T) {
 	network := &memoryNetwork{}
 	first := memberAt(t, network, 1, 1)
 	first.restore(t, written(120))
-	before := time.Now()
 	first.start(t)
 	at := first.StartPoint()
-	if at.BackupOf != captured.ClusterID || at.Resumed != at.Snapshot || at.Replay != "" ||
-		at.Resumed < uint64(before.UnixMicro()) || at.Resumed > uint64(time.Now().UnixMicro()) {
-		t.Fatalf("the node started at %+v", at)
+	if at.BackupOf != captured.ClusterID || at.Resumed != at.Snapshot || at.Replay != "" || at.Resumed != first.cfg.Since {
+		t.Fatalf("the node started at %+v, want it at %d", at, first.cfg.Since)
 	}
 	requireState(t, first.pebble, written(120), "at the start")
 	group := []*raftVoter{first}
@@ -260,6 +258,7 @@ func TestARestoredStateNeedsTheNodeThatFormsTheGroup(t *testing.T) {
 		"a node that waits to be added":          {func(cfg *Config) { cfg.Bootstrap = false }, "raft.bootstrap"},
 		"an address nobody can reach it at":      {func(cfg *Config) { cfg.PeerAddrs, cfg.BindAddr = nil, "[::]:7000" }, "raft.peers"},
 		"an entry without an address of its own": {func(cfg *Config) { cfg.PeerAddrs = map[string]string{"n1": ":7000"} }, "raft.peers"},
+		"a cluster without a first term":         {func(cfg *Config) { cfg.Since = 0 }, "first term"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := memberAt(t, &memoryNetwork{}, 1, 1)
@@ -287,7 +286,7 @@ func TestAStoreWithALogAndTheMarkOfARestoreIsRefused(t *testing.T) {
 	v := memberAt(t, &memoryNetwork{}, 1, 1)
 	v.restore(t, written(5))
 	v.edit(t, func(files *storeopen.Store) error {
-		return newStableStore(walsync.NewWriter(files.DB(), true)).SetUint64(currentTermKey, 7)
+		return newStableStore(walsync.NewWriter(files.DB(), true)).SetUint64(termKey, 7)
 	})
 	v.edit(t, func(files *storeopen.Store) error {
 		cfg := v.cfg
@@ -299,74 +298,133 @@ func TestAStoreWithALogAndTheMarkOfARestoreIsRefused(t *testing.T) {
 	})
 }
 
-func TestTheLogOfARestoredStateBeginsWhereNoOtherOneIs(t *testing.T) {
-	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
-	micro := uint64(now.UnixMicro())
-	for name, tc := range map[string]struct {
-		now      time.Time
-		captured datadir.Restored
-		want     entryID
-	}{
-		"a node without Raft":    {now, datadir.Restored{}, entryID{index: micro, term: micro}},
-		"a cluster":              {now, datadir.Restored{Index: 812, Term: 3}, entryID{index: micro, term: micro}},
-		"a clock that is behind": {now, datadir.Restored{Index: micro + 5, Term: micro + 2}, entryID{index: micro + 6, term: micro + 3}},
-		"a clock before 1970":    {time.Unix(-5, 0), datadir.Restored{Index: 812, Term: 3}, entryID{index: 813, term: 4}},
-	} {
-		if got := firstEntry(tc.now, tc.captured); got != tc.want {
-			t.Errorf("%s: the log begins with %+v, want %+v", name, got, tc.want)
-		}
-	}
-	if micro >= 1<<53 {
-		t.Error("the position does not fit into a number of JSON")
+// The log begins behind the one of the old cluster, also when the clock of the node
+// was so wrong that the term of its cluster is no time at all.
+func TestTheLogOfARestoredStateBeginsBehindTheOldOne(t *testing.T) {
+	v := memberAt(t, &memoryNetwork{}, 1, 1)
+	v.restore(t, written(5))
+	v.cfg.Since = captured.Term + 1
+	v.start(t)
+	leaderOf(t, []*raftVoter{v})
+	if at := v.StartPoint(); at.Resumed != captured.Index+1 || v.LeadershipEpoch() <= captured.Term {
+		t.Errorf("the log begins with entry %d and the node leads in term %d, and the backup is from entry %d of term %d", at.Resumed, v.LeadershipEpoch(), captured.Index, captured.Term)
 	}
 }
 
-// Members of the old cluster that still run take the restored node for the one
-// they knew under its address. They keep it from leading as long as they do, and
-// neither side gets a write of the other.
+// Three of five members of the old cluster still run, or are back with their
+// machines. They take the restored node, and one that was added to it, for those
+// they knew under the same addresses. The two do not hear them: they go on without
+// a break, and neither side gets anything of the other, by an entry of the log or
+// by the snapshot that a leader sends when its log no longer begins with entry 1.
 func TestTheOldClusterAndARestoredNodeDoNotMix(t *testing.T) {
-	network := &memoryNetwork{}
-	old := make([]*raftVoter, 3)
+	for name, wholeLog := range map[string]bool{"with its whole log": true, "with a snapshot": false} {
+		t.Run(name, func(t *testing.T) {
+			network := &memoryNetwork{}
+			old := oldCluster(t, network, wholeLog)
+			restored := memberAt(t, network, 1, 1)
+			restored.restore(t, written(100))
+			restored.start(t)
+			leaderOf(t, []*raftVoter{restored})
+			restored.requireUndisturbed(t, old, restored.cfg.Since)
+
+			added := memberAt(t, network, 2)
+			added.cfg.Waiting = true
+			added.start(t)
+			added.Admit(restored.LeadershipEpoch())
+			// Without a vote, so that the lead does not change when it stops.
+			if _, err := restored.AddNonvoter(testContext(t), added.cfg.SelfID, added.cfg.BindAddr, 0); err != nil {
+				t.Fatal(err)
+			}
+			added.awaitState(t, dump(t, restored.pebble))
+			if err := added.Arrive(); err != nil {
+				t.Fatal(err)
+			}
+			added.requireUndisturbed(t, old, restored.cfg.Since)
+			added.stop(t)
+			added.cfg.Waiting, added.cfg.Since = false, restored.cfg.Since // what its directory says by now
+			added.start(t)
+			added.awaitState(t, dump(t, restored.pebble))
+			added.requireUndisturbed(t, old, restored.cfg.Since)
+			restored.requireUndisturbed(t, old, restored.cfg.Since)
+		})
+	}
+}
+
+// oldCluster returns the three members of a group of five that still run.
+func oldCluster(t *testing.T, network *memoryNetwork, wholeLog bool) []*raftVoter {
+	t.Helper()
+	old := make([]*raftVoter, 5)
 	for i := range old {
-		old[i] = memberAt(t, network, i+1, 1, 2, 3)
+		old[i] = memberAt(t, network, i+1, 1, 2, 3, 4, 5)
+		old[i].cfg.TrailingLogs = 1
 		old[i].start(t)
 	}
 	write(t, old, 1, 100)
-	old[0].stop(t)
-
-	restored := memberAt(t, network, 1, 1)
-	restored.restore(t, written(100))
-	restored.start(t)
-	rest := old[1:]
-	wait.Until(t, wait.DefaultTimeout, "the restored node to hear from the old cluster", func() bool {
-		id, _ := restored.LeaderInfo()
-		return id == "n2" || id == "n3"
-	})
-	write(t, rest, 101, 130)
-	for _, v := range rest {
-		v.awaitState(t, written(130))
-	}
-	requireState(t, restored.pebble, written(100), "with the old cluster around")
-	if applied, _ := restored.sinceStart(); len(applied) != 0 {
-		t.Fatalf("the restored node has applied the entries %v of the old cluster", applied)
-	}
-	for _, v := range rest {
-		v.stop(t)
-	}
-
-	// Without them it goes on by itself.
-	leaderOf(t, []*raftVoter{restored})
-	b := restored.Batch()
-	if err := errors.Join(b.Set([]byte("codeq/new"), []byte("1"), nil), restored.Replicate(b.Repr()), b.Close()); err != nil {
-		t.Fatal(err)
-	}
-	want := maps.Clone(written(100))
-	want["codeq/new"] = "1"
-	requireState(t, restored.pebble, want, "on its own")
-	for i, v := range slices.Clone(rest) {
-		v.start(t)
-		if _, mixed := dump(t, v.pebble)["codeq/new"]; mixed {
-			t.Errorf("member %d of the old cluster has a write of the new one", i+2)
+	for _, v := range old {
+		v.awaitState(t, written(100))
+		if wholeLog {
+			continue
+		}
+		if err := v.Snapshot(); err != nil {
+			t.Fatal(err)
 		}
 	}
+	old[0].stop(t)
+	old[1].stop(t)
+	return old[2:]
+}
+
+// requireUndisturbed checks that a member of a restored group stays in it, with n1
+// as the leader and in the term it is in, while the members of another group send
+// it requests. They must not learn that term. since is the first one of the group.
+func (v *raftVoter) requireUndisturbed(t *testing.T, others []*raftVoter, since uint64) {
+	t.Helper()
+	leaderOf(t, others)
+	wait.Until(t, wait.DefaultTimeout, v.cfg.SelfID+" to know its leader", func() bool {
+		id, _ := v.LeaderInfo()
+		return id == "n1"
+	})
+	before, term := dump(t, v.pebble), v.Progress().Term
+	v.awaitAsked(t, func() bool { return false })
+	requireState(t, v.pebble, before, "with another group around")
+	if id, _ := v.LeaderInfo(); id != "n1" || v.Progress().Term != term {
+		t.Fatalf("%s follows %q in term %d, want n1 in term %d", v.cfg.SelfID, id, v.Progress().Term, term)
+	}
+	for _, other := range others {
+		if at := other.Progress(); at.Term >= since {
+			t.Fatalf("%s of the other group is in term %d, and this one began in term %d", other.cfg.SelfID, at.Term, since)
+		}
+	}
+}
+
+// A restored group loses two of its three members for good, goes on without them,
+// and they come back. They are in the terms of a restored group as well.
+func TestARestoredGroupDoesNotHearThoseItLost(t *testing.T) {
+	network := &memoryNetwork{}
+	voters := []*raftVoter{memberAt(t, network, 1, 1), memberAt(t, network, 2), memberAt(t, network, 3)}
+	left, lost := voters[0], voters[1:]
+	left.restore(t, written(20))
+	history := membership.History{Began: left.cfg.Since}
+	left.start(t)
+	leaderOf(t, voters[:1])
+	for _, v := range lost {
+		v.cfg.Since = left.cfg.Since
+		v.start(t)
+		v.add(t, left)
+		v.awaitState(t, written(20))
+	}
+	loseTheOthers(t, voters, left)
+	left.stop(t)
+	left.idle = left.goOnWith(left)
+	history.Losses = []string{"n2", "n3"}
+	left.cfg.Since = history.Since()
+	left.start(t)
+	write(t, []*raftVoter{left}, 21, 30)
+
+	for _, v := range lost {
+		v.start(t)
+	}
+	write(t, lost, 101, 120)
+	left.requireUndisturbed(t, lost, history.Since())
+	requireState(t, left.pebble, written(30), "after the lost have come back")
 }

@@ -667,7 +667,7 @@ func TestAMessageThatLacksAField(t *testing.T) {
 			{core.Step{Action: core.Remove, Cluster: ourCluster, ID: "n3", After: 1}, take, nil},
 			// A transfer changes no members.
 			{core.Step{Action: core.Transfer, Cluster: ourCluster, ID: "n2", After: 1}, take, []string{"after"}},
-			{core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}, welcome, nil},
+			{core.Welcome{Cluster: ourCluster, Began: new(uint64), Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}, welcome, nil},
 			{core.Transferred{Cluster: ourCluster, Groups: 2}, transferred, nil},
 		} {
 			whole, err := json.Marshal(tc.message)
@@ -701,8 +701,8 @@ func TestANodeIsWelcomedOnceItHoldsTheState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newModel(t, 3, "n1", "n2")
 		n4, s := m.nodes["n4"], m.on("n4")
-		w := core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}
-		if _, err := s.Welcome(t.Context(), core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1}, Entries: []uint64{5, 7}}); !errors.Is(err, domain.ErrInvalidRequest) || n4.admitted {
+		w := core.Welcome{Cluster: ourCluster, Began: new(uint64), Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}
+		if _, err := s.Welcome(t.Context(), core.Welcome{Cluster: ourCluster, Began: new(uint64), Losses: []string{}, Terms: []uint64{1}, Entries: []uint64{5, 7}}); !errors.Is(err, domain.ErrInvalidRequest) || n4.admitted {
 			t.Errorf("a welcome to other groups: %v", err)
 		}
 		n4.holds = []uint64{5, 6}

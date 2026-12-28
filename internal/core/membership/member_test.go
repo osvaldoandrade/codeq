@@ -263,8 +263,8 @@ func TestCheckState(t *testing.T) {
 		}
 		return groups
 	}
-	welcome := NewWelcome(Node{Cluster: "ours", Losses: []string{"n5"}, Groups: []Group{{Term: 3, Fence: 50}, {Term: 4, Fence: 70}}})
-	if welcome.Cluster != "ours" || !slices.Equal(welcome.Losses, []string{"n5"}) || !slices.Equal(welcome.Terms, []uint64{3, 4}) || !slices.Equal(welcome.Entries, []uint64{50, 70}) {
+	welcome := NewWelcome(Node{Cluster: "ours", Began: 2, Losses: []string{"n5"}, Groups: []Group{{Term: 3, Fence: 50}, {Term: 4, Fence: 70}}})
+	if h := welcome.History(); h.Began != 2 || !slices.Equal(h.Losses, []string{"n5"}) || welcome.Cluster != "ours" || !slices.Equal(welcome.Terms, []uint64{3, 4}) || !slices.Equal(welcome.Entries, []uint64{50, 70}) {
 		t.Fatalf("the welcome is %+v", welcome)
 	}
 	for _, groups := range []int{1, 2, 3} {

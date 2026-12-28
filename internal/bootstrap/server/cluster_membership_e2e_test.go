@@ -332,7 +332,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	// It is a member, and takes no part before somebody tells it so. Then it gets
 	// the log. It has no vote: it may be far behind.
 	const more = 1 << 40 // entries than there are
-	welcome := membership.Welcome{Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{more, more}, Cluster: c.nodes[0].app.ClusterReport().ClusterID}
+	welcome := membership.Welcome{Began: new(uint64), Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{more, more}, Cluster: c.nodes[0].app.ClusterReport().ClusterID}
 	if code, body := c.operate(n, http.MethodPost, pathCluster+"/node/welcome", welcome, nil); code != http.StatusOK {
 		t.Fatalf("the welcome: %d %s", code, body)
 	}

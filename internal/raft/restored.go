@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
@@ -68,8 +67,9 @@ import (
 //
 // # Where the log begins
 //
-// The index and the term of the first entry are the time of that start, in
-// microseconds since 1970.
+// The index and the term of the first entry are the first term of the new cluster
+// (Config.Since). That is the time of its first start, in microseconds since 1970
+// (membership.Begin). A start that goes on after an interruption has the same one.
 //
 // Raft takes two logs that have an entry with the same index and the same term
 // for one log, up to that entry, and appends to it. That holds within a cluster.
@@ -82,9 +82,19 @@ import (
 //
 // No cluster writes a million entries a second, or elects a million leaders, as
 // long as it lives. So a log that began earlier has not come as far as this
-// moment, and each restore begins at a place of its own. A clock that is wrong
-// does no more than take that away: the log never begins at or before the
-// position of the capture.
+// moment, and each restore begins at a place of its own. With a clock that is wrong
+// the log still begins behind the position of the capture, and in a term that the old
+// cluster has not come to (membership.Begin says what is lost).
+//
+// The term also keeps the nodes of the old cluster out. One that still runs, or
+// comes back with its machine, finds this node, or one that was added to it, under
+// the address of a member it knew. Raft does not ask it which cluster it is from.
+// It would answer with the term of this group. The old cluster would take that
+// over, so its next leader would be ahead, and would be followed. If its log no
+// longer began with entry 1 it would send its snapshot: the restored state would
+// be replaced by the old one, and the members of this group by those of the old
+// cluster. So a member of a restored group hears no term from before the first one
+// (hearing).
 //
 // Nothing in the state or in the protocol depends on where a log begins, with
 // one exception: it must not be at 1. The first request to an empty member goes
@@ -135,6 +145,9 @@ func (d *DB) formGroup(snapshots hraft.SnapshotStore, from datadir.Restored) err
 		return fmt.Errorf("the members that are added need an address of this node: "+
 			"give raft.bindAddr one, or with raft.muxEnabled its own entry in raft.peers: %w", err)
 	}
+	if d.cfg.Since == 0 {
+		return errors.New("the first term of the cluster is not set")
+	}
 	if member, err := HasState(d.pebble); err != nil {
 		return err
 	} else if member {
@@ -148,18 +161,11 @@ func (d *DB) formGroup(snapshots hraft.SnapshotStore, from datadir.Restored) err
 		{Suffrage: hraft.Voter, ID: hraft.ServerID(d.cfg.SelfID), Address: hraft.ServerAddress(address)},
 	}}
 	d.fsm.logger.Info("raft: the store holds the state of a backup; writing it as the snapshot that a new group begins with", "dir", d.cfg.Path)
-	first := firstEntry(time.Now(), from)
+	first := entryID{index: max(d.cfg.Since, from.Index+1), term: max(d.cfg.Since, from.Term+1)}
 	if err := d.snapshotState(snapshots, first, members); err != nil {
 		return fmt.Errorf("write the state as a snapshot, which takes as much room again: %w", err)
 	}
 	return d.beginLog(first, members)
-}
-
-// firstEntry is where the log of a restored state begins; see above. captured
-// is where the old log was.
-func firstEntry(now time.Time, captured datadir.Restored) entryID {
-	at := uint64(max(now.UnixMicro(), 1)) // #nosec G115 -- positive
-	return entryID{index: max(at, captured.Index+1), term: max(at, captured.Term+1)}
 }
 
 // snapshotState writes the state of the store as a snapshot that covers the log
@@ -176,9 +182,6 @@ func (d *DB) snapshotState(snapshots hraft.SnapshotStore, last entryID, members 
 	return state.Persist(sink)
 }
 
-// currentTermKey is where hashicorp/raft keeps the term.
-var currentTermKey = []byte("CurrentTerm")
-
 // beginLog makes the store that of a member whose log begins with an entry that
 // holds the members. A snapshot covers it.
 func (d *DB) beginLog(first entryID, members hraft.Configuration) error {
@@ -192,7 +195,7 @@ func (d *DB) beginLog(first entryID, members hraft.Configuration) error {
 	defer func() { _ = b.Close() }()
 	err = errors.Join(
 		b.Set(logKey(first.index), entry, nil),
-		b.Set(stableKey(currentTermKey), binary.BigEndian.AppendUint64(nil, first.term), nil),
+		b.Set(stableKey(termKey), binary.BigEndian.AppendUint64(nil, first.term), nil),
 		b.Set(appliedKey, appliedRecord{last: first, opener: d.cfg.StoreMarks.Current}.encode(), nil),
 		datadir.EndRestored(d.pebble, b),
 	)

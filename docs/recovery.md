@@ -146,10 +146,14 @@ everything from the first one.
 
 ### 1. Stop what is left of the old cluster
 
-Stop every old node and keep its data directory until you are done. The nodes of
-the old cluster have the same names and addresses as the new ones. They cannot mix
-with the new cluster, which has an ID of its own, but workers would go on getting
-tasks from both, and a node that still runs can keep the new one from leading.
+Stop every old node and keep its data directory until you are done. As long as the
+old ones run, workers may get tasks from both clusters.
+
+The nodes of the old cluster have the names and addresses of the new ones, and the
+two do not mix even so. Each cluster has an ID of its own, and a node does not start
+when it finds only the other cluster at the addresses it knows. An old node that
+comes back later with its machine is refused by the restored one, and by those that
+were added to it.
 
 ### 2. Write the data directory
 

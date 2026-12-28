@@ -545,10 +545,10 @@ func (g modelGroups) Stalled() (groups []core.Stalled, err error) {
 	})
 }
 
-func (g modelGroups) Losses() []string {
+func (g modelGroups) History() core.History {
 	g.m.mu.Lock()
 	defer g.m.mu.Unlock()
-	return g.m.nodes[g.node].losses
+	return core.History{Losses: g.m.nodes[g.node].losses}
 }
 
 func (g modelGroups) Recovery() (r core.Recovery, err error) {

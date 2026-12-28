@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/restore"
@@ -15,12 +17,13 @@ import (
 )
 
 // leadsAll makes a node the leader of every group, as an operator does it.
-func (c *memberCluster) leadsAll(n *versionNode) {
+func (c *memberCluster) leadsAll(n *versionNode) *versionNode {
 	c.t.Helper()
 	wait.Until(c.t, time.Minute, n.id+" to lead every group", func() bool {
 		c.change(n, http.MethodPost, pathTransfer, map[string]string{"to": n.id})
 		return !slices.ContainsFunc(n.groups(), func(g *raftpkg.DB) bool { return !g.IsLeader() })
 	})
+	return n
 }
 
 // backUp takes a backup as an operator does: one node leads every group first. An
@@ -102,6 +105,23 @@ func (c *memberCluster) expectSamePosition(through *versionNode, since time.Time
 	})
 }
 
+// expectBegan checks that every node knows in which term the cluster began. They
+// refuse the nodes of the old cluster by that.
+func (c *memberCluster) expectBegan(since time.Time, nodes ...*versionNode) {
+	c.t.Helper()
+	terms := make([]uint64, len(nodes))
+	for i, n := range nodes {
+		var node membership.Node
+		if status, answer := c.operate(n, http.MethodGet, pathCluster+"/node", nil, &node); status != http.StatusOK {
+			c.t.Fatalf("GET %s/node on %s = %d %s", pathCluster, n.id, status, answer)
+		}
+		terms[i] = node.Began
+	}
+	if terms[0] < uint64(since.UnixMicro()) || len(slices.Compact(slices.Clone(terms))) != 1 {
+		c.t.Errorf("the nodes say that the cluster began in the terms %d, want the time of the restore from all", terms)
+	}
+}
+
 // The way back from the loss of every node, as docs/recovery.md describes it: a
 // backup of a cluster that takes writes, one node that begins with its state, and
 // two that are added to it. Then the restored node dies as well, and what it brought
@@ -158,6 +178,7 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 			if answers := stop(); answers == 0 {
 				t.Error("nobody has answered where the logs are")
 			}
+			c.expectBegan(start, first, second, third)
 			for i, g := range third.groups() {
 				if got, err := g.SnapshotDiskUsage(); err != nil || got.LatestBytes == 0 {
 					t.Errorf("node-3 has %+v, %v in group %d; it got no snapshot", got, err, i)
@@ -185,5 +206,86 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 			after.goOn()
 			t.Logf("both members have all %d tasks", len(acknowledged))
 		})
+	}
+}
+
+// createOn creates tasks on the node that leads every group and returns their IDs.
+func (c *memberCluster) createOn(n *versionNode, tasks int) []string {
+	c.t.Helper()
+	ids := make([]string, tasks)
+	for i := range ids {
+		var task struct {
+			ID string `json:"id"`
+		}
+		body := map[string]any{keyCommand: fwdCommand, keyPayload: i}
+		if status, answer := c.operate(n, http.MethodPost, pathTasks, body, &task); status != http.StatusAccepted {
+			c.t.Fatalf("a task on %s = %d %s", n.id, status, answer)
+		}
+		ids[i] = task.ID
+	}
+	return ids
+}
+
+// The nodes of the old cluster have the names and the addresses of the new ones.
+// None of them starts while a node of the other cluster answers. If they run side
+// by side all the same, because nobody answered in time, neither cluster gets
+// anything of the other.
+func TestNodesOfTheOldClusterComeBack(t *testing.T) {
+	const shards = 2
+	c := newMemberCluster(t, shards, func(cfg *config.Config) { cfg.Raft.TrailingLogs = 1 })
+	first, second, third := c.nodes[0], c.nodes[1], c.nodes[2]
+	shared := c.createOn(c.leadsAll(second), 20)
+	backup := c.backUp(second, third)
+	oldID := second.app.ClusterReport().ClusterID
+	// What the old leader sends to a node that lacks something is a snapshot.
+	for _, n := range c.nodes {
+		for i, g := range n.groups() {
+			if err := g.Snapshot(); err != nil {
+				t.Fatalf("snapshot of group %d on %s: %v", i, n.id, err)
+			}
+		}
+	}
+
+	first.stop()
+	first.dir = t.TempDir() + "/pebble"
+	done := restoreInto(t, first, backup)
+	foreign := func(n *versionNode, own, other string) {
+		t.Helper()
+		var refused *clusterversion.ForeignClusterError
+		if err := c.tryStart(n, current, c.configured(n, nil)); !errors.As(err, &refused) || refused.Own != own || refused.Other != other {
+			t.Fatalf("%s starts next to the other cluster: %v", n.id, err)
+		}
+	}
+	foreign(first, done.ClusterID, oldID)
+	second.stop()
+	third.stop()
+	c.start(first, current, c.configured(first, nil))
+	first.waitLead(t)
+	foreign(second, oldID, done.ClusterID)
+	foreign(third, oldID, done.ClusterID)
+
+	answers := first.handler.Swap(http.HandlerFunc(nil))
+	c.start(second, current, c.configured(second, nil))
+	c.start(third, current, c.configured(third, nil))
+	first.handler.Store(answers)
+	for group := range shards {
+		c.leaderOf(group, second, third)
+	}
+	ofTheOld, ofTheNew := c.createOn(c.leadsAll(second), 20), c.createOn(first, 20)
+	for _, tc := range []struct {
+		n              *versionNode
+		cluster        string
+		has, hasNoneOf []string
+	}{{first, done.ClusterID, ofTheNew, ofTheOld}, {second, oldID, ofTheOld, ofTheNew}} {
+		if id := tc.n.app.ClusterReport().ClusterID; id != tc.cluster {
+			t.Errorf("%s is in cluster %s, want %s", tc.n.id, id, tc.cluster)
+		}
+		for status, ids := range map[int][]string{http.StatusOK: slices.Concat(shared, tc.has), http.StatusNotFound: tc.hasNoneOf} {
+			for _, id := range ids {
+				if got, body := c.operate(tc.n, http.MethodGet, pathTasks+"/"+id, nil, nil); got != status {
+					t.Fatalf("GET task %s on %s = %d %s, want %d", id, tc.n.id, got, body, status)
+				}
+			}
+		}
 	}
 }

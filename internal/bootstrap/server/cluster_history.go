@@ -47,6 +47,9 @@ type clusterHistory struct {
 // A node that is being added gets the history with its welcome.
 func (rt *pebbleRuntime) openHistory(groups []raftpkg.Config, peers map[string]clusterversion.Report) error {
 	h, err := datadir.History(rt.dbs[0].Raw())
+	if err == nil {
+		h, err = rt.begin(h)
+	}
 	if err != nil {
 		return err
 	}
@@ -62,6 +65,26 @@ func (rt *pebbleRuntime) openHistory(groups []raftpkg.Config, peers map[string]c
 		groups[i].Waiting = rt.joining.Load() || h.Phase == membership.Awaiting
 	}
 	return nil
+}
+
+// begin returns the history of a cluster that this node forms with the state of a
+// backup, and h for any other start. All groups begin in the same term, and a start
+// can be interrupted between two of them. So the history is on disk before the first
+// one begins, and holds from then on.
+func (rt *pebbleRuntime) begin(h membership.History) (membership.History, error) {
+	var captured uint64
+	for _, db := range rt.dbs {
+		marker, _, err := datadir.ReadMarker(db.Raw())
+		if err != nil || marker.Restored == nil {
+			return h, err
+		}
+		captured = max(captured, marker.Restored.Term)
+	}
+	if !rt.cfg.Raft.Bootstrap {
+		return h, nil // this node forms no cluster, and its groups will not open
+	}
+	h = membership.Begin(time.Now(), captured)
+	return h, datadir.KeepHistory(rt.dbs[0].Raw(), h)
 }
 
 // goOn returns the history that this node goes on with. When that is a new one, its
