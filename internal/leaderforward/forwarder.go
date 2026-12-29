@@ -33,6 +33,7 @@ import (
 	"context"
 	"crypto/tls"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -62,6 +63,8 @@ const (
 
 	// maxClaimWaitSeconds mirrors the scheduler's long-poll cap.
 	maxClaimWaitSeconds = 30
+
+	idleConnTimeout = 90 * time.Second
 )
 
 // Leadership reports whether this node may write to one Raft group. It is
@@ -176,15 +179,18 @@ func New(cfg Config) *Forwarder {
 
 // newTransport never uses an environment proxy, so the bearer token only
 // travels to the configured peer.
+//
+// It keeps every connection for the next request, as many as there were requests at
+// once, until nobody has needed it for idleConnTimeout. A connection that is closed after
+// one request keeps its port for up to a minute, so a busy node would run out of ports.
 func newTransport(dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
 	dialer := &net.Dialer{Timeout: DialTimeout, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		DialTLSContext:        dialTLS,
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   32,
-		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   math.MaxInt,
+		IdleConnTimeout:       idleConnTimeout,
 		TLSHandshakeTimeout:   DialTimeout,
 		ExpectContinueTimeout: time.Second,
 		DisableCompression:    true,
