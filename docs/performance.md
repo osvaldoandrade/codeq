@@ -251,5 +251,17 @@ not print how long a sync took. For the table above
 [bpftrace](https://github.com/bpftrace/bpftrace) measured the `fdatasync` calls of
 the process.
 
+Claims from a long backlog, for [the section above](#ids-that-begin-with-the-time), have a
+benchmark of their own with two million tasks:
+
+```bash
+go test -tags=bench -v -run='^TestBacklogBench$' -timeout=20m ./internal/storage/adapter/pebble
+```
+
+It says how many blocks a task needs that are not in the cache of the store. A machine with
+much memory finds most of them in its page cache, so there the difference in tasks per second
+is smaller than the one in the table. For the backlog in the table a process with 600 MB
+worked on stores that another process had filled, with four million tasks each.
+
 [loadtest/README.md](../loadtest/README.md) describes the other benchmarks and the
 load tests over HTTP.
