@@ -1051,6 +1051,22 @@ $ codeq topic subscription delete orders billing --purge --yes
 
 $ codeq topic subscription delete orders billing --yes
 > DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:topics:manage"}
+2 [ERROR] forbidden: the token lacks the scope codeq:topics:manage (HTTP 403, request r-1)
+2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+= 1
+
+# Here new tasks come faster than it deletes them.
+$ codeq topic subscription delete orders billing --purge --yes
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete&purge=true
++ 409 {"error":"subscription_in_use","message":"tasks still wait in the subscription \"billing\" of queue topic \"acme.orders\"; a part of them is deleted; send the request again to go on"}
+> the same, again and again
+2 waiting: subscription_in_use: tasks still wait in the subscription "billing" of queue topic "acme.orders"; a part of them is deleted; send the request again to go on
+2 [ERROR] not finished within 10m0s; the last try: subscription_in_use: tasks still wait in the subscription "billing" of queue topic "acme.orders"; a part of them is deleted; send the request again to go on (HTTP 409, request r-1)
+= 1
+
+$ codeq topic subscription delete orders billing --yes
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete
 + 409 {"error":"subscription_in_use","message":"tasks still wait in the subscription \"billing\" of queue topic \"acme.orders\"; 'purge=true' deletes them"}
 2 [ERROR] subscription_in_use: tasks still wait in the subscription "billing" of queue topic "acme.orders"; 'purge=true' deletes them (HTTP 409, request r-1)
 2 codeq queue stats orders:billing counts them, and --purge deletes them as well.

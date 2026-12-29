@@ -170,8 +170,6 @@ func (e *exchange) advice(err error) string {
 		return "Set --base-url or CODEQ_BASE_URL to " + printable(e.moved) + "."
 	case e.broken != nil:
 		return "Is --base-url or CODEQ_BASE_URL the address of a server that runs?"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "Run the command again when the server is well."
 	case !e.refused(): // it was no JSON
 		return "Is --base-url or CODEQ_BASE_URL the address of codeQ?"
 	default:
