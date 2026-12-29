@@ -48,7 +48,10 @@ import (
 )
 
 // Handler runs one task and returns what became of it. Run calls it from
-// Config.Concurrency goroutines at the same time.
+// Config.Concurrency goroutines at the same time. Each of them calls it for one
+// task after the other, so what a handler leaves on its goroutine is there for the
+// next one: the labels of pprof.SetGoroutineLabels, a thread that it has locked and
+// not unlocked, debug.SetPanicOnFault.
 //
 // ctx is in the trace that the task was created in. It does not end when Run is
 // told to stop: a handler has Config.DrainTimeout to finish then. It ends early
