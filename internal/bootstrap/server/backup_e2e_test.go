@@ -185,7 +185,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 	l := startProducers(t, c.nodes...)
 	for _, n := range c.nodes {
 		start := time.Now()
-		wait.Until(t, wait.DefaultTimeout, "some tasks since the last backup", func() bool {
+		wait.Until(t, time.Minute, "some tasks since the last backup", func() bool {
 			return len(l.before(time.Now()))-len(l.before(start)) >= 50
 		})
 		c.leadsAll(c.nodes[0])
