@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,7 +135,7 @@ func (b *block) words(show *strings.Replacer) (env, args []string) {
 	words := shellWords(show.Replace(b.command))
 	for i, word := range words {
 		if word == program {
-			return words[:i], words[i+1:]
+			return slices.Clip(words[:i]), words[i+1:]
 		}
 	}
 	return nil, nil

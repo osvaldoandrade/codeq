@@ -329,6 +329,14 @@ $ codeq task list render_video
 2 Run 'codeq task list --help' for usage.
 = 1
 
+# No request is for more than the server gives at once.
+$ codeq task list render_video --state ready --limit 501
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=ready
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{}","status":"PENDING","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}]}
+1 ID       ATTEMPTS  PRIORITY  CREATED
+1 order-1  0         0         2026-12-25T10:00:00Z
+= 0
+
 $ codeq task list render_video --state ready --limit -1
 2 [ERROR] --limit is the number of entries to print, 1 or more
 = 1
@@ -650,6 +658,13 @@ $ codeq queue purge render_video --state ready --yes
 2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
 2 Tasks deleted before that: 1000. Nobody knows whether the server has done it. codeq queue stats render_video shows how many tasks are left.
 = 1
+
+# A command does not go round for ever when a server deletes nothing and has more.
+$ codeq queue purge render_video --state ready --yes
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":0,"remaining":true}
+1 [OK] Tasks deleted: 0, and there are more
+= 0
 
 $ codeq queue purge render_video --state ready
 2 [ERROR] this deletes something, and there is nobody to ask
@@ -1252,12 +1267,15 @@ $ codeq apply -f -
 < {kind: Schedule, spec: {cron: 0 3 * * *, command: SYNC}}
 < ---
 < [kind, name]
+< ---
+< {kind: Schedule, topic: orders, name: nightly, spec: {cron: 0 3 * * *, command: SYNC}}
 2 [ERROR] the standard input, document 1: Topic orders: spec: unknown field "retries"
 2 the standard input, document 3: Topic orders is there twice
 2 the standard input, document 4: Subscription billing: topic is missing
 2 the standard input, document 5: Queue orders: kind is Topic, Subscription or Schedule, and not "Queue"
 2 the standard input, document 6: name is missing
 2 the standard input, document 7: it has to be an object
+2 the standard input, document 8: Schedule nightly: only a Subscription has a topic
 = 1
 
 $ codeq apply -f -
@@ -1512,6 +1530,10 @@ $ codeq queue stats render_video
 = 1
 
 $ codeq queue stats render_video --base-url codeq.example.com
+2 [ERROR] --base-url: it is not an http or https URL: "codeq.example.com"
+= 1
+
+$ codeq task create --event render_video --payload '{}' --base-url codeq.example.com
 2 [ERROR] --base-url: it is not an http or https URL: "codeq.example.com"
 = 1
 

@@ -57,7 +57,9 @@ func (p process) run(t *testing.T) ended {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.binary, p.env = self, append(p.env, asProcess+"=1")
+		// Under -cover the binary writes its counters when it ends, and would warn on the
+		// standard error without a place for them.
+		p.binary, p.env = self, append(p.env, asProcess+"=1", "GOCOVERDIR="+t.TempDir())
 	}
 	cmd := exec.CommandContext(t.Context(), p.binary, p.args...)
 	// Nothing of the user's own environment reaches it, such as CODEQ_PRODUCER_TOKEN.
