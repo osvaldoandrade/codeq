@@ -26,12 +26,18 @@ func batchOf(seqs ...uint64) *testBatch {
 	return b
 }
 
-// waited is a Wait in a goroutine of its own, as far as it gets at once.
+// all waits until every message of a batch has its reply.
+func (c *line) all(ctx context.Context, b *testBatch) {
+	for c.Wait(ctx, b) != nil {
+	}
+}
+
+// waited is all in a goroutine of its own, as far as it gets at once.
 func (c *line) waited(ctx context.Context, b *testBatch) (returned chan struct{}) {
 	returned = make(chan struct{})
 	go func() {
 		defer close(returned)
-		c.Wait(ctx, b)
+		c.all(ctx, b)
 	}()
 	synctest.Wait()
 	return returned
@@ -47,7 +53,8 @@ func tasks(b *testBatch) (ids []string, errs []error) {
 }
 
 // The messages of a batch are in the queue of the writer together, so they go out in their
-// order, and their caller waits for the last answer. A batch serves again after that.
+// order. Their caller hears of each answer when it is there, and does not wait for the
+// others with it. A batch serves again after the last one.
 func TestABatchOfMessages(t *testing.T) {
 	onLine(t, 1, Settings{}, func(c *line) {
 		b := batchOf(1, 2, 3)
@@ -59,6 +66,13 @@ func TestABatchOfMessages(t *testing.T) {
 		}
 		acknowledge(s, 3)
 		acknowledge(s, 1)
+		synctest.Wait()
+		if replied := c.Wait(c.t.Context(), b); !slices.Equal(replied, []uint64{2, 0}) {
+			t.Errorf("the messages %v have their answers, want the third and the first", replied)
+		}
+		if ack, err := b.Messages[2].Answer(); ack.GetTaskId() != "t-3" || err != nil {
+			t.Errorf("the answer to the third message is %v, %v", ack, err)
+		}
 		returned := c.waited(c.t.Context(), b)
 		select {
 		case <-returned:
@@ -70,20 +84,25 @@ func TestABatchOfMessages(t *testing.T) {
 		if ids, errs := tasks(b); !slices.Equal(ids, []string{"t-1", "t-2", "t-3"}) || errors.Join(errs...) != nil {
 			t.Errorf("the answers are %v, with the errors %v", ids, errs)
 		}
+		if again := c.Wait(c.t.Context(), b); again != nil {
+			t.Errorf("after the last answer the messages %v have one", again)
+		}
 
 		b.Messages = batchOf(4, 5).Messages
 		c.Send(b)
 		got(s, 2)
 		acknowledge(s, 4)
 		acknowledge(s, 5)
-		c.Wait(c.t.Context(), b)
+		c.all(c.t.Context(), b)
 		if ids, errs := tasks(b); !slices.Equal(ids, []string{"t-4", "t-5"}) || errors.Join(errs...) != nil {
 			t.Errorf("the answers of the batch after that are %v, with the errors %v", ids, errs)
 		}
 
 		b.Messages = nil // and nothing at all has all its answers
 		c.Send(b)
-		c.Wait(c.t.Context(), b)
+		if replied := c.Wait(c.t.Context(), b); replied != nil {
+			t.Errorf("of no messages, %v have their answers", replied)
+		}
 		s.Quiet(time.Hour)
 	})
 }
@@ -100,7 +119,7 @@ func TestABatchThatItsCallerGivesUp(t *testing.T) {
 		got(s, 2)
 		acknowledge(s, 1)
 		synctest.Wait()
-		c.Wait(ctx, b)
+		c.all(ctx, b)
 		ids, errs := tasks(b)
 		if ids[0] != "t-1" || errs[0] != nil || !errors.Is(errs[1], context.DeadlineExceeded) || !errors.Is(errs[1], domain.ErrOutcomeUnknown) {
 			t.Errorf("the answers are %v, with the errors %v", ids, errs)
@@ -136,7 +155,7 @@ func TestABatchWithMessagesThatCannotBeSent(t *testing.T) {
 			t.Errorf("the server got message %d, want the second", seqs[0])
 		}
 		acknowledge(s, 2)
-		c.Wait(c.t.Context(), b)
+		c.all(c.t.Context(), b)
 		ids, errs := tasks(b)
 		if !errors.Is(errs[0], domain.ErrInvalidRequest) || ids[1] != "t-2" || errs[1] != nil || !errors.Is(errs[2], domain.ErrPayloadTooLarge) {
 			t.Errorf("the answers are %v, with the errors %v", ids, errs)
@@ -147,7 +166,7 @@ func TestABatchWithMessagesThatCannotBeSent(t *testing.T) {
 			m.Body.GetCreate().Command = "\xff"
 		}
 		c.Send(all)
-		c.Wait(c.t.Context(), all)
+		c.all(c.t.Context(), all)
 		if _, errs := tasks(all); !errors.Is(errs[0], domain.ErrInvalidRequest) || !errors.Is(errs[1], domain.ErrInvalidRequest) {
 			t.Errorf("a batch of which nothing can be sent has the errors %v", errs)
 		}
@@ -170,7 +189,7 @@ func TestABatchOnALinkThatEnds(t *testing.T) {
 			t.Errorf("the server got message %d again, want the second", seqs[0])
 		}
 		acknowledge(s, 2)
-		c.Wait(c.t.Context(), b)
+		c.all(c.t.Context(), b)
 		ids, errs := tasks(b)
 		if !errors.Is(errs[0], domain.ErrOutcomeUnknown) || !strings.Contains(errs[0].Error(), "10.0.0.1:9091") || ids[1] != "t-2" || errs[1] != nil || !b.Messages[1].Unclear {
 			t.Errorf("the answers are %v, with the errors %v", ids, errs)

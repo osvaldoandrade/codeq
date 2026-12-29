@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -416,79 +417,109 @@ func (m *Message[Out, In, K, A]) answer(r reply[A]) {
 		return
 	}
 	m.got, m.has = r, true
-	if m.in.left--; m.in.left == 0 {
-		m.in.done <- struct{}{}
-	}
+	m.in.replied(m)
 }
 
-// Batch is a set of messages that one caller sends at once and waits for together. So
-// they are in the queue of the writer at the same moment, and what Protocol.Together can
-// join travels in one message. A batch can be used again once Wait has returned.
+// Batch is a set of messages that one caller sends at once and waits for. So they are in
+// the queue of the writer at the same moment, and what Protocol.Together can join travels
+// in one message. Their answers come as the server gives them, which is not at once when
+// they went out in several messages. A batch can be used again once Wait has returned all
+// of its messages.
 type Batch[Out, In any, K comparable, A any] struct {
 	// Messages are sent in this order. Each one is good for one batch.
 	Messages []*Message[Out, In, K, A]
 
-	// left counts the messages without a reply, and done has a value once there is none
-	// (locked).
-	left int
-	done chan struct{}
+	// first is the number of the first message. The others have those after it, so the
+	// number of a message says where in Messages it is.
+	first uint64
+	// replies has the places of the messages in Messages, in the order of their replies,
+	// and count says how many of them have one. Whoever has the lock of the stream writes
+	// them, and Wait reads what count says there is without it.
+	replies []uint64
+	count   atomic.Int32
+	// seen is how many of them Wait has returned, and more gets a value with every reply.
+	seen int
+	more chan struct{}
+}
+
+// replied takes note that a message of the batch has its reply (locked).
+func (b *Batch[Out, In, K, A]) replied(m *Message[Out, In, K, A]) {
+	n := b.count.Load()
+	b.replies[n] = m.number - b.first
+	b.count.Store(n + 1)
+	select {
+	case b.more <- struct{}{}:
+	default:
+	}
 }
 
 // Send hands the messages of a batch to the writer. It does not wait for the answers:
-// Wait does, and has to be called once.
+// Wait does.
 func (s *Stream[Out, In, K, A]) Send(b *Batch[Out, In, K, A]) {
-	if b.done == nil {
-		b.done = make(chan struct{}, 1)
+	if b.more == nil {
+		b.more = make(chan struct{}, 1)
 	}
-	unsent := 0
 	for _, m := range b.Messages {
 		m.in = b
 		if err := m.prepare(); err != nil {
 			m.got, m.has = reply[A]{err: err}, true
-			unsent++
 		}
 	}
 	s.Lock()
 	defer s.Unlock()
-	if b.left = len(b.Messages) - unsent; b.left == 0 {
-		b.done <- struct{}{}
-		return
-	}
-	for _, m := range b.Messages {
-		if !m.has {
-			s.numbered++
-			m.number = s.numbered
-			s.submit(m)
-		}
-	}
-}
-
-// Wait returns when every message of a batch that was sent has its reply, which Answer
-// returns. As Call does, it gives up when ctx ends or the stream is closed, and the
-// messages without an answer have the error of a call that has given up then.
-func (s *Stream[Out, In, K, A]) Wait(ctx context.Context, b *Batch[Out, In, K, A]) {
-	var err error
 	select {
-	case <-b.done:
-		return
-	case <-ctx.Done():
-		err = Ended(ctx)
-	case <-s.life.Done():
-		err = ErrClosed
+	case <-b.more: // of the messages before these
+	default:
 	}
-	s.Lock()
-	defer s.Unlock()
-	if b.left == 0 { // at the last moment
-		<-b.done
-		return
-	}
+	b.seen, b.first = 0, s.numbered+1
+	b.count.Store(0)
+	b.replies = slices.Grow(b.replies[:0], len(b.Messages))[:len(b.Messages)]
 	for _, m := range b.Messages {
-		if !m.has {
-			m.got, m.has = reply[A]{err: s.giveUp(m, err)}, true
+		s.numbered++
+		if m.number = s.numbered; m.has {
+			b.replied(m) // it does not go out
+			continue
 		}
+		s.submit(m)
 	}
-	b.left = 0
 }
 
-// Answer returns what Call would have returned for a message of a batch, after Wait.
+// Wait waits until messages of a batch have their replies that had none when it was sent,
+// or when Wait has returned last, and returns where in Messages they are. Answer has the
+// reply of each. Wait returns nothing once it has returned them all.
+//
+// As Call does, it gives up when ctx ends or the stream is closed. The messages without an
+// answer have the error of a call that has given up then.
+func (s *Stream[Out, In, K, A]) Wait(ctx context.Context, b *Batch[Out, In, K, A]) []uint64 {
+	for {
+		if n := int(b.count.Load()); n > b.seen {
+			replied := b.replies[b.seen:n]
+			b.seen = n
+			return replied
+		}
+		if b.seen == len(b.Messages) {
+			return nil
+		}
+		var err error
+		select {
+		case <-b.more:
+			continue
+		case <-ctx.Done():
+			err = Ended(ctx)
+		case <-s.life.Done():
+			err = ErrClosed
+		}
+		s.Lock()
+		for _, m := range b.Messages {
+			if !m.has {
+				m.got, m.has = reply[A]{err: s.giveUp(m, err)}, true
+				b.replied(m)
+			}
+		}
+		s.Unlock()
+	}
+}
+
+// Answer returns what Call would have returned for a message of a batch that Wait has
+// returned.
 func (m *Message[Out, In, K, A]) Answer() (A, error) { return m.got.answer, m.got.err }

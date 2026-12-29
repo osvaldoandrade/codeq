@@ -238,3 +238,46 @@ func TestOnSettledEndsItsGoroutine(t *testing.T) {
 		}
 	})
 }
+
+// The server can take its time for what it is told about one task. What it has answered
+// about another task of the same claim is settled meanwhile: OnSettled hears of it, and its
+// lease is not renewed any more.
+func TestAnAnswerDoesNotWaitForThoseOfItsClaim(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		w := st.run(Config{BatchSize: 2}, func(_ context.Context, task Task) Result {
+			if task.ID == "b" {
+				return Nack(0, "later")
+			}
+			return Completed(nil)
+		})
+		s := st.node(1).open()
+		s.ready(1)
+		s.lend(15*time.Second, "a", "b")
+		var late *workerv1.WorkerEvent
+		for seen := 0; seen < 2; {
+			switch event := s.Next(); {
+			case event.GetReady() != nil:
+			case event.GetResult() != nil:
+				seen++
+				s.answer(event, nil) // a is stored
+			case event.GetNack() != nil:
+				seen++
+				late = event
+			default:
+				t.Fatalf("the worker sent %v", event)
+			}
+		}
+		after(12 * time.Second) // not as long as a worker bears to have no answer
+		if ends := w.ends(); len(ends) != 1 || ends[0] != (settled{"a", nil}) {
+			t.Errorf("12 seconds after the server has stored the result of a, OnSettled was called for %v, want a", ends)
+		}
+		if beats := s.renewed(); slices.Contains(beats, "a") || !slices.Contains(beats, "b") {
+			t.Errorf("the worker has renewed the leases of %v, want that of b alone", beats)
+		}
+		s.answer(late, nil)
+		after(0)
+		if ends := w.ends(); len(ends) != 2 || ends[1] != (settled{"b", nil}) {
+			t.Errorf("OnSettled was called for %v, want b after a", ends)
+		}
+	})
+}

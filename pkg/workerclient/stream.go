@@ -366,32 +366,73 @@ func asked(a ack) bool {
 	return can && of.GetCancelRequested()
 }
 
-// gathered is what the server was told about several tasks at once.
+// gathered is what the server was told about several tasks at once, and what it has
+// answered so far. One goroutine at a time looks at it.
 type gathered struct {
 	batch remote.Batch[workerv1.WorkerEvent, workerv1.ServerEvent, key, ack]
 	// began is when it was told.
 	began time.Time
+	// index has the ending that each message of the batch is about.
+	index []int
 	// answers has what the server said about each ending, in their order: nil when it has
-	// taken it, and for an ending of which it is told nothing. about has the message of
-	// each ending, and nil for one without.
+	// taken it. apart says that the answer can be about the other results that went out
+	// with this one, so that the server is to be told of it again, by itself.
 	answers []error
-	about   []*message
+	apart   []bool
+	// due are the endings that can be concluded, because their answers are there or they
+	// need none, and next is the first of them that nobody has taken yet. open counts the
+	// endings whose answers have not come.
+	due  []int
+	next int
+	open int
 }
 
 func (t *overStream) tell(told *gathered, ended []*ending, now time.Time) {
-	told.began = now
-	told.answers, told.about, told.batch.Messages = told.answers[:0], told.about[:0], told.batch.Messages[:0]
+	told.began, told.next = now, 0
+	told.index, told.answers, told.apart, told.due = told.index[:0], told.answers[:0], told.apart[:0], told.due[:0]
+	told.batch.Messages = told.batch.Messages[:0]
 	// What is sent is not used again: it is in one piece, and that is all.
 	wires := make([]wire, len(ended))
 	for i, e := range ended {
-		var m *message
-		if !e.silent {
-			m = wires[i].of(e)
-			told.batch.Messages = append(told.batch.Messages, m)
+		told.answers, told.apart = append(told.answers, nil), append(told.apart, false)
+		if e.silent {
+			told.due = append(told.due, i)
+			continue
 		}
-		told.answers, told.about = append(told.answers, nil), append(told.about, m)
+		told.batch.Messages, told.index = append(told.batch.Messages, wires[i].of(e)), append(told.index, i)
 	}
+	told.open = len(told.index)
 	t.Send(&told.batch)
+}
+
+func (t *overStream) heard(ctx context.Context, told *gathered) {
+	replied := t.Wait(ctx, &told.batch)
+	slices.Sort(replied) // those that were answered together are due in the order of their claim
+	for _, at := range replied {
+		m, i := told.batch.Messages[at], told.index[at]
+		if told.answers[i] = answerOf(m); m.InBatch && notTogether(told.answers[i]) {
+			t.alone.Store(true)
+			told.apart[i] = true
+		}
+		told.due = append(told.due, i)
+	}
+	told.open -= len(replied)
+}
+
+// answerOf returns what the server has said to a message of a batch that was waited for.
+func answerOf(m *message) error {
+	a, err := m.Answer()
+	if err != nil {
+		return err
+	}
+	return remote.WhyNot(a.GetOk(), a.GetRefusal())
+}
+
+// notTogether reports whether the refusal of a result that went out with others can be
+// about that and not about the result: the server bounds how many come together, and
+// their size.
+func notTogether(err error) bool {
+	return isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge)
 }
 
 // wire is the message of one ending, with what a result needs in the same piece of memory.
@@ -415,48 +456,6 @@ func (w *wire) of(e *ending) *message {
 	w.result.TaskId, w.result.Status, w.result.ResultJson, w.result.Error = id, string(status), e.tell.body, e.tell.reason
 	w.is.Result, w.event.Event, w.message.Body = &w.result, &w.is, &w.event
 	return &w.message
-}
-
-func (t *overStream) heard(ctx context.Context, told *gathered) {
-	t.Wait(ctx, &told.batch)
-	var again []*message // by themselves
-	for i, m := range told.about {
-		if m == nil {
-			continue
-		}
-		if told.answers[i] = answerOf(m); m.InBatch && notTogether(told.answers[i]) {
-			m = &message{Key: m.Key, Body: m.Body}
-			told.about[i], again = m, append(again, m)
-		}
-	}
-	if len(again) == 0 {
-		return
-	}
-	t.alone.Store(true)
-	told.batch.Messages = again
-	t.Send(&told.batch)
-	t.Wait(ctx, &told.batch)
-	for i, m := range told.about {
-		if slices.Contains(again, m) {
-			told.answers[i] = answerOf(m)
-		}
-	}
-}
-
-// answerOf returns what the server has said to a message of a batch that was waited for.
-func answerOf(m *message) error {
-	a, err := m.Answer()
-	if err != nil {
-		return err
-	}
-	return remote.WhyNot(a.GetOk(), a.GetRefusal())
-}
-
-// notTogether reports whether the refusal of a result that went out with others can be
-// about that and not about the result: the server bounds how many come together, and
-// their size.
-func notTogether(err error) bool {
-	return isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge)
 }
 
 func (t *overStream) settle(ctx context.Context, taskID string, o outcome) error {

@@ -617,35 +617,44 @@ type gatherer interface {
 	// tell sends the server what became of tasks, at this time, in as few messages as
 	// that takes. It does not wait for the answers.
 	tell(told *gathered, ended []*ending, now time.Time)
-	// heard waits for these answers. Each is that of one try, as settle returns it.
+	// heard waits until the server has answered more of it, and puts the endings that it
+	// has answered among those that are due. Each answer is that of one try, as settle
+	// returns it.
 	heard(ctx context.Context, told *gathered)
 	// claimWhile is claim for a place that has something to do while it waits: it calls
 	// meanwhile, if there is one, when the request is on its way, and returns after it.
 	claimWhile(ctx context.Context, meanwhile func()) ([]*holding, error)
 }
 
-// concludeAll is conclude for endings of which the server was told at once. Those that
-// it has not taken go on by themselves, counted by later, so that they hold up nobody.
+// concludeAll is conclude for endings of which the server was told at once. Each one is
+// concluded when its own answer is there: the server can take its time for another. Those
+// that it has not taken go on by themselves, counted by later, so that they hold up nobody.
+//
+// What the owner of the client does about an ending, in OnSettled or in its logger, can end
+// the goroutine, as a test does that fails. The other endings then go on in another one.
 func (r *run) concludeAll(gathers gatherer, told *gathered, ended []*ending, later *sync.WaitGroup) {
-	gathers.heard(r.wire, told)
-	r.concludeFrom(0, told.answers, told.began, ended, later)
-}
-
-// concludeFrom is the part of concludeAll after the answers, for the endings from the
-// i-th on. When OnSettled ends the goroutine for one of them, the others have theirs.
-func (r *run) concludeFrom(i int, answers []error, began time.Time, ended []*ending, later *sync.WaitGroup) {
 	defer func() {
-		if next := i + 1; i < len(ended) {
-			later.Go(func() { r.concludeFrom(next, answers, began, ended, later) })
+		if told.next < len(told.due) || told.open > 0 {
+			later.Go(func() { r.concludeAll(gathers, told, ended, later) })
 		}
 	}()
-	for ; i < len(ended); i++ {
-		e := ended[i]
-		switch answer := answers[i]; {
-		case e.silent, answer == nil:
-			r.concluded(e, e.why)
-		default:
-			later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settled(e.of, e.tell, began, answer))) })
+	for {
+		for told.next < len(told.due) {
+			i := told.due[told.next]
+			told.next++
+			e := ended[i]
+			switch answer, began := told.answers[i], told.began; {
+			case e.silent, answer == nil:
+				r.concluded(e, e.why)
+			case told.apart[i]:
+				later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settle(e.of, e.tell))) })
+			default:
+				later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settled(e.of, e.tell, began, answer))) })
+			}
 		}
+		if told.open == 0 {
+			return
+		}
+		gathers.heard(r.wire, told)
 	}
 }
