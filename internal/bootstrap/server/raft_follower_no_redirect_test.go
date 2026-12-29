@@ -107,8 +107,10 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 	}
 	t.Logf("leader is %s", ids[leader])
 
-	// Pick a follower deterministically.
+	// Pick a follower deterministically. Two nodes are enough to confirm the write, so
+	// this one may not have heard of its cluster yet. Until then it refuses requests.
 	follower := (leader + 1) % len(ids)
+	wait.Until(t, wait.DefaultTimeout, ids[follower]+" to be a member", func() bool { return apps[follower].CheckServing() == nil })
 	t.Logf("follower: %s", ids[follower])
 
 	// Send a write to the follower WITHOUT following redirects. Since
