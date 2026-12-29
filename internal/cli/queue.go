@@ -32,16 +32,19 @@ func (a *app) queueListCmd() *cobra.Command {
 		Example: "codeq queue list",
 		Args:    cobra.NoArgs,
 		RunE: a.online(func(c *conn, _ []string) error {
+			columns := []column[*domain.QueueStats]{
+				{headQueue, func(q *domain.QueueStats) string { return string(q.Command) }},
+				{headReady, func(q *domain.QueueStats) string { return count(q.Ready) }},
+				{"DELAYED", func(q *domain.QueueStats) string { return count(q.Delayed) }},
+				{"IN PROGRESS", func(q *domain.QueueStats) string { return count(q.InProgress) }},
+				{"DLQ", func(q *domain.QueueStats) string { return count(q.DLQ) }},
+				{"PAUSED", func(q *domain.QueueStats) string { return moment(q.PausedAt) }},
+			}
+			if q.AllTenants {
+				columns = append([]column[*domain.QueueStats]{{headTenant, func(q *domain.QueueStats) string { return q.TenantID }}}, columns...)
+			}
 			return printList(c, list[*domain.QueueStats]{
-				field: "queues", within: bulkIn,
-				columns: []column[*domain.QueueStats]{
-					{headQueue, func(q *domain.QueueStats) string { return string(q.Command) }},
-					{"READY", func(q *domain.QueueStats) string { return count(q.Ready) }},
-					{"DELAYED", func(q *domain.QueueStats) string { return count(q.Delayed) }},
-					{"IN PROGRESS", func(q *domain.QueueStats) string { return count(q.InProgress) }},
-					{"DLQ", func(q *domain.QueueStats) string { return count(q.DLQ) }},
-					{"PAUSED", func(q *domain.QueueStats) string { return moment(q.PausedAt) }},
-				},
+				field: "queues", within: bulkIn, columns: columns,
 				page: func(ctx context.Context, limit int, cursor string) ([]*domain.QueueStats, string, error) {
 					q.Limit, q.Cursor = limit, cursor
 					page, err := c.api.ListQueues(ctx, q)
@@ -67,12 +70,25 @@ func (a *app) queueStatsCmd() *cobra.Command {
 		Example: "codeq queue stats render_video",
 		Args:    cobra.ExactArgs(1),
 		RunE: a.online(func(c *conn, args []string) error {
-			if _, err := c.api.QueueStats(c.within(answerIn), args[0]); err != nil {
+			q, err := c.api.QueueStats(c.within(answerIn), args[0])
+			if err != nil {
 				return err
 			}
-			return c.printFields(nil)
+			return c.printFields(func() error { return c.priorities(q.ReadyByPriority) }, "readyByPriority")
 		}),
 	}, formatTable)
+}
+
+// priorities prints how many ready tasks have which priority, the highest one first.
+func (c *conn) priorities(ready []domain.PriorityCount) error {
+	if len(ready) == 0 {
+		return nil
+	}
+	t := newTable(c.stdout, "PRIORITY", headReady)
+	for _, of := range ready {
+		t.add(strconv.Itoa(of.Priority), count(of.Count))
+	}
+	return c.below(t)
 }
 
 func (a *app) queueInspectCmd() *cobra.Command {

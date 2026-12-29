@@ -36,7 +36,7 @@ func (a *app) auditListCmd() *cobra.Command {
 				{"TARGET", func(r *adminclient.AuditRecord) string { return r.Target }},
 			}
 			if q.AllTenants {
-				columns = append([]column[*adminclient.AuditRecord]{{"TENANT", func(r *adminclient.AuditRecord) string { return r.TenantID }}}, columns...)
+				columns = append([]column[*adminclient.AuditRecord]{{headTenant, func(r *adminclient.AuditRecord) string { return r.TenantID }}}, columns...)
 			}
 			return printList(c, list[*adminclient.AuditRecord]{
 				field: "records", columns: columns,

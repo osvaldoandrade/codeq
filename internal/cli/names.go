@@ -13,6 +13,8 @@ const (
 
 	// Of columns.
 	headQueue    = "QUEUE"
+	headTenant   = "TENANT"
+	headReady    = "READY"
 	headAttempts = "ATTEMPTS"
 	headError    = "ERROR"
 )
