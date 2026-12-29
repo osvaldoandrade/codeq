@@ -112,12 +112,26 @@ func TestAWorkerSaysWhatItCouldNotDoWithATask(t *testing.T) {
 	}
 }
 
+// The first two claims wait in vain here, and the third one gets the task. Three workers
+// send them at once, so the task is there at once. One worker after the other would wait a
+// minute for it.
 func TestTheFlagsOfTheWorker(t *testing.T) {
 	const claim = `POST /v1/codeq/tasks/claim {"commands":["a","b"],"leaseSeconds":120,"waitSeconds":30}`
-	done, claimed, settled := startWorker(t, "--events ' a,,b ' --concurrency 3 --lease-seconds 120 --ack nack --nack-delay 60 --wait-seconds 5 --worker-token of-a-worker",
-		"Task claimed", "200 {}", order7, noTask)
-	if done.status != 0 || !strings.Contains(done.stdout, "(token: worker)") || len(claimed) < 3 || claimed[0] != claim {
-		t.Errorf("the command ended with %d, sent %q and printed\n%s", done.status, claimed, done.stdout)
+	withoutSettings(t)
+	claims, tasks := &node{replies: replies(t, noTask, noTask, order7, noTask)}, &node{replies: replies(t, "200 {}")}
+	var (
+		done ended
+		took time.Duration
+	)
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		done = shell{node: routes{"claim": claims, "nack": tasks}, until: "Task claimed"}.codeq(t,
+			"worker start --events ' a,,b ' --concurrency 3 --lease-seconds 120 --ack nack --nack-delay 60 --wait-seconds 5 --worker-token of-a-worker")
+		took = time.Since(began)
+	})
+	claimed, settled := claims.requests(), tasks.requests()
+	if done.status != 0 || !strings.Contains(done.stdout, "(token: worker)") || len(claimed) < 3 || claimed[0] != claim || took >= 30*time.Second {
+		t.Errorf("the command ended with %d after %s, sent %q and printed\n%s", done.status, took, claimed, done.stdout)
 	}
 	if want := `POST /v1/codeq/tasks/order-7/nack {"delaySeconds":60,"reason":"codeq"}`; !slices.Equal(settled, []string{want}) {
 		t.Errorf("the command sent %q, want %q", settled, want)

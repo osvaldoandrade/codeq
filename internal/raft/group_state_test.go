@@ -26,6 +26,9 @@ func TestGroupStateShowsWhatTheStoreLacks(t *testing.T) {
 	voters := startVoters(t, 1, false)
 	v := leaderOf(t, voters)
 	write(t, voters, 1, 3)
+	// A write is answered when the state machine has it, and Raft counts it as applied
+	// a moment later.
+	wait.Until(t, wait.DefaultTimeout, "Raft to count the three writes as applied", v.caughtUp)
 	v.fsm.beforeApply = func(uint64) { apply.Wait() }
 	before := v.GroupState()
 	if before.AppliedIndex != before.CommitIndex {

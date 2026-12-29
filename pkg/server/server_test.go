@@ -480,7 +480,9 @@ func TestAWaitingClaimEndsWithTheServer(t *testing.T) {
 func TestRunDropsTheRequestsThatOutlastTheGracePeriod(t *testing.T) {
 	worker := waitingWorker()
 	cfg := testConfig(t)
-	cfg.Shutdown.GracePeriodSeconds = 1
+	// The stores get the last sixth of the grace period to close, after the requests
+	// are cut off. Of one second that is too little on a machine that is busy.
+	cfg.Shutdown.GracePeriodSeconds = 3
 	r := start(t, WithConfig(cfg), WithWorkerValidator(worker))
 	answered := r.stuckRequest(t, "w")
 	worker.reached(t)
