@@ -3,7 +3,9 @@ package workerclient
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -197,6 +199,42 @@ func TestOneOfSeveralResultsIsRefused(t *testing.T) {
 			if lost := end.id == "b"; lost != (end.err != nil) {
 				t.Errorf("OnSettled was told %v about %s", end.err, end.id)
 			}
+		}
+	})
+}
+
+// A test of the owner can fail in OnSettled, which ends the goroutine that has called it.
+// The tasks that were told with that one are settled all the same, and the place goes on.
+func TestOnSettledEndsItsGoroutine(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		var mu sync.Mutex
+		var heard []string
+		w := st.client(Config{BatchSize: 3, OnSettled: func(task Task, _ error) {
+			mu.Lock()
+			heard = append(heard, task.ID)
+			mu.Unlock()
+			if task.ID == "b" {
+				runtime.Goexit()
+			}
+		}})
+		w.start(st.t, done)
+		s := st.node(1).open()
+		s.asked(1)
+		s.hand("a", "b", "c")
+		s.results()
+		s.asked(2)
+		s.hand("d")
+		s.results()
+		after(0)
+		mu.Lock()
+		got := slices.Clone(heard)
+		mu.Unlock()
+		if !slices.Equal(got, []string{"a", "b", "c", "d"}) {
+			t.Errorf("OnSettled was called for %v, want a, b, c and d", got)
+		}
+		// Run waits for a task that is left until its handlers have had their time.
+		if took, err := w.stop(); took > usual.farewell || err != nil {
+			t.Errorf("Run went on for %v and returned %v: something of the tasks is left", took, err)
 		}
 	})
 }

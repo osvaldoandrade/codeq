@@ -423,12 +423,18 @@ func (p *place) tell() {
 // concluded returns when the server has answered everything about the tasks of the place,
 // and their owner knows of it. The place calls it once its next claim is under way.
 func (p *place) concluded() {
-	if len(p.ended) > 0 {
+	switch {
+	case len(p.ended) == 0:
+	case p.run.cfg.OnSettled == nil:
 		p.run.concludeAll(p.gathers, &p.told, p.ended, &p.settling)
-		clear(p.ended)
-		p.ended = p.ended[:0]
+	default:
+		// What the owner of the client does there is not done in the goroutine of the
+		// place: a test that fails ends its goroutine.
+		p.settling.Go(func() { p.run.concludeAll(p.gathers, &p.told, p.ended, &p.settling) })
 	}
 	p.settling.Wait()
+	clear(p.ended)
+	p.ended = p.ended[:0]
 }
 
 // leave is called when the place is not needed any more.
@@ -602,9 +608,20 @@ type gatherer interface {
 // it has not taken go on by themselves, counted by later, so that they hold up nobody.
 func (r *run) concludeAll(gathers gatherer, told *gathered, ended []*ending, later *sync.WaitGroup) {
 	gathers.heard(r.wire, told)
-	began := told.began
-	for i, e := range ended {
-		switch answer := told.answers[i]; {
+	r.concludeFrom(0, told.answers, told.began, ended, later)
+}
+
+// concludeFrom is the part of concludeAll after the answers, for the endings from the
+// i-th on. When OnSettled ends the goroutine for one of them, the others have theirs.
+func (r *run) concludeFrom(i int, answers []error, began time.Time, ended []*ending, later *sync.WaitGroup) {
+	defer func() {
+		if next := i + 1; i < len(ended) {
+			later.Go(func() { r.concludeFrom(next, answers, began, ended, later) })
+		}
+	}()
+	for ; i < len(ended); i++ {
+		e := ended[i]
+		switch answer := answers[i]; {
 		case e.silent, answer == nil:
 			r.concluded(e, e.why)
 		default:
