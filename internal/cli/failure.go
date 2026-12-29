@@ -49,7 +49,7 @@ func (c *conn) explain(err error) error {
 	if unknown := domain.ErrOutcomeUnknown; errors.Is(err, unknown) && !strings.Contains(text, unknown.Code+": ") && !c.wire.shutOut() {
 		text = unknown.Code + ": " + text
 	}
-	return &failure{text: printable(text) + last.reference(err, text), advice: c.advice(err), err: err}
+	return &failure{text: last.located(err, printable(text)), advice: c.advice(err), err: err}
 }
 
 // about explains the error of one step of a command. what is the step, and state says how
@@ -70,6 +70,9 @@ func withoutPackage(err error) (text string, ofClient bool) {
 	if err == nil {
 		return "", false
 	}
+	if wrong, ok := errors.AsType[*adminclient.AddressError](err); ok {
+		return "--base-url: " + wrong.Reason, true
+	}
 	for _, name := range []string{"adminclient: ", "producerclient: ", "workerclient: "} {
 		if text, ofClient = strings.CutPrefix(err.Error(), name); ofClient {
 			break
@@ -78,20 +81,22 @@ func withoutPackage(err error) (text string, ofClient bool) {
 	return strings.ReplaceAll(text, "HTTPBaseURL", "--base-url"), ofClient
 }
 
-// reference returns where to look for a refusal err: the status, if e is what it came with,
-// and the request in the log of the server. It leaves out what the text has.
-func (e *exchange) reference(err error, text string) string {
+// located returns the text of err with where to look for a refusal: the status, if e is what
+// it came with, and the name of the request in the log of the server.
+func (e *exchange) located(err error, text string) string {
 	var parts []string
 	if e.refused() && !strings.Contains(text, strconv.Itoa(e.status)) {
 		parts = append(parts, "HTTP "+strconv.Itoa(e.status))
 	}
-	if refusal, ok := errors.AsType[*domain.Error](err); ok && !strings.Contains(text, refusal.RequestID) {
-		parts = append(parts, "request "+printable(refusal.RequestID))
+	if refusal, ok := errors.AsType[*domain.Error](err); ok && refusal.RequestID != "" {
+		request := "request " + printable(refusal.RequestID)
+		text = strings.Replace(text, " ("+request+")", "", 1) // the clients put it there for one code
+		parts = append(parts, request)
 	}
 	if len(parts) == 0 {
-		return ""
+		return text
 	}
-	return " (" + strings.Join(parts, ", ") + ")"
+	return text + " (" + strings.Join(parts, ", ") + ")"
 }
 
 // advice returns what to do about an error of a client, as far as there is something.
@@ -111,10 +116,21 @@ func (c *conn) advice(err error) string {
 	if split, ok := errors.AsType[*adminclient.LeadershipSplitError](err); ok {
 		return "codeq cluster transfer " + shellQuote(split.Leaders[0].NodeID) + " makes one node lead them all."
 	}
-	if wait, passes := domain.RetryAfter(err); passes {
+	return firstNonEmpty(later(err), c.wire.last.advice(err))
+}
+
+// later says when to try again after a refusal that passes by itself, and nothing for
+// another error.
+func later(err error) string {
+	wait, passes := domain.RetryAfter(err)
+	switch {
+	case !passes:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded): // the command has tried again itself
+		return "The server has not done it. Run the command again when it is well."
+	default:
 		return fmt.Sprintf("The server has not done it. The same command can succeed in %v.", wait)
 	}
-	return c.wire.last.advice(err)
 }
 
 // anotherToken says how to get a token that the server accepts. lacking says that the one
@@ -156,6 +172,8 @@ func (e *exchange) advice(err error) string {
 		return "Is --base-url or CODEQ_BASE_URL the address of a server that runs?"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "Run the command again when the server is well."
+	case !e.refused(): // it was no JSON
+		return "Is --base-url or CODEQ_BASE_URL the address of codeQ?"
 	default:
 		return ""
 	}

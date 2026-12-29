@@ -97,7 +97,7 @@ type identity struct{ base, apiKey string }
 // login returns the token for an email address and a password.
 func (i identity) login(ctx context.Context, cfg loginConfig, email, password string) (string, error) {
 	r := tokenRequest{
-		what: "login", base: i.base, flag: "--login-url", method: cfg.Method, headers: cfg.Headers,
+		what: nameLogin, base: i.base, flag: "--login-url", method: cfg.Method, headers: cfg.Headers,
 		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "idToken"),
 	}
 	vars := map[string]string{"email": email, "password": password, "apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")}

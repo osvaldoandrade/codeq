@@ -149,6 +149,6 @@ func (c *conn) toUnsubscribe(topic, name string, purge bool) (string, error) {
 	case err != nil:
 		return "", err
 	default:
-		return fmt.Sprintf("%s, with the %d tasks in its queue.", what, q.Ready+q.Delayed+q.InProgress+q.DLQ), nil
+		return fmt.Sprintf("%s, with the tasks in its queue (%d).", what, q.Ready+q.Delayed+q.InProgress+q.DLQ), nil
 	}
 }

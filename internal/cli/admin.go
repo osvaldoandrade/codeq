@@ -19,7 +19,7 @@ import (
 
 // adminCmd has the commands that concern a whole installation.
 func (a *app) adminCmd() *cobra.Command {
-	return group(&cobra.Command{Use: "admin", Short: "Backup of an installation"}, a.adminBackupCmd())
+	return group(&cobra.Command{Use: nameAdmin, Short: "Backup of an installation"}, a.adminBackupCmd())
 }
 
 // standardOutput stands for the standard output where a file is named.
@@ -41,7 +41,7 @@ func (a *app) adminBackupCmd() *cobra.Command {
 		return describeBackup(c.stdout, output, m)
 	})
 	cmd := &cobra.Command{
-		Use:   "backup",
+		Use:   nameBackup,
 		Short: "Take a backup of a running cluster, or check one",
 		Long: "Takes a backup of everything the cluster stores while it serves tasks, and checks it.\n\n" +
 			"The token needs the scope codeq:operator, and every member takes the request. One node has to lead every\n" +

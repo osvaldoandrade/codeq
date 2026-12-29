@@ -36,7 +36,7 @@ func (a *app) dlqListCmd() *cobra.Command {
 }
 
 func (a *app) dlqRequeueCmd() *cobra.Command {
-	b := bulk{verb: "requeued", sum: func(total int, more bool) any {
+	b := bulk{verb: "requeued", more: thereAreMore, sum: func(total int, more bool) any {
 		return domain.DLQRequeue{Requeued: total, Remaining: more}
 	}}
 	cmd := &cobra.Command{

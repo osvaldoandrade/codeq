@@ -33,6 +33,9 @@ const (
 	awaySeconds = 5
 	// drainIn is how long the worker waits for the last answers when it stops.
 	drainIn = 5 * time.Second
+
+	// flagWaitSeconds is a flag of v0.8.0. The client of the worker decides that now.
+	flagWaitSeconds = "wait-seconds"
 )
 
 func (a *app) workerCmd() *cobra.Command {
@@ -73,6 +76,9 @@ func (a *app) workerStartCmd() *cobra.Command {
 			"goes on until it is interrupted, or until the server refuses its token or its events.",
 		Example: "codeq worker start --events render_video --ack complete",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed(flagWaitSeconds) {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s --%s is ignored: the worker waits up to 30 seconds for a task\n", a.warn("[WARN]"), flagWaitSeconds)
+			}
 			a.asWorker = true
 			return start(cmd, args)
 		},
@@ -83,8 +89,8 @@ func (a *app) workerStartCmd() *cobra.Command {
 	flags.IntVar(&lease, "lease-seconds", 60, "How long a task stays claimed when the worker is gone")
 	flags.StringVar(&w.ack, "ack", ackAbandon, "What becomes of the tasks: abandon, complete, nack or none")
 	flags.IntVar(&w.nackDelay, "nack-delay", 5, "How many seconds a task waits after a nack")
-	flags.Int("wait-seconds", 0, "")
-	_ = flags.MarkDeprecated("wait-seconds", "it is ignored: the worker waits up to 30 seconds for a task")
+	flags.Int(flagWaitSeconds, 0, "")
+	_ = flags.MarkHidden(flagWaitSeconds)
 	_ = cmd.RegisterFlagCompletionFunc("ack", cobra.FixedCompletions([]cobra.Completion{ackAbandon, ackComplete, ackNack, ackNone}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }

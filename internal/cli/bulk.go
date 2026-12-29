@@ -9,15 +9,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// largestStep is how many tasks the server changes at most for one request.
-const largestStep = 1000
+const (
+	// largestStep is how many tasks the server changes at most for one request.
+	largestStep = 1000
+
+	thereAreMore = "there are more"
+)
 
 // bulk is a change of many tasks, which the server makes in steps.
 type bulk struct {
 	// limit is how many tasks it is for at most, and 0 for all.
 	limit int
-	// verb is what happens to the tasks: deleted, for example.
-	verb string
+	// verb is what happens to the tasks: deleted, for example. more is what the command says
+	// about the rest when the limit has ended it.
+	verb, more string
 	// step changes most tasks at most. It returns how many, and whether there are more.
 	step func(ctx context.Context, most int) (n int, more bool, err error)
 	// sum is the answer of the server, if it had done everything in one step.
@@ -37,12 +42,12 @@ func (c *conn) change(b bulk) error {
 		n, more, err := b.step(c.within(bulkIn), b.most(total))
 		if err != nil {
 			if total > 0 {
-				return c.about(nil, err, fmt.Sprintf("%d tasks were %s before that.", total, b.verb))
+				return c.about(nil, err, fmt.Sprintf("Tasks %s before that: %d.", b.verb, total))
 			}
 			return err
 		}
 		total += n
-		c.doing = func() string { return fmt.Sprintf("%d tasks %s so far", total, b.verb) }
+		c.doing = func() string { return fmt.Sprintf("Tasks %s so far: %d", b.verb, total) }
 		if !more || n == 0 || b.most(total) <= 0 {
 			return c.changed(b, total, steps, more)
 		}
@@ -60,11 +65,11 @@ func (b *bulk) most(done int) int {
 func (c *conn) changed(b bulk, total, steps int, more bool) error {
 	c.settled()
 	if !c.format.forPrograms() {
-		left := ""
+		rest := ""
 		if more {
-			left = ", and there are more"
+			rest = ", and " + b.more
 		}
-		return c.say("Tasks %s: %d%s", b.verb, total, left)
+		return c.say("Tasks %s: %d%s", b.verb, total, rest)
 	}
 	answer := c.answer()
 	if steps > 1 {

@@ -87,8 +87,11 @@ func (c *conn) described(text []byte) (*resource, error) {
 	if err := strictly(text, &d, "kind", "name", "spec"); err != nil {
 		return nil, err
 	}
-	if (d.Kind == kindSubscription) != (d.Topic != "") {
-		return nil, errors.New("a Subscription has the field topic, and nothing else has it")
+	if d.Kind == kindSubscription && d.Topic == "" {
+		return nil, fmt.Errorf("%s %s: topic is missing", d.Kind, d.Name)
+	}
+	if d.Kind != kindSubscription && d.Topic != "" {
+		return nil, fmt.Errorf("%s %s: only a %s has a topic", d.Kind, d.Name, kindSubscription)
 	}
 	r, err := c.resource(d.Kind, d.Topic, d.Name, d.Spec)
 	if err != nil {

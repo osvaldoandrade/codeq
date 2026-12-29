@@ -153,7 +153,7 @@ func (a *app) queueResumeCmd() *cobra.Command {
 
 func (a *app) queuePurgeCmd() *cobra.Command {
 	var state string
-	b := bulk{verb: "deleted", sum: func(total int, more bool) any {
+	b := bulk{verb: "deleted", more: thereAreMore, sum: func(total int, more bool) any {
 		return domain.QueuePurge{Purged: total, Remaining: more}
 	}}
 	cmd := &cobra.Command{
@@ -204,5 +204,5 @@ func (c *conn) toPurge(queue string, state domain.QueueState, limit int) (string
 	if limit > 0 && int64(limit) < there {
 		return fmt.Sprintf("This deletes %d of the %d %s tasks of the queue %s, with their results.", limit, there, state, queue), nil
 	}
-	return fmt.Sprintf("This deletes the %d %s tasks of the queue %s, with their results.", there, state, queue), nil
+	return fmt.Sprintf("This deletes the %s tasks of the queue %s (%d), with their results.", state, queue, there), nil
 }

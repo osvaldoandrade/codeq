@@ -221,7 +221,8 @@ func (a *app) taskDeleteCmd() *cobra.Command {
 
 func (a *app) taskCleanupCmd() *cobra.Command {
 	var before time.Time
-	b := bulk{verb: "deleted", sum: func(total int, _ bool) any {
+	// The server does not say whether there are more.
+	b := bulk{verb: "deleted", more: "there can be more", sum: func(total int, _ bool) any {
 		return struct {
 			Deleted int `json:"deleted"`
 		}{total}
@@ -235,11 +236,11 @@ func (a *app) taskCleanupCmd() *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: a.online(func(c *conn, _ []string) error {
 			err := c.confirm(func() (string, error) {
-				at := "now"
+				ended := "has ended"
 				if !before.IsZero() {
-					at = moment(&before)
+					ended = "ended before " + moment(&before)
 				}
-				return fmt.Sprintf("This deletes the finished tasks of all queues whose retention has ended before %s, with their results.", at), nil
+				return fmt.Sprintf("This deletes the finished tasks of all queues whose retention %s, with their results.", ended), nil
 			})
 			if err != nil {
 				return err

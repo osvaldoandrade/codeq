@@ -10,6 +10,9 @@ const (
 	nameWorker = "worker"
 	nameCreate = "create"
 	nameList   = "list"
+	nameAdmin  = "admin"
+	nameBackup = "backup"
+	nameLogin  = "login"
 
 	// Of columns.
 	headQueue    = "QUEUE"

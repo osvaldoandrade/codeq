@@ -27,7 +27,7 @@ type login struct {
 func (a *app) loginCmd() *cobra.Command {
 	l := &login{}
 	cmd := &cobra.Command{
-		Use:   "login",
+		Use:   nameLogin,
 		Short: "Get a token from an identity service and keep it in the profile",
 		Long: "Logs in at an identity service with an email address and a password, exchanges the token that it returns\n" +
 			"for one of codeQ, and keeps that in the profile. Asks for what is missing.\n\n" +

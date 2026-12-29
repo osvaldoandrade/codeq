@@ -37,7 +37,11 @@ func (w *worker) RoundTrip(r *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(&e.body, io.LimitReader(resp.Body, longestRefusal))
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(e.body.Bytes()))
-		w.warnOf(e, fmt.Sprintf("claim denied (%d): %s", e.status, strings.TrimSpace(e.body.String())))
+		text := strings.TrimSpace(e.body.String())
+		if e.moved != "" { // no other line says where to
+			text = strings.TrimSpace(text + " " + e.advice(nil))
+		}
+		w.warnOf(e, fmt.Sprintf("claim denied (%d): %s", e.status, text))
 	}
 	return resp, err
 }
