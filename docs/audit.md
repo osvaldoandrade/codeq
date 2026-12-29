@@ -53,6 +53,8 @@ misspelled filter does not answer with everybody's records.
 Only a page without a `nextCursor` is the last one. No index knows the action, the
 actor or the target, so a request with one of these filters reads at most 5,000
 records: its page can be short, or empty, and still have a `nextCursor`.
+[`codeq audit list`](cli.md#codeq-audit-list) has a flag for each of these parameters,
+and goes through the pages by itself.
 
 A node answers with the records it has. A follower can be a moment behind the
 leader, as in every other read.

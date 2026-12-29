@@ -291,16 +291,18 @@ var elsewhere = []string{
 	"codeq install", // install_test.go
 }
 
-// leaves returns the commands below cmd that do something.
-func leaves(cmd *cobra.Command) []*cobra.Command {
-	if !cmd.HasSubCommands() {
-		return []*cobra.Command{cmd}
-	}
+// below returns the commands below cmd, each group before the commands in it.
+func below(cmd *cobra.Command) []*cobra.Command {
 	var all []*cobra.Command
 	for _, sub := range cmd.Commands() {
-		all = append(all, leaves(sub)...)
+		all = append(append(all, sub), below(sub)...)
 	}
 	return all
+}
+
+// leaves returns the commands below cmd that do something.
+func leaves(cmd *cobra.Command) []*cobra.Command {
+	return slices.DeleteFunc(below(cmd), (*cobra.Command).HasSubCommands)
 }
 
 func TestEveryCommandHasATest(t *testing.T) {
