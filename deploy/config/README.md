@@ -148,6 +148,14 @@ framework print the list of routes to the standard output when the server starts
 `logLevel` says. It is off by default.
 [docs/observability.md](../../docs/observability.md#access-log) shows one.
 
+## The web console
+
+`console.enabled`, or `CONSOLE_ENABLED`, serves the
+[web console](../../docs/console.md) at `/console/` on the port of the API. It is
+off unless you set it. A server before v0.9.0 refuses the group as a key it does
+not know, so set it once every node runs v0.9.0 and delete it before a node goes
+back.
+
 ## Settings that widen access
 
 Nothing that widens access is on by default. The one setting for it is off

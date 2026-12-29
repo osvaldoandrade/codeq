@@ -18,7 +18,12 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxRequestBytes = 1 << 20
+const (
+	maxRequestBytes = 1 << 20
+
+	// topicParam is the name of the topic in the path.
+	topicParam = "topicName"
+)
 
 var errDeletionPolicy = domain.ErrInvalidRequest.Withf("'deletionPolicy=Delete' is required")
 
@@ -43,12 +48,12 @@ func NewHandler(service Service) *Handler {
 // Upsert handles an idempotent topic policy PUT.
 func (h *Handler) Upsert(c *gin.Context) {
 	var policy queuetopic.Policy
-	if err := decodePolicy(c, &policy); err != nil {
+	if err := decodeBody(c, &policy); err != nil {
 		leaderforward.WriteError(c, apierror.Body(err))
 		return
 	}
 
-	topic, created, _, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName"), policy)
+	topic, created, _, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param(topicParam), policy)
 	if err != nil {
 		leaderforward.WriteError(c, err)
 		return
@@ -62,7 +67,7 @@ func (h *Handler) Upsert(c *gin.Context) {
 
 // Get handles a tenant-scoped topic lookup.
 func (h *Handler) Get(c *gin.Context) {
-	topic, err := h.service.Get(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName"))
+	topic, err := h.service.Get(c.Request.Context(), middleware.GetTenantID(c), c.Param(topicParam))
 	if err != nil {
 		leaderforward.WriteError(c, err)
 		return
@@ -82,15 +87,22 @@ func (h *Handler) List(c *gin.Context) {
 }
 
 func (h *Handler) page(c *gin.Context) (queuetopic.Page, error) {
+	limit, cursor, err := pageParams(c)
+	if err != nil {
+		return queuetopic.Page{}, err
+	}
+	return h.service.List(c.Request.Context(), middleware.GetTenantID(c), limit, cursor)
+}
+
+// pageParams reads which page of a list a request asks for. A list takes no other
+// parameter.
+func pageParams(c *gin.Context) (limit int, cursor string, err error) {
 	params, err := query.Only(c.Request.URL.RawQuery, query.Limit, query.Cursor)
 	if err != nil {
-		return queuetopic.Page{}, err
+		return 0, "", err
 	}
-	limit, err := query.PageLimit(params)
-	if err != nil {
-		return queuetopic.Page{}, err
-	}
-	return h.service.List(c.Request.Context(), middleware.GetTenantID(c), limit, params.Get(query.Cursor))
+	limit, err = query.PageLimit(params)
+	return limit, params.Get(query.Cursor), err
 }
 
 // Delete requires the caller to state the destructive provider policy.
@@ -99,17 +111,19 @@ func (h *Handler) Delete(c *gin.Context) {
 		leaderforward.WriteError(c, errDeletionPolicy)
 		return
 	}
-	if err := h.service.Delete(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName")); err != nil {
+	if err := h.service.Delete(c.Request.Context(), middleware.GetTenantID(c), c.Param(topicParam)); err != nil {
 		leaderforward.WriteError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
 }
 
-func decodePolicy(c *gin.Context, policy *queuetopic.Policy) error {
+// decodeBody reads the body of a request: one JSON object with the fields of
+// into and no other.
+func decodeBody(c *gin.Context, into any) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestBytes))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(policy); err != nil {
+	if err := decoder.Decode(into); err != nil {
 		return err
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {

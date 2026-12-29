@@ -101,6 +101,7 @@ backoffBaseSeconds: 5             # the longest delay after the first delivery i
 #   maxQueuedPerQueue: 0      # waiting tasks of one tenant and command; 0 is no quota
 #   maxSchedulesPerTenant: 0
 #   maxTopicsPerTenant: 0
+#   maxSubscriptionsPerTopic: 16  # at most 100
 
 # How long the record of an administrative action is kept. This is the default;
 # see docs/audit.md.
@@ -150,6 +151,11 @@ webhooks:
 
 # Webhooks (optional): the key that signs result callbacks
 # webhookHmacSecret: your-secret-signing-key
+
+# The web console at http://localhost:8080/console/; sign in with the token of
+# the producer above. See docs/console.md. Env: CONSOLE_ENABLED.
+# console:
+#   enabled: true
 
 # Tracing (optional - requires Jaeger or Grafana Tempo)
 # tracingEnabled: false

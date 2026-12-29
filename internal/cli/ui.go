@@ -1,19 +1,19 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/fatih/color"
 )
 
+// ui are the colors of the output. A terminal shows them, and a file or a pipe gets the
+// text alone.
 type ui struct {
 	title func(a ...any) string
 	ok    func(a ...any) string
 	info  func(a ...any) string
 	warn  func(a ...any) string
 	err   func(a ...any) string
-	dim   func(a ...any) string
 }
 
 func newUI() *ui {
@@ -23,49 +23,17 @@ func newUI() *ui {
 		info:  color.New(color.FgCyan).SprintFunc(),
 		warn:  color.New(color.FgYellow).SprintFunc(),
 		err:   color.New(color.FgRed, color.Bold).SprintFunc(),
-		dim:   color.New(color.FgHiBlack).SprintFunc(),
 	}
 }
 
-func helpTemplate(ui *ui) string {
-	title := ui.title("codeq")
-	return fmt.Sprintf(`%s — CLI for codeQ
+// unset is what a setting shows that has no value.
+const unset = "<unset>"
 
-{{with .Long}}{{.}}
-
-{{end}}Usage:
-  {{.UseLine}}
-
-Commands:
-{{range .Commands}}{{if (or .IsAvailableCommand .IsAdditionalHelpTopicCommand)}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}
-
-Flags:
-  {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}
-
-Global Flags:
-  {{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}
-
-Config:
-  %s
-
-Examples:
-  codeq init
-  codeq auth login --email you@company.com
-  codeq task create --event render_video --priority 5 --payload '{"jobId":500}'
-  codeq worker start --events render_video --concurrency 5
-  codeq queue inspect render_video
-  codeq cluster members
-  codeq admin backup -o codeq.tar
-  codeq install --target kubernetes --size small
-
-`, title, configPath())
-}
-
+// maskToken returns enough of a secret to tell it from another one.
 func maskToken(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
-		return "<unset>"
+		return unset
 	}
 	if len(v) <= 8 {
 		return "****"

@@ -125,7 +125,9 @@ makes room for the next one and wakes a claim that waits.
 
 The two fields are also accepted for each item of `POST /tasks/batch`, on the
 producer stream (`concurrency_key`, `concurrency_limit`), by the Go producer client
-and by `codeq task create`. Every reader of the task gets them back.
+and by `codeq task create`. A message that is published to a topic has them
+[for all of its tasks](subscriptions.md#messages-that-share-a-key). Every reader of the
+task gets them back.
 
 The limit counts leases. A worker that goes on after its lease has run out works
 next to the one that got the task, or its room, after it. Send heartbeats, and stop

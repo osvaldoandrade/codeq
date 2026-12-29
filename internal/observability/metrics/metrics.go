@@ -10,6 +10,10 @@ const (
 
 const shardLabel = "shard"
 
+// topicLabel is the label of the metrics about published messages. Topic gives its
+// value.
+const topicLabel = "topic"
+
 // labelOutcome is the bounded outcome label shared by the reaper sweep and
 // JWKS refresh vectors; each vector documents its fixed value set.
 const labelOutcome = "outcome"
@@ -47,6 +51,28 @@ var (
 			Help:      "Total number of tasks created (enqueued).",
 		},
 		[]string{"command"},
+	)
+
+	// TopicPublishedTotal counts the messages published to a topic. A repeat of a
+	// message that is stored already does not count.
+	TopicPublishedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "topic_published_total",
+			Help:      "Total number of messages published to a topic.",
+		},
+		[]string{topicLabel},
+	)
+
+	// TopicFanoutTasksTotal counts the tasks that published messages became. They
+	// also count in TaskCreatedTotal, under the queues of the subscriptions.
+	TopicFanoutTasksTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "topic_fanout_tasks_total",
+			Help:      "Total number of tasks created for the subscriptions of a topic by the messages published to it.",
+		},
+		[]string{topicLabel},
 	)
 
 	TaskClaimedTotal = prometheus.NewCounterVec(
@@ -144,8 +170,8 @@ var (
 		[]string{"kind", "command", "outcome"},
 	)
 
-	// QuotaRefusedTotal counts the tasks, schedules and topics that a quota
-	// refused. The quota is the name of its setting under limits.
+	// QuotaRefusedTotal counts the tasks, schedules, topics and subscriptions that
+	// a quota refused. The quota is the name of its setting under limits.
 	QuotaRefusedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -257,6 +283,8 @@ func init() {
 		AbsoluteIdentityUsage, AbsoluteIdentityCapacity, AbsoluteIdentityRefused, AbsoluteExpiredPurged, AbsoluteCompletedPurged,
 		ReaperTicks,
 		TaskCreatedTotal,
+		TopicPublishedTotal,
+		TopicFanoutTasksTotal,
 		TaskClaimedTotal,
 		ClaimAttemptsTotal,
 		TaskCompletedTotal,

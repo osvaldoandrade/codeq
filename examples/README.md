@@ -1,26 +1,40 @@
-# codeq Examples
+# codeq examples
 
-This directory hosts long-form examples that complement the per-feature
-documentation under [`docs/`](../docs/).
+These programs use only the public Go packages. They are built and tested with the
+repository.
 
-## Contents
+| Program | What it does |
+|---|---|
+| [`producer`](producer/main.go) | creates a task and waits for its result |
+| [`worker`](worker/main.go) | does the tasks of the producer until it is told to stop |
+| [`admin`](admin/main.go) | gives their queue a policy, adds a schedule and gives some of the dead letters another try |
+| [`custom-auth`](custom-auth/main.go) | runs a server with an authentication provider of its own. [custom-auth-plugin.md](custom-auth-plugin.md) explains how a provider is written, registered and selected |
 
-- [`custom-auth/`](custom-auth) — a server binary with its own
-  authentication provider compiled in. It calls `pkg/server.Main`, uses only
-  the public packages, and is built and tested with the repository.
-- [`custom-auth-plugin.md`](custom-auth-plugin.md) — walk-through of that
-  program: how a provider is written, registered and selected.
+## Run them
 
-## Where the runnable examples went
+Start a server as the [quick start](../README.md#quick-start) says. Its tokens are all
+`dev-token`:
 
-Framework-specific integration examples for languages other than Go
-were removed when codeq dropped non-Go SDKs. The supported client path
-is now:
+```bash
+export CODEQ_URL=http://localhost:8080
+export CODEQ_ADMIN_TOKEN=dev-token CODEQ_PRODUCER_TOKEN=dev-token CODEQ_WORKER_TOKEN=dev-token
+go run ./examples/admin
+go run ./examples/worker
+```
 
-- The Go SDK in [`pkg/producerclient`](../pkg/producerclient) and
-  [`pkg/workerclient`](../pkg/workerclient) for programs in Go. The
-  [README](../README.md#go-sdk) shows a producer and the handler of a worker.
-- The HTTP API for everything else (any language with an HTTP client). The
-  [quick start](../README.md#quick-start) shows its requests.
-- [The gRPC streams](../docs/streams.md), for a client you generate from the proto
-  files under [`api/proto`](../api/proto).
+The worker runs until you press Ctrl-C. Start the producer in another terminal, with the
+same variables. It prints `sent: message-1042`:
+
+```bash
+go run ./examples/producer
+```
+
+Each of the three warns that the connection is not encrypted, because this server has no
+certificate. `Insecure: true` in the `Config` says that this is meant.
+
+## Other languages
+
+There is no client library for them. A program uses the HTTP API, whose requests are in
+the [quick start](../README.md#quick-start), or [the gRPC streams](../docs/streams.md)
+with a client that you generate from the proto files under
+[`api/proto`](../api/proto).

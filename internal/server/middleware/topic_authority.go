@@ -21,11 +21,13 @@ const topicControllerKey = "topicControllerAuthorized"
 
 var topicAuthorityHTTP = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// topicRoute reports whether the route of the request is one that
+// codeq:topics:manage opens (docs/platform-topic-authority.md).
 func topicRoute(c *gin.Context) bool {
 	switch c.FullPath() {
-	case "/v1/codeq/admin/topics/:topicName":
+	case "/v1/codeq/admin/topics/:topicName", "/v1/codeq/admin/topics/:topicName/subscriptions/:name":
 		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete
-	case "/v1/codeq/admin/topics", "/v1/codeq/admin/queues/:command":
+	case "/v1/codeq/admin/topics", "/v1/codeq/admin/topics/:topicName/subscriptions", "/v1/codeq/admin/queues/:command":
 		return c.Request.Method == http.MethodGet
 	default:
 		return false

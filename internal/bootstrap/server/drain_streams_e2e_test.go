@@ -1,11 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -28,138 +30,331 @@ func withBothStreams(t *testing.T) func(*config.Config) {
 	return func(cfg *config.Config) { cfg.WorkerStreamAddr, cfg.ProducerStreamAddr = freeAddr(t), freeAddr(t) }
 }
 
-// runWorker runs a worker for a command on the stream of a node. ended gets what Run
-// returns.
-func runWorker(t *testing.T, n *versionNode, command string, h workerclient.Handler) (ended <-chan error) {
+// streamsOf returns the addresses of the worker streams and of the producer streams of some
+// nodes.
+func streamsOf(nodes []*versionNode) (workers, producers []string) {
+	for _, n := range nodes {
+		workers, producers = append(workers, n.app.Config.WorkerStreamAddr), append(producers, n.app.Config.ProducerStreamAddr)
+	}
+	return workers, producers
+}
+
+// heldWorker is a worker of the Go SDK with one handler, which works on a task until the
+// test lets it finish.
+type heldWorker struct {
+	t *testing.T
+	// began gets the ID of a task, finish ends its handler, and settled says what became of
+	// it.
+	began   chan string
+	finish  chan struct{}
+	settled chan error
+}
+
+// runWorker runs a worker for RENDER that knows some streams, until the test is over.
+func runWorker(t *testing.T, streams []string, leaseSeconds int, changes ...func(*workerclient.Config)) *heldWorker {
 	t.Helper()
-	wait.Listening(t, n.app.Config.WorkerStreamAddr)
-	worker, err := workerclient.New(workerclient.Config{
-		Addr: n.app.Config.WorkerStreamAddr, Token: fwdToken, Commands: []string{command}, Concurrency: 2,
-		Insecure: true, Logger: slog.New(slog.DiscardHandler),
-	})
+	w := &heldWorker{t: t, began: make(chan string, 1), finish: make(chan struct{}), settled: make(chan error, 1)}
+	cfg := workerclient.Config{
+		Addr: strings.Join(streams, ","), Token: fwdToken, Commands: []string{"RENDER"}, LeaseSeconds: leaseSeconds,
+		Insecure: true, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
+		OnSettled: func(_ workerclient.Task, err error) { w.settled <- err },
+	}
+	for _, change := range changes {
+		change(&cfg)
+	}
+	worker, err := workerclient.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	ran, over := make(chan error, 1), make(chan struct{})
-	go func() { ran <- worker.Run(ctx, h); close(over) }()
-	t.Cleanup(func() { stop(); <-over; _ = worker.Close() })
-	return ran
-}
-
-// connectProducer opens a session on the producer stream of a node.
-func connectProducer(t *testing.T, n *versionNode) *producerclient.Session {
-	t.Helper()
-	wait.Listening(t, n.app.Config.ProducerStreamAddr)
-	client, err := producerclient.New(producerclient.Config{
-		Addr: n.app.Config.ProducerStreamAddr, Token: fwdToken, Insecure: true, Logger: slog.New(slog.DiscardHandler),
+	ended := make(chan error, 1)
+	go func() {
+		ended <- worker.Run(ctx, func(ctx context.Context, task workerclient.Task) workerclient.Result {
+			w.began <- task.ID
+			select {
+			case <-w.finish:
+				return workerclient.Completed(nil)
+			case <-ctx.Done():
+				return workerclient.NackWithBackoff(context.Cause(ctx).Error())
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		stop()
+		if err := <-ended; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+		_ = worker.Close()
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := client.Connect(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close(); _ = client.Close() })
-	return session
+	return w
 }
 
-// clientsOnStreams puts a worker and a producer on the streams of a node. The function it
-// returns waits until the node has told both to leave.
-func clientsOnStreams(t *testing.T, n *versionNode) (awaitEnd func()) {
+// takes creates a task, and returns its ID once the worker has it.
+func (w *heldWorker) takes(producer *producerclient.Client) (id string) {
+	w.t.Helper()
+	id, err := producer.Produce(w.t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	select {
+	case got := <-w.began:
+		if got != id {
+			w.t.Fatalf("the worker has got %s, want %s", got, id)
+		}
+	case <-time.After(wait.DefaultTimeout):
+		w.t.Fatalf("the worker has not got %s", id)
+	}
+	return id
+}
+
+// finishes lets the handler finish, and waits until a server has stored that.
+func (w *heldWorker) finishes() {
+	w.t.Helper()
+	select {
+	case w.finish <- struct{}{}:
+	case err := <-w.settled:
+		w.t.Fatalf("the handler has ended before it was done: %v", err)
+	}
+	select {
+	case err := <-w.settled:
+		if err != nil {
+			w.t.Errorf("the task of the worker did not end as its handler said: %v", err)
+		}
+	case <-time.After(time.Minute):
+		w.t.Fatal("no server has stored what the handler returned")
+	}
+}
+
+// expectDone checks that a node has a task as completed by its first delivery.
+func expectDone(t *testing.T, on *versionNode, id string) {
 	t.Helper()
-	ran := runWorker(t, n, "NOTHING", func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
-	session := connectProducer(t, n)
+	var task domain.Task
+	code, body := doJSON(t, t.Context(), http.MethodGet, on.server.URL+pathTasks+"/"+id, fwdToken, nil, &task)
+	if code != http.StatusOK || task.Status != domain.StatusCompleted || task.Attempts != 1 {
+		t.Errorf("%s answers %d %s; want task %s completed after one delivery", on.id, code, body, id)
+	}
+}
+
+// keepCreating creates tasks for ARCHIVE, one after the other, until expectAll is called.
+// That one checks that a node has each of them once. None may fail. created counts them.
+func keepCreating(t *testing.T, producer *producerclient.Client) (created *atomic.Int64, expectAll func(on *versionNode)) {
+	t.Helper()
+	enough, ended := make(chan struct{}), make(chan struct{})
+	created = new(atomic.Int64)
+	go func() {
+		defer close(ended)
+		for {
+			if _, err := producer.Produce(t.Context(), producerclient.CreateRequest{Command: "ARCHIVE", Payload: []byte(`{}`)}); err != nil {
+				t.Errorf("after %d creates one has failed: %v", created.Load(), err)
+				return
+			}
+			created.Add(1)
+			select {
+			case <-enough:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(func() { <-ended })
+	return created, func(on *versionNode) {
+		t.Helper()
+		close(enough)
+		<-ended
+		var queue domain.QueueStats
+		code, body := doJSON(t, t.Context(), http.MethodGet, on.server.URL+"/v1/codeq/admin/queues/ARCHIVE", fwdToken, nil, &queue)
+		if code != http.StatusOK || queue.Ready != created.Load() {
+			t.Errorf("%s answers %d %s; want the %d tasks that were created", on.id, code, body, created.Load())
+		}
+	}
+}
+
+// oldWorker opens a worker stream by its name from before v0.9.0. A client of that time
+// does not know Drain, or ends with it. A node that does not lead serves it as well.
+func oldWorker(t *testing.T, addr string) workerpb.WorkerStream_StreamClient {
+	t.Helper()
+	wait.Listening(t, addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	stream, err := workerpb.NewWorkerStreamClient(workerPort(ctx, t, addr, insecure.NewCredentials()).conn).Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}}
+	if ack := answerTo(t, stream, hello); ack.GetHelloAck() == nil {
+		t.Fatalf("Hello is answered with %v", ack)
+	}
+	return stream
+}
+
+// takeOn has a worker stream take a task that waits, and returns its ID.
+func takeOn(t *testing.T, stream workerpb.WorkerStream_StreamClient, command string) (id string) {
+	t.Helper()
+	ready := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: 1}}}
+	got := answerTo(t, stream, ready)
+	if id = got.GetTask().GetTask().GetId(); id == "" {
+		t.Fatalf("a Ready is answered with %v, want a task", got)
+	}
+	return id
+}
+
+// clientsOnStreams puts a worker and a producer on the streams of a node, by their names
+// from before v0.9.0. The function it returns waits until the node has told both to leave.
+func clientsOnStreams(t *testing.T, n *versionNode) (awaitDrain func()) {
+	t.Helper()
+	worker, addr := oldWorker(t, n.app.Config.WorkerStreamAddr), n.app.Config.ProducerStreamAddr
+	wait.Listening(t, addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	producer, err := producerpb.NewProducerStreamClient(producerPort(ctx, t, addr, insecure.NewCredentials()).conn).Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: fwdToken}}}
+	if ack := answerTo(t, producer, hello); ack.GetHelloAck() == nil {
+		t.Fatalf("Hello is answered with %v", ack)
+	}
 	return func() {
 		t.Helper()
-		select {
-		case err := <-ran:
-			if !errors.Is(err, workerclient.ErrDraining) {
-				t.Errorf("Run = %v, want ErrDraining", err)
-			}
-		case <-time.After(time.Minute):
-			t.Fatal("nobody has told the worker to leave")
+		if ev := heardOn(t, worker); ev.GetDrain() == nil {
+			t.Errorf("the worker is told %v, want a Drain", ev)
 		}
-		wait.Until(t, wait.DefaultTimeout, "the producer to be told to leave", func() bool {
-			_, err := session.Produce(t.Context(), producerclient.CreateRequest{Command: "NOTHING", Payload: []byte(`1`)})
-			return errors.Is(err, producerclient.ErrDraining)
-		})
+		if ev := heardOn(t, producer); ev.GetDrain() == nil {
+			t.Errorf("the producer is told %v, want a Drain", ev)
+		}
 	}
 }
 
 // TestTheStreamsOfANodeThatStops end without a loss. What a worker reports on its stream
-// only a leader can store, so the node keeps its shards until the worker has reported. No
-// other node takes a create on a stream until then, so this one goes on taking them.
+// only a leader can store, so the node keeps its shards for a worker whose lease is too
+// short to wait for the next leader. No other node takes a create on a stream until then, so
+// this one goes on taking them. All clients go on at the next leader, and no create fails.
 func TestTheStreamsOfANodeThatStops(t *testing.T) {
-	const shards = 2
+	const shards, lease = 2, 2
 	c, _ := startSharded(t, shards, withBothStreams(t))
 	leader := c.gather(shards)
 	leader.app.drain.balancer = 0
-	session := connectProducer(t, leader)
-	create := func(command string) (string, error) {
-		return session.Produce(t.Context(), producerclient.CreateRequest{Command: command, Payload: []byte(`{}`)})
-	}
-	kept := map[string]domain.TaskStatus{} // the tasks that the node has acknowledged
-	rendered, err := create("RENDER")
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept[rendered] = domain.StatusCompleted
-	started, finish := make(chan struct{}), make(chan struct{})
-	ran := runWorker(t, leader, "RENDER", func(context.Context, workerclient.Task) workerclient.Result {
-		close(started)
-		<-finish
-		return workerclient.Completed(nil)
-	})
-	<-started
+	workers, producers := streamsOf(c.nodes)
+	producer, worker := producerOn(t, producers...), runWorker(t, workers, lease)
+	rendered := worker.takes(producer)
+	created, expectCreated := keepCreating(t, producer)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	balancer := workerPort(ctx, t, leader.app.Config.WorkerStreamAddr, insecure.NewCredentials())
 	health := balancer.watch(balancer.v1)
 	balancer.told(health, serving)
 
-	began, stopped := time.Now(), make(chan struct{})
+	stopped := make(chan struct{})
 	go func() { c.drain(leader); close(stopped) }()
 	balancer.told(health, notServing) // long before the node has stopped
-	createUntil := func(enough func(created int) bool) (err error) {
-		for created := 0; err == nil && !enough(created); created++ {
-			var id string
-			if id, err = create("ARCHIVE"); err == nil {
-				kept[id] = domain.StatusPending
-			}
-		}
-		return err
-	}
 	told, leave := leader.app.drain.workers.notice.Join()
 	leave()
 	<-told.Given()
-	if err := createUntil(func(created int) bool { return created == 20 }); err != nil {
-		t.Errorf("a create while the worker finishes its task: %v", err)
-	}
+	before := created.Load()
 	select {
 	case <-stopped:
-		t.Error("the node has stopped while a worker had a task")
-	default:
+		t.Error("the node has stopped while a worker had a task that it could not keep")
+	case <-time.After(3 * lease * time.Second): // the worker has renewed its lease meanwhile
 	}
-	close(finish)
-	if err := createUntil(func(int) bool { return false }); !errors.Is(err, producerclient.ErrDraining) {
-		t.Errorf("after %d creates the producer got %v, want ErrDraining", len(kept), err)
+	if n := created.Load() - before; n < 20 {
+		t.Errorf("%d creates while the node waited for the worker, want them to go on", n)
 	}
-	if err := <-ran; !errors.Is(err, workerclient.ErrDraining) || status.Code(err) != codes.Unknown {
-		t.Errorf("Run = %v, want ErrDraining and nothing else", err)
-	}
+	worker.finishes()
+	finished := time.Now()
 	<-stopped
+	if took := time.Since(finished); took > 10*time.Second {
+		t.Errorf("the node stopped %s after its last worker had left", took)
+	}
+	heir := c.gather(shards)
+	expectDone(t, heir, rendered)
+	next := worker.takes(producer)
+	worker.finishes()
+	expectDone(t, heir, next)
+	expectCreated(heir)
+}
+
+// TestAWorkerWhoseLeaseLastsLeavesANodeThatStops at once: nobody waits for its handler,
+// which can take long, and the next leader stores the result.
+func TestAWorkerWhoseLeaseLastsLeavesANodeThatStops(t *testing.T) {
+	const shards, lease = 2, 120
+	c, _ := startSharded(t, shards, withBothStreams(t))
+	leader := c.gather(shards)
+	leader.app.drain.balancer = 0
+	workers, producers := streamsOf(c.nodes)
+	producer, worker := producerOn(t, producers...), runWorker(t, workers, lease)
+	rendered := worker.takes(producer)
+
+	began := time.Now()
+	c.drain(leader)
 	if took := time.Since(began); took > 10*time.Second {
-		t.Errorf("the node stopped %s after the signal, its clients had left long before", took)
+		t.Errorf("the node stopped after %s, although no client needed it any more", took)
 	}
-	heir := c.nodes[slices.IndexFunc(c.nodes, func(n *versionNode) bool { return n != leader })]
-	for id, want := range kept {
-		var task domain.Task
-		if code, body := doJSON(t, t.Context(), http.MethodGet, heir.server.URL+pathTasks+"/"+id, fwdToken, nil, &task); code != http.StatusOK || task.Status != want {
-			t.Errorf("task %s was acknowledged, and %s has %d %s; want it %s", id, heir.id, code, body, want)
+	worker.finishes()
+	heir := c.gather(shards)
+	expectDone(t, heir, rendered)
+	next := worker.takes(producer)
+	worker.finishes()
+	expectDone(t, heir, next)
+}
+
+// closingStream says when the client closes its side of a stream.
+type closingStream struct {
+	grpc.ClientStream
+	closed func()
+}
+
+func (s closingStream) CloseSend() error {
+	s.closed()
+	return s.ClientStream.CloseSend()
+}
+
+// TestAResultWaitsForTheNextLeader: a client from before v0.8.0 holds a node that stops
+// until its time is over. A worker of the SDK has left by then, and no node stores its
+// result before the next one leads. It keeps the result until then, and does not warn of a
+// stop that it was told about.
+func TestAResultWaitsForTheNextLeader(t *testing.T) {
+	const shards, grace, lease = 2, 10, 60
+	c, _ := startSharded(t, shards, withBothStreams(t), func(cfg *config.Config) { cfg.Shutdown.GracePeriodSeconds = grace })
+	leader := c.gather(shards)
+	leader.app.drain.balancer = 0
+	workers, producers := streamsOf(c.nodes)
+	producer := producerOn(t, producers...)
+	if _, err := producer.Produce(t.Context(), producerclient.CreateRequest{Command: "ARCHIVE", Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	takeOn(t, oldWorker(t, leader.app.Config.WorkerStreamAddr), "ARCHIVE")
+	var warnings bytes.Buffer
+	t.Cleanup(func() { // when the worker has ended
+		if warnings.Len() > 0 {
+			t.Errorf("the worker warns:\n%s", warnings.String())
 		}
+	})
+	left := make(chan struct{}, 1)
+	leaves := func(ctx context.Context, desc *grpc.StreamDesc, conn *grpc.ClientConn, method string, open grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		stream, err := open(ctx, desc, conn, method, opts...)
+		return closingStream{stream, func() {
+			select {
+			case left <- struct{}{}:
+			default:
+			}
+		}}, err
 	}
+	worker := runWorker(t, workers, lease, func(cfg *workerclient.Config) {
+		cfg.Logger = slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		cfg.DialOptions = []grpc.DialOption{grpc.WithStreamInterceptor(leaves)}
+	})
+	rendered := worker.takes(producer)
+
+	stopped := make(chan struct{})
+	go func() { c.drain(leader); close(stopped) }()
+	select {
+	case <-left:
+	case <-stopped:
+		t.Fatal("the node has stopped, and the worker had not left it before")
+	}
+	worker.finishes()
+	<-stopped
+	expectDone(t, c.gather(shards), rendered)
 }
 
 // TestAStopEndsInTime although a worker on a stream never ends, a claim waits for longer
@@ -170,18 +365,11 @@ func TestAStopEndsInTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, _ := startSharded(t, shards, withBothStreams(t), func(cfg *config.Config) { cfg.Shutdown.GracePeriodSeconds = int(grace.Seconds()) })
 			leader := c.gather(shards)
-			session := connectProducer(t, leader)
-			if _, err := session.Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
+			producer := producerOn(t, leader.app.Config.ProducerStreamAddr)
+			if _, err := producer.Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
 				t.Fatal(err)
 			}
-			started, forever := make(chan struct{}), make(chan struct{})
-			ran := runWorker(t, leader, "RENDER", func(context.Context, workerclient.Task) workerclient.Result {
-				close(started)
-				<-forever
-				return workerclient.Completed(nil)
-			})
-			defer func() { close(forever); <-ran }()
-			<-started
+			takeOn(t, oldWorker(t, leader.app.Config.WorkerStreamAddr), "RENDER")
 			answered := make(chan struct{})
 			go func() {
 				defer close(answered)
@@ -216,38 +404,23 @@ func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wait.Listening(t, cfg.WorkerStreamAddr)
-	conn, err := grpc.NewClient(cfg.WorkerStreamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	stream, err := workerpb.NewWorkerStreamClient(conn).Stream(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream := oldWorker(t, cfg.WorkerStreamAddr)
 	say := func(ev *workerpb.WorkerEvent) {
 		t.Helper()
 		if err := stream.Send(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	hear := func(what string, heard func(*workerpb.ServerEvent) bool) *workerpb.ServerEvent {
+	hear := func(what string, heard func(*workerpb.ServerEvent) bool) {
 		t.Helper()
-		ev, err := stream.Recv()
-		if err != nil || !heard(ev) {
+		if ev, err := stream.Recv(); err != nil || !heard(ev) {
 			t.Fatalf("the worker got %v, %v; want %s", ev, err, what)
 		}
-		return ev
 	}
-	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}})
-	hear("HelloAck", func(ev *workerpb.ServerEvent) bool { return ev.GetHelloAck() != nil })
-	node := &versionNode{app: app}
-	if _, err := connectProducer(t, node).Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
+	if _, err := producerOn(t, cfg.ProducerStreamAddr).Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"RENDER"}, Count: 1}}})
-	task := hear("a task", func(ev *workerpb.ServerEvent) bool { return ev.GetTask() != nil }).GetTask().GetTask().GetId()
+	task := takeOn(t, stream, "RENDER")
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- app.Drain(context.Background(), &http.Server{}, "a test") }()

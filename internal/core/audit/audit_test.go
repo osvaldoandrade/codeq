@@ -63,6 +63,8 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 	absent := func(e *Entry) { e.Versions(0, 0); commit(e) }
 	cannotStage := func(e *Entry) { e.Stage(func(Record) error { return errors.New("no room") }); e.Applied() }
 	count := func(n int) func(*Entry) { return func(e *Entry) { e.Count("requeued", n) } }
+	countAndCommit := func(n int) func(*Entry) { return func(e *Entry) { count(n)(e); commit(e) } }
+	countAndStage := func(n int) func(*Entry) { return func(e *Entry) { count(n)(e); stage(e) } }
 	handOn := func(e *Entry) { count(64)(e); e.HandedOn() }
 
 	for _, tc := range []struct {
@@ -83,20 +85,25 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 		{"nothing to remove", absent, success, Silent, ""},
 		{"counted some", count(64), success, Owed, Succeeded},
 		{"counted none", count(0), success, Silent, ""},
+		{"counted some, and then its last commit", countAndCommit(64), success, Owed, Succeeded},
+		{"counted none, so the last commit is the whole action", countAndCommit(0), success, Settled, Succeeded},
 
 		{"refused by a rule", nothing, refusal, Owed, Refused},
 		{"refused with its batch, so the record in it is lost too", stage, refusal, Owed, Refused},
 		{"refused before it counted any", count(0), refusal, Owed, Refused},
 		{"refused after some commits", count(64), refusal, Owed, Partial},
+		{"refused with its last batch after some commits", countAndStage(64), refusal, Owed, Partial},
 
 		{"unknown: the record shares the fate of the batch", stage, unknown, Settled, Unknown},
 		{"unknown after its commit", nothing, unknown, Owed, Unknown},
 		{"unknown on the way", count(64), unknown, Owed, Unknown},
+		{"unknown in the last batch after some commits", countAndStage(64), unknown, Owed, Unknown},
 		{"unknown, and nothing to change", unchanged, unknown, Silent, ""},
 
 		{"failed", nothing, failure, Silent, ""},
 		{"failed with its batch", stage, failure, Silent, ""},
 		{"failed on the way", count(64), failure, Owed, Partial},
+		{"failed with its last batch after some commits", countAndStage(64), failure, Owed, Partial},
 		{"no leader", nothing, noLeader, Silent, ""},
 		{"the leader left on the way", count(64), noLeader, Owed, Partial},
 		{"the client left before it began", nothing, cut, Silent, ""},
@@ -203,7 +210,7 @@ func TestEveryErrorCodeIsARefusalOrAStop(t *testing.T) {
 		domain.ErrEventTypeNotAllowed, domain.ErrWebhookNotAllowed, domain.ErrNotLeaseOwner, domain.ErrBatchRefused,
 		domain.ErrNotFound, domain.ErrTaskNotFound,
 		domain.ErrTaskInProgress, domain.ErrTaskNotInProgress, domain.ErrTaskAlreadyFinished, domain.ErrTaskNotInDLQ, domain.ErrCancelNotRequested,
-		domain.ErrIdempotencyConflict, domain.ErrTaskIDConflict, domain.ErrTopicInUse, domain.ErrTaskExpired,
+		domain.ErrIdempotencyConflict, domain.ErrTaskIDConflict, domain.ErrTopicInUse, domain.ErrSubscriptionInUse, domain.ErrTaskExpired,
 		domain.ErrValidationFailed, domain.ErrStorageCapacity, domain.ErrAbsoluteExpiryCapacity, domain.ErrQueueFull, domain.ErrQuotaExceeded,
 		domain.ErrMemberRefused, domain.ErrQuorumAtRisk,
 		domain.ErrBackupInProgress, domain.ErrLeadershipSplit,

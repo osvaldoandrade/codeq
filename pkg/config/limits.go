@@ -18,7 +18,8 @@ const (
 	// more often than once a second.
 	DefaultMinScheduleIntervalSeconds = 1
 
-	DefaultMaxReadyPerStream = int64(1024)
+	DefaultMaxReadyPerStream        = int64(1024)
+	DefaultMaxSubscriptionsPerTopic = int64(16)
 )
 
 const (
@@ -31,6 +32,10 @@ const (
 	maxBodyBytes  = int64(256 << 20)
 	maxBatchItems = 10000
 	maxQuota      = int64(1e12)
+	// maxSubscriptions is the highest limits.maxSubscriptionsPerTopic. A
+	// message is stored once for every subscription, and each copy names all of
+	// them.
+	maxSubscriptions = 100
 )
 
 // LimitsConfig declares how large a request may be, how far ahead a task may
@@ -76,7 +81,8 @@ type LimitsConfig struct {
 	// nil the default. Env LIMITS_MAX_READY_PER_STREAM.
 	MaxReadyPerStream *int64 `yaml:"maxReadyPerStream"`
 
-	// The quotas. Each one is off, which is zero, until it is set.
+	// The quotas. Each one is off, which is zero, until it is set, except the
+	// one for the subscriptions of a topic.
 	//
 	// MaxQueuedPerQueue bounds the tasks that wait in one queue, which is one
 	// command of one tenant, ready and delayed tasks together. The nodes of a
@@ -88,8 +94,9 @@ type LimitsConfig struct {
 	// LIMITS_MAX_TOPICS_PER_TENANT.
 	MaxSchedulesPerTenant int64 `yaml:"maxSchedulesPerTenant"`
 	MaxTopicsPerTenant    int64 `yaml:"maxTopicsPerTenant"`
-	// MaxSubscriptionsPerTopic will bound the subscriptions of a topic once
-	// topics have them (ADR 0025). Until then it does nothing.
+	// MaxSubscriptionsPerTopic bounds the subscriptions of a topic (default 16,
+	// at most 100). A message that is published to the topic is stored once for
+	// each of them. Zero means the default.
 	// Env LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC.
 	MaxSubscriptionsPerTopic int64 `yaml:"maxSubscriptionsPerTopic"`
 }
@@ -106,6 +113,7 @@ func (l LimitsConfig) OrDefaults() LimitsConfig {
 	l.MaxClaimBatch = cmp.Or(l.MaxClaimBatch, DefaultMaxClaimBatch)
 	l.MinScheduleIntervalSeconds = cmp.Or(l.MinScheduleIntervalSeconds, DefaultMinScheduleIntervalSeconds)
 	l.MaxReadyPerStream = cmp.Or(l.MaxReadyPerStream, &readyPerStream)
+	l.MaxSubscriptionsPerTopic = cmp.Or(l.MaxSubscriptionsPerTopic, DefaultMaxSubscriptionsPerTopic)
 	return l
 }
 
@@ -151,7 +159,7 @@ func validateLimits(c *Config) []error {
 	within("limits.maxQueuedPerQueue", l.MaxQueuedPerQueue, 0, maxQuota)
 	within("limits.maxSchedulesPerTenant", l.MaxSchedulesPerTenant, 0, maxQuota)
 	within("limits.maxTopicsPerTenant", l.MaxTopicsPerTenant, 0, maxQuota)
-	within("limits.maxSubscriptionsPerTopic", l.MaxSubscriptionsPerTopic, 0, maxQuota)
+	within("limits.maxSubscriptionsPerTopic", l.MaxSubscriptionsPerTopic, 1, maxSubscriptions)
 	if c.Raft.Enabled && l.MaxBodyBytes > MaxRaftBodyBytes && l.MaxBodyBytes <= maxBodyBytes {
 		errs = append(errs, &ValueError{Key: keyMaxBodyBytes, Problem: fmt.Sprintf("must be at most %d when raft is enabled: a follower forwards no larger request to the leader", MaxRaftBodyBytes)})
 	}

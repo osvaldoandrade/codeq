@@ -45,6 +45,8 @@ const (
 	formerKey      = "the-same-request"
 	formerName     = "the-named-task"
 	formerTopic    = "former-topic"
+	formerSilent   = "former-silent" // a topic without subscriptions
+	formerMessage  = "the-published-message"
 	formerSchedule = "former-schedule"
 )
 
@@ -275,6 +277,9 @@ func (c *formerCluster) prepare() *formerWorld {
 	w.looksWaiting = c.task(first, "FORMER_WAITING", nil)
 	c.expect(c.call(first, http.MethodPost, pathAdminQueues+"/FORMER_PAUSED/pause", fwdToken, nil, nil), http.StatusOK, "", "pause under node-1")
 	c.expect(c.call(first, http.MethodPut, pathAdmin+"/topics/"+formerTopic, fwdToken, formerPolicy(5), nil), http.StatusCreated, "", "topic under node-1")
+	c.subscribe(first, fanBilling)
+	c.publish(first, map[string]any{keyMessageID: formerMessage}, fanBilling)
+	c.expect(c.call(first, http.MethodPut, topicPath(formerSilent), fwdToken, formerPolicy(5), nil), http.StatusCreated, "", "topic without subscriptions under node-1")
 	c.expect(c.call(first, http.MethodPut, pathSchedules+"/"+formerSchedule, fwdToken, formerCron("@yearly"), nil), http.StatusCreated, "", "schedule under node-1")
 	// Each of these requests wrote, and a write that a majority takes is its
 	// confirmation: none of them waited for a round.
@@ -319,6 +324,9 @@ func (c *formerCluster) prepare() *formerWorld {
 	c.expect(c.call(heir, http.MethodPost, pathAdminQueues+"/FORMER_RUNNING/pause", fwdToken, nil, nil), http.StatusOK, "", "pause under the new leader")
 	c.expect(c.call(heir, http.MethodPut, pathAdmin+"/topics/"+formerTopic, fwdToken, formerPolicy(7), nil), http.StatusOK, "", "topic under the new leader")
 	c.expect(c.call(heir, http.MethodPut, pathSchedules+"/"+formerSchedule, fwdToken, formerCron("@monthly"), nil), http.StatusOK, "", "schedule under the new leader")
+	c.expect(c.call(heir, http.MethodPut, subscriptionPath(fanTopic, fanBilling), fwdToken, formerPolicy(7), nil), http.StatusOK, "", "subscription under the new leader")
+	c.expect(c.call(heir, http.MethodPost, queuePath(fanQueue)+"/purge?state=ready", fwdToken, nil, nil), http.StatusOK, "", "purge of the subscription under the new leader")
+	c.expect(c.call(heir, http.MethodPut, subscriptionPath(formerSilent, fanBilling), fwdToken, formerPolicy(5), nil), http.StatusCreated, "", "first subscription under the new leader")
 	c.mustLead("while the others went on")
 	return w
 }
@@ -371,6 +379,10 @@ func (w *formerWorld) probes() []probe {
 		{"the redelivery of a callback that is owed since", http.MethodPost, pathCallbacks + "/" + w.owed + "/redeliver", nil, http.StatusNotFound},
 		{"a topic that was changed since, as it was", http.MethodPut, pathAdmin + "/topics/" + formerTopic, formerPolicy(5), http.StatusOK},
 		{"a schedule that was changed since, as it was", http.MethodPut, pathSchedules + "/" + formerSchedule, formerCron("@yearly"), http.StatusOK},
+		{"a subscription that was changed since, as it was", http.MethodPut, subscriptionPath(fanTopic, fanBilling), limitedPolicy(nil), http.StatusOK},
+		{"the deletion of a subscription made since", http.MethodDelete, subscriptionPath(formerSilent, fanBilling) + confirmDelete, nil, http.StatusNoContent},
+		{"a publish to a topic that got its first subscription since", http.MethodPost, publishPath(formerSilent), message(nil), http.StatusAccepted},
+		{"the repeat of a message whose task was purged since", http.MethodPost, publishPath(fanTopic), message(map[string]any{keyMessageID: formerMessage}), http.StatusAccepted},
 	}
 }
 
@@ -473,6 +485,10 @@ func TestAFormerLeaderAnswersNothingFromItsStore(t *testing.T) {
 	if got := c.call(formerNode, http.MethodPost, pathTasks+"/"+w.toCancel+"/cancel", fwdToken, nil, nil); got.status != http.StatusOK || got.body[keyStatus] != "CANCELLED" {
 		t.Fatalf("the cancel through node-1, once it follows: %d %s", got.status, got.raw)
 	}
+	sent := c.call(formerNode, http.MethodPost, publishPath(formerSilent), fwdToken, message(map[string]any{keyMessageID: "since"}), nil)
+	if want := published("since", fanBilling); sent.status != http.StatusAccepted || sent.raw != want {
+		t.Fatalf("the publish through node-1, once it follows: %d %s, want %s", sent.status, sent.raw, want)
+	}
 }
 
 // ------------------------------------------------------------------ streams
@@ -543,6 +559,7 @@ func formerStreamCases(w *formerWorld) map[string]any {
 	return map[string]any{
 		"producer.create":       &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: create(1, "FORMER_JOIN")}},
 		"producer.create_batch": &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: &producerv1.CreateTaskBatch{Tasks: []*producerv1.CreateTask{create(2, "FORMER_JOIN"), create(3, "FORMER_JOIN")}}}},
+		"producer.publish":      &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Publish{Publish: &producerv1.Publish{Seq: 5, Topic: formerSilent, Payload: []byte(`{"k":"v"}`)}}},
 		"producer.cancel":       &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Cancel{Cancel: &producerv1.CancelTask{Seq: 4, TaskId: w.cancelled}}},
 		"worker.result":         &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: result(unknown[0])}},
 		"worker.result_batch":   &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: []*workerv1.Result{result(unknown[1])}}}},
@@ -572,6 +589,9 @@ func (w *formerWorld) askStreams(producer producerv1.ProducerStream_StreamClient
 			}
 			if ack := ev.GetCreateAck(); ack != nil {
 				s.answers <- [2]string{"producer.create", ack.GetRefusal().GetCode()}
+			}
+			if ack := ev.GetPublishAck(); ack != nil {
+				s.answers <- [2]string{"producer.publish", ack.GetRefusal().GetCode()}
 			}
 			if ack := ev.GetCancelAck(); ack != nil {
 				s.answers <- [2]string{"producer.cancel", ack.GetRefusal().GetCode()}

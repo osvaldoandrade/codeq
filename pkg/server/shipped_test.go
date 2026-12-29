@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,10 +37,17 @@ func validated(t *testing.T, env map[string]string) map[string]any {
 func expect(t *testing.T, got, want map[string]any) {
 	t.Helper()
 	for key, value := range want {
-		if got[key] != value {
+		if !reflect.DeepEqual(got[key], value) {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
 		}
 	}
+}
+
+// expectConsole fails the test unless the server serves the web console, or
+// not, as told.
+func expectConsole(t *testing.T, got map[string]any, enabled bool) {
+	t.Helper()
+	expect(t, got, map[string]any{"console": map[string]any{"enabled": enabled}})
 }
 
 // expectOutboundPolicy fails the test unless the server denies private
@@ -160,15 +168,18 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 	})
 	expectStreams(t, got, "production", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, true)
+	expectConsole(t, got, false)
 
 	// The variables an operator sets for the stack reach the server.
 	vars["CODEQ_LOG_LEVEL"], vars["DEFAULT_LEASE_SECONDS"], vars["REQUEUE_INSPECT_LIMIT"] = "debug", "90", "7"
+	vars["CONSOLE_ENABLED"] = "true"
 	vars["WEBHOOKS_ALLOWED_HOSTS"] = "*.internal.example.com,10.0.0.5"
 	// An .env written before the variable existed gets the default.
 	delete(vars, "WEBHOOKS_DENY_PRIVATE_NETWORKS")
 	got = validated(t, shipped.Compose(t, composeFile(t, "production", "compose.yaml"), "codeq", vars))
 	expect(t, got, map[string]any{"logLevel": "debug", "defaultLeaseSeconds": 90, "requeueInspectLimit": 7})
 	expectOutboundPolicy(t, got, true)
+	expectConsole(t, got, true)
 	webhooks, _ := got["webhooks"].(map[string]any)
 	if hosts, _ := webhooks["allowedHosts"].([]any); len(hosts) != 2 {
 		t.Errorf("webhooks = %v, want the two allowed hosts", webhooks)
@@ -180,6 +191,7 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	expect(t, got, map[string]any{"env": "dev", "logLevel": "debug", "logFormat": "text", "producerAuthProvider": "static"})
 	expectStreams(t, got, "local-dev", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, false)
+	expectConsole(t, got, true)
 
 	// The override that .env.example of the repository is for.
 	example, err := os.ReadFile(shipped.Path(".env.example"))
@@ -449,7 +461,9 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	block, _ := got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": values.Persistence.Pebble.Path})
 
-	// A value that differs from every default can only come from the chart.
+	// A value that differs from every default can only come from the chart. The server
+	// warns about another allowedClockSkewSeconds, because that setting does nothing.
+	delete(values.Config, "allowedClockSkewSeconds")
 	args := []string{"--set", "persistence.pebble.path=/data/pebble"}
 	want := map[string]any{}
 	for key, value := range values.Config {
@@ -471,6 +485,21 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	expect(t, got, want)
 	block, _ = got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": "/data/pebble"})
+}
+
+// The chart writes the group of the console only for a release that sets it: a
+// server before v0.9.0 does not start with a group it does not know.
+func TestTheChartTurnsTheConsoleOnWhenAskedTo(t *testing.T) {
+	env := chart(t)
+	file, err := os.ReadFile(env["CODEQ_CONFIG_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(file), "console") {
+		t.Errorf("without the value the configuration file of the chart is\n%s", file)
+	}
+	expectConsole(t, validated(t, env), false)
+	expectConsole(t, validated(t, chart(t, "--set", "config.console.enabled=true")), true)
 }
 
 // The chart does not write allowProducerAsWorker any more, and a release that

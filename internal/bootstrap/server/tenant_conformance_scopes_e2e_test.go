@@ -28,16 +28,27 @@ const (
 	// allTenants ends the row of a request that is opened by another scope
 	// than its route is otherwise.
 	allTenants = "?allTenants=true"
+	// withPurge ends the row of a request that needs one more scope than its
+	// route does otherwise.
+	withPurge = "?purge=true"
+
+	// whoAmIRow is the one route that answers every valid token, the one of a
+	// topic controller included.
+	whoAmIRow  = "GET " + pathWhoAmI
+	pathWhoAmI = "/v1/codeq/whoami"
 )
 
 var routeScopes = map[string][]string{
-	// Creating, reading and canceling tasks asks for a valid token and no scope.
-	"POST /v1/codeq/tasks":            nil,
-	"POST /v1/codeq/tasks/batch":      nil,
-	"POST /v1/codeq/tasks/:id/cancel": nil,
-	"GET /v1/codeq/tasks/:id":         nil,
-	"GET /v1/codeq/tasks/:id/result":  nil,
-	"GET /v1/codeq/raft/status":       nil,
+	// Creating, reading and canceling tasks, and what is not about a task at all,
+	// asks for a valid token and no scope.
+	"POST /v1/codeq/tasks":                     nil,
+	"POST /v1/codeq/tasks/batch":               nil,
+	"POST /v1/codeq/topics/:topicName/publish": nil,
+	"POST /v1/codeq/tasks/:id/cancel":          nil,
+	"GET /v1/codeq/tasks/:id":                  nil,
+	"GET /v1/codeq/tasks/:id/result":           nil,
+	"GET /v1/codeq/raft/status":                nil,
+	whoAmIRow:                                  nil,
 
 	"POST /v1/codeq/tasks/claim":         {auth.ScopeClaim},
 	"POST /v1/codeq/tasks/claim/batch":   {auth.ScopeClaim},
@@ -53,6 +64,11 @@ var routeScopes = map[string][]string{
 	"PUT /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
 	"GET /v1/codeq/admin/topics/:topicName":    {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
 	"DELETE /v1/codeq/admin/topics/:topicName": {auth.ScopeTopicsManage},
+
+	"GET /v1/codeq/admin/topics/:topicName/subscriptions":          {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
+	"PUT /v1/codeq/admin/topics/:topicName/subscriptions/:name":    {auth.ScopeTopicsManage},
+	"GET /v1/codeq/admin/topics/:topicName/subscriptions/:name":    {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
+	"DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name": {auth.ScopeTopicsManage},
 
 	"PUT /v1/codeq/admin/schedules/:name":      {auth.ScopeSchedulesManage},
 	"GET /v1/codeq/admin/schedules/:name":      {auth.ScopeSchedulesManage},
@@ -98,9 +114,13 @@ func forOperators(row string) bool {
 }
 
 // wideningScopes open nothing by themselves: they let a token do more on a route
-// that every token may call. TestWhoMayCancelATask has what that is.
+// that it may call without them. TestWhoMayCancelATask has what that is for a
+// cancel. Only an administrator holds both scopes of a purge, so
+// TestAConfirmedTopicControllerReachesItsRoutesAndNoOther and
+// TestAPurgeNeedsTheScopeOfTheQueue have it, in the package of the middleware.
 var wideningScopes = map[string]string{
-	auth.ScopeTasksCancel: "POST /v1/codeq/tasks/:id/cancel",
+	auth.ScopeTasksCancel:  "POST /v1/codeq/tasks/:id/cancel",
+	auth.ScopeQueuesManage: "DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name" + withPurge,
 }
 
 // tableScopes are the scopes of the table that a token may carry next to
@@ -184,9 +204,9 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 		single[scope] = s.scopedToken(isoTenantA, []string{scope}, everyCommand)
 	}
 	all, none := s.scopedToken(isoTenantA, scopes, everyCommand), s.scopedToken(isoTenantA, nil, everyCommand)
-	// The topic controller is refused everywhere here, because this server
-	// has no authority to confirm its requests. The tests of the middleware
-	// give it one.
+	// The topic controller is refused everywhere here but where it asks what
+	// its token says, because this server has no authority to confirm its
+	// requests. The tests of the middleware give it one.
 	controllers := map[string]string{
 		"a topic controller":                          s.scopedToken(isoTenantA, []string{auth.ScopeTopicsManage}, nil),
 		"a topic controller that carries more scopes": s.scopedToken(isoTenantA, append(slices.Clone(scopes), auth.ScopeTopicsManage, auth.ScopeAdmin), everyCommand),
@@ -204,6 +224,10 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 				return r
 			}
 			for name, token := range controllers {
+				if row == whoAmIRow {
+					s.expect(s.request(row, token), http.StatusOK, "", name)
+					continue
+				}
 				forbidden(token, name)
 			}
 

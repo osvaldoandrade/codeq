@@ -1,113 +1,80 @@
 package cli
 
 import (
-	"bufio"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-func initCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, security *tlsSettings, ui *ui) *cobra.Command {
+func (a *app) initCmd() *cobra.Command {
 	var (
-		baseURL       string
-		iamURL        string
-		iamKey        string
-		producerToken string
-		workerToken   string
-		admin         bool
-		noPrompt      bool
+		p        profile // what the flags say
+		noPrompt bool
 	)
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Initialize CLI config",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, cfgPath, err := loadConfig()
+		Short: "Keep the address of a server and its tokens in a profile",
+		Long: "Keeps the address of a server and its tokens in a profile, and asks for what no flag says. The commands after it\n" +
+			"use that profile. With --profile it changes the one with that name, and what it is not told stays as it was.\n\n" +
+			"The identity service is the one of codeq auth login. Leave it out when you have a token.",
+		Example: "codeq init --base-url https://codeq.example.com --ca-cert ca.crt",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, path, err := loadConfig()
 			if err != nil {
 				return err
 			}
-			active := resolveProfileName(*profileName, cfg)
-			prof := cfg.Profiles[active]
-
-			if baseURL == "" {
-				baseURL = prof.BaseURL
-			}
-			if baseURL == "" {
-				baseURL = "http://localhost:8080"
-			}
-			if iamURL == "" {
-				iamURL = prof.IAMBaseURL
-			}
-			if iamURL == "" {
-				iamURL = *iamBaseURL
-			}
-			if iamURL == "" {
-				iamURL = defaultIAMBaseURL
-			}
-			if iamKey == "" {
-				iamKey = prof.IAMAPIKey
-			}
-			if iamKey == "" {
-				iamKey = *iamAPIKey
-			}
-
+			prof := cfg.Profiles[a.profile]
+			a.fill(&p, prof)
 			if !noPrompt {
-				reader := bufio.NewReader(os.Stdin)
-				baseURL = prompt(reader, "Base URL", baseURL)
-				iamURL = prompt(reader, "IAM Base URL", iamURL)
-				iamKey = prompt(reader, "IAM API Key", iamKey)
-				if producerToken == "" {
-					producerToken = prompt(reader, "Producer token (optional)", "")
-				}
-				if workerToken == "" {
-					workerToken = prompt(reader, "Worker token (optional)", "")
-				}
+				askForProfile(newDialog(cmd), &p)
 			}
-
-			prof.BaseURL = strings.TrimSpace(baseURL)
-			prof.IAMBaseURL = strings.TrimSpace(iamURL)
-			prof.IAMAPIKey = strings.TrimSpace(iamKey)
-			if prof.Auth.Login.URLTemplate == "" {
-				prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL)
+			prof.Auth = prof.Auth.moved(p.IAMBaseURL, prof.IAMBaseURL)
+			prof.BaseURL, prof.IAMBaseURL, prof.IAMAPIKey = strings.TrimSpace(p.BaseURL), strings.TrimSpace(p.IAMBaseURL), strings.TrimSpace(p.IAMAPIKey)
+			prof.ProducerToken = strings.TrimSpace(firstNonEmpty(p.ProducerToken, prof.ProducerToken))
+			prof.WorkerToken = strings.TrimSpace(firstNonEmpty(p.WorkerToken, prof.WorkerToken))
+			if cmd.Flags().Changed(flagAdmin) {
+				prof.Admin = p.Admin
 			}
-			if prof.Auth.Exchange.URLTemplate == "" {
-				prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL)
-			}
-			if producerToken != "" {
-				prof.ProducerToken = strings.TrimSpace(producerToken)
-			}
-			if workerToken != "" {
-				prof.WorkerToken = strings.TrimSpace(workerToken)
-			}
-			if cmd.Flags().Changed("admin") {
-				prof.Admin = admin
-			}
-			if err := security.save(cmd, &prof.TLS); err != nil {
+			if err := a.tls.save(cmd, &prof.TLS); err != nil {
 				return err
 			}
-
-			if cfg.Profiles == nil {
-				cfg.Profiles = map[string]profile{}
-			}
-			cfg.Profiles[active] = prof
-			if cfg.CurrentProfile == "" || *profileName != "" {
-				cfg.CurrentProfile = active
-			}
-
-			if err := saveConfig(cfg, cfgPath); err != nil {
+			cfg.Profiles[a.profile], cfg.CurrentProfile = prof, a.profile
+			if err := saveConfig(cfg, path); err != nil {
 				return err
 			}
-			fmt.Printf("%s Initialized profile '%s' at %s\n", ui.ok("[OK]"), active, cfgPath)
-			return nil
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s Initialized profile '%s' at %s\n", a.ok("[OK]"), a.profile, path)
+			return err
 		},
 	}
-	cmd.Flags().StringVar(&baseURL, "base-url", "", "Base URL for codeQ")
-	cmd.Flags().StringVar(&iamURL, "iam-base-url", "", "IAM base URL")
-	cmd.Flags().StringVar(&iamKey, "iam-api-key", "", "IAM API key")
-	cmd.Flags().StringVar(&producerToken, "producer-token", "", "Producer token")
-	cmd.Flags().StringVar(&workerToken, "worker-token", "", "Worker token (JWT)")
-	cmd.Flags().BoolVar(&admin, "admin", false, "Set admin for profile")
-	cmd.Flags().BoolVar(&noPrompt, "no-prompt", false, "Disable interactive prompts")
+	flags := cmd.Flags()
+	flags.StringVar(&p.BaseURL, "base-url", "", "URL of the server (default "+defaultBaseURL+")")
+	flags.StringVar(&p.IAMBaseURL, "iam-base-url", "", "URL of the identity service, for codeq auth login")
+	flags.StringVar(&p.IAMAPIKey, "iam-api-key", "", "API key for the identity service")
+	flags.StringVar(&p.ProducerToken, "producer-token", "", "Token of a producer or an administrator")
+	flags.StringVar(&p.WorkerToken, "worker-token", "", "Token of a worker, a JWT")
+	flags.BoolVar(&p.Admin, flagAdmin, false, "Send X-Role: ADMIN with this profile")
+	flags.BoolVar(&noPrompt, "no-prompt", false, "Ask nothing")
 	return cmd
+}
+
+// fill completes what the flags say about the addresses with what the profile has.
+func (a *app) fill(p *profile, saved profile) {
+	p.BaseURL = firstNonEmpty(p.BaseURL, saved.BaseURL, defaultBaseURL)
+	p.IAMBaseURL = firstNonEmpty(p.IAMBaseURL, saved.IAMBaseURL, a.iamBaseURL)
+	p.IAMAPIKey = firstNonEmpty(p.IAMAPIKey, saved.IAMAPIKey, a.iamAPIKey)
+}
+
+// askForProfile has the user confirm the addresses, and asks for the tokens that no flag
+// has named.
+func askForProfile(d *dialog, p *profile) {
+	p.BaseURL = d.text("Base URL", p.BaseURL)
+	p.IAMBaseURL = d.text("IAM Base URL", p.IAMBaseURL)
+	p.IAMAPIKey = d.ask("IAM API Key", maskToken(p.IAMAPIKey), p.IAMAPIKey)
+	if p.ProducerToken == "" {
+		p.ProducerToken = d.text("Producer token (optional)", "")
+	}
+	if p.WorkerToken == "" {
+		p.WorkerToken = d.text("Worker token (optional)", "")
+	}
 }

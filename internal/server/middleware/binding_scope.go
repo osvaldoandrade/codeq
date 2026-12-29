@@ -25,6 +25,7 @@ const (
 	routeTasks      = "/v1/codeq/tasks"
 	routeTaskByID   = routeTasks + "/:id"
 	routeTasksClaim = routeTasks + "/claim"
+	routeWhoAmI     = "/v1/codeq/whoami"
 )
 
 type bindingRoute struct{ method, path string }
@@ -35,8 +36,8 @@ var (
 	bothPolicies  = []authclaims.BindingPolicy{authclaims.PolicyPublish, authclaims.PolicySubscribe}
 
 	// bindingRoutes is the complete ADR-0022 C1.2 allow-list, keyed on the
-	// registered route template. Anything absent is refused, including every
-	// /admin route.
+	// registered route template, and the route that tells the holder what its
+	// token says. Anything absent is refused, including every /admin route.
 	bindingRoutes = map[bindingRoute][]authclaims.BindingPolicy{
 		{http.MethodPost, routeTasks}:                    publishOnly,
 		{http.MethodPost, routeTasks + "/batch"}:         publishOnly,
@@ -53,6 +54,7 @@ var (
 		{http.MethodPost, routeTaskByID + "/result"}:     subscribeOnly,
 		{http.MethodPost, routeTasks + "/batch/results"}: subscribeOnly,
 		{http.MethodGet, "/v1/codeq/raft/status"}:        bothPolicies,
+		{http.MethodGet, routeWhoAmI}:                    bothPolicies,
 	}
 
 	// bindingClock is the verifier clock; tests replace it.

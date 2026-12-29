@@ -134,8 +134,8 @@ func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
 		t.Fatalf("a task that sets no maxDeferrals shows %d", task.MaxDeferrals)
 	}
 	_, err := f.CreateTask(domain.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
-	if !errors.Is(err, errMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
-		t.Fatalf("a negative maxDeferrals: %v, want errMaxDeferrals", err)
+	if !errors.Is(err, coretask.ErrInvalidMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Fatalf("a negative maxDeferrals: %v, want %v", err, coretask.ErrInvalidMaxDeferrals)
 	}
 }
 

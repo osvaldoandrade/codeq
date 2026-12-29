@@ -20,11 +20,13 @@ import (
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
+	whoamihttp "github.com/osvaldoandrade/codeq/internal/server/http/whoami"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
-// SetupMappings registers every route of the HTTP API.
+// SetupMappings registers every route of the HTTP API, and the web console when
+// it is turned on.
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
 	registerHealth(app)
@@ -59,6 +61,9 @@ func SetupMappings(app *Application) {
 	{
 		producer.POST("/tasks", payload, fwd.Single(), limitCreate, taskshttp.NewCreateTaskController(app.Scheduler).Handle)
 		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
+		// A publish is the create of a topic: the same producers may use it, and
+		// the same limits hold for it.
+		producer.POST("/topics/:topicName/publish", middleware.RequireAvailable(app.Messages.Available), payload, fwd.Publish(), middleware.RateLimit(app.RateLimits, ratelimit.Publish), taskshttp.NewPublishController(app.Messages).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
 		// it knows the command; codeq:tasks:cancel opens the other commands. The
 		// cancel of a token with that scope is in the audit trail, and a producer
@@ -84,6 +89,11 @@ func SetupMappings(app *Application) {
 		// task data, only routing metadata (peer IDs + bind addrs).
 		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
+		// What the token of the request says, for every valid token. The web
+		// console asks this first, and an operator can need it on a node that
+		// waits for its cluster.
+		unattached.GET("/whoami", middleware.AnyTokenMiddleware(app.ProducerValidator, app.WorkerValidator), whoamihttp.Handle)
+
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
 		// holds every scope but codeq:operator. docs/security/scopes.md is the
@@ -98,6 +108,13 @@ func SetupMappings(app *Application) {
 		topicHandler := topicshttp.NewHandler(topicService)
 		topics.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
 		topics.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
+
+		// The subscriptions of a topic (ADR 0025) belong to whoever manages the
+		// topic.
+		subscribable := middleware.RequireAvailable(app.TopicSubscriptions.Available)
+		subscriptionHandler := topicshttp.NewSubscriptionHandler(app.TopicSubscriptions)
+		topics.PUT("/topics/:topicName/subscriptions/:name", subscribable, control, fwd.Single(), subscriptionHandler.Upsert)
+		topics.DELETE("/topics/:topicName/subscriptions/:name", subscribable, middleware.QueueScopeToPurge(), control, fwd.Single(), subscriptionHandler.Delete)
 
 		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
 		scheduleService := app.Schedules
@@ -119,6 +136,8 @@ func SetupMappings(app *Application) {
 		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 		topicReads.GET("/topics", topicHandler.List)
 		topicReads.GET("/topics/:topicName", topicHandler.Get)
+		topicReads.GET("/topics/:topicName/subscriptions", subscribable, subscriptionHandler.List)
+		topicReads.GET("/topics/:topicName/subscriptions/:name", subscribable, subscriptionHandler.Get)
 		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
@@ -181,6 +200,7 @@ func SetupMappings(app *Application) {
 		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
 		node.POST("/transferred", audited, control, clusterHandler.Transferred)
 	}
+	registerConsole(app)
 }
 
 // metricsHandler serves the metrics of the process together with those of one

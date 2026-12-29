@@ -17,6 +17,8 @@ import (
 // which cannot write any more afterwards, asks the new leader on the other one to
 // keep the record.
 var adminActions = audithttp.Actions{
+	"/v1/codeq/admin/topics/:topicName/subscriptions/:name": {http.MethodPut: audit.SubscriptionUpsert, http.MethodDelete: audit.SubscriptionDelete},
+
 	"/v1/codeq/admin/topics/:topicName":           {http.MethodPut: audit.TopicUpsert, http.MethodDelete: audit.TopicDelete},
 	"/v1/codeq/admin/schedules/:name":             {http.MethodPut: audit.ScheduleUpsert, http.MethodDelete: audit.ScheduleDelete},
 	"/v1/codeq/admin/schedules/:name/run":         {http.MethodPost: audit.ScheduleRun},

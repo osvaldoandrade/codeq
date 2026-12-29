@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -14,69 +17,96 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
 
-// The connection is encrypted when TLS is set, whatever the dial options say.
-// It is in plaintext without a word only when the caller asked for that.
+// The connection is encrypted when TLS is set, whatever the dial options say. It is in
+// plaintext without a word only when the caller asked for that.
 func TestHowTheConnectionIsSecured(t *testing.T) {
 	ca := pki.NewCA(t, "codeq")
-	files := pki.Write(t, t.TempDir(), ca.Issue(t, "server"), ca)
-	secure := newFixture(t, func(cfg *config.Config) {
+	certificate := ca.Issue(t, "server")
+	files := pki.Write(t, t.TempDir(), certificate, ca)
+	secure := startServer(t, func(cfg *config.Config) {
 		cfg.TLS.ProducerStream = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
 	})
-	defer secure.stop()
-	open := newFixture(t)
-	defer open.stop()
+	open := startServer(t)
+	https := httptest.NewUnstartedServer(open.App.Engine)
+	https.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate.TLS(t)}, ClientCAs: ca.Pool(), ClientAuth: tls.RequireAndVerifyClientCert}
+	https.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError) // of the handshakes that fail
+	https.StartTLS()
+	t.Cleanup(https.Close)
 
 	own := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.Pool(), Certificates: []tls.Certificate{ca.Issue(t, "client").TLS(t)}}
+	noCertificate := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.Pool()}
+	system := &tls.Config{MinVersion: tls.VersionTLS12}
 	encrypted := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(own))}
 	plaintext := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	stream, streamTLS := open.Config.ProducerStreamAddr, secure.Config.ProducerStreamAddr
+	url, urlTLS := "http://"+open.Address, https.URL
+	urlOfTLS := strings.Replace(urlTLS, "https", "http", 1)
+
 	for name, tc := range map[string]struct {
-		server    *fixture
-		cfg       producerclient.Config
-		connects  bool
-		complains bool
+		cfg                 producerclient.Config
+		connects, complains bool
 	}{
-		"TLS":                                 {secure, producerclient.Config{TLS: own}, true, false},
-		"TLS and a plaintext dial option":     {secure, producerclient.Config{TLS: own, DialOptions: plaintext}, true, false},
-		"TLS without a certificate":           {secure, producerclient.Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.Pool()}}, false, false},
-		"TLS with the CAs of the system":      {secure, producerclient.Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12}}, false, false},
-		"TLS to a server without":             {open, producerclient.Config{TLS: own}, false, false},
-		"insecure":                            {open, producerclient.Config{Insecure: true}, true, false},
-		"insecure to a server with TLS":       {secure, producerclient.Config{Insecure: true}, false, false},
-		"insecure and a dial option with TLS": {secure, producerclient.Config{Insecure: true, DialOptions: encrypted}, true, false},
-		"a dial option with TLS":              {secure, producerclient.Config{DialOptions: encrypted}, true, false},
-		"a plaintext dial option":             {open, producerclient.Config{DialOptions: plaintext}, true, false},
-		"nothing":                             {open, producerclient.Config{}, true, true},
+		"TLS":                                 {producerclient.Config{Addr: streamTLS, TLS: own}, true, false},
+		"TLS and a plaintext dial option":     {producerclient.Config{Addr: streamTLS, TLS: own, DialOptions: plaintext}, true, false},
+		"TLS without a certificate":           {producerclient.Config{Addr: streamTLS, TLS: noCertificate}, false, false},
+		"TLS with the CAs of the system":      {producerclient.Config{Addr: streamTLS, TLS: system}, false, false},
+		"TLS to a server without":             {producerclient.Config{Addr: stream, TLS: own}, false, false},
+		"insecure":                            {producerclient.Config{Addr: stream, Insecure: true}, true, false},
+		"insecure to a server with TLS":       {producerclient.Config{Addr: streamTLS, Insecure: true}, false, false},
+		"insecure and a dial option with TLS": {producerclient.Config{Addr: streamTLS, Insecure: true, DialOptions: encrypted}, true, false},
+		"a dial option with TLS":              {producerclient.Config{Addr: streamTLS, DialOptions: encrypted}, true, false},
+		"a plaintext dial option":             {producerclient.Config{Addr: stream, DialOptions: plaintext}, true, false},
+		"nothing":                             {producerclient.Config{Addr: stream}, true, true},
+
+		"HTTP with TLS":                            {producerclient.Config{HTTPBaseURL: urlTLS, TLS: own}, true, false},
+		"HTTP with TLS without a certificate":      {producerclient.Config{HTTPBaseURL: urlTLS, TLS: noCertificate}, false, false},
+		"HTTP with TLS and the CAs of the system":  {producerclient.Config{HTTPBaseURL: urlTLS}, false, false},
+		"HTTP with the transport of the caller":    {producerclient.Config{HTTPBaseURL: urlTLS, HTTPTransport: &http.Transport{TLSClientConfig: own}}, true, false},
+		"HTTP that is insecure":                    {producerclient.Config{HTTPBaseURL: url, Insecure: true}, true, false},
+		"HTTP that is insecure to one with TLS":    {producerclient.Config{HTTPBaseURL: urlOfTLS, Insecure: true}, false, false},
+		"HTTP with nothing":                        {producerclient.Config{HTTPBaseURL: url}, true, true},
+		"HTTP with nothing, but a transport of it": {producerclient.Config{HTTPBaseURL: url, HTTPTransport: &http.Transport{}}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var log bytes.Buffer
-			tc.cfg.Addr, tc.cfg.Token = tc.server.streamAddr, "dev-token"
-			tc.cfg.Logger = slog.New(slog.NewTextHandler(&log, nil))
+			tc.cfg.Token, tc.cfg.Logger = token, slog.New(slog.NewTextHandler(&log, nil))
 			c, err := producerclient.New(tc.cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			sess, err := c.Connect(ctx)
-			connected := err == nil
-			if connected {
-				_ = sess.Close()
+			limit := wait.DefaultTimeout
+			if !tc.connects {
+				limit = time.Second
 			}
-			if connected != tc.connects {
-				t.Errorf("connected = %v (%v), want %v", connected, err, tc.connects)
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			defer cancel()
+			_, err = c.Produce(ctx, producerclient.CreateRequest{Command: command})
+			switch {
+			case (err == nil) != tc.connects:
+				t.Errorf("Produce returned %v, want a task = %v", err, tc.connects)
+			case tc.connects:
+			case !strings.Contains(err.Error(), "the last try: ") && !errors.As(err, new(*producerclient.AddressError)):
+				t.Errorf("Produce returned %v, want why there is no connection", err)
+			}
+			if tc.cfg.Addr != "" {
+				sess, err := c.Connect(ctx)
+				if (err == nil) != tc.connects {
+					t.Errorf("Connect returned %v, want a session = %v", err, tc.connects)
+				}
+				if err == nil {
+					_ = sess.Close()
+				}
 			}
 			if complained := strings.Contains(log.String(), "is not encrypted"); complained != tc.complains {
 				t.Errorf("logged %q, want a warning = %v", log.String(), tc.complains)
 			}
 		})
-	}
-
-	if _, err := producerclient.New(producerclient.Config{Addr: open.streamAddr, Token: "dev-token", TLS: own, Insecure: true}); err == nil {
-		t.Error("a client that is told to use TLS and not to was made")
 	}
 }

@@ -12,6 +12,28 @@ from `Claims.Scopes`. A token may carry several.
 A valid token without the scope that a route asks for gets `403 forbidden`, and
 the message names the scope.
 
+## What a token says
+
+One route tells the holder of a token what the server reads in it:
+
+- `GET /v1/codeq/whoami`
+
+```bash
+curl http://localhost:8080/v1/codeq/whoami -H 'Authorization: Bearer <token>'
+```
+
+```json
+{"subject":"ana","tenantId":"acme","role":"ADMIN","scopes":["codeq:operator"],"eventTypes":[],"expiresAt":"2026-12-25T15:00:00Z"}
+```
+
+It answers every valid token, the one of the [topic controller](#administration)
+and a [binding-scoped](#binding-scoped-tokens) one included, and repeats what is
+in the token and nothing else. What the scopes open is on this page. `role` is in
+upper case, `email` is there when the token has one, and a token that does not end
+has no `expiresAt`. When the providers of the producers and of the workers both
+accept a token, the answer is what the one of the producers reads in it, because
+the administrative routes go by that one.
+
 ## Creating, reading and canceling tasks
 
 These routes need a valid token and no scope. A token reads and cancels only
@@ -19,10 +41,16 @@ tasks of its own tenant.
 
 - `POST /v1/codeq/tasks`
 - `POST /v1/codeq/tasks/batch`
+- `POST /v1/codeq/topics/{topicName}/publish`
 - `POST /v1/codeq/tasks/{id}/cancel`
 - `GET /v1/codeq/tasks/{id}`
 - `GET /v1/codeq/tasks/{id}/result`
 - `GET /v1/codeq/raft/status`
+
+A token that may create tasks may [publish](../subscriptions.md#publishing) to
+the topics of its tenant. The name of a topic counts as a command here: one that
+starts with `cf-` takes a token that names the topic in `eventTypes`. A
+binding-scoped token cannot publish.
 
 A token may cancel what it may create. A task of a reserved `cf-` command takes a
 token that names the command in `eventTypes`, or one with `codeq:tasks:cancel`;
@@ -41,11 +69,11 @@ service the ones it needs: a service that manages schedules needs
 | Scope | Routes |
 |---|---|
 | `codeq:schedules:manage` | `PUT /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules`<br>`DELETE /v1/codeq/admin/schedules/{name}`<br>`POST /v1/codeq/admin/schedules/{name}/run` |
-| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`GET /v1/codeq/admin/audit` |
-| `codeq:queues:manage` | `POST /v1/codeq/admin/queues/{command}/pause`<br>`POST /v1/codeq/admin/queues/{command}/resume`<br>`POST /v1/codeq/admin/queues/{command}/purge` |
+| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`GET /v1/codeq/admin/topics/{topicName}/subscriptions`<br>`GET /v1/codeq/admin/topics/{topicName}/subscriptions/{name}`<br>`GET /v1/codeq/admin/audit` |
+| `codeq:queues:manage` | `POST /v1/codeq/admin/queues/{command}/pause`<br>`POST /v1/codeq/admin/queues/{command}/resume`<br>`POST /v1/codeq/admin/queues/{command}/purge`<br>`DELETE /v1/codeq/admin/topics/{topicName}/subscriptions/{name}?purge=true`, on top of `codeq:topics:manage` |
 | `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup`<br>`GET /v1/codeq/admin/callbacks`<br>`POST /v1/codeq/admin/callbacks/{id}/redeliver` |
 | `codeq:tasks:cancel` | `POST /v1/codeq/tasks/{id}/cancel`, also for the tasks the token may not create |
-| `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
+| `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}/subscriptions`<br>`PUT /v1/codeq/admin/topics/{topicName}/subscriptions/{name}`<br>`GET /v1/codeq/admin/topics/{topicName}/subscriptions/{name}`<br>`DELETE /v1/codeq/admin/topics/{topicName}/subscriptions/{name}`<br>`GET /v1/codeq/admin/queues/{command}` |
 | `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true`<br>`POST /v1/codeq/admin/cluster/backup`<br>`GET /v1/codeq/admin/cluster/members`<br>`POST /v1/codeq/admin/cluster/members`<br>`DELETE /v1/codeq/admin/cluster/members/{id}`<br>`POST /v1/codeq/admin/cluster/transfer`<br>`GET /v1/codeq/admin/cluster/node`<br>`POST /v1/codeq/admin/cluster/node/welcome`<br>`POST /v1/codeq/admin/cluster/node/groups/{group}`<br>`POST /v1/codeq/admin/cluster/node/transferred` |
 
 `codeq:admin` opens every route of this table except the ones of
@@ -56,6 +84,11 @@ token that carries it may carry no other scope and no `eventTypes`, and an
 external authority confirms each of its requests
 ([platform topic authority](../platform-topic-authority.md)). To manage topics
 with any other token, use `codeq:admin`.
+
+`purge=true` on the deletion of a [subscription](../subscriptions.md#deleting) deletes
+the tasks that wait for it, so it asks for both scopes. Only an administrator holds
+both. The topic controller gets `403`: it deletes a subscription whose queue is empty,
+after a token with `codeq:queues:manage` has purged that queue.
 
 ### The operator of an installation
 

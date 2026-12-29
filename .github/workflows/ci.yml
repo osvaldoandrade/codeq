@@ -331,3 +331,30 @@ jobs:
           version: v4.3.3
       - name: Install, upgrade and move the chart
         run: make test-helm
+
+  # The web console in the Chrome that the runner comes with. The pictures of every
+  # view are for whoever reviews a change of it.
+  browser:
+    name: browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: The web console in a browser
+        env:
+          CODEQ_PICTURES: ${{ runner.temp }}/console
+        run: make test-browser
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: console
+          path: ${{ runner.temp }}/console
+          if-no-files-found: ignore
+          retention-days: 14

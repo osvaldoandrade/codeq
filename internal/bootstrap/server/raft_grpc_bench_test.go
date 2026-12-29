@@ -44,13 +44,13 @@ func TestRaftBench_GRPC(t *testing.T) {
 	}
 
 	const (
-		warmup          = 2 * time.Second
-		window          = 8 * time.Second
-		concurrent      = 128
-		numNodes        = 3
-		sessionsPerNode = 4 // open multiple streams per node — each gRPC stream.Send serializes
-		produceBatch    = 1 // 1 = single Produce. >1 enables ProduceBatch but tends to outrun worker drainage.
-		workerBatch     = 0 // workerclient.Config.BatchSize — 0 = single-task (queue depth too shallow for >1)
+		warmup           = 2 * time.Second
+		window           = 8 * time.Second
+		concurrent       = 128
+		numNodes         = 3
+		producersPerNode = 4 // open multiple streams per node — each gRPC stream.Send serializes
+		produceBatch     = 1 // 1 = single Produce. >1 enables ProduceBatch but tends to outrun worker drainage.
+		workerBatch      = 0 // workerclient.Config.BatchSize — 0 = single-task (queue depth too shallow for >1)
 
 	)
 
@@ -59,20 +59,13 @@ func TestRaftBench_GRPC(t *testing.T) {
 		nodes, cleanup := startGRPCCluster(t, numNodes, numShards, synced)
 		t.Cleanup(cleanup)
 
-		// N producer sessions per node (gRPC stream.Send is serialized
-		// per-stream) + one worker client per node.
-		totalSessions := numNodes * sessionsPerNode
-		prodSess := make([]*producerclient.Session, 0, totalSessions)
+		// N producer clients per node, each with a stream of its own (gRPC
+		// stream.Send is serialized per-stream) + one worker client per node.
+		producers := make([]*producerclient.Client, 0, numNodes*producersPerNode)
 		workerClis := make([]*workerclient.Client, numNodes)
-		cancels := make([]context.CancelFunc, 0, totalSessions+numNodes)
 		t.Cleanup(func() {
-			for _, c := range cancels {
-				c()
-			}
-			for _, s := range prodSess {
-				if s != nil {
-					s.Close()
-				}
+			for _, p := range producers {
+				_ = p.Close()
 			}
 			for _, w := range workerClis {
 				if w != nil {
@@ -81,22 +74,16 @@ func TestRaftBench_GRPC(t *testing.T) {
 			}
 		})
 		for i, n := range nodes {
-			for j := range sessionsPerNode {
-				pcli, err := producerclient.New(producerclient.Config{
+			for j := range producersPerNode {
+				producer, err := producerclient.New(producerclient.Config{
 					Addr:     n.producerAddr,
 					Token:    "dev-token",
 					Insecure: true,
 				})
 				if err != nil {
-					t.Fatalf("[%s sess-%d] producerclient.New: %v", n.id, j, err)
+					t.Fatalf("[%s producer-%d] producerclient.New: %v", n.id, j, err)
 				}
-				pctx, pcancel := context.WithCancel(context.Background())
-				cancels = append(cancels, pcancel)
-				sess, err := pcli.Connect(pctx)
-				if err != nil {
-					t.Fatalf("[%s sess-%d] Connect: %v", n.id, j, err)
-				}
-				prodSess = append(prodSess, sess)
+				producers = append(producers, producer)
 			}
 
 			wcli, err := workerclient.New(workerclient.Config{
@@ -114,13 +101,12 @@ func TestRaftBench_GRPC(t *testing.T) {
 			workerClis[i] = wcli
 		}
 
-		// Probe + warmup: let every shard elect a leader before we
-		// start measuring. We don't need the IDs back; the gRPC path
-		// itself surfaces ErrNotLeader inline.
-		_ = grpcWarmup(prodSess, 4*time.Second)
+		// Probe + warmup: let every shard elect a leader, and every client
+		// find it, before we start measuring. We don't need the IDs back.
+		_ = grpcWarmup(producers, 4*time.Second)
 
 		wctx, wcancel := context.WithTimeout(context.Background(), warmup)
-		runGRPCCycle(wctx, prodSess, workerClis, concurrent, produceBatch, nil, nil)
+		runGRPCCycle(wctx, producers, workerClis, concurrent, produceBatch, nil, nil)
 		wcancel()
 
 		var created atomic.Int64
@@ -130,7 +116,7 @@ func TestRaftBench_GRPC(t *testing.T) {
 		before := counterTotal(t, completions)
 		mctx, mcancel := context.WithTimeout(context.Background(), window)
 		start := time.Now()
-		runGRPCCycle(mctx, prodSess, workerClis, concurrent, produceBatch, &created, nil)
+		runGRPCCycle(mctx, producers, workerClis, concurrent, produceBatch, &created, nil)
 		mcancel()
 		elapsed := time.Since(start)
 		return float64(created.Load()) / elapsed.Seconds(), (counterTotal(t, completions) - before) / elapsed.Seconds()
@@ -307,17 +293,16 @@ func waitListening(t *testing.T, addrs []string) {
 	}
 }
 
-// grpcWarmup pumps a handful of creates across every session so each
+// grpcWarmup pumps a handful of creates across every producer so each
 // shard's raft group elects a leader before the measurement window.
-// Errors are tolerated — most are "not leader" while elections settle.
-func grpcWarmup(sessions []*producerclient.Session, timeout time.Duration) []string {
+// Errors are tolerated — most are timeouts while elections settle.
+func grpcWarmup(producers []*producerclient.Client, timeout time.Duration) []string {
 	body := []byte(`{"warmup":true}`)
 	deadline := time.Now().Add(timeout)
 	out := make([]string, 0, 32)
 	for i := 0; i < 32 && time.Now().Before(deadline); i++ {
-		sess := sessions[i%len(sessions)]
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		id, err := sess.Produce(ctx, producerclient.CreateRequest{
+		id, err := producers[i%len(producers)].Produce(ctx, producerclient.CreateRequest{
 			Command: "GENERATE_MASTER",
 			Payload: body,
 		})
@@ -330,8 +315,8 @@ func grpcWarmup(sessions []*producerclient.Session, timeout time.Duration) []str
 }
 
 // runGRPCCycle drives sustained load through both stream paths. Producer
-// goroutines pipeline ProduceBatch calls round-robin across all node
-// sessions. Worker clients drain in parallel via Run with BatchSize per
+// goroutines pipeline ProduceBatch calls round-robin across the clients
+// of all nodes. Worker clients drain in parallel via Run with BatchSize per
 // slot. Both batched paths amortize raft Apply cost across N tasks via
 // the per-shard apply coalescer.
 //
@@ -340,7 +325,7 @@ func grpcWarmup(sessions []*producerclient.Session, timeout time.Duration) []str
 // claim/complete batch (passed via workerclient.Config.BatchSize).
 func runGRPCCycle(
 	ctx context.Context,
-	sessions []*producerclient.Session,
+	producers []*producerclient.Client,
 	workers []*workerclient.Client,
 	concurrency int,
 	produceBatch int,
@@ -363,7 +348,7 @@ func runGRPCCycle(
 		}(w)
 	}
 
-	// Producers: N goroutines pumping creates round-robin across sessions.
+	// Producers: N goroutines pumping creates round-robin across the clients.
 	body := []byte(`{"bench":true}`)
 	var counter atomic.Uint64
 	if produceBatch <= 1 {
@@ -372,9 +357,8 @@ func runGRPCCycle(
 			go func() {
 				defer wg.Done()
 				for ctx.Err() == nil {
-					idx := int(counter.Add(1)) % len(sessions)
-					sess := sessions[idx]
-					id, err := sess.Produce(ctx, producerclient.CreateRequest{
+					idx := int(counter.Add(1)) % len(producers)
+					id, err := producers[idx].Produce(ctx, producerclient.CreateRequest{
 						Command: "GENERATE_MASTER",
 						Payload: body,
 					})
@@ -403,9 +387,8 @@ func runGRPCCycle(
 			go func() {
 				defer wg.Done()
 				for ctx.Err() == nil {
-					idx := int(counter.Add(1)) % len(sessions)
-					sess := sessions[idx]
-					results, err := sess.ProduceBatch(ctx, reqs)
+					idx := int(counter.Add(1)) % len(producers)
+					results, err := producers[idx].ProduceBatch(ctx, reqs)
 					if err != nil {
 						continue
 					}

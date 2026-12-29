@@ -78,8 +78,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet, including the tagged performance, fault-injection, upgrade and chart scenarios.
-	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG),$(HELM_TAG) $(PKGS)
+vet: ## Run go vet, including the tagged performance, fault-injection, upgrade, chart and browser tests.
+	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG),$(HELM_TAG),$(BROWSER_TAG) $(PKGS)
 
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
@@ -132,7 +132,7 @@ tenant-mutation: ## Mutation-test the tenant claim security boundary.
 .PHONY: test-integration
 test-integration: ## Run only the end-to-end packages (real HTTP, gRPC, Pebble and Raft).
 	$(GO) test -race -count=1 -timeout=25m \
-		./internal/bootstrap/server/... ./pkg/producerclient/... ./pkg/workerclient/...
+		./internal/bootstrap/server/... ./pkg/adminclient/... ./pkg/producerclient/... ./pkg/workerclient/... ./examples/...
 
 .PHONY: test-npm
 test-npm: ## Run the tests of the npm package (needs Node.js 18 or newer).
@@ -327,3 +327,16 @@ test-alerts: ## Test when each Prometheus alert fires and when it does not (need
 	@docker run --rm --network none --entrypoint promtool \
 		--volume "$(CURDIR)/deploy/observability:/rules:ro" \
 		$(PROMETHEUS_IMAGE) test rules /rules/alerting-rules.test.yml
+
+##@ Web console
+
+# These tests open the web console in a headless browser, so they are behind this
+# tag. CODEQ_BROWSER names the program if it is not found by itself, and
+# CODEQ_PICTURES a directory for a picture of every view.
+BROWSER_TAG  := browser
+# Extra flags for the tests, e.g. BROWSER_ARGS='-run FitsTheScreen'.
+BROWSER_ARGS ?=
+
+.PHONY: test-browser
+test-browser: ## Open the web console in a headless browser (needs Chrome or Chromium; docs/console.md).
+	$(GO) test -tags=$(BROWSER_TAG) -count=1 -timeout=15m -v -run '^TestConsole' ./internal/bootstrap/server/ $(BROWSER_ARGS)

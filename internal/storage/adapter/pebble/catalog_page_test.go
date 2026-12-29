@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,8 @@ import (
 // listedCatalog is a catalog that is read page by page.
 type listedCatalog struct {
 	boundedCatalog
+	// id is what the key of an entry has behind the prefix of the catalog.
+	id func(tenant, name string) string
 	// page returns the names on one page and the cursor of the next one.
 	page func(tenant string, limit int, cursor string) (names []string, next string, err error)
 }
@@ -32,6 +35,7 @@ var listedCatalogs = map[string]func(db *DB) listedCatalog{
 		store := NewTopicStore(db)
 		return listedCatalog{
 			boundedCatalog: boundedCatalogs["maxTopicsPerTenant"](db, 0),
+			id:             queuetopic.PhysicalID,
 			page: func(tenant string, limit int, cursor string) ([]string, string, error) {
 				page, err := store.List(context.Background(), tenant, limit, cursor)
 				return entryNames(page.Topics, func(topic queuetopic.Topic) string { return topic.TopicName }), page.NextCursor, err
@@ -42,9 +46,25 @@ var listedCatalogs = map[string]func(db *DB) listedCatalog{
 		store := NewScheduleStore(db)
 		return listedCatalog{
 			boundedCatalog: boundedCatalogs["maxSchedulesPerTenant"](db, 0),
+			id:             schedule.PhysicalID,
 			page: func(tenant string, limit int, cursor string) ([]string, string, error) {
 				page, err := store.ListPage(context.Background(), tenant, limit, cursor)
 				return entryNames(page.Schedules, func(sc schedule.Schedule) string { return sc.Name }), page.NextCursor, err
+			},
+		}
+	},
+	// The subscriptions of the topic "events". A tenant without the topic has none.
+	"topic-subscriptions": func(db *DB) listedCatalog {
+		store := NewTopicStore(db)
+		return listedCatalog{
+			boundedCatalog: boundedCatalogs["maxSubscriptionsPerTopic"](db, 0),
+			id:             func(tenant, name string) string { return tenant + ".events:" + name },
+			page: func(tenant string, limit int, cursor string) ([]string, string, error) {
+				page, err := store.Subscriptions(context.Background(), tenant, "events", limit, cursor)
+				if errors.Is(err, domain.ErrNotFound) {
+					err = nil
+				}
+				return entryNames(page.Subscriptions, func(sub queuetopic.Subscription) string { return sub.Name }), page.NextCursor, err
 			},
 		}
 	},
@@ -285,7 +305,7 @@ func TestCatalogPageRefusesTheCursorOfAnotherListing(t *testing.T) {
 		}
 		for other := range cursors {
 			if other != kind {
-				refused["another catalog"] = cursors[other][tenant]
+				refused["the "+other] = cursors[other][tenant]
 			}
 		}
 		for name, cursor := range refused {
@@ -307,6 +327,11 @@ func TestCatalogPageWithoutEntries(t *testing.T) {
 	if got, _ := json.Marshal(schedules); err != nil || string(got) != `{"schedules":[]}` {
 		t.Errorf("no schedules: %s, %v", got, err)
 	}
+	storeTopic(t, NewTopicStore(db), mustTopic(t, "acme", 1, testNow))
+	subs, err := NewTopicStore(db).Subscriptions(t.Context(), "acme", "events", 1, "")
+	if got, _ := json.Marshal(subs); err != nil || string(got) != `{"subscriptions":[]}` {
+		t.Errorf("no subscriptions: %s, %v", got, err)
+	}
 }
 
 // A record that cannot be read fails the page and names the record. Without it the
@@ -317,11 +342,12 @@ func TestCatalogPageFailsWithTheRecordItCannotRead(t *testing.T) {
 			db := openTestDB(t)
 			catalog := open(db)
 			catalog.mustPut(t, "acme", "a", "c")
-			if err := db.Set([]byte("codeq/admin/"+kind+"/acme.b"), []byte(record)); err != nil {
+			id := catalog.id("acme", "b")
+			if err := db.Set([]byte("codeq/admin/"+kind+"/"+id), []byte(record)); err != nil {
 				t.Fatal(err)
 			}
 			names, next, err := catalog.page("acme", 2, "")
-			if err == nil || !strings.Contains(err.Error(), `"acme.b"`) || !strings.Contains(err.Error(), problem) || len(names) != 0 || next != "" {
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) || !strings.Contains(err.Error(), problem) || len(names) != 0 || next != "" {
 				t.Errorf("%s with the record %s: %v, %q, %v", kind, record, names, next, err)
 			}
 		}
@@ -334,8 +360,9 @@ func TestCatalogPageThatCannotBeRead(t *testing.T) {
 	if _, err := NewTopicStore(openTestDB(t)).List(left, "acme", 1, ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("a client that left: %v", err)
 	}
-	unreadable := &ScheduleStore{db: newMemoryDB()} // it cannot iterate
-	if page, err := unreadable.ListPage(t.Context(), "acme", 1, ""); err == nil || page.Schedules != nil {
+	unreadable := newMemoryDB()
+	unreadable.iterErr = errors.New("read fault")
+	if page, err := (&ScheduleStore{db: unreadable}).ListPage(t.Context(), "acme", 1, ""); err == nil || page.Schedules != nil {
 		t.Errorf("a store that cannot be read: %+v, %v", page, err)
 	}
 }

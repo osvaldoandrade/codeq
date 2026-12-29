@@ -6,9 +6,10 @@ import (
 
 // The quotas as codeq_quota_refused_total names them, by their settings.
 const (
-	quotaTasks     = "maxQueuedPerQueue"
-	quotaSchedules = "maxSchedulesPerTenant"
-	quotaTopics    = "maxTopicsPerTenant"
+	quotaTasks         = "maxQueuedPerQueue"
+	quotaSchedules     = "maxSchedulesPerTenant"
+	quotaTopics        = "maxTopicsPerTenant"
+	quotaSubscriptions = "maxSubscriptionsPerTopic"
 )
 
 // countRefusal returns err, the answer of a quota, and counts it if it is a

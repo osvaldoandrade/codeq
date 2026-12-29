@@ -19,8 +19,8 @@ const (
 	streamMessageFactor   = 4
 	minStreamMessageBytes = 1 << 20
 
-	// maxStreamsPerConnection, connectTimeout, silenceTimeout and answerTimeout
-	// bound a connection to a gRPC listener.
+	// maxStreamsPerConnection, connectTimeout, silenceTimeout, answerTimeout and
+	// minPingInterval bound a connection to a gRPC listener.
 	maxStreamsPerConnection = 1000
 	// connectTimeout is for the handshakes of TLS and of HTTP/2, which a server
 	// that stops waits for.
@@ -31,6 +31,11 @@ const (
 	// network goes on claiming tasks.
 	silenceTimeout = 30 * time.Second
 	answerTimeout  = 10 * time.Second
+	// A client can send pings too, and the Go clients do: this is how a worker that
+	// waits for a task finds out that the network to its node is gone. Without
+	// minPingInterval gRPC allows one ping in 5 minutes, and ends the connection of
+	// a client that sends more. Its library for Go sends one in 10 seconds at most.
+	minPingInterval = 5 * time.Second
 )
 
 // declaredLimits returns the limits the configuration declares, with the

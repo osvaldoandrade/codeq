@@ -674,6 +674,8 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
 	)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
+	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
+		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
 	app.Schedules = rt.startSchedules(callback)
 	app.Callbacks = rt.startCallbacks()
 	app.Queues = rt.newQueueService()
@@ -897,17 +899,26 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
+		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.subscriptionsAvailable, rt.logger, time.Now),
+
 		WorkerNames:   func() bool { return rt.gate.Enabled(clusterversion.WorkerNames) },
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
 		CheckServing:  rt.checkServing,
 		Fatal:         rt.member.stopped,
 	}
-	app.Metrics.MustRegister(rt.startQueueGauges())
+	app.Metrics.MustRegister(rt.startQueueGauges(), metrics.NewRetentionCollector(rt.retentionBehind))
 	rt.attachRaft(app)
 	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
+}
+
+// subscriptionsAvailable returns an error while some node of the cluster may not
+// know the subscriptions of a topic (ADR 0025). Such a node would work through the
+// queue of a subscription without its policy, and delete a topic that has some.
+func (rt *pebbleRuntime) subscriptionsAvailable() error {
+	return rt.gate.Require(clusterversion.Subscriptions)
 }
 
 func (rt *pebbleRuntime) attachRaft(app *Application) {
@@ -936,6 +947,16 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 	})
 	app.LeaderForward.ServeHere(app.Engine)
 	app.Members = rt.newMembersService(app.LeaderForward)
+}
+
+// retentionBehind is how long ago the oldest finished task of each shard should have been
+// removed.
+func (rt *pebbleRuntime) retentionBehind() []time.Duration {
+	behind := make([]time.Duration, len(rt.dbs))
+	for shard, db := range rt.dbs {
+		behind[shard] = db.RetentionBehind(time.Now())
+	}
+	return behind
 }
 
 // raftGroups is what this node knows of its Raft groups now, by shard.
@@ -1001,7 +1022,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.Audit, app.ProducerValidator, watch.Producers(), app.Readiness, rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.Messages, app.RateLimits, app.Audit, app.ProducerValidator, watch.Producers(), app.Readiness, rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()

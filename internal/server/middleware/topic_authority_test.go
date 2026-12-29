@@ -91,7 +91,9 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 
 // TestAConfirmedTopicControllerReachesItsRoutesAndNoOther: the authority
 // confirms the controller, and it still opens the topic routes, their list and the
-// counters of a queue only (docs/platform-topic-authority.md).
+// counters of a queue only (docs/platform-topic-authority.md). On these routes it
+// deletes no tasks. The one route besides these repeats what the token says, and takes
+// no word of the authority.
 func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 	const token = "controller"
 	epoch := strings.Repeat("a", 64)
@@ -111,9 +113,13 @@ func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 
 	its := map[string]bool{
 		"PUT " + pathTopic: true, "GET " + pathTopic: true, "DELETE " + pathTopic: true,
+		"PUT " + pathTopic + "/subscriptions/billing": true, "GET " + pathTopic + "/subscriptions/billing": true,
+		"DELETE " + pathTopic + "/subscriptions/billing": true, "GET " + pathTopic + "/subscriptions": true,
 		"GET " + pathAdminTopics: true, "GET " + pathAdminQueues + "/cflow-executar": true,
 	}
-	routes := append(slices.Clone(bindingRouteMatrix), routeCase{method: http.MethodGet, path: pathAdminQueues + "?allTenants=true"})
+	routes := append(slices.Clone(bindingRouteMatrix),
+		routeCase{method: http.MethodGet, path: pathAdminQueues + "?allTenants=true"},
+		routeCase{method: http.MethodDelete, path: pathTopic + "/subscriptions/billing?purge=true"})
 	f := newBindingRouter(&config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority"})
 	f.producer[token] = &auth.Claims{Subject: token, Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{testClaimTID: mwTenant, "tenant_epoch": epoch}}
 	reached := 0
@@ -123,6 +129,9 @@ func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 			want = http.StatusOK
 			reached++
 		}
+		if rc.path == routeWhoAmI {
+			want = http.StatusOK
+		}
 		if code, body := f.do(t, rc.method, rc.path, token); code != want {
 			t.Errorf("%s %s: %d %v, want %d", rc.method, rc.path, code, body, want)
 		}
@@ -130,7 +139,7 @@ func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 	if reached != len(its) {
 		t.Fatalf("%d of its %d routes were called", reached, len(its))
 	}
-	if asked != len(its) {
-		t.Errorf("the authority was asked %d times, want once for each of the %d requests it can confirm", asked, len(its))
+	if confirmed := len(its) + 1; asked != confirmed { // one more for the purge, which is on one of its routes
+		t.Errorf("the authority was asked %d times, want once for each of the %d requests it can confirm", asked, confirmed)
 	}
 }

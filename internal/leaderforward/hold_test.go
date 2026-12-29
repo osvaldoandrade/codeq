@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -86,6 +88,64 @@ func TestHeldAnswer_IsRefusedWhenNoLeaderIsKnown(t *testing.T) {
 			t.Fatalf("%s: the dropped answer reached the client: %v %s", name, rec.Header(), rec.Body.String())
 		}
 	}
+}
+
+// A publish that this node worked on under an ID keeps the ID when its answer is
+// dropped. The leader gets the message with it, so a part that is stored already is
+// not stored again, and without a leader the publisher hears what to repeat.
+func TestHeldAnswer_APublishKeepsTheIDOfItsMessage(t *testing.T) {
+	leader := newLeader(t, accepted)
+	for name, handler := range map[string]gin.HandlerFunc{
+		"nobody confirms the answer":   joined,
+		"the store says another leads": func(c *gin.Context) { WriteError(c, hintErr(leader.URL)) },
+	} {
+		publish := func(c *gin.Context) {
+			NameMessage(c, "generated-here")
+			handler(c)
+		}
+		group, _ := leading(hintErr(leader.URL))
+		e := engine(newForwarder(t, leader.URL, []Leadership{group}, nil).Publish(), publish)
+		for body, want := range map[string]string{
+			`{"payload":1}`: `{"messageId":"generated-here","payload":1}`,
+			// The publisher has named the message, and the handler worked under this ID.
+			`{"payload":1,"messageId":"generated-here"}`: `{"payload":1,"messageId":"generated-here"}`,
+		} {
+			rec := do(e, testRoute, body, nil)
+			if got := (<-leader.seen).body; rec.Code != http.StatusAccepted || rec.Body.String() != `{"id":"t-1"}` || got != want {
+				t.Errorf("%s: %s was answered %d %s, and the leader got %s, want %s", name, body, rec.Code, rec.Body, got, want)
+			}
+		}
+	}
+
+	group, _ := leading(domain.ErrLeaderUnavailable)
+	rec := do(engine(newForwarder(t, "", []Leadership{group}, nil).Publish(), func(c *gin.Context) {
+		NameMessage(c, "generated-here")
+		joined(c)
+	}), testRoute, `{"payload":1}`, nil)
+	if !strings.Contains(rec.Body.String(), `"messageId":"generated-here"`) || !strings.Contains(rec.Body.String(), domain.ErrLeaderUnavailable.Code) || rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("without a leader the publisher got %d %s, want 503 with the ID of the message", rec.Code, rec.Body)
+	}
+}
+
+// It keeps the ID as well when this node leads again and the publish starts over here.
+func TestAPublishStartsOverUnderTheSameID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ms = time.Millisecond
+		f := (&cluster{}).forwarder(&history{time.Now(), []change{{0, selfURL}, {5 * ms, ""}, {100 * ms, selfURL}}})
+		var got []string
+		e := engine(f.Publish(), func(c *gin.Context) {
+			body, _ := io.ReadAll(c.Request.Body)
+			got = append(got, string(body))
+			NameMessage(c, "generated-here")
+			time.Sleep(10 * ms)
+			c.Status(http.StatusAccepted)
+		})
+		f.ServeHere(e)
+		rec := do(e, testRoute, `{"payload":1}`, nil)
+		if want := []string{`{"payload":1}`, `{"messageId":"generated-here","payload":1}`}; rec.Code != http.StatusAccepted || !slices.Equal(got, want) {
+			t.Errorf("%d %s, and the handler got %s, want %s", rec.Code, rec.Body, got, want)
+		}
+	})
 }
 
 // A handler that sends something long, a backup for example, sets a deadline

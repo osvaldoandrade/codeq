@@ -18,8 +18,10 @@ func getenvBool(k string, def bool) bool {
 	if v == "" {
 		return def
 	}
-	return v == "1" || v == "true" || v == "yes"
+	return isTrue(v)
 }
+
+func isTrue(v string) bool { return v == "1" || v == "true" || v == "yes" }
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
@@ -28,6 +30,17 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// withoutBlanks returns the texts that are not blank, without the space around them.
+func withoutBlanks(texts []string) []string {
+	var kept []string
+	for _, text := range texts {
+		if text = strings.TrimSpace(text); text != "" {
+			kept = append(kept, text)
+		}
+	}
+	return kept
 }
 
 func emptyOr(v, fallback string) string {

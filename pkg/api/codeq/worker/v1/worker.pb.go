@@ -550,6 +550,11 @@ type Task struct {
 	// concurrency_limit is how many that are, when the producer said so and not the
 	// topic. 0 otherwise.
 	ConcurrencyLimit int32 `protobuf:"varint,22,opt,name=concurrency_limit,json=concurrencyLimit,proto3" json:"concurrency_limit,omitempty"`
+	// message_id is the message that became this task, and subscription the
+	// subscription of the topic that got it. Both are empty for a task that was not
+	// published to a topic.
+	MessageId    string `protobuf:"bytes,23,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	Subscription string `protobuf:"bytes,24,opt,name=subscription,proto3" json:"subscription,omitempty"`
 	// claimed_at is when the worker got the task, and lease_until when its lease ends.
 	// The time between them is the length of the lease, whatever the clock of the
 	// worker says.
@@ -739,6 +744,20 @@ func (x *Task) GetConcurrencyLimit() int32 {
 		return x.ConcurrencyLimit
 	}
 	return 0
+}
+
+func (x *Task) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *Task) GetSubscription() string {
+	if x != nil {
+		return x.Subscription
+	}
+	return ""
 }
 
 func (x *Task) GetClaimedAt() *timestamppb.Timestamp {
@@ -2450,7 +2469,7 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\x05drain\x18\f \x01(\v2\x16.codeq.worker.v1.DrainH\x00R\x05drain\x12A\n" +
 	"\fprogress_ack\x18\r \x01(\v2\x1c.codeq.worker.v1.ProgressAckH\x00R\vprogressAck\x12D\n" +
 	"\rready_refused\x18\x0e \x01(\v2\x1d.codeq.worker.v1.ReadyRefusedH\x00R\freadyRefusedB\a\n" +
-	"\x05event\"\xa2\b\n" +
+	"\x05event\"\xe5\b\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x18\n" +
@@ -2478,7 +2497,10 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\vdead_letter\x18\x14 \x01(\v2\x1b.codeq.worker.v1.DeadLetterR\n" +
 	"deadLetter\x12'\n" +
 	"\x0fconcurrency_key\x18\x15 \x01(\tR\x0econcurrencyKey\x12+\n" +
-	"\x11concurrency_limit\x18\x16 \x01(\x05R\x10concurrencyLimit\x129\n" +
+	"\x11concurrency_limit\x18\x16 \x01(\x05R\x10concurrencyLimit\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x17 \x01(\tR\tmessageId\x12\"\n" +
+	"\fsubscription\x18\x18 \x01(\tR\fsubscription\x129\n" +
 	"\n" +
 	"claimed_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampR\tclaimedAt\x12;\n" +
 	"\vlease_until\x18\x1c \x01(\v2\x1a.google.protobuf.TimestampR\n" +

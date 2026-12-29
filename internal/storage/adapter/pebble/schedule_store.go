@@ -135,7 +135,7 @@ func (s *ScheduleStore) List(ctx context.Context, tenantID string) ([]schedule.S
 
 // ListPage returns one page of the schedules of a tenant (catalogPage).
 func (s *ScheduleStore) ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error) {
-	schedules, next, err := catalogPage(ctx, s.db, scheduleKeyPrefix, tenantID, limit, cursor, decodeStored)
+	schedules, next, err := catalogPage(ctx, s.db, scheduleKeyPrefix, tenantIDs(tenantID), limit, cursor, decodeStored)
 	return schedule.Page{Schedules: schedules, NextCursor: next}, err
 }
 

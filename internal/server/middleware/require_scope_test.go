@@ -238,6 +238,54 @@ func TestAllTenantsNeedsTheOperator(t *testing.T) {
 	}
 }
 
+// TestAPurgeNeedsTheScopeOfTheQueue: the parameter asks for one more scope, and
+// the handler deletes tasks only for a request that has it.
+func TestAPurgeNeedsTheScopeOfTheQueue(t *testing.T) {
+	notManager := domain.ErrForbidden.Withf("the token lacks the scope codeq:queues:manage")
+	manager, admin, role := producerWith(auth.ScopeQueuesManage), producerWith(auth.ScopeAdmin), producerWith()
+	role.Raw[claimRole] = roleAdmin
+	others := slices.DeleteFunc(slices.Clone(ordinaryScopes), func(s string) bool { return s == auth.ScopeQueuesManage })
+	nearly := producerWith(append(others, auth.ScopeOperator)...)
+	for _, tc := range []struct {
+		name, query string
+		claims      *auth.Claims
+		purges      bool
+		refusal     *domain.Error
+	}{
+		{name: "no purge, nobody", claims: producerWith()},
+		{name: "no purge, manager", claims: manager},
+		{name: "false is the default", query: "?purge=false", claims: producerWith()},
+		{name: "purge, manager", query: "?purge=true", claims: manager, purges: true},
+		{name: "purge, administrator", query: "?purge=true", claims: admin, purges: true},
+		{name: "purge, administrator by role", query: "?purge=true", claims: role, purges: true},
+		{name: "purge, every other scope", query: "?purge=true", claims: nearly, refusal: notManager},
+		{name: "purge, nobody", query: "?purge=true", claims: producerWith(), refusal: notManager},
+		// The first value counts, for the check and for the handler alike.
+		{name: "false and then true, nobody", query: "?purge=false&purge=true", claims: producerWith()},
+		{name: "true and then false, nobody", query: "?purge=true&purge=false", claims: producerWith(), refusal: notManager},
+		{name: "another spelling", query: "?purge=TRUE", claims: admin, refusal: errInvalidPurge},
+		{name: "no value", query: "?purge", claims: admin, refusal: errInvalidPurge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var purges bool
+			rec, reached := behind(t, QueueScopeToPurge(), &config.Config{}, tc.claims, tc.query, func(c *gin.Context) { purges = Purges(c) })
+			if tc.refusal != nil {
+				expectRefusal(t, rec, tc.refusal)
+				return
+			}
+			if !reached || purges != tc.purges {
+				t.Fatalf("status %d, handler told to purge: %v, want %v (%s)", rec.Code, purges, tc.purges, rec.Body)
+			}
+		})
+	}
+	// A handler on a route without the guard deletes no tasks.
+	behind(t, RequireScope(auth.ScopeQueuesManage), &config.Config{}, admin, "?purge=true", func(c *gin.Context) {
+		if Purges(c) {
+			t.Error("a route without the guard purges")
+		}
+	})
+}
+
 // TestNoScopeWidensABindingToken: a binding-scoped token names every scope it
 // may carry (ADR 0003). One that carries another is refused as a whole, on the
 // routes it had and on the ones it wants.

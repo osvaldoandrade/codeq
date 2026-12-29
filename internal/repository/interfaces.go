@@ -33,7 +33,8 @@ type TaskRepository interface {
 	// after the ones before it. It looks at RunAt and not at DelaySeconds.
 	EnqueueMany(creates []coretask.Create) []coretask.Created
 	// Claim leases a task to workerID. The task comes back without its attempt
-	// log, which is for those who follow the task and not for its worker.
+	// log and without the recipients of its message, which are for those who
+	// follow the task and not for its worker.
 	Claim(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, inspectLimit int, maxAttemptsDefault int, tenantID string) (*domain.Task, bool, error)
 	// ClaimWaiter lets a claim wait for the queues of (commands, tenantID)
 	// when it finds nothing in them. The caller closes it.

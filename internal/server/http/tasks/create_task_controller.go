@@ -26,24 +26,29 @@ func NewCreateTaskController(svc taskCreator) *createTaskController {
 }
 
 type createReq struct {
-	Command     domain.Command  `json:"command" binding:"required"`
+	Command domain.Command `json:"command" binding:"required"`
+	taskReq
+	// TaskID is the ID the client chose for the task (ADR 0008). A create may not
+	// have it together with an idempotency key or a deduplication key.
+	TaskID      string `json:"taskId,omitempty"`
+	Idempotency string `json:"idempotencyKey,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	// Deduplication collapses this create into a waiting task of the same
+	// tenant, command and key (ADR 0004).
+	Deduplication string `json:"deduplicationKey,omitempty"`
+}
+
+// taskReq is what a create and a publish both say about the new tasks.
+type taskReq struct {
 	Payload     json.RawMessage `json:"payload" binding:"required"`
 	Priority    int             `json:"priority"`
 	Webhook     string          `json:"webhook,omitempty"`
 	MaxAttempts int             `json:"maxAttempts,omitempty"`
-	Idempotency string          `json:"idempotencyKey,omitempty"`
 	RunAt       string          `json:"runAt,omitempty"`
 	DelaySecs   int             `json:"delaySeconds,omitempty"`
-	ExpiresAt   string          `json:"expiresAt,omitempty"`
 	// MaxDeferrals bounds how often the task may be given back unused
 	// (ADR 0016). Zero means the default of the server.
 	MaxDeferrals int `json:"maxDeferrals,omitempty"`
-	// Deduplication collapses this create into a waiting task of the same
-	// tenant, command and key (ADR 0004).
-	Deduplication string `json:"deduplicationKey,omitempty"`
-	// TaskID is the ID the client chose (ADR 0008). Exclusive with
-	// Idempotency and Deduplication.
-	TaskID string `json:"taskId,omitempty"`
 	// ConcurrencyKey is what the task has in common with other tasks of its
 	// command, of which only so many may be in progress at once (ADR 0021):
 	// ConcurrencyLimit, or what the topic says when that is zero.
@@ -64,7 +69,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	if bytes.Equal(bytes.TrimSpace(req.Payload), []byte(nullPayload)) {
+	if req.withoutPayload() {
 		respondError(c, errPayloadRequired)
 		return
 	}
@@ -89,9 +94,15 @@ func (h *createTaskController) Handle(c *gin.Context) {
 	c.JSON(http.StatusAccepted, task)
 }
 
+// withoutPayload reports whether the payload is null. A request without the field
+// is refused while it is read.
+func (r taskReq) withoutPayload() bool {
+	return bytes.Equal(bytes.TrimSpace(r.Payload), []byte(nullPayload))
+}
+
 // runAt checks when the client wants the task to become claimable and returns
 // the absolute time, or zero when the request gives none.
-func (r createReq) runAt() (time.Time, error) {
+func (r taskReq) runAt() (time.Time, error) {
 	if r.DelaySecs < 0 {
 		return time.Time{}, errInvalidDelay
 	}

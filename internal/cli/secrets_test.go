@@ -67,7 +67,7 @@ func TestAFailedLoginDoesNotShowTheAPIKey(t *testing.T) {
 	}{
 		"the login finds nobody":    {[]string{"--iam-base-url", down.URL}, down.URL + ": dial tcp"},
 		"the exchange finds nobody": {[]string{"--iam-base-url", iam.URL, "--exchange-url", down.URL + "/x?key={{apiKey}}"}, down.URL + ": dial tcp"},
-		"the URL is none":           {[]string{"--login-url", "http://127.0.0.1:port/{{apiKey}}"}, "invalid port"},
+		"the URL is none":           {[]string{"--iam-base-url", iam.URL, "--login-url", "http://127.0.0.1:port/{{apiKey}}"}, "invalid port"},
 	} {
 		err := execute(append([]string{"auth", "login", "--no-prompt", "--email", "ops@example.com", "--password", "pw"}, tc.flags...)...)
 		if err == nil || !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), "secret-of") {

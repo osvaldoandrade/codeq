@@ -27,7 +27,7 @@ The first column is the word that the [list of the pages](#page-by-page) uses.
 | --- | --- |
 | crash | With `fsyncOnCommit: false` a write is acknowledged before it is on the disk. A killed process loses what came after the last background sync, usually about 100 ms. In a cluster it takes a majority of the nodes at about the same time. `fsyncOnCommit: true` loses nothing that was acknowledged, with Raft too. [When an acknowledged write is on the disk](storage-safety.md#when-an-acknowledged-write-is-on-the-disk) names the default. |
 | streams | The gRPC streams are off until `producerStreamAddr` and `workerStreamAddr` are set, which `codeq install`, the Compose files and the Helm chart do since v0.9.0. They are two services, usually on 9092 for producers and on 9091 for workers. A stream is not forwarded to the leader: a node that leads no shard ends it with `not_leader` and says where the leader is ([in a cluster](streams.md#in-a-cluster)). |
-| lease | 300 seconds by default, not 60. The Go client sends no heartbeats, so a handler that runs longer than its lease is started a second time and its first result is refused. The leases of a batch all start with the claim, and the client sends the results after the last task. The lease has to cover the whole batch. |
+| lease | 300 seconds by default, not 60. The Go client renews the lease while a handler runs, also those of the tasks of a batch that wait for their turn, so a lease need not cover the work. |
 | ending | A task is `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED` or `CANCELLED`. A result `FAILED` is not retried: the task goes to the dead letters at once. A nack, a defer, an abandon or the end of a lease brings a task back. |
 | attempts | A claim counts an attempt, and nothing else does. After the end of a lease, or a nack with a delay, a task waits in `delayed` and not in `pending`. |
 | owner | Over HTTP the worker is the name in the header `X-Worker-Id`, or the subject of the token without one, and a `workerId` in the body is ignored. Workers that share a token and send no name are one worker. A result that comes too late is refused with `not_lease_owner` or `task_not_in_progress`, and one that was accepted is final. See [operations of a lease holder](errors.md#operations-of-a-lease-holder). |
@@ -43,7 +43,7 @@ The first column is the word that the [list of the pages](#page-by-page) uses.
 | figures | 76,639 tasks/s on one node and 9,000 to 10,000 cycles/s with Raft count creates and claims. The server refused the completions of these runs. The figures over HTTP contain the completion, so the two kinds cannot be compared. The [README](../README.md#deployment-modes-and-measured-throughput) says where they come from, and [performance](performance.md) has newer ones. |
 | benchmarks | They need `-tags=bench`. Those with Raft are in `./internal/bootstrap/server`. They start their three nodes in one process and cannot be pointed at a server. See [how to repeat them](performance.md#how-to-repeat-it). |
 | settings | An environment variable wins over the file. A key that the server does not know stops the start. The reference is [deploy/config](../deploy/config/README.md). |
-| Sous | Sous is a project of its own that runs on codeQ, and not the Go SDK. The Go clients are `pkg/producerclient` and `pkg/workerclient`. They speak gRPC only. See [the SDK](../sdks/README.md). |
+| Sous | Sous is a project of its own that runs on codeQ, and not the Go SDK. The Go clients are `pkg/producerclient`, `pkg/workerclient` and `pkg/adminclient`. See [the SDK](../sdks/README.md). |
 | webhooks | A URL with a loopback or private address is refused by default. See [outbound policy for callbacks](../deploy/config/README.md#outbound-policy-for-callbacks). |
 
 ### Code that has moved
@@ -102,7 +102,7 @@ can take the place of the page. **Correct**: single statements are wrong.
     from v0.8.0 on, a binary of the release.
   - L13, L27: the chart is described in [its own README](../helm/codeq/README.md).
     It is not the Compose cluster.
-  - L23: the Go clients speak gRPC and not HTTP. The messages differ.
+  - L23: the Go clients speak HTTP or gRPC, and the messages of the two differ.
   - L55: `go.mod` asks for Go 1.26.
   - crash (L25), streams (L21), redirect (L35), ring (L21, L41), Sous (L11, L49),
     lease (L11).
@@ -131,7 +131,6 @@ can take the place of the page. **Correct**: single statements are wrong.
     stays empty.
   - L135: a release may raise the format of the data, and an older one then does
     not open it. See [rolling back](upgrading.md#rolling-back).
-  - L133: the Go clients do not connect again by themselves.
   - L9: `latest` is the last final release, not a build of `main`.
   - L64: `/metrics` is published with the API port.
   - L127: the caches follow the memory limit of the container.
@@ -263,7 +262,9 @@ can take the place of the page. **Correct**: single statements are wrong.
   - L103: the nodes call the addresses of `RAFT_PEER_HTTP_ADDRS`, not the clients.
     Each address has to reach that node. Behind a load balancer a forwarded request
     can meet a follower, which refuses it.
-  - L67 to L71: no client looks for the leader or repeats a request.
+  - L67 to L71: a Go client has one connection. It goes to the leader when a node names
+    it, tries its other addresses otherwise, and sends again what got no answer. See
+    [in a cluster](streams.md#in-a-cluster).
   - L101: a node of three does not lead alone. It needs a second one.
   - L93: a new leader first applies what the old one committed and reads its waiting
     tasks. Claims and writes wait for that.
@@ -294,7 +295,6 @@ can take the place of the page. **Correct**: single statements are wrong.
     of the task.
   - L169: there is no Pyroscope. `CODEQ_PPROF=1` opens the profiler on
     `127.0.0.1:6060`.
-  - L103: the Go clients do not connect again and do not look for the leader.
   - L89: a create answers `202`.
   - streams (L20, L77, L127, L147), redirect (L89, L103, L105, L185, L187), ring
     (L5, L34, L77 to L99, L115, L129, L165), metrics (L141), figures (L117, L163),
@@ -372,7 +372,10 @@ Sous itself was not checked.
   - L143: `MaxAttempts` counts deliveries. With 3 there are two retries.
   - L139: the claim of the token is `eventTypes`. It says what a worker may claim.
   - L5, L56: every create counts for the [rate limit](limits.md#rate-limits).
-  - L151: a wrong token shows at `Connect`, not at the first `Produce`.
+  - L25 to L32, L64 to L133, L151, L153: `Produce` and `ProduceBatch` are methods of the
+    client since v0.9.0. It connects at the first call and again after an outage. `Connect`
+    and `Session` are deprecated.
+  - L155: the client sends a create again that got no answer, under the same ID.
   - L159: a refused create is a `*domain.Error`, and `domain.CodeOf` reads its code.
   - streams (L3, L22), limits (L97, L111, L131, L141), metrics (L161), webhooks
     (L142), figures (L58).
@@ -380,8 +383,8 @@ Sous itself was not checked.
   Replace: [README](../README.md#go-sdk).
   - L42, L52: there are seven results. `Defer` is the one for a task that the handler
     did not try, and it uses up no attempt.
-  - L50: an `Abandon` after the context of `Run` has ended is not sent. The task waits
-    for the end of its lease.
+  - L50: `Abandon` is deprecated, and `Defer(0, "")` does the same. A worker that stops
+    gives back by itself what its handlers have not done.
   - L9: the commands come with each claim and not with `Hello`.
   - L11: a claim waits until there is a task. Nothing polls.
   - L82 to L121: the example does not compile.
@@ -531,8 +534,8 @@ Sous itself was not checked.
     `raft.leaderLeaseMS`, `raft.commitMS` and `raft.applyTimeoutSeconds`.
   - L41: `raft.commitMS` batches nothing. It decides how soon followers hear of a
     commit when nothing else is written.
-  - L27: `IdleBackoff` is the pause after a claim that failed. An empty queue needs
-    none, so a lower value brings no speed.
+  - L27: `IdleBackoff` has no effect since v0.9.0. Before that it was the pause after a
+    claim that failed. A worker with an empty queue does not poll.
   - timers (L35, L37, L39, L61), limits (L23, L61), lease (L23, L25), shards (L11,
     L61), crash (L13).
 - [ ] [Bench Harness](https://github.com/osvaldoandrade/codeq/wiki/Performance-Bench-Harness).

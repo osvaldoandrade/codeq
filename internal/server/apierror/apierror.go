@@ -62,6 +62,7 @@ var statuses = map[string]int{
 	domain.ErrIdempotencyConflict.Code: http.StatusConflict,
 	domain.ErrTaskIDConflict.Code:      http.StatusConflict,
 	domain.ErrTopicInUse.Code:          http.StatusConflict,
+	domain.ErrSubscriptionInUse.Code:   http.StatusConflict,
 	domain.ErrMemberRefused.Code:       http.StatusConflict,
 	domain.ErrQuorumAtRisk.Code:        http.StatusConflict,
 	domain.ErrBackupInProgress.Code:    http.StatusConflict,
@@ -86,6 +87,7 @@ var statuses = map[string]int{
 	domain.ErrLeaderUnavailable.Code:  http.StatusServiceUnavailable,
 	domain.ErrNotLeader.Code:          http.StatusServiceUnavailable,
 	domain.ErrAuthUnavailable.Code:    http.StatusServiceUnavailable,
+	domain.ErrPublishIncomplete.Code:  http.StatusServiceUnavailable,
 	domain.ErrFeatureUnavailable.Code: http.StatusServiceUnavailable,
 	domain.ErrNotReady.Code:           http.StatusServiceUnavailable,
 	domain.ErrMemberNotReady.Code:     http.StatusServiceUnavailable,
@@ -227,12 +229,13 @@ func describe(err error) *domain.Error {
 }
 
 // logFailure writes the cause of a failure the client cannot see: one that is
-// the server's, and a write with an unknown outcome.
+// the server's, a write with an unknown outcome, and a message that some of its
+// subscriptions are without.
 func logFailure(ctx context.Context, logger *slog.Logger, e *domain.Error, err error, attrs ...any) {
 	level := slog.LevelError
 	switch e.Code {
 	case domain.ErrInternal.Code:
-	case domain.ErrOutcomeUnknown.Code:
+	case domain.ErrOutcomeUnknown.Code, domain.ErrPublishIncomplete.Code:
 		level = slog.LevelWarn
 	default:
 		return

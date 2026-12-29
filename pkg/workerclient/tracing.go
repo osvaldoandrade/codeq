@@ -1,8 +1,9 @@
 package workerclient
 
 import (
-	"cmp"
 	"context"
+	"fmt"
+	"runtime/debug"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -15,11 +16,12 @@ const (
 	handleSpan = "codeq.task.handle"
 )
 
-// handle runs h on one task, inside a span of its own that continues the trace
-// the task was created in. The span of a run that failed says so, whether or
-// not the task is retried.
-func (s *session) handle(ctx context.Context, h Handler, t Task) Result {
-	ctx, span := s.tracer.Start(inTraceOf(ctx, t), handleSpan,
+// invoke runs the handler for a task and puts what it returns into e. The handler
+// runs inside a span of its own that continues the trace the task was created in. The
+// span of a run that failed says so, whether or not the task is retried.
+func (r *run) invoke(e *ending) {
+	t := e.of.task
+	ctx, span := r.tracer.Start(e.of.ctx, handleSpan,
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(
 			attribute.String("codeq.task_id", t.ID),
@@ -29,11 +31,27 @@ func (s *session) handle(ctx context.Context, h Handler, t Task) Result {
 		),
 	)
 	defer span.End()
-	res := h(ctx, t)
-	if res.kind == resultFailed || res.kind == resultNacked {
-		span.SetStatus(codes.Error, cmp.Or(res.err, res.reason))
-	}
-	return res
+	defer func() {
+		if e.tell.failed() {
+			span.SetStatus(codes.Error, e.tell.reason)
+		}
+	}()
+	// This is what stays when the handler ends its goroutine, as a test does that
+	// fails.
+	e.crashed("the handler ended its goroutine and did not return")
+	defer func() {
+		if p := recover(); p != nil {
+			e.crashed(fmt.Sprintf("the handler panicked: %v", p))
+			r.log.Error("workerclient: a handler panicked", e.of.attrs(e.why, "stack", string(debug.Stack()))...)
+		}
+	}()
+	e.tell, e.why = r.handler(ctx, t).outcome()
+}
+
+// crashed makes e the ending of a task whose handler has not returned a Result.
+func (e *ending) crashed(how string) {
+	e.tell = outcome{kind: resultNackedWithBackoff, reason: shortened(how)}
+	e.why = fmt.Errorf("%s", how)
 }
 
 // inTraceOf returns ctx in the trace that t was created in, or ctx as it is

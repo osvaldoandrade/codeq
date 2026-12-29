@@ -5,12 +5,17 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 )
+
+// connectIn is how long a connection to the server may take, and its handshake.
+const connectIn = 5 * time.Second
 
 // tlsSettings say how to connect to a codeQ server with an https:// URL. They
 // come from the global flags, from the environment and from the profile, in
@@ -31,7 +36,7 @@ const (
 type tlsFile struct{ flag, variable, usage string }
 
 var tlsFiles = []tlsFile{
-	{"ca-cert", "CODEQ_CA_CERT", "PEM file with the CAs that the certificate of the server is checked against, instead of the ones of the system"},
+	{"ca-cert", "CODEQ_CA_CERT", "PEM file with the CAs to trust, instead of the ones of the system"},
 	{"client-cert", "CODEQ_CLIENT_CERT", "PEM file with the certificate for a server that asks for one"},
 	{"client-key", "CODEQ_CLIENT_KEY", "PEM file with the key of --client-cert"},
 }
@@ -39,33 +44,6 @@ var tlsFiles = []tlsFile{
 // files returns where the settings of tlsFiles are kept, in the same order.
 func (s *tlsSettings) files() []*string {
 	return []*string{&s.CACert, &s.ClientCert, &s.ClientKey}
-}
-
-// addFlags adds the global flags to root.
-func (s *tlsSettings) addFlags(root *cobra.Command) {
-	for i, path := range s.files() {
-		file := tlsFiles[i]
-		root.PersistentFlags().StringVar(path, file.flag, getenv(file.variable, ""), file.usage)
-	}
-	root.PersistentFlags().BoolVar(&s.Insecure, flagInsecure, getenvBool(envInsecure, false),
-		"Do not check the certificate of the server; whoever answers receives the token")
-}
-
-// useSaved takes what neither a flag nor the environment has set from the
-// profile.
-func (s *tlsSettings) useSaved(cmd *cobra.Command, saved tlsSettings) {
-	unset := func(flag, variable string) bool {
-		return !cmd.Flags().Changed(flag) && getenv(variable, "") == ""
-	}
-	values := saved.files()
-	for i, path := range s.files() {
-		if unset(tlsFiles[i].flag, tlsFiles[i].variable) {
-			*path = *values[i]
-		}
-	}
-	if unset(flagInsecure, envInsecure) {
-		s.Insecure = saved.Insecure
-	}
 }
 
 // save puts what the flags of cmd have set into the settings of a profile. An
@@ -93,12 +71,20 @@ func (s *tlsSettings) save(cmd *cobra.Command, profile *tlsSettings) error {
 	return nil
 }
 
-// transport returns what the requests to the server go through: the default
-// of net/http, with the settings.
+// transport returns what the requests to the server go through. It keeps a connection for
+// every task of a worker, and finds out in seconds that nobody is there.
 func (s *tlsSettings) transport() (http.RoundTripper, error) {
-	standard, ok := http.DefaultTransport.(*http.Transport)
-	if *s == (tlsSettings{}) || !ok {
-		return http.DefaultTransport, nil
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: connectIn}).DialContext,
+		TLSHandshakeTimeout:   connectIn,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConnsPerHost:   1024,
+		IdleConnTimeout:       90 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	if *s == (tlsSettings{}) {
+		return outspoken{transport}, nil
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if s.CACert != "" {
@@ -125,7 +111,6 @@ func (s *tlsSettings) transport() (http.RoundTripper, error) {
 		// The operator asked for it, with a flag that says what it costs.
 		config.InsecureSkipVerify = true
 	}
-	custom := standard.Clone()
-	custom.TLSClientConfig = config
-	return custom, nil
+	transport.TLSClientConfig = config
+	return outspoken{transport}, nil
 }

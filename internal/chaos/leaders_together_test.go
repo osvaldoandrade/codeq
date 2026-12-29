@@ -19,7 +19,7 @@ import (
 )
 
 // gatherTimeout bounds how long the shards may keep leaders on different nodes. The
-// nodes wait ten seconds after the last election. The rest is for a machine so busy
+// nodes wait three seconds after the last election. The rest is for a machine so busy
 // that it holds elections which nobody asked for.
 const gatherTimeout = time.Minute
 

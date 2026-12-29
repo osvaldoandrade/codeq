@@ -24,13 +24,17 @@ The `codeq` CLI is a single Go binary that:
 - **Sets up a server** (`codeq install --target docker|kubernetes`) — writes
   a Docker Compose stack with the pre-built image, or the values for the
   Helm chart.
-- **Talks to a running server** — `codeq task create`, `codeq task get`,
-  `codeq task result`, `codeq queue inspect` and `codeq worker start`, which
-  claims tasks to try a queue out.
+- **Talks to a running server** — `codeq task` creates tasks and shows what
+  became of them, `codeq queue` and `codeq dlq` show what waits, `codeq topic`,
+  `codeq schedule` and `codeq apply` keep the rules, and `codeq cluster` and
+  `codeq admin backup` are for whoever runs the servers. `codeq worker start`
+  claims tasks, to try a queue out.
 - **Keeps your settings** (`codeq init`, `codeq auth`) — the address of the
   server and the tokens.
 
 `codeq --help` lists the commands, and `codeq <command> --help` their flags.
+[The command line](https://github.com/osvaldoandrade/codeq/blob/main/docs/cli.md)
+has all of them on one page.
 
 ## Install
 

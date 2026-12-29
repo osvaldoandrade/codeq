@@ -46,8 +46,8 @@ func TestOneNodeComesToLeadEveryGroup(t *testing.T) {
 		time.Sleep(time.Hour)
 		for id, want := range map[string][]string{
 			"n1": nil,
-			"n2": {"1 leaders_apart moved after 10s", "4 leaders_apart moved after 10s"},
-			"n3": {"2 leaders_apart moved after 10s"},
+			"n2": {"1 leaders_apart moved after 3s", "4 leaders_apart moved after 3s"},
+			"n3": {"2 leaders_apart moved after 3s"},
 		} {
 			if got := nodes[id].done(); !slices.Equal(got, want) {
 				t.Errorf("%s has done %q, want %q", id, got, want)
@@ -96,8 +96,8 @@ func TestAGroupStaysWhileTheOtherNodeCannotTakeIt(t *testing.T) {
 					return nil
 				}
 				defer gather(t.Context(), h)()
-				time.Sleep(35 * time.Second)
 				want := make([]string, 3)
+				time.Sleep(3*(core.GatherAfter+tc.asks) + time.Second)
 				for i := range want {
 					want[i] = fmt.Sprintf("1 leaders_apart waits after %s", time.Duration(i+1)*(core.GatherAfter+tc.asks))
 				}
@@ -112,7 +112,7 @@ func TestAGroupStaysWhileTheOtherNodeCannotTakeIt(t *testing.T) {
 				}
 				change(false)
 				time.Sleep(core.GatherAfter)
-				if got := r.done(); len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], "1 leaders_apart moved after 4") {
+				if got := r.done(); len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], "1 leaders_apart moved after 1") {
 					t.Errorf("n2 has done %q", got)
 				}
 			})
@@ -130,7 +130,7 @@ func TestAFailedHandoverIsTriedLessAndLess(t *testing.T) {
 		watched(&h).refuses = errors.New("leadership transfer timeout")
 		defer gather(t.Context(), h)()
 		time.Sleep(200 * time.Second)
-		want := []string{"1 leaders_apart failed after 10s", "1 leaders_apart failed after 30s", "1 leaders_apart failed after 1m10s", "1 leaders_apart failed after 2m30s"}
+		want := []string{"1 leaders_apart failed after 3s", "1 leaders_apart failed after 27s", "1 leaders_apart failed after 1m15s", "1 leaders_apart failed after 2m51s"}
 		if got := r.done(); !slices.Equal(got, want) {
 			t.Fatalf("n2 has done %q, want %q", got, want)
 		}
@@ -147,7 +147,7 @@ func TestAHandoverEnds(t *testing.T) {
 		watched(&h).hangs = true
 		stop := gather(t.Context(), h)
 		time.Sleep(core.GatherAfter + handoverTimeout + time.Second)
-		if got, want := r.done(), []string{"1 leaders_apart waits after 20s"}; !slices.Equal(got, want) {
+		if got, want := r.done(), []string{"1 leaders_apart waits after 13s"}; !slices.Equal(got, want) {
 			t.Errorf("n2 has done %q, want %q", got, want)
 		}
 		before := r.said()

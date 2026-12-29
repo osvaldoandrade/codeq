@@ -136,7 +136,8 @@ history, pauses, idempotency and deduplication keys, and the audit trail.
 - Every write that was acknowledged before the request is in it.
 - Each shard is captured in one moment, and the shards one right after the other.
   A task is always whole. Two tasks that were created during those milliseconds may
-  not both be in it.
+  not both be in it. If they are of one [message](subscriptions.md), publish the message
+  again with its `messageId`: the subscription without a task gets it then.
 - It holds nothing that belongs to a node: no configuration, no tokens, no Raft
   log, and no artifacts, which are files next to the store (`localArtifactsDir`).
 

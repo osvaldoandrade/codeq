@@ -17,9 +17,18 @@ const (
 	allTenantsParam = "allTenants"
 	// allTenantsKey is set on a request that may be answered so.
 	allTenantsKey = "allTenants"
+
+	// purgeParam is the query parameter that asks a deletion to take the tasks
+	// that wait along.
+	purgeParam = "purge"
+	// purgeKey is set on a request that may do so.
+	purgeKey = "purge"
 )
 
-var errInvalidAllTenants = domain.ErrInvalidRequest.Withf("invalid '" + allTenantsParam + "' (use true or false)")
+var (
+	errInvalidAllTenants = domain.ErrInvalidRequest.Withf("invalid '" + allTenantsParam + "' (use true or false)")
+	errInvalidPurge      = domain.ErrInvalidRequest.Withf("invalid '" + purgeParam + "' (use true or false)")
+)
 
 // RequireScope lets a request through when its token holds one of the scopes
 // in anyOf. codeq:admin and the role ADMIN hold every scope but codeq:operator,
@@ -57,7 +66,7 @@ func IfScope(scope string, then gin.HandlerFunc) gin.HandlerFunc {
 func OperatorForAllTenants(oneTenant gin.HandlerFunc) gin.HandlerFunc {
 	missing := missingScope(auth.ScopeOperator)
 	return func(c *gin.Context) {
-		all, err := wantsAllTenants(c)
+		all, err := flag(c, allTenantsParam, errInvalidAllTenants)
 		switch {
 		case err != nil:
 			apierror.Write(c, err)
@@ -76,16 +85,41 @@ func OperatorForAllTenants(oneTenant gin.HandlerFunc) gin.HandlerFunc {
 // asked for that, and OperatorForAllTenants let it through.
 func AllTenants(c *gin.Context) bool { return c.GetBool(allTenantsKey) }
 
-// wantsAllTenants reads the parameter. A value that is neither true nor false
-// is an error, so nobody takes the queues of one tenant for those of all.
-func wantsAllTenants(c *gin.Context) (bool, error) {
-	switch value, given := c.GetQuery(allTenantsParam); {
+// QueueScopeToPurge guards the deletion of something that has a queue. With
+// ?purge=true the tasks that wait in the queue go too. That is a purge, so such a
+// request needs codeq:queues:manage on top of the scope of its route. The handler
+// learns from Purges that it may delete them.
+func QueueScopeToPurge() gin.HandlerFunc {
+	missing := missingScope(auth.ScopeQueuesManage)
+	return func(c *gin.Context) {
+		purge, err := flag(c, purgeParam, errInvalidPurge)
+		switch {
+		case err != nil:
+			apierror.Write(c, err)
+		case purge && !holdsScope(c, auth.ScopeQueuesManage):
+			apierror.Write(c, missing)
+		default:
+			c.Set(purgeKey, purge)
+			c.Next()
+		}
+	}
+}
+
+// Purges reports whether the request may delete the tasks that wait: it asked for
+// that, and QueueScopeToPurge let it through.
+func Purges(c *gin.Context) bool { return c.GetBool(purgeKey) }
+
+// flag reads a query parameter that is true, or false as it is without one. Any
+// other value is an error, so nobody takes the queues of one tenant for those of
+// all, or tasks that stayed for tasks that are gone.
+func flag(c *gin.Context, name string, invalid error) (bool, error) {
+	switch value, given := c.GetQuery(name); {
 	case !given || value == "false":
 		return false, nil
 	case value == "true":
 		return true, nil
 	default:
-		return false, errInvalidAllTenants
+		return false, invalid
 	}
 }
 

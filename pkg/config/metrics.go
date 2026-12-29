@@ -21,11 +21,11 @@ const (
 
 // MetricsConfig holds the settings of the metrics (docs/observability.md).
 type MetricsConfig struct {
-	// MaxSeries is how many commands have series of their own (default 2000).
-	// Clients make up commands, and a series stays in the memory of the server
-	// and of Prometheus. The commands that come later count together, under
-	// "_other". With TenantLabel it is also how many queues have gauges of their
-	// own. Env METRICS_MAX_SERIES.
+	// MaxSeries is how many commands have series of their own, and how many
+	// topics (default 2000). Clients make up commands, and a series stays in the
+	// memory of the server and of Prometheus. What comes later counts together,
+	// under "_other". With TenantLabel it is also how many queues have gauges of
+	// their own. Env METRICS_MAX_SERIES.
 	MaxSeries int `yaml:"maxSeries"`
 	// TenantLabel gives the gauges of the queues the label tenant (default false).
 	// Whoever can read the metrics sees the tenants then. Env METRICS_TENANT_LABEL.

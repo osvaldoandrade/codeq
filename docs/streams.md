@@ -84,11 +84,14 @@ sends a `Result` with the status `CANCELLED`.
 
 1. It sends `Hello` with its token. All its tasks belong to the tenant of the token.
 2. It sends `CreateTask`, or several in a `CreateTaskBatch`, without waiting for the
-   answers. Each create has a number, `seq`, that no other one on the stream has.
-3. The `CreateAck` with the same `seq` says that the task is stored.
+   answers. With `Publish` it gives a message to
+   [the subscriptions of a topic](subscriptions.md#on-the-producer-stream). Each create
+   and each publish has a number, `seq`, that no other one on the stream has.
+3. The `CreateAck` or `PublishAck` with the same `seq` says that everything is stored.
 
-Give each task a `task_id` or an `idempotency_key`. Without one you cannot safely repeat a
-create that got no answer: the task may exist.
+Give each task a `task_id` or an `idempotency_key`, and each message that you publish a
+`message_id`. Without one you cannot safely repeat what got no answer: the task may
+exist.
 
 ## Answers
 
@@ -110,7 +113,8 @@ opens another one and goes on:
   no answer. When a `Result` then gets `task_not_in_progress`, the first one has most
   likely been stored.
 - A producer sends the creates again that got no answer, with the same `task_id` or
-  `idempotency_key`. The ack has the ID of the task, whether it is new or not.
+  `idempotency_key`. The ack has the ID of the task, whether it is new or not. It repeats
+  a publish with the same `message_id`.
 
 After `UNAVAILABLE`, open the new stream on a new connection. A stream on the old one
 comes to the same node again, and a node that was removed from its cluster refuses it for
@@ -118,6 +122,10 @@ as long as it runs. In the gRPC libraries a connection belongs to a channel: clo
 channel and make another one.
 
 Wait before you connect to the same node again, and longer each time.
+
+A client that waits says nothing, so it does not notice that the network to its node is
+gone. Let your gRPC library send pings (keepalive), one in 30 seconds for example. The
+server takes [one in 5 seconds](limits.md#limits-without-a-setting) at most.
 
 ### In a cluster
 
@@ -138,6 +146,10 @@ the addresses of all nodes. It learns in two ways that it should go to another o
   one of them has taken over, which is soon after the last stream has ended. When
   `leader_addr` is not empty, that node leads already: go there at once, and report the
   tasks there.
+
+  A worker with long tasks need not hold up the node until they are done. If its leases
+  last for half a minute longer than `grace_seconds`, after one more `Heartbeat` if need
+  be, it can close its side at once and report the tasks to the next leader.
 
 ## From the names before v0.9.0
 

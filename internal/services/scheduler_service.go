@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/url"
 	"strings"
 	"time"
 
@@ -254,12 +253,10 @@ func expiredIsUnknown(err error) error {
 // Requests the scheduler refuses with invalid_request, besides the ones
 // pkg/domain names.
 var (
-	errInvalidWebhook  = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
 	errCommandRequired = domain.ErrInvalidRequest.Withf("'command' is required")
 	errWorkerRequired  = domain.ErrInvalidRequest.Withf("workerId is required")
 	errClaimForNothing = domain.ErrInvalidRequest.Withf("'commands' is required: neither the request nor the eventTypes of the token name a command")
 	errDelayAndBackoff = domain.ErrInvalidRequest.Withf("'delaySeconds' must be absent or 0 when 'backoff' is true: the server chooses the delay")
-	errMaxDeferrals    = domain.ErrInvalidRequest.Withf("invalid 'maxDeferrals' (must be >= 0; 0 means the default of the server)")
 )
 
 // validateCreate rejects a create the scheduler must not enqueue: an empty
@@ -274,11 +271,8 @@ func validateCreate(cmd domain.Command, webhook, idempotencyKey, deduplicationKe
 	if strings.TrimSpace(string(cmd)) == "" {
 		return errCommandRequired
 	}
-	if webhook != "" {
-		u, err := url.Parse(webhook)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return errInvalidWebhook
-		}
+	if err := coretask.CheckWebhook(webhook); err != nil {
+		return err
 	}
 	if idempotencyKey != "" && deduplicationKey != "" {
 		return domain.ErrDeduplicationWithIdempotency
@@ -306,10 +300,7 @@ func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 
 // validateRequested checks what a create carries in its context.
 func (s *schedulerService) validateRequested(ctx context.Context) error {
-	if domain.RequestedMaxDeferrals(ctx) < 0 {
-		return errMaxDeferrals
-	}
-	if err := domain.ValidateMetadata(domain.RequestedTaskMetadata(ctx)); err != nil {
+	if err := coretask.CheckRequested(domain.RequestedMaxDeferrals(ctx), domain.RequestedTaskMetadata(ctx)); err != nil {
 		return err
 	}
 	key, limit := domain.RequestedConcurrency(ctx)
@@ -332,23 +323,6 @@ func keepTrace(ctx, request context.Context) context.Context {
 		parent, state = tracing.TraceContextStrings(ctx)
 	}
 	return domain.WithTaskTraceContext(ctx, parent, state)
-}
-
-// visibleAt is when a new task becomes claimable: runAt wins over
-// delaySeconds, and the zero time means immediately. Both are held to the
-// declared limit, also when runAt wins.
-func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) (time.Time, error) {
-	if runAt.IsZero() && delaySeconds <= 0 {
-		return time.Time{}, nil
-	}
-	now := s.now()
-	if err := s.limits.Delay(delaySeconds, runAt, now); err != nil {
-		return time.Time{}, err
-	}
-	if !runAt.IsZero() {
-		return runAt, nil
-	}
-	return now.Add(time.Duration(delaySeconds) * time.Second), nil
 }
 
 // ClaimTask claims one task, waiting up to waitSeconds for it.

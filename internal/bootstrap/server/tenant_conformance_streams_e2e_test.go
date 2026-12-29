@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -78,6 +79,7 @@ func streamCases() map[string]func(*isolationWorld) {
 		"producer.hello":        (*isolationWorld).producerHelloCase,
 		"producer.create":       (*isolationWorld).producerCreateCase,
 		"producer.create_batch": (*isolationWorld).producerCreateBatchCase,
+		"producer.publish":      (*isolationWorld).producerPublishCase,
 		"producer.cancel":       (*isolationWorld).producerCancelCase,
 	}
 }
@@ -422,4 +424,37 @@ func (w *isolationWorld) producerCancelCase() {
 			}
 		}
 	}
+}
+
+// producerPublishCase is publishCase on the stream: a topic of tenant A is not there,
+// and neither a subscription nor a message of tenant A is known to a topic of
+// tenant B with its name.
+func (w *isolationWorld) producerPublishCase() {
+	stream, _ := w.producerSession()
+	publish := func(topic, id string) *producerv1.PublishAck {
+		w.t.Helper()
+		answer := answerTo(w.t, stream, &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Publish{
+			Publish: &producerv1.Publish{Seq: 1, Topic: topic, MessageId: id, Payload: []byte(`{"owner":"tenant-b"}`)},
+		}})
+		if answer.GetPublishAck() == nil {
+			w.t.Fatalf("a publish to %s is answered with %v", topic, answer)
+		}
+		return answer.GetPublishAck()
+	}
+	const unused = "conf-nobody"
+	missing, foreign := publish(unused, confMessageID).GetRefusal(), publish(confTopic, confMessageID).GetRefusal()
+	if missing == nil || foreign.GetCode() != missing.GetCode() || strings.ReplaceAll(foreign.GetMessage(), confTopic, unused) != missing.GetMessage() {
+		w.t.Fatalf("publish to tenant A's topic: %v; want the refusal for a topic that does not exist: %v", foreign, missing)
+	}
+	w.withTopicOfB(func() {
+		if alone := publish(confTopic, confMessageID); !alone.GetOk() || alone.GetTaskCount() != 0 {
+			w.t.Fatalf("publish while only tenant A has a subscription: %v", alone)
+		}
+		own := subscriptionPath(confTopic, confSubscription)
+		w.expect(w.call(http.MethodPut, own, w.adminB, topicBody(7)), http.StatusCreated, "", "subscription of tenant B")
+		if taken := publish(confTopic, strings.TrimSuffix(confCopyID, ":"+confSubscription)); taken.GetOk() || taken.GetTaskCount() != 0 || taken.GetRefusal().GetCode() != codeTaskID {
+			w.t.Fatalf("publish with tenant A's message ID: %v; want %s", taken, codeTaskID)
+		}
+		w.expect(w.call(http.MethodDelete, own+"?deletionPolicy=Delete", w.adminB, nil), http.StatusNoContent, "", "delete tenant B's subscription")
+	})
 }

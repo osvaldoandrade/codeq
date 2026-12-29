@@ -26,10 +26,12 @@ import (
 var errNoProducerValidator = errors.New("producerStreamAddr set but no producer validator configured")
 
 // startProducerStreamServer mirrors startWorkerStreamServer but for the
-// producer-side CreateTask hot path. Phase 3 of the throughput refactor.
+// producer side: the CreateTask hot path (Phase 3 of the throughput refactor) and
+// the Publish events.
 func startProducerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
+	messages producer.MessagePublisher,
 	rates *ratelimit.API,
 	trail producer.Trail,
 	producerValidator auth.Validator,
@@ -54,7 +56,7 @@ func startProducerStreamServer(
 	}
 
 	server := producer.New(scheduler, producerValidator, logger)
-	server.Limits, server.RateLimits, server.Audit = declaredLimits(cfg), rates, trail
+	server.Messages, server.Limits, server.RateLimits, server.Audit = messages, declaredLimits(cfg), rates, trail
 	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
 	server.Groups, server.Notice, server.Leaders = groups, drain.NewNotice(), guide
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)

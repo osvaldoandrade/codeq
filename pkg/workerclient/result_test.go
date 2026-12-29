@@ -1,80 +1,57 @@
 package workerclient
 
 import (
-	"context"
+	"encoding/json"
+	"strings"
 	"testing"
-	"time"
-
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"unicode/utf8"
 )
 
-// TestResultsOnTheWire: the event the client sends for each disposition a
-// handler can return.
-func TestResultsOnTheWire(t *testing.T) {
-	for name, tc := range map[string]struct {
+// What a handler returns wrongly becomes something that the server can store, and an
+// error that says what was wrong.
+func TestWhatAHandlerReturnsWrongly(t *testing.T) {
+	type object struct{ N int }
+	var nothing *object
+	for name, c := range map[string]struct {
 		result Result
-		want   *workerpb.WorkerEvent
+		want   outcome
+		err    string // nothing when there is no mistake
 	}{
-		"completed": {
-			Completed(map[string]any{"ok": true}),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: "t", Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}}},
-		},
-		"failed": {
-			Failed("no such order"),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: "t", Status: "FAILED", Error: "no such order"}}},
-		},
-		"cancelled": {
-			Cancelled(),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: "t", Status: "CANCELLED"}}},
-		},
-		"nack": {
-			Nack(30, "busy"),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: "t", DelaySeconds: 30, Reason: "busy"}}},
-		},
-		"nack with a negative delay": {
-			Nack(-1, ""),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: "t"}}},
-		},
-		"nack with backoff": {
-			NackWithBackoff("busy"),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: "t", Backoff: true, Reason: "busy"}}},
-		},
-		"defer": {
-			Defer(30, "no room"),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: "t", DelaySeconds: 30, Reason: "no room"}}},
-		},
-		"defer with a negative delay": {
-			Defer(-1, ""),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: "t"}}},
-		},
-		"abandon": {
-			Abandon(),
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{Abandon: &workerpb.Abandon{TaskId: "t"}}},
-		},
+		"nothing at all":          {Result{}, outcome{kind: resultNackedWithBackoff, reason: errMissingResult.Error()}, "zero value"},
+		"a nil pointer":           {Completed(nothing), outcome{kind: resultCompleted}, ""},
+		"a nil map":               {Completed(map[string]any(nil)), outcome{kind: resultCompleted}, ""},
+		"JSON of its own":         {Completed(json.RawMessage(`{"N":1}`)), outcome{kind: resultCompleted, body: []byte(`{"N":1}`)}, ""},
+		"JSON that is broken":     {Completed(json.RawMessage(`{"N":`)), outcome{kind: resultFailed, reason: "the result was not stored: it cannot be encoded"}, "cannot be encoded"},
+		"a text":                  {Completed("done"), outcome{kind: resultFailed, reason: "the result was not stored: it is not a JSON object but a string"}, "not a JSON object"},
+		"a channel":               {Completed(make(chan int)), outcome{kind: resultFailed, reason: "the result was not stored: it cannot be encoded"}, "cannot be encoded"},
+		"a list with a failure":   {FailedWith("no", []object{{1}}), outcome{kind: resultFailed, reason: "no; the result was not stored: it is not a JSON object but a []"}, "not a JSON object"},
+		"no reason for a failure": {Failed(""), outcome{kind: resultFailed, reason: missingReason}, ""},
 	} {
-		s := &session{ctx: context.Background(), sendCh: make(chan *workerpb.WorkerEvent, 1)}
-		if err := s.applyResult("t", tc.result); err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
+		got, err := c.result.outcome()
+		if got.kind != c.want.kind || string(got.body) != string(c.want.body) || !strings.HasPrefix(got.reason, c.want.reason) {
+			t.Errorf("%s: the server is told %+v, want %+v", name, got, c.want)
 		}
-		if got := <-s.sendCh; !proto.Equal(got, tc.want) {
-			t.Errorf("%s: sent %v, want %v", name, got, tc.want)
+		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: the error is %v, want %q", name, err, c.err)
 		}
 	}
 }
 
-// TestTaskKnowsItsDeadLetter: the handler of a dead-letter topic is told which
-// task failed, and the handler of any other task that there is none.
-func TestTaskKnowsItsDeadLetter(t *testing.T) {
-	failed := time.Date(2026, 12, 25, 10, 0, 0, 5, time.UTC)
-	got := protoToTask(&workerpb.Task{DeadLetter: &workerpb.DeadLetter{SourceCommand: "render", TaskId: "task-1", Attempts: 3, Error: "no disk", FailedAt: timestamppb.New(failed)}}).DeadLetter
-	if want := (DeadLetter{SourceCommand: "render", TaskID: "task-1", Attempts: 3, Error: "no disk", FailedAt: failed}); got == nil || *got != want {
-		t.Errorf("the dead letter is %+v, want %+v", got, want)
+// The text of an error can have bytes in it that are no text.
+func TestAReasonThatIsNoText(t *testing.T) {
+	if told, _ := Failed("no such file: \xff\xfe.csv").outcome(); told.reason != "no such file: \uFFFD.csv" {
+		t.Errorf("the reason is %q", told.reason)
 	}
-	if got := protoToTask(&workerpb.Task{}).DeadLetter; got != nil {
-		t.Errorf("a task that nobody failed comes from %+v", got)
+}
+
+// The text of an error can be longer than what the server takes.
+func TestALongReason(t *testing.T) {
+	const word = "größer " // whose umlauts have two bytes
+	long := strings.Repeat(word, maxReason)
+	for name, result := range map[string]Result{"nack": Nack(0, long), "failed": Failed(long), "defer": Defer(0, long), "failed with a bad result": FailedWith(long, 3)} {
+		told, _ := result.outcome()
+		if len(told.reason) > maxReason || len(told.reason) < maxReason-utf8.UTFMax || !utf8.ValidString(told.reason) {
+			t.Errorf("%s: the reason has %d bytes, and is valid = %v", name, len(told.reason), utf8.ValidString(told.reason))
+		}
 	}
 }

@@ -119,6 +119,7 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	anyAuth.GET("/tasks/:id", ok)
 	anyAuth.GET("/tasks/:id/result", ok)
 	anyAuth.GET("/raft/status", ok)
+	v1.GET("/whoami", AnyTokenMiddleware(f.producer, f.worker), ok)
 	admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
 	admin(OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))).GET("/queues", ok)
 	topicReads := admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
@@ -129,6 +130,10 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	topics := admin(RequireScope(auth.ScopeTopicsManage))
 	topics.PUT("/topics/:topicName", ok)
 	topics.DELETE("/topics/:topicName", ok)
+	topics.GET("/topics/:topicName/subscriptions", ok)
+	topics.PUT("/topics/:topicName/subscriptions/:name", ok)
+	topics.GET("/topics/:topicName/subscriptions/:name", ok)
+	topics.DELETE("/topics/:topicName/subscriptions/:name", QueueScopeToPurge(), ok)
 	return f
 }
 
@@ -161,6 +166,7 @@ var bindingRouteMatrix = []routeCase{
 	{http.MethodGet, pathTask1, http.StatusOK, http.StatusOK},
 	{http.MethodGet, pathTask1 + "/result", http.StatusOK, http.StatusOK},
 	{http.MethodGet, "/v1/codeq/raft/status", http.StatusOK, http.StatusOK},
+	{http.MethodGet, routeWhoAmI, http.StatusOK, http.StatusOK},
 	{http.MethodPost, routeTasksClaim, http.StatusUnauthorized, http.StatusOK},
 	{http.MethodPost, "/v1/codeq/tasks/claim/batch", http.StatusUnauthorized, http.StatusOK},
 	{http.MethodPost, "/v1/codeq/tasks/t1/heartbeat", http.StatusUnauthorized, http.StatusOK},
@@ -177,6 +183,10 @@ var bindingRouteMatrix = []routeCase{
 	{http.MethodPut, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodGet, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodDelete, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodGet, pathTopic + "/subscriptions", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodPut, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodGet, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodDelete, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
 }
 
 func TestBindingRouteAllowList(t *testing.T) {

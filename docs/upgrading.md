@@ -56,6 +56,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
 | 4 | `worker-subscription-sweep` | What the [worker subscriptions](worker-subscriptions.md) of earlier releases have stored is deleted | what worker subscriptions have stored stays, because a node of v0.8.0 still uses it |
 | 4 | `callback-outbox` | [Result callbacks](callbacks.md) are stored before they are sent, their body is an event, and an administrator can list and redeliver the ones that were given up | callbacks are kept in memory and have the body of v0.8, and `/v1/codeq/admin/callbacks` answers 503 |
+| 4 | `topic-subscriptions` | [Subscriptions of a topic](subscriptions.md), so that several consumers get every message that is published to it | the subscriptions of a topic, and a publish to it, answer 503 |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It

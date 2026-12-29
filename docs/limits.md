@@ -15,7 +15,7 @@ of a body, the setting that holds it.
 
 | Setting | Environment | Default | What it bounds | Answer |
 |---|---|---|---|---|
-| `limits.maxBodyBytes` | `LIMITS_MAX_BODY_BYTES` | `1048576` (1 MiB) | The body of a create, a batch create, a result and a batch of results | `413 payload_too_large` |
+| `limits.maxBodyBytes` | `LIMITS_MAX_BODY_BYTES` | `1048576` (1 MiB) | The body of a create, a batch create, a [publish](subscriptions.md#publishing), a result and a batch of results | `413 payload_too_large` |
 | `limits.maxDelaySeconds` | `LIMITS_MAX_DELAY_SECONDS` | `2592000` (30 days) | How far ahead `delaySeconds` and `runAt` may put a task | `400 invalid_request` |
 | `limits.maxLeaseSeconds` | `LIMITS_MAX_LEASE_SECONDS` | `43200` (12 hours) | `leaseSeconds` of a claim and `extendSeconds` of a heartbeat, so the end of a lease is never further ahead | `400 invalid_request` |
 | `limits.maxCreateBatch` | `LIMITS_MAX_CREATE_BATCH` | `100` | Tasks in one batch create | `400 invalid_request` |
@@ -37,9 +37,9 @@ limits:
   maxClaimBatch: 32
 ```
 
-A missing key means the default, and so does a value of zero, except for
-`maxReadyPerStream` and for the quotas, where zero is no limit. A value out of
-range stops the server at startup with the name of the setting:
+A missing key means the default, and so does a value of zero, except where zero
+is no limit: for `maxReadyPerStream` and for the quotas that are off by default.
+A value out of range stops the server at startup with the name of the setting:
 
 - `maxBodyBytes` is from 1 KiB to 256 MiB, and at most 16 MiB in Raft mode,
   because a follower forwards no larger request to the leader.
@@ -50,6 +50,7 @@ range stops the server at startup with the name of the setting:
   since no rule fires more often than once a second.
 - `tenantMaxInFlight` and `maxReadyPerStream` are from 0 to 2147483647, and a
   quota is from 0 to 1000000000000.
+- `maxSubscriptionsPerTopic` is from 1 to 100.
 
 A follower applies `maxBodyBytes` before it forwards a request, and the leader
 applies all of them. Give all nodes of a cluster the same limits.
@@ -57,14 +58,14 @@ applies all of them. Give all nodes of a cluster the same limits.
 ## Quotas
 
 A quota bounds what one tenant keeps on the server. Each one is off until you
-set it.
+set it, except the one for the subscriptions of a topic.
 
 | Setting | Environment | Default | What it bounds | Answer |
 |---|---|---|---|---|
 | `limits.maxQueuedPerQueue` | `LIMITS_MAX_QUEUED_PER_QUEUE` | `0` (none) | Tasks that wait in one queue, which is one command of one tenant. Ready and delayed tasks count, tasks in progress do not | `429 queue_full` |
 | `limits.maxSchedulesPerTenant` | `LIMITS_MAX_SCHEDULES_PER_TENANT` | `0` (none) | Schedules of a tenant | `429 quota_exceeded` |
 | `limits.maxTopicsPerTenant` | `LIMITS_MAX_TOPICS_PER_TENANT` | `0` (none) | Topics of a tenant | `429 quota_exceeded` |
-| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `0` (none) | Subscriptions of a topic. Topics do not have any yet ([ADR 0025](adr/0025-fan-out-topics.md)), so for now this setting does nothing | `429 quota_exceeded` |
+| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `16` | [Subscriptions](subscriptions.md) of a topic. A message is stored once for each of them | `429 quota_exceeded` |
 
 A quota refuses only what is new:
 
@@ -76,7 +77,10 @@ A quota refuses only what is new:
   `deduplicationKey` gets the task it names, also when the queue is full.
 - In a batch create, the tasks that fit are created and each of the others has
   `queue_full` in its place.
-- A topic or a schedule that exists can be stored again.
+- A [publish](subscriptions.md#when-a-publish-fails) needs room in the queue of
+  every subscription that gets the message. When one of them is full, no
+  subscription gets it.
+- A topic, a schedule or a subscription that exists can be stored again.
 - Nothing is removed when you set a quota below what is there.
 
 A queue that is full makes room with every task that a worker claims. The
@@ -102,7 +106,7 @@ so do HTTP and the gRPC streams.
 
 | Setting | Environment | Default | What it bounds |
 |---|---|---|---|
-| `rateLimit.producer.requestsPerMinute` | `RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE` | `0` (none) | Creates of a tenant. A batch create over HTTP counts once, and on a producer stream every create in a batch counts. A [cancel](../README.md#cancel-a-task) and a [run of a schedule](schedules.md#run-now) count too |
+| `rateLimit.producer.requestsPerMinute` | `RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE` | `0` (none) | Creates of a tenant. A batch create over HTTP counts once, and on a producer stream every create in a batch counts. A [publish](subscriptions.md#publishing) counts once, however many subscriptions get the message. A [cancel](../README.md#cancel-a-task) and a [run of a schedule](schedules.md#run-now) count too |
 | `rateLimit.producer.burstSize` | `RATE_LIMIT_PRODUCER_BURST_SIZE` | `0` (none) | How many of them may come at once |
 | `rateLimit.worker.requestsPerMinute` | `RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE` | `0` (none) | Claims of a tenant: a claim or a batch claim over HTTP, and a `Ready` on a worker stream. Each counts once, however many tasks it asks for |
 | `rateLimit.worker.burstSize` | `RATE_LIMIT_WORKER_BURST_SIZE` | `0` (none) | How many of them may come at once |
@@ -126,8 +130,8 @@ What happens over the rate depends on the request:
 
 - A request over HTTP is refused with `429 rate_limited`, and `Retry-After` has
   the seconds to wait.
-- A create on a producer stream is refused with `rate_limited` in its ack. The
-  message has the seconds to wait.
+- A create or a publish on a producer stream is refused with `rate_limited` in its
+  ack. The message has the seconds to wait.
 - A `Ready` on a worker stream is not refused. The server holds it until the
   tenant may claim again, so the workers get their tasks more slowly.
 - A webhook that says that a queue has tasks is dropped. The one that says how a
@@ -155,8 +159,8 @@ A `Ready` that has to wait counts once.
 The same limits hold on the producer and the worker [stream](streams.md), and the
 refusal has the same code ([errors](errors.md#streams)):
 
-- `maxBodyBytes` bounds the payload of one message: `payload` of a create,
-  `result_json` and `error` of a result. The payloads of a batch count
+- `maxBodyBytes` bounds the payload of one message: `payload` of a create or a
+  publish, `result_json` and `error` of a result. The payloads of a batch count
   together, as in the body of an HTTP batch.
 - A batch over a limit is refused as a whole, with the refusal in every ack.
 - A `Ready` for more tasks than `maxClaimBatch` is refused, and
@@ -228,3 +232,4 @@ refused like any other create.
 | The streams of one connection | 1000 | The client waits until one of them ends, or uses another connection |
 | The handshakes of a connection to a stream listener | 10 seconds | The connection ends |
 | A connection to a stream listener from which nothing comes | After 30 seconds the server sends a ping, and waits 10 seconds for the answer | The connection ends, and its streams with it |
+| The pings of a client on a connection to a stream listener | One in 5 seconds, while it has a stream | The connection ends with the text `too_many_pings`, and its streams with it |

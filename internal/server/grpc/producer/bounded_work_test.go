@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -25,8 +26,8 @@ import (
 // A stream works on crew.PerStream messages at a time. These tests have more than
 // that on the way.
 
-// quickCreator creates every task at once. With a gate it holds each create until
-// the gate is open.
+// quickCreator creates every task at once, and publishes every message as quickly.
+// With a gate it holds each of them until the gate is open.
 type quickCreator struct {
 	gate           chan struct{}
 	creating, most atomic.Int64
@@ -45,6 +46,11 @@ func (c *quickCreator) CreateTask(ctx context.Context, _ domain.Command, _ strin
 		}
 	}
 	return &domain.Task{ID: "t"}, nil
+}
+
+func (c *quickCreator) Publish(ctx context.Context, _ fanout.Message, runAt time.Time, _ int) (fanout.Published, error) {
+	_, err := c.CreateTask(ctx, "", "", 0, "", 0, "", "", "", runAt, 0, "")
+	return fanout.Published{MessageID: "m"}, err
 }
 
 // liveStream is the server's end of a producer stream that the test drives.
@@ -78,15 +84,17 @@ func (s *liveStream) Recv() (*producerv1.ProducerEvent, error) {
 	}
 }
 
-func boundedServer(creator singleCreator) *Server {
+func boundedServer(creator *quickCreator) *Server {
 	claims := &auth.Claims{Subject: "p", EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "tenant-a"}}
-	return New(oneByOne{creator}, tokenValidator{"tok": claims}, nil)
+	srv := New(oneByOne{creator}, tokenValidator{"tok": claims}, nil)
+	srv.Messages = creator
+	return srv
 }
 
 // openLiveStream runs Stream for an authenticated producer, in the bubble of t,
 // and sends ev so many times. Then the producer closes its side. ended receives
 // what Stream returned.
-func openLiveStream(t *testing.T, creator singleCreator, ev *producerv1.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
+func openLiveStream(t *testing.T, creator *quickCreator, ev *producerv1.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	stream = &liveStream{ctx: ctx, in: make(chan *producerv1.ProducerEvent), sent: make(chan *producerv1.ServerEvent)}
@@ -111,7 +119,7 @@ func openLiveStream(t *testing.T, creator singleCreator, ev *producerv1.Producer
 
 // TestTheServerReadsAsFarAsTheProducerReadsItsAnswers: when nobody takes the
 // acks, the server stops reading, and the stream has no more goroutines than it
-// may have. Every create has its ack once the producer reads again, and only then
+// may have. Every message has its ack once the producer reads again, and only then
 // does the stream end, although the producer has closed its side long ago.
 func TestTheServerReadsAsFarAsTheProducerReadsItsAnswers(t *testing.T) {
 	const messages = 4 * crew.PerStream
@@ -121,6 +129,7 @@ func TestTheServerReadsAsFarAsTheProducerReadsItsAnswers(t *testing.T) {
 	}{
 		"creates":          {create(1, "render"), func(ev *producerv1.ServerEvent) bool { return ev.GetCreateAck().GetOk() }},
 		"batches of tasks": {batch("render", "render"), func(ev *producerv1.ServerEvent) bool { return len(ev.GetCreateAckBatch().GetAcks()) == 2 }},
+		"publishes":        {publish(1, "render"), func(ev *producerv1.ServerEvent) bool { return ev.GetPublishAck().GetOk() }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -183,18 +192,13 @@ func TestAProducerClientWithMoreCreatesThanTheServerTakes(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 6*wait.DefaultTimeout)
 	defer cancel()
-	session, err := client.Connect(ctx)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer session.Close()
 
 	var acked atomic.Int64
 	var producers sync.WaitGroup
 	for range callers {
 		producers.Go(func() {
 			for range each {
-				if _, err := session.Produce(ctx, producerclient.CreateRequest{Command: "render", Payload: []byte(`1`)}); err == nil {
+				if _, err := client.Produce(ctx, producerclient.CreateRequest{Command: "render", Payload: []byte(`1`)}); err == nil {
 					acked.Add(1)
 				}
 			}

@@ -29,6 +29,7 @@ const (
 	fieldRetryBase     = "retry.baseSeconds"
 	fieldRetryMax      = "retry.maxSeconds"
 	fieldRetryPolicy   = "retry.policy"
+	fieldTenantID      = "tenantId"
 	fieldTopicName     = "topicName"
 )
 
@@ -195,7 +196,7 @@ func sameFloor(left, right *time.Time) bool {
 // ValidateTenant checks a tenant identifier.
 func ValidateTenant(tenantID string) error {
 	if !tenantPattern.MatchString(tenantID) {
-		return &ValidationError{Field: "tenantId", Message: "must match ^[a-z][a-z0-9-]{1,62}$"}
+		return &ValidationError{Field: fieldTenantID, Message: "must match ^[a-z][a-z0-9-]{1,62}$"}
 	}
 	return nil
 }
@@ -206,11 +207,16 @@ func ValidateIdentity(tenantID, topicName string) error {
 	if err := ValidateTenant(tenantID); err != nil {
 		return err
 	}
-	if len(topicName) > 63 || !namePattern.MatchString(topicName) {
-		return &ValidationError{Field: fieldTopicName, Message: "must be a DNS label with at most 63 characters"}
+	if !validName(topicName) {
+		return &ValidationError{Field: fieldTopicName, Message: nameRule}
 	}
 	return nil
 }
+
+// nameRule describes the names of topics and of their subscriptions.
+const nameRule = "must be a DNS label with at most 63 characters"
+
+func validName(name string) bool { return len(name) <= 63 && namePattern.MatchString(name) }
 
 func validatePolicy(topicName string, policy Policy) error {
 	if err := validatePriorities(policy.PriorityTiers, task.MaxPriority); err != nil {

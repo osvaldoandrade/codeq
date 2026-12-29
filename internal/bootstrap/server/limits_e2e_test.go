@@ -76,7 +76,7 @@ func (s *bindingSuite) claimAll(command string, n int) []string {
 	return ids
 }
 
-// TestBodyLimitE2E: limits.maxBodyBytes holds on the four routes that carry
+// TestBodyLimitE2E: limits.maxBodyBytes holds on the five routes that carry
 // payloads and on no other.
 func TestBodyLimitE2E(t *testing.T) {
 	s := newLimitedSuite(t)
@@ -87,6 +87,8 @@ func TestBodyLimitE2E(t *testing.T) {
 	limit := testLimits.MaxBodyBytes
 	create := func(pad string) any { return map[string]any{keyCommand: command, keyPayload: pad} }
 	batch := func(pad string) any { return map[string]any{keyTasks: []any{create(pad), create("")}} }
+	message := func(pad string) any { return map[string]any{keyPayload: pad} }
+	s.expect(s.call(http.MethodPut, topicPath(fanTopic), staticProducerTok, limitedPolicy(nil)), http.StatusCreated, "", "topic")
 	for i := range 4 {
 		s.expect(s.call(http.MethodPost, pathTasks, staticProducerTok, create(strings.Repeat("x", i))), http.StatusAccepted, "", "seed")
 	}
@@ -107,6 +109,7 @@ func TestBodyLimitE2E(t *testing.T) {
 	}{
 		"create":           {pathTasks, staticProducerTok, create, http.StatusAccepted},
 		"batch create":     {pathTasksBatch, staticProducerTok, batch, http.StatusOK},
+		"publish":          {publishPath(fanTopic), staticProducerTok, message, http.StatusAccepted},
 		"result":           {pathTasks + "/" + ids[0] + "/result", staticWorkerTok, result(ids[0]), http.StatusOK},
 		"batch of results": {pathTasks + "/batch/results", staticWorkerTok, results, http.StatusOK},
 	} {

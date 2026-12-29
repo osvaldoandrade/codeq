@@ -117,16 +117,23 @@ func (w *ratedStream) task() string {
 // another tenant have a rate of their own.
 func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 	const command, sched = "rated-create", pathAdmin + "/schedules/rated"
-	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.RateLimit.Producer = oneAMinute(4) })
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.RateLimit.Producer = oneAMinute(5) })
 	first, second := s.producerToken(isoTenantA), s.adminToken(isoTenantA)
 	task := map[string]any{keyCommand: command, keyPayload: 1}
 	batch := map[string]any{keyTasks: []any{task, task, task}}
 	s.expect(s.call(http.MethodPut, sched, second, map[string]any{"cron": "@yearly", keyCommand: command}), http.StatusCreated, "", "a schedule, which is no create")
 
+	s.expect(s.call(http.MethodPut, topicPath(fanTopic), second, limitedPolicy(nil)), http.StatusCreated, "", "a topic, which is no create")
+	for _, name := range []string{fanBilling, fanAudit} {
+		s.expect(s.call(http.MethodPut, subscriptionPath(fanTopic, name), second, limitedPolicy(nil)), http.StatusCreated, "", "a subscription, which is no create")
+	}
+	message := map[string]any{keyPayload: 1}
+
 	s.createTask(first, command)
 	if ack := s.streamCreateTask(second, &producerpb.CreateTask{Seq: 1, Command: command}); !ack.Ok {
 		t.Fatalf("a create on the stream: %v", ack)
 	}
+	s.expect(s.call(http.MethodPost, publishPath(fanTopic), first, message), http.StatusAccepted, "", "a publish to two subscriptions, which is one request")
 	s.expect(s.call(http.MethodPost, pathTasksBatch, second, batch), http.StatusOK, "", "a batch, which is one request")
 	s.expect(s.call(http.MethodPost, sched+"/run", second, nil), http.StatusAccepted, "", "a run of the schedule")
 
@@ -139,6 +146,7 @@ func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 	} {
 		s.expectRateLimited(refused, "producer", "create_task", label)
 	}
+	s.expectRateLimited(s.call(http.MethodPost, publishPath(fanTopic), first, message), "producer", "publish", "publish")
 	if ack := s.streamCreateTask(first, &producerpb.CreateTask{Seq: 1, Command: command}); ack.Ok || ack.Code != domain.ErrRateLimited.Code {
 		t.Fatalf("a create on the stream over the rate: %v", ack)
 	}
@@ -268,7 +276,7 @@ func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
 	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Limits.MaxReadyPerStream = new(int64(1)) })
 	worker, err := workerclient.New(workerclient.Config{
 		Addr: s.workerAddr, Token: s.workerToken(isoTenantA, "worker-1"), Commands: []string{command},
-		Concurrency: slots, IdleBackoff: time.Millisecond, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
+		Concurrency: slots, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +303,7 @@ func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "a task for every slot at once", func() bool { return gate.Waiting() == slots })
 	gate.Open()
 	stop()
-	if err := <-ended; !errors.Is(err, context.Canceled) {
+	if err := <-ended; err != nil {
 		t.Fatalf("the worker ended with %v", err)
 	}
 }

@@ -89,8 +89,8 @@ func TestAsErrorAndCodeOf(t *testing.T) {
 // TestErrorIsTheResponseBody holds the wire form: a string code under
 // "error", as clients read it before the codes were stable, and "message".
 func TestErrorIsTheResponseBody(t *testing.T) {
-	// The time to wait comes in a header and stays out of the body.
-	body, err := json.Marshal(&Error{Code: ErrTaskNotFound.Code, Message: ErrTaskNotFound.Message, RetryAfter: time.Second})
+	// The time to wait and the ID of the request come in headers and stay out of the body.
+	body, err := json.Marshal(&Error{Code: ErrTaskNotFound.Code, Message: ErrTaskNotFound.Message, RetryAfter: time.Second, RequestID: "req-1"})
 	if err != nil || string(body) != `{"error":"task_not_found","message":"no such task"}` {
 		t.Fatalf("body %s, %v", body, err)
 	}

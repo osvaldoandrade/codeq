@@ -44,7 +44,7 @@ override:
     threshold: 85
   - path: ^pkg/auth/(jwks|multi)/.*\.go$
     threshold: 88
-  - path: ^pkg/(producerclient|workerclient)/.*\.go$
-    threshold: 60
+  - path: ^pkg/(adminclient|internal/remote|producerclient|workerclient)/.*\.go$
+    threshold: 90
   - path: ^pkg/server/.*\.go$
     threshold: 90

@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 )
@@ -204,6 +206,7 @@ type memoryDB struct {
 	data        map[string][]byte
 	gateErr     error
 	getErr      error
+	iterErr     error
 	setErr      error
 	deleteErr   error
 	setCalls    int
@@ -242,10 +245,23 @@ func (db *memoryDB) Set(key, value []byte) error {
 	return nil
 }
 
-// Iter is here for the interface: a map has no order. The tests of the quota
-// use a real store.
-func (db *memoryDB) Iter(_, _ []byte) (*pebbledb.Iterator, error) {
-	return nil, errors.New("memoryDB cannot iterate")
+// Iter copies the records into a store that keeps them in order.
+func (db *memoryDB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := cmp.Or(db.iterErr, db.getErr); err != nil {
+		return nil, err
+	}
+	ordered, err := pebbledb.Open("", &pebbledb.Options{FS: vfs.NewMem()})
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range db.data {
+		if err := ordered.Set([]byte(key), value, pebbledb.NoSync); err != nil {
+			return nil, err
+		}
+	}
+	return ordered.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
 }
 
 func (db *memoryDB) Delete(key []byte) error {

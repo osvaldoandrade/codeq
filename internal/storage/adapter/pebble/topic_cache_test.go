@@ -217,7 +217,13 @@ func TestNoteAppliedForgetsWhatWasWritten(t *testing.T) {
 		{"the deletion of the whole state", func(b *pebbledb.Batch) error { return b.DeleteRange([]byte("codeq/"), []byte("codeq0"), nil) }, 0, false, false},
 		{"the deletion of a range with the topic", func(b *pebbledb.Batch) error { return b.DeleteRange(key, topicKey("acme.f"), nil) }, 0, false, false},
 		{"the deletion of a range before the topics", func(b *pebbledb.Batch) error {
-			return b.DeleteRange([]byte("codeq/a"), topicKeysStart, nil)
+			return b.DeleteRange([]byte("codeq/a"), subscriptionKeysStart, nil)
+		}, 7, true, true},
+		{"the deletion of the subscriptions", func(b *pebbledb.Batch) error {
+			return b.DeleteRange(subscriptionKeysStart, subscriptionKeysEnd, nil)
+		}, 7, false, false},
+		{"a subscription of the topic", func(b *pebbledb.Batch) error {
+			return b.Set(subscriptionKey("acme", "events", "billing"), []byte(`{}`), nil)
 		}, 7, true, true},
 		{"the deletion of a range after the topics", func(b *pebbledb.Batch) error { return b.DeleteRange(topicKeysEnd, []byte("codeq/b"), nil) }, 7, true, true},
 	} {

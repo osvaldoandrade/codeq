@@ -18,7 +18,7 @@ import "sync"
 //  2. The stripes of all the tasks of the change, in one call. Nobody takes a
 //     stripe while holding another.
 //  3. The read, which decides. What was read before the stripe was taken only
-//     says where to look.
+//     says where to look. Retention has another proof (dropOverdue).
 //  4. The commit, and the lease table after it.
 //
 // The in-flight mark of a task and the delayed-move flag of a bucket are taken

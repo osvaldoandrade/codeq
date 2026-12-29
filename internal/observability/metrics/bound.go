@@ -13,7 +13,7 @@ import (
 
 // Other is the label value of everything beyond metrics.maxSeries. No client can
 // create a task with this command, because a command starts with a letter or a
-// digit.
+// digit, and so does the name of a topic.
 const Other = "_other"
 
 // FoldedTotal counts the values that went into the series of Other. label is
@@ -29,13 +29,20 @@ var FoldedTotal = prometheus.NewCounterVec(
 
 func init() { prometheus.MustRegister(FoldedTotal) }
 
-// commands bounds the command label of every metric of this process.
-var commands = newBound(commandLabel)
+// commands bounds the command label of every metric of this process, and topics
+// the topic label.
+var (
+	commands = newBound(commandLabel)
+	topics   = newBound(topicLabel)
+)
 
-// SetMaxSeries sets how many commands have series of their own. The metrics
-// belong to the process, so the bound does too: the last server that starts in
-// it decides. Before the first one there is no bound.
-func SetMaxSeries(n int) { commands.max.Store(int64(n)) }
+// SetMaxSeries sets how many commands have series of their own, and how many
+// topics. The metrics belong to the process, so the bound does too: the last server
+// that starts in it decides. Before the first one there is no bound.
+func SetMaxSeries(n int) {
+	commands.max.Store(int64(n))
+	topics.max.Store(int64(n))
+}
 
 // Command returns the value of the command label for cmd, or Other. Clients make up
 // commands, so no metric takes one without asking here.
@@ -44,6 +51,10 @@ func SetMaxSeries(n int) { commands.max.Store(int64(n)) }
 // clients write its command, so all of them have one label: the spelling that the
 // process met first.
 func Command(cmd domain.Command) string { return commands.label(string(cmd)) }
+
+// Topic returns the value of the topic label for the topic with the name, or Other.
+// The tenants make up topics, and those of two tenants with one name count together.
+func Topic(name string) string { return topics.label(name) }
 
 // CommandOf is Command for the name of a queue in the keys of the store, which is in
 // lower case. It returns false for a command that the process has not met. It does

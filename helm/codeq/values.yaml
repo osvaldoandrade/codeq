@@ -113,6 +113,10 @@ config:
   #   # How long the server takes to stop at most. Give the workers on the streams
   #   # more time here, and raise terminationGracePeriodSeconds with it.
   #   gracePeriodSeconds: 30
+  # console:
+  #   # The web console at /console/. Set it once every pod runs v0.9.0; see
+  #   # "Web console" in README.md.
+  #   enabled: true
   identityServiceUrl: "http://api.codecompany.ai"
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"

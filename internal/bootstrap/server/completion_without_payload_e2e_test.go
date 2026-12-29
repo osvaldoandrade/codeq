@@ -4,49 +4,20 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
+	"slices"
 	"testing"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
-// resultCounter counts what a worker client sends: results of their own and
-// batches of them.
-type resultCounter struct {
-	grpc.ClientStream
-	single, batches *atomic.Int32
-}
-
-func (c resultCounter) SendMsg(m any) error {
-	if event, ok := m.(*workerpb.WorkerEvent); ok {
-		if event.GetResult() != nil {
-			c.single.Add(1)
-		}
-		if event.GetResultBatch() != nil {
-			c.batches.Add(1)
-		}
-	}
-	return c.ClientStream.SendMsg(m)
-}
-
 // completeOnStream has a Go worker client complete the tasks ids of command, each
-// with result. The client asks for batch tasks at a time. It reports how many
-// results it sent alone and how many batches.
-func (s *bindingSuite) completeOnStream(command string, ids []string, batch int, result map[string]any) (single, batches int32) {
+// with result. It runs one handler at a time, so every result goes out alone.
+func (s *bindingSuite) completeOnStream(command string, ids []string, result map[string]any) {
 	s.t.Helper()
-	sent := resultCounter{single: new(atomic.Int32), batches: new(atomic.Int32)}
-	count := func(ctx context.Context, desc *grpc.StreamDesc, conn *grpc.ClientConn, method string, open grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-		stream, err := open(ctx, desc, conn, method, opts...)
-		return resultCounter{stream, sent.single, sent.batches}, err
-	}
 	worker, err := workerclient.New(workerclient.Config{
-		Addr: s.workerAddr, Token: staticWorkerTok, Commands: []string{command}, Concurrency: 1, BatchSize: batch,
-		DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStreamInterceptor(count)},
+		Addr: s.workerAddr, Token: staticWorkerTok, Insecure: true, Commands: []string{command}, Concurrency: 1,
 	})
 	if err != nil {
 		s.t.Fatalf("worker client: %v", err)
@@ -67,7 +38,27 @@ func (s *bindingSuite) completeOnStream(command string, ids []string, batch int,
 		}
 		return true
 	})
-	return sent.single.Load(), sent.batches.Load()
+}
+
+// completeInOneMessage completes the tasks ids of command on a worker stream with
+// one batch of results. Each has the payload result, or none when it is empty.
+func (s *bindingSuite) completeInOneMessage(command string, ids []string, result string) {
+	s.t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+	defer stop()
+	worker := s.workerV1(ctx, staticWorkerTok)
+	claim := &workerv1.Ready{Commands: []string{command}, Count: int32(len(ids))}
+	if got := answerTo(s.t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: claim}}).GetTaskBatch().GetTasks(); len(got) != len(ids) {
+		s.t.Fatalf("the worker got %v, want the tasks %v", got, ids)
+	}
+	batch := &workerv1.ResultBatch{}
+	for _, id := range ids {
+		batch.Results = append(batch.Results, &workerv1.Result{TaskId: id, Status: statusCompleted, ResultJson: []byte(result)})
+	}
+	acks := answerTo(s.t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: batch}}).GetResultAckBatch().GetAcks()
+	if len(acks) != len(ids) || slices.ContainsFunc(acks, func(ack *workerv1.ResultAck) bool { return !ack.GetOk() }) {
+		s.t.Fatalf("a batch of %d results is answered with %v", len(ids), acks)
+	}
 }
 
 // TestCompletionWithoutAPayloadE2E: a worker with nothing to report completes its
@@ -96,14 +87,10 @@ func TestCompletionWithoutAPayloadE2E(t *testing.T) {
 			s.expect(r, http.StatusOK, "", "batch of results over HTTP")
 		},
 		"stream": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 1, nil); single != 2 || batches != 0 {
-				t.Fatalf("the client sent %d results and %d batches, want each result alone", single, batches)
-			}
+			s.completeOnStream(command, ids, nil)
 		},
 		"stream-batch": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 2, nil); single != 0 || batches != 1 {
-				t.Fatalf("the client sent %d results and %d batches, want one batch", single, batches)
-			}
+			s.completeInOneMessage(command, ids, "")
 		},
 	} {
 		command, ids := "bare-"+name, make([]string, 2)

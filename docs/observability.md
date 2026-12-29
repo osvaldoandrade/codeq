@@ -99,6 +99,20 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
 
+## Published messages
+
+| Metric | What it tells |
+|---|---|
+| `codeq_topic_published_total{topic}` | How many messages were [published](subscriptions.md#publishing) to a topic |
+| `codeq_topic_fanout_tasks_total{topic}` | How many tasks they became, one for each subscription that got the message |
+
+- When the first grows and the second does not, no subscription gets the messages.
+  The topic has none, or their filters leave all of the messages out.
+- A repeat of a message counts only when it stores something.
+- Everything else about the tasks is under the command of the queue they are in,
+  `<topic>:<name>`. So `codeq_queue_oldest_ready_age_seconds` says which subscription is
+  behind.
+
 ## Callbacks
 
 A [callback](callbacks.md) tells the producer of a task how it has ended.
@@ -144,13 +158,22 @@ leader of a shard begins to go through all its keys, and it looks at 1,000 of th
 second at most: a million take 17 minutes or more. When creates add more than 500 keys
 a second it looks at two for each new one, so that they do not pile up.
 
-What a shard can remove has a limit. The retention reads every finished task once more,
-and it works for 10 seconds in every 30. That is enough for about 14,000 tasks a second
-while they are in memory, and for about 2,500 when they come from a disk that takes
-110 µs for a read. A shard that finishes more than that for days grows without end.
-More memory helps, and so does a shorter retention with which the tasks fit into it.
-More shards help too, but their number is
-[chosen before the first start](upgrading.md#the-data-directory).
+Finished tasks go in steps, for as long as there are any whose retention is over. After
+each step the shard rests twice as long as the step took, so creates and claims have the
+disk to themselves for two thirds of the time. It does not rest while it removes fewer than
+two tasks for each one that finishes.
+
+What a shard can remove has a limit, because it reads every finished task once more. Without
+a rest it is about 3,500 tasks a second when the disk takes 160 µs for a read, and nearly
+8,000 when it takes 80 µs. A shard that finishes more than that for hours keeps finished
+tasks longer than their retention, and it grows.
+[CodeqRetentionBehind](#codeqretentionbehind) says what helps.
+
+`codeq_retention_behind_seconds{shard}` tells whether a shard keeps up. It says for how
+long the oldest finished task should have been gone. Up to a minute is normal, because
+the shard looks for them twice a minute. It is 0 when there is no such task, and on a
+node that does not lead the shard. When more tasks finish than the shard can remove, the
+gauge grows until CodeqRetentionBehind fires.
 
 ## Raft
 
@@ -260,7 +283,7 @@ The leader of a shard changed more than three times within half an hour. Each el
 holds up the queues of the shard for some seconds. A rolling upgrade of three nodes
 changes the leader three times at most, and without an election: a node that leads
 [hands its shards over](cluster-operations.md#stop-a-node) before it ends. In a cluster
-with several shards a failure can count twice: an election and, ten seconds later, the
+with several shards a failure can count twice: an election and, some seconds later, the
 handover to
 [the node that leads them all](cluster-operations.md#one-leader-for-every-shard).
 `codeq_raft_handovers_total` has the handovers. Otherwise the leader is too slow to
@@ -305,6 +328,22 @@ sync waits ten times as long as the last one took, so a crash of the machine can
 [the writes of a second](storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
 or more. A slow disk also makes a leader lose its lead. Network volumes with a limit
 on operations are a common reason.
+
+### CodeqRetentionBehind
+
+For an hour, a shard has had finished tasks that should have been gone more than an
+hour before. See whether `codeq_retention_behind_seconds` falls. After a shorter
+retention, or when the cluster was down for long, there is much to remove and the shard
+only needs time. When it rises, more tasks finish than
+[the shard can remove](#what-the-server-removes-by-itself), and the volume fills up. A
+faster disk helps. More shards help too, but their number is
+[chosen before the first start](upgrading.md#the-data-directory). A shorter retention does
+not help as long as the tasks come from the disk, because as many of them have to go in a
+second as before. When it is so short that they are still in memory, a shard removes about
+26,000 a second.
+
+When `codeq_reaper_ticks_total{sweep="retention",outcome="error"}` goes up, the shard
+cannot remove some of them, and the log says why.
 
 ### CodeqTasksWaitLong
 
@@ -402,8 +441,9 @@ the event `codeq_schedule_slot_missed` or `codeq_schedule_slot_refused`.
 
 ### CodeqTooManyCommands
 
-More commands than `metrics.maxSeries` were seen, or more queues of tenants when they
-have series of their own, and the rest counts together. See the next section.
+More commands than `metrics.maxSeries` were seen, more topics, or more queues of tenants
+when they have series of their own, and the rest counts together. The label `label` says
+which. See the next section.
 
 ## Series per command
 
@@ -422,6 +462,11 @@ metrics have it as the server saw it first.
 different for every task, such as an ID, which belongs into the payload or the
 metadata of the task.
 
+The topics of [published messages](#published-messages) are bounded in the same way:
+the first `metrics.maxSeries` have series of their own, and the others count under the
+topic `_other`, with `codeq_metrics_folded_total{label="topic"}`. Topics of two tenants
+that have one name count together.
+
 With `metrics.tenantLabel: true` the three metrics about [queues](#queues) also have
 the label `tenant`. Everybody who can read `/metrics` then sees the IDs of the
 tenants. Each command of each tenant takes five series, and `metrics.maxSeries` bounds
@@ -431,7 +476,7 @@ with tasks.
 
 | Setting | Environment | Default | Meaning |
 |---|---|---|---|
-| `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, from 1 to 1000000. |
+| `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, and how many topics, from 1 to 1000000. |
 | `metrics.tenantLabel` | `METRICS_TENANT_LABEL` | `false` | Whether the metrics about queues tell the tenants apart. |
 | `metrics.sampleIntervalSeconds` | `METRICS_SAMPLE_INTERVAL_SECONDS` | `15` | How many seconds pass between two looks at the queues, from 1 to 3600. |
 

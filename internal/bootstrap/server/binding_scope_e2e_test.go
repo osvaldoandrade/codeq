@@ -582,6 +582,9 @@ func (s *bindingSuite) routeAllowList(publish, subscribe string) {
 		if r := s.call(http.MethodGet, "/v1/codeq/raft/status", token, nil); r.status != http.StatusOK {
 			s.t.Fatalf("raft status refused: %d %s", r.status, r.raw)
 		}
+		if r := s.call(http.MethodGet, pathWhoAmI, token, nil); r.status != http.StatusOK || r.body[keyTenantID] != tenantConveste {
+			s.t.Fatalf("whoami of a binding-scoped token: %d %s", r.status, r.raw)
+		}
 	}
 }
 

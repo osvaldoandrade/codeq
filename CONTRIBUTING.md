@@ -74,13 +74,15 @@ codeq/
 ├── api/openapi/          # The HTTP API as an OpenAPI 3.1 document
 ├── cmd/                  # Thin entrypoints: codeq (CLI) and server
 ├── pkg/                  # Public Go packages; only server/ imports internal/
+│   ├── adminclient/     # Go client for administrators
 │   ├── api/             # gRPC stubs of the producer and worker protocols
 │   ├── auth/            # Validator interface and providers
 │   ├── config/          # Configuration
 │   ├── domain/          # Task model shared with clients
-│   ├── producerclient/  # Go producer SDK
+│   ├── internal/remote/ # What the three clients have in common
+│   ├── producerclient/  # Go client for producers
 │   ├── server/          # Entry point that runs a server
-│   └── workerclient/    # Go worker SDK
+│   └── workerclient/    # Go client for workers
 ├── internal/             # Private implementation
 │   ├── core/            # Domain rules; no storage or transport imports
 │   ├── application/     # Use-cases
@@ -90,6 +92,7 @@ codeq/
 │   ├── bootstrap/       # Wiring invoked by cmd/server
 │   └── cli/             # CLI commands
 ├── docs/                 # ADRs and technical notes
+├── examples/             # Go programs that use the public packages
 ├── helm/                 # Helm chart, published with every release
 └── npm/                  # NPM package wrapper
 ````
@@ -182,6 +185,7 @@ make fmt
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
 | `make test-alerts` | `promtool` over the [alert rules](deploy/observability/alerting-rules.yml): when each alert fires and when it does not. Needs Docker. |
+| `make test-browser` | The [web console](docs/console.md) in a headless browser, which has a new profile each time and never uses yours. Needs Chrome or Chromium. `CODEQ_PICTURES=<directory>` also writes a picture of every view, in light and dark, wide and narrow. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -211,6 +215,10 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   there, such as those under "Upgrades" and "Moving from the chart of v0.7.0", so
   change the two together. The cluster of the last release is installed with the
   commands under "Install" in the README of that release.
+- **What takes a browser to see carries `//go:build browser`** and is in the files
+  `console_*_test.go` of `internal/bootstrap/server`. They drive the browser by
+  themselves, so the module needs no library for it. A new view of the web console
+  also goes into `TestConsoleFitsTheScreen`, which looks at it at five widths.
 - **A change to what a node writes into the replicated state is behind the
   cluster version**, because the other nodes may still run the previous release:
   see [For contributors](docs/upgrading.md#for-contributors) and run
@@ -236,6 +244,8 @@ that adds or changes a route changes the document with it. For a new route:
 3. Run the tests, which name what is still missing:
    `go test ./internal/testutil/openapi/ ./internal/server/http/...` and
    `go test -run OpenAPI ./internal/bootstrap/server/`.
+4. Give it [a command](#changing-the-command-line), or write into `withoutCommand` in
+   `internal/cli/transcript_test.go` why it has none.
 
 The end-to-end tests of the route then check its answers against the document.
 
@@ -253,6 +263,7 @@ The end-to-end tests of the route then check its answers against the document.
 | `TestOpenAPIHasTheAuditActions` | the document has every action of the audit trail |
 | `TestOpenAPIExamplesAreAccepted` | the server accepts every example; what has to exist first is in its table `before` |
 | `TestDocumentedRequestsFitOpenAPI` | the `curl` examples of the README and of `docs/` fit the document |
+| `TestEveryRouteHasACommand` | a command of `codeq` sends every request of the document, with all of its parameters and fields |
 
 The tests notice a success that no request gets, but not a refusal. Give an operation
 only the statuses and codes that its handler, or a middleware before it, can answer.
@@ -293,6 +304,21 @@ last release has, because the clients have generated code from it. For something
 
 `pkg/api/workerpb` and `pkg/api/producerpb` have the names from before v0.9.0. They get
 nothing new, and the release after v0.9.0 removes them.
+
+### Changing the command line
+
+The commands of `codeq` are in `internal/cli`. For a new one, or a new flag:
+
+1. Write its help: a short text, an example that works as it is, and what each flag does.
+2. Add a block to `internal/cli/testdata/commands.txt` with the command and the answers of
+   the server, and more blocks for what can go wrong. Let the test complete them, and read
+   what they say: `go test ./internal/cli -run TestEveryCommand -update`.
+3. Write the help into [docs/cli.md](docs/cli.md):
+   `go test ./internal/cli -run TestTheManual -update`.
+
+A script that works today works with the next release too. Names, flags, exit statuses and
+what a command prints without `--output` stay as they are: `TestScriptsForV080GoOn` runs
+the commands of v0.8.0 and compares with what they printed.
 
 ### Manual Testing
 
@@ -448,6 +474,8 @@ and on every commit of both:
   `make ci`, with the end-to-end tests of `make test-integration`, `make proto-check`
   and `make proto-breaking`;
 - **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
+- **browser** is `make test-browser`, and has the pictures of the web console as an
+  artifact;
 - **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
   `make test-npm`;
 - **release-build** builds one binary of each kind and the image, the way a

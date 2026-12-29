@@ -69,12 +69,22 @@ const (
 	confOtherTopic    = "conf-topic-2"
 	confSchedule      = "conf-schedule"
 	confOtherSchedule = "conf-schedule-2"
+	// confSubscription is a subscription of tenant A of its topic. A task waits in
+	// its queue, confSubscribed. The other one came after the message, and is there
+	// for the second page of their listing.
+	confSubscription      = "conf-subscription"
+	confOtherSubscription = "conf-subscription-2"
+	confSubscribed        = confTopic + ":" + confSubscription
 	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
 	confKey         = "conf-key"
 	confStreamKey   = "conf-stream-key"
 	confDedupe      = "conf-dedupe"
 	confTaskID      = "conf-task-of-tenant-a"
 	confConcurrency = "conf-concurrency"
+	// confCopyID is the task that a message of tenant A became for its
+	// subscription, and confMessageID the ID of a message of tenant B.
+	confCopyID    = "conf-message-of-tenant-a:" + confSubscription
+	confMessageID = "conf-message-of-tenant-b"
 	// confSecret is in the payload of every task of tenant A.
 	confSecret = "kept-from-other-tenants"
 
@@ -87,6 +97,7 @@ const (
 	taskDone     = "finished"
 	taskKeyed    = "claimed, with a concurrency key"
 	taskParked   = "waiting for its concurrency key"
+	taskCopy     = "ready, of a subscription"
 
 	keyDedupe  = "deduplicationKey"
 	keyTaskID  = "taskId"
@@ -100,10 +111,12 @@ const (
 )
 
 // confCommands are the commands tenant A has queued tasks for.
-var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone, confKeyed}
+var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone, confKeyed, confSubscribed}
 
 // confListings are the queue listings that show tenant A's tasks.
-var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq", confDone: "completed", confKeyed: "ready"}
+var confListings = map[string]string{
+	confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq", confDone: "completed", confKeyed: "ready", confSubscribed: "ready",
+}
 
 // isolationWorld is the server with tenant A's objects in it and the tokens
 // of tenant B, who tries every route against them. Tenant C owns nothing.
@@ -134,6 +147,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	t.Helper()
 	w := &isolationWorld{root: t, tasks: map[string]string{}, callbacks: map[string]string{}, opened: time.Now()}
 	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
+		cfg.Console.Enabled = true
 		w.pastRetention = seedTaskFinishedLongAgo(t, cfg, confOld, isoTenantA, domain.StatusCompleted)
 		cfg.ResultWebhookMaxAttempts = 1
 	})
@@ -173,6 +187,15 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	for _, name := range []string{confTopic, confOtherTopic} {
 		w.expect(w.call(http.MethodPut, topicPath(name), w.adminA, topicBody(20)), http.StatusCreated, "", "topic of tenant A")
 	}
+	subscribed := w.call(http.MethodPut, subscriptionPath(confTopic, confSubscription), w.adminA, topicBody(20))
+	w.expect(subscribed, http.StatusCreated, "", "subscription of tenant A")
+	published := w.call(http.MethodPost, publishPath(confTopic), w.producerA, map[string]any{
+		keyPayload: map[string]any{"secret": confSecret}, keyMessageID: strings.TrimSuffix(confCopyID, ":"+confSubscription),
+	})
+	w.expect(published, http.StatusAccepted, "", "publish as tenant A")
+	w.tasks[taskCopy] = confCopyID
+	late := w.call(http.MethodPut, subscriptionPath(confTopic, confOtherSubscription), w.adminA, topicBody(20))
+	w.expect(late, http.StatusCreated, "", "second subscription of tenant A")
 	for _, name := range []string{confSchedule, confOtherSchedule} {
 		w.expect(w.call(http.MethodPut, schedulePath(name), w.adminA, scheduleBody("of-tenant-a")), http.StatusCreated, "", "schedule of tenant A")
 	}
@@ -322,6 +345,8 @@ func (w *isolationWorld) snapshot() map[string]string {
 		"result of the finished task": read(pathTasks + "/" + w.tasks[taskDone] + "/result"),
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
 		"topic list":                  read(pathAdmin + "/topics"),
+		"subscription":                read(subscriptionPath(confTopic, confSubscription)),
+		"subscriptions of its topic":  read(topicPath(confTopic) + "/subscriptions"),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
 		"queue list":                  read(pathAdminQueues),
@@ -463,7 +488,25 @@ func isolationCases() map[string]isolationCase {
 			}
 		}}
 	}
+	// The console is one page with its files, the same for everybody, also for somebody
+	// without a token. What it shows comes through the API.
+	console := func(method string, paths ...string) isolationCase {
+		return isolationCase{run: func(w *isolationWorld) {
+			for _, path := range paths {
+				theirs, nobodys := w.call(method, path, w.adminB, nil), w.call(method, path, "", nil)
+				if theirs.status != http.StatusOK || nobodys.status != http.StatusOK || theirs.raw != nobodys.raw {
+					w.t.Errorf("%s %s = %d for tenant B and %d without a token, want the same answer", method, path, theirs.status, nobodys.status)
+				}
+				w.expectNothingOfA(method+" "+path, theirs.raw)
+			}
+		}}
+	}
 	return map[string]isolationCase{
+		"GET /console":        console(http.MethodGet, "/console"),
+		"HEAD /console":       console(http.MethodHead, "/console"),
+		"GET /console/*path":  console(http.MethodGet, "/console/", "/console/queues?name="+confReady, "/console/static/x/console.js"),
+		"HEAD /console/*path": console(http.MethodHead, "/console/", "/console/static/x/console.js"),
+
 		"GET /metrics":              {exempt: "metrics for the operator's scraper: totals across tenants and no task data. Only an operator who sets metrics.tenantLabel gets the tenants by name"},
 		"GET /livez":                {exempt: "liveness probe: says that the process serves HTTP and nothing else"},
 		"GET /readyz":               {exempt: "readiness probe: the storage and Raft checks of this node, no tenant data"},
@@ -471,12 +514,14 @@ func isolationCases() map[string]isolationCase {
 		"GET /readyz/raft":          {exempt: "quorum check of this node: no tenant data"},
 		"GET /version":              {exempt: "build of the running binary: no tenant data"},
 		"GET /v1/codeq/raft/status": {exempt: "Raft leadership of this node per shard: no tenant data"},
+		"GET /v1/codeq/whoami":      {run: (*isolationWorld).whoAmICase},
 
-		"POST /v1/codeq/tasks":             {run: (*isolationWorld).createCase},
-		"POST /v1/codeq/tasks/batch":       {run: (*isolationWorld).batchCreateCase},
-		"POST /v1/codeq/tasks/:id/cancel":  {run: (*isolationWorld).cancelCase},
-		"POST /v1/codeq/tasks/claim":       {run: (*isolationWorld).claimCase},
-		"POST /v1/codeq/tasks/claim/batch": {run: (*isolationWorld).batchClaimCase},
+		"POST /v1/codeq/tasks":                     {run: (*isolationWorld).createCase},
+		"POST /v1/codeq/tasks/batch":               {run: (*isolationWorld).batchCreateCase},
+		"POST /v1/codeq/topics/:topicName/publish": {run: (*isolationWorld).publishCase},
+		"POST /v1/codeq/tasks/:id/cancel":          {run: (*isolationWorld).cancelCase},
+		"POST /v1/codeq/tasks/claim":               {run: (*isolationWorld).claimCase},
+		"POST /v1/codeq/tasks/claim/batch":         {run: (*isolationWorld).batchClaimCase},
 
 		"POST /v1/codeq/tasks/:id/heartbeat": lease("heartbeat", map[string]any{"extendSeconds": 7200}),
 		"POST /v1/codeq/tasks/:id/progress":  lease("progress", map[string]any{"progress": map[string]any{"by": isoTenantB}}),
@@ -493,6 +538,11 @@ func isolationCases() map[string]isolationCase {
 		"PUT /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).putTopicCase},
 		"GET /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).readTopicCase},
 		"DELETE /v1/codeq/admin/topics/:topicName": {run: (*isolationWorld).deleteTopicCase},
+
+		"GET /v1/codeq/admin/topics/:topicName/subscriptions":          {run: (*isolationWorld).listSubscriptionsCase},
+		"PUT /v1/codeq/admin/topics/:topicName/subscriptions/:name":    {run: (*isolationWorld).putSubscriptionCase},
+		"GET /v1/codeq/admin/topics/:topicName/subscriptions/:name":    {run: (*isolationWorld).readSubscriptionCase},
+		"DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name": {run: (*isolationWorld).deleteSubscriptionCase},
 
 		"PUT /v1/codeq/admin/schedules/:name":      {run: (*isolationWorld).putScheduleCase},
 		"GET /v1/codeq/admin/schedules/:name":      {run: (*isolationWorld).readScheduleCase},
@@ -629,14 +679,17 @@ func TestConformanceTablesRejectWhatHasNoCase(t *testing.T) {
 // requires that its answer names nothing of tenant A: not the tenant, not a
 // task and not a payload.
 func (w *isolationWorld) exemptCase(path string) {
-	r := w.call(http.MethodGet, path, w.adminB, nil)
+	w.expectNothingOfA("GET "+path, w.call(http.MethodGet, path, w.adminB, nil).raw)
+}
+
+func (w *isolationWorld) expectNothingOfA(request, answer string) {
 	owned := []string{isoTenantA, confSecret, w.pastRetention}
 	for _, id := range w.tasks {
 		owned = append(owned, id)
 	}
 	for _, mark := range owned {
-		if strings.Contains(r.raw, mark) {
-			w.t.Errorf("GET %s is listed as exempt and its answer names %q of tenant A", path, mark)
+		if strings.Contains(answer, mark) {
+			w.t.Errorf("%s should tell nothing about a tenant, and its answer names %q of tenant A", request, mark)
 		}
 	}
 }
@@ -700,6 +753,38 @@ func (w *isolationWorld) batchCreateCase() {
 	if at(2)["error"] != codeTaskID || at(2)[keyTask] != nil {
 		w.t.Fatalf("batch item with tenant A's task ID: %v; want %s and no task", at(2), codeTaskID)
 	}
+}
+
+// publishCase: tenant B cannot publish to a topic of tenant A. A topic of its own
+// with that name gives the message to the subscriptions of tenant B alone.
+func (w *isolationWorld) publishCase() {
+	named := func(id string) map[string]any {
+		return map[string]any{keyPayload: map[string]any{"owner": isoTenantB}, keyMessageID: id}
+	}
+	w.expectAsMissing(w.producerB, post(publishPath, named(confMessageID)), map[string]string{"topic": confTopic}, missingName())
+	w.withTopicOfB(func() {
+		alone := w.call(http.MethodPost, publishPath(confTopic), w.producerB, named(confMessageID))
+		if tasks, _ := alone.body[keyTasks].([]any); alone.status != http.StatusAccepted || tasks == nil || len(tasks) > 0 {
+			w.t.Fatalf("publish while only tenant A has a subscription: %d %s", alone.status, alone.raw)
+		}
+		own := subscriptionPath(confTopic, confSubscription)
+		w.expect(w.call(http.MethodPut, own, w.adminB, topicBody(7)), http.StatusCreated, "", "subscription of tenant B")
+		w.expect(w.call(http.MethodPost, publishPath(confTopic), w.producerB, named(confMessageID)), http.StatusAccepted, "", "publish as tenant B")
+		id := confMessageID + ":" + confSubscription
+		copied := w.call(http.MethodGet, pathTasks+"/"+id, w.producerB, nil)
+		if copied.status != http.StatusOK || copied.body[keyTenantID] != isoTenantB || copied.body[keyCommand] != confSubscribed {
+			w.t.Fatalf("the copy of tenant B: %d %s", copied.status, copied.raw)
+		}
+		w.forget(id)
+
+		// A task ID is one namespace for every tenant, and so is the ID of a
+		// copy. The answer names no task.
+		taken := w.call(http.MethodPost, publishPath(confTopic), w.producerB, named(strings.TrimSuffix(confCopyID, ":"+confSubscription)))
+		if taken.status != http.StatusConflict || taken.body["error"] != codeTaskID || taken.body[keyTasks] != nil {
+			w.t.Fatalf("publish with tenant A's message ID: %d %s; want 409 %s", taken.status, taken.raw, codeTaskID)
+		}
+		w.expect(w.call(http.MethodDelete, own+"?deletionPolicy=Delete", w.adminB, nil), http.StatusNoContent, "", "delete tenant B's subscription")
+	})
 }
 
 // ----------------------------------------------------------------- claims
@@ -799,6 +884,18 @@ func (w *isolationWorld) taskIDs() (ids, names []string) {
 
 // ------------------------------------------------------------------ reads
 
+// whoAmICase: each token of tenant B names tenant B, also the one of the worker
+// that has the name of tenant A's worker, and the answer is all about the token.
+func (w *isolationWorld) whoAmICase() {
+	for name, token := range map[string]string{"producer": w.producerB, "worker": w.workerB, "administrator": w.adminB} {
+		got := w.call(http.MethodGet, pathWhoAmI, token, nil)
+		w.expect(got, http.StatusOK, "", name)
+		if got.body[keyTenantID] != isoTenantB || strings.Contains(got.raw, isoTenantA) {
+			w.t.Errorf("the %s of tenant B is told %s", name, got.raw)
+		}
+	}
+}
+
 func (w *isolationWorld) readTaskCase() {
 	for _, token := range []string{w.producerB, w.workerB, w.adminB} {
 		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: taskPath("")}, w.tasks, uuid.NewString())
@@ -844,9 +941,14 @@ func (w *isolationWorld) putTopicCase() {
 }
 
 func (w *isolationWorld) readTopicCase() {
-	for _, token := range []string{w.adminB, w.scopedToken(isoTenantB, []string{auth.ScopeQueuesRead}, nil)} {
+	for _, token := range w.readersOfB() {
 		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
 	}
+}
+
+// readersOfB are the tokens with which tenant B may read topics.
+func (w *isolationWorld) readersOfB() []string {
+	return []string{w.adminB, w.scopedToken(isoTenantB, []string{auth.ScopeQueuesRead}, nil)}
 }
 
 func (w *isolationWorld) deleteTopicCase() {
@@ -860,6 +962,75 @@ func (w *isolationWorld) listTopicsCase() {
 		w.t.Fatalf("topic list of tenant B: %s", got.raw)
 	}
 	w.expectNoCursor(listing + "?")
+}
+
+func subscriptionPath(topic, name string) string {
+	return topicPath(topic) + "/subscriptions/" + name
+}
+
+// withTopicOfB runs act while tenant B has a topic with the name of tenant A's.
+func (w *isolationWorld) withTopicOfB(act func()) {
+	w.t.Helper()
+	w.expect(w.call(http.MethodPut, topicPath(confTopic), w.adminB, topicBody(7)), http.StatusCreated, "", "topic of tenant B")
+	act()
+	w.expect(w.call(http.MethodDelete, topicPath(confTopic)+"?deletionPolicy=Delete", w.adminB, nil), http.StatusNoContent, "", "delete tenant B's topic")
+}
+
+// putSubscriptionCase: tenant B cannot subscribe to a topic of tenant A, and what
+// it subscribes to its own topic of that name is its own.
+func (w *isolationWorld) putSubscriptionCase() {
+	path := func(topic string) string { return subscriptionPath(topic, confSubscription) }
+	put := objectCall{method: http.MethodPut, path: path, body: func(string) any { return topicBody(7) }}
+	w.expectAsMissing(w.adminB, put, map[string]string{"topic": confTopic}, missingName())
+	w.withTopicOfB(func() {
+		got := w.call(http.MethodPut, path(confTopic), w.adminB, topicBody(7))
+		if got.status != http.StatusCreated || got.body[keyTenantID] != isoTenantB {
+			w.t.Fatalf("PUT of tenant A's subscription name: %d %s; want a subscription of tenant B created", got.status, got.raw)
+		}
+		w.expect(w.call(http.MethodDelete, path(confTopic)+"?deletionPolicy=Delete", w.adminB, nil), http.StatusNoContent, "", "delete tenant B's subscription")
+	})
+}
+
+// listSubscriptionsCase: tenant B learns nothing about the subscriptions of tenant A,
+// also when it has a topic of the same name, and a cursor from tenant A's listing is
+// no cursor for it.
+func (w *isolationWorld) listSubscriptionsCase() {
+	path := func(topic string) string { return topicPath(topic) + "/subscriptions" }
+	for _, token := range w.readersOfB() {
+		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: path}, map[string]string{"topic": confTopic}, missingName())
+	}
+	w.withTopicOfB(func() {
+		if got := w.call(http.MethodGet, path(confTopic), w.adminB, nil); got.status != http.StatusOK || got.raw != `{"subscriptions":[]}` {
+			w.t.Fatalf("subscriptions of tenant B's topic: %d %s", got.status, got.raw)
+		}
+		w.expectNoCursor(path(confTopic) + "?")
+	})
+	w.expectNoCursor(path(confTopic) + "?")
+}
+
+func (w *isolationWorld) readSubscriptionCase() {
+	path := func(name string) string { return subscriptionPath(confTopic, name) }
+	read := objectCall{method: http.MethodGet, path: path}
+	for _, token := range w.readersOfB() {
+		w.expectAsMissing(token, read, map[string]string{"subscription": confSubscription}, missingName())
+		w.withTopicOfB(func() {
+			w.expectAsMissing(token, read, map[string]string{"subscription": confSubscription}, missingName())
+		})
+	}
+}
+
+// deleteSubscriptionCase: the deletion with purge would take the task that waits
+// in the queue of tenant A's subscription.
+func (w *isolationWorld) deleteSubscriptionCase() {
+	path := func(name string) string {
+		return subscriptionPath(confTopic, name) + "?deletionPolicy=Delete&purge=true"
+	}
+	remove := objectCall{method: http.MethodDelete, path: path}
+	w.expectAsMissing(w.adminB, remove, map[string]string{"subscription": confSubscription}, missingName())
+	w.withTopicOfB(func() {
+		w.expect(w.call(http.MethodPut, subscriptionPath(confTopic, confSubscription), w.adminB, topicBody(7)), http.StatusCreated, "", "subscription of tenant B")
+		w.expect(w.call(http.MethodDelete, path(confSubscription), w.adminB, nil), http.StatusNoContent, "", "delete tenant B's subscription")
+	})
 }
 
 // -------------------------------------------------------------- schedules

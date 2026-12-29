@@ -335,10 +335,16 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 				t.Errorf("the repeated add is %+v", again)
 			}
 
-			// An election can take a lead away again on a busy machine.
-			wait.Until(t, 60*time.Second, "node-4 to lead every group", func() bool {
-				c.change(one, http.MethodPost, pathTransfer, map[string]string{"to": four.id})
-				return !slices.ContainsFunc(four.groups(), func(g *raftpkg.DB) bool { return !g.IsLeader() })
+			// An election can take a lead away again on a busy machine. One can also have made
+			// node-4 the leader already. Then a transfer has nothing to do and leaves no
+			// record, so another node gets a lead for the next one.
+			moved := false
+			wait.Until(t, 60*time.Second, "a transfer to make node-4 the leader of every group", func() bool {
+				moved = c.change(one, http.MethodPost, pathTransfer, map[string]string{"to": four.id}).Changed || moved
+				if !moved {
+					c.giveLead(0, two, one, two, three, four)
+				}
+				return moved && !slices.ContainsFunc(four.groups(), func(g *raftpkg.DB) bool { return !g.IsLeader() })
 			})
 			l.goesOn(t)
 

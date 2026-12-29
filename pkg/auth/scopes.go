@@ -20,10 +20,11 @@ const (
 	// ScopeQueuesRead opens the counters and the task listings of the queues, the
 	// audit trail and the topics, for reading.
 	ScopeQueuesRead = "codeq:queues:read"
-	// ScopeQueuesManage is reserved for pausing, resuming and purging a queue.
-	// No route asks for it yet.
+	// ScopeQueuesManage opens pausing, resuming and purging a queue. Deleting a
+	// subscription together with the tasks of its queue takes it as well.
 	ScopeQueuesManage = "codeq:queues:manage"
-	// ScopeDLQManage opens what requeues and what removes tasks.
+	// ScopeDLQManage opens what requeues and what removes tasks, and the callbacks
+	// that have not arrived.
 	ScopeDLQManage = "codeq:dlq:manage"
 	// ScopeTasksCancel lets a token cancel every task of its tenant. Without it
 	// a token cancels the tasks it may create, which leaves out the reserved cf-

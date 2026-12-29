@@ -12,7 +12,7 @@ import (
 )
 
 // openDrainable opens a stream on a node whose streams a notice ends.
-func openDrainable(t *testing.T, creator singleCreator) (stream *liveStream, notice *drain.Notice, ended <-chan error) {
+func openDrainable(t *testing.T, creator *quickCreator) (stream *liveStream, notice *drain.Notice, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -27,23 +27,26 @@ func openDrainable(t *testing.T, creator singleCreator) (stream *liveStream, not
 	return stream, srv.Notice, done
 }
 
-// A create gets its ack before and after Drain, until the producer closes the stream.
+// A create or a publish gets its ack before and after Drain, until the producer closes
+// the stream. The server waits for the ones that it has when the notice comes.
 func TestAProducerGetsItsAcksAfterDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		creator := &quickCreator{gate: make(chan struct{})}
 		stream, notice, ended := openDrainable(t, creator)
 		stream.in <- create(1, "render")
-		synctest.Wait() // the store has the create
+		stream.in <- publish(2, "orders")
+		synctest.Wait() // the store has both
 		notice.Give(time.Now().Add(15 * time.Second))
 		if d := (<-stream.sent).GetDrain(); d.GetGraceSeconds() != 15 {
 			t.Fatalf("the producer got %v, want Drain with 15 s", d)
 		}
-		stream.in <- create(2, "render")
+		stream.in <- create(3, "render")
+		stream.in <- publish(4, "orders")
 		time.Sleep(5 * time.Second)
 		close(creator.gate)
-		for range 2 {
-			if ack := (<-stream.sent).GetCreateAck(); !ack.GetOk() {
-				t.Errorf("a create got %v", ack)
+		for range 4 {
+			if ev := <-stream.sent; !ev.GetCreateAck().GetOk() && !ev.GetPublishAck().GetOk() {
+				t.Errorf("a create or a publish got %v", ev)
 			}
 		}
 		close(stream.in)

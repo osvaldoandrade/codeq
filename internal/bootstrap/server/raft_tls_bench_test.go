@@ -87,10 +87,10 @@ func TestRaftBench_GRPCWithTLS(t *testing.T) {
 
 // tlsBenchCluster is a cluster and the clients of its leader.
 type tlsBenchCluster struct {
-	name     string
-	leader   *grpcNode
-	sessions []*producerclient.Session
-	worker   *workerclient.Client
+	name      string
+	leader    *grpcNode
+	producers []*producerclient.Client
+	worker    *workerclient.Client
 	// rates and costs are what each window measured: tasks a second, and the
 	// microseconds of processor time that this process, which is the three nodes
 	// and their clients, spent on a task.
@@ -118,12 +118,8 @@ func startTLSBench(t *testing.T, name string, security config.TLSConfig, clients
 		if err != nil {
 			t.Fatalf("%s: producerclient.New: %v", name, err)
 		}
-		session, err := producer.Connect(t.Context())
-		if err != nil {
-			t.Fatalf("%s: connect: %v", name, err)
-		}
-		t.Cleanup(func() { _ = session.Close() })
-		c.sessions = append(c.sessions, session)
+		t.Cleanup(func() { _ = producer.Close() })
+		c.producers = append(c.producers, producer)
 	}
 	worker, err := workerclient.New(workerclient.Config{
 		Addr: c.leader.workerAddr, Token: "dev-token", TLS: clients, Insecure: clients == nil,
@@ -182,7 +178,7 @@ func (c *tlsBenchCluster) create(ctx context.Context, t *testing.T, until time.T
 	var created atomic.Int64
 	var producers sync.WaitGroup
 	for i := range 128 {
-		session := c.sessions[i%len(c.sessions)]
+		producer := c.producers[i%len(c.producers)]
 		producers.Go(func() {
 			for more := true; more; more = time.Now().Before(until) {
 				select {
@@ -190,7 +186,7 @@ func (c *tlsBenchCluster) create(ctx context.Context, t *testing.T, until time.T
 				case <-ctx.Done():
 					return
 				}
-				if _, err := session.Produce(ctx, request); err != nil {
+				if _, err := producer.Produce(ctx, request); err != nil {
 					t.Errorf("%s: create: %v", c.name, err)
 					return
 				}
