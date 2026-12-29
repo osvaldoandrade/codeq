@@ -171,7 +171,12 @@ func TestTheHistorySaysWhyASlotIsRefusedE2E(t *testing.T) {
 				durable(cfg)
 				pinAt(tc.pin)(cfg)
 			})
-			s.putSchedule(command, map[string]any{keyCron: "@every 1s", keyCommand: command})
+			// A loop that looks a second late finds two slots at once, and the default
+			// policy gives the later one up as missed, without a reason. This schedule
+			// gives no slot up for being late, so each one in the history was refused.
+			spec := catchUpAll()
+			spec[keyCommand] = command
+			s.putSchedule(command, spec)
 			s.absoluteTopic(command)
 			var record scheduleRecord
 			wait.Until(t, wait.DefaultTimeout, "two slots to be refused", func() bool {

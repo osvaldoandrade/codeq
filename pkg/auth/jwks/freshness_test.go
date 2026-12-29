@@ -69,8 +69,9 @@ func TestWithinGraceRefreshDoesNotWait(t *testing.T) {
 	}
 	h.jwks.set(serveStall)
 	h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace - time.Second)
+	token := h.token(t, keys[0], "k1") // signed before any timing
 	started := time.Now()
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+	if _, err := h.v.Validate(token); err != nil {
 		t.Fatalf("rejected inside the grace window: %v", err)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
@@ -204,10 +205,11 @@ func TestWaiterHonorsRequestContext(t *testing.T) {
 	h.jwks.set(serveStall)
 	h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace)
 
+	token := h.token(t, keys[0], "k1") // signed before any timing
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	retry := requireUnavailable(t, mustErr(h.v.ValidateContext(ctx, h.token(t, keys[0], "k1"))))
+	retry := requireUnavailable(t, mustErr(h.v.ValidateContext(ctx, token)))
 	if elapsed := time.Since(started); elapsed >= h.v.httpTimeout {
 		t.Fatalf("canceled waiter returned after %v, not before the HTTP timeout", elapsed)
 	}

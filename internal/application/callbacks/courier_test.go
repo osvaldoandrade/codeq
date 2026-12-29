@@ -214,7 +214,8 @@ type memSender struct {
 	attempts []attempt
 	arrived  map[string]int
 	// answer, when set, says what becomes of an attempt. took is how long that
-	// takes.
+	// takes. No lock guards the two: a test sets them while no delivery is in
+	// progress, so before it owes a callback or after a synctest.Wait.
 	answer func(owed callback.Owed) *callback.Failure
 	took   time.Duration
 	// busy and most count the deliveries in progress, by destination and in all.
@@ -828,8 +829,8 @@ func TestTheRateLimitOfWebhooks(t *testing.T) {
 func TestTheServerStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := startCourier(t, nil)
+		f.sender.took = grace / 2 // before a callback is owed: its delivery reads this
 		f.owe("acme", "down")
-		f.sender.took = grace / 2
 		quick := f.owe("acme", "receiver")
 		synctest.Wait()
 		f.stop()

@@ -419,9 +419,18 @@ func TestAClientThatLeavesWhileItIsSentAway(t *testing.T) {
 		s.shard.leader.Store(anotherNode)
 		time.Sleep(time.Second)
 		leave()
+		// The server has to know that the client has left before its work goes on. Until
+		// then it answers what it has begun and says where to go, as it does for a client
+		// that is there, and gRPC gives the client what has arrived before it says that
+		// the stream was cancelled.
+		synctest.Wait()
 		close(s.work.gate)
 		if got, err := s.hear(stream); !errors.Is(status.FromContextError(context.Canceled).Err(), err) && status.Code(err) != codes.Canceled {
 			s.t.Errorf("the client hears %+v, %v", got, err)
+		}
+		synctest.Wait()
+		if open, _ := s.notice.Streams(); open != 0 {
+			s.t.Errorf("%d streams go on at the server without their client", open)
 		}
 	})
 }

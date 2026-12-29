@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -189,13 +190,16 @@ func TestRepeatEndsInTheMiddleOfATry(t *testing.T) {
 
 // With three nodes and one that leads, a client finds it without a pause.
 func TestRepeatAsksEveryNodeBeforeItWaits(t *testing.T) {
-	s := &script{answers: []error{domain.ErrLeaderUnavailable, domain.ErrLeaderUnavailable, nil}}
-	began := time.Now()
-	if _, err := Repeat(t.Context(), NewAddresses([]string{"a", "b", "c"}), s.try); err != nil {
-		t.Fatal(err)
-	}
-	// The server names a second for leader_unavailable.
-	if took := time.Since(began); took > 500*time.Millisecond {
-		t.Errorf("it took %v to ask three nodes", took)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := &script{answers: []error{domain.ErrLeaderUnavailable, domain.ErrLeaderUnavailable, nil}}
+		began := time.Now()
+		if _, err := Repeat(t.Context(), NewAddresses([]string{"a", "b", "c"}), s.try); err != nil {
+			t.Fatal(err)
+		}
+		// The server names a second for leader_unavailable. The clock of the bubble goes
+		// on only while the client waits, so a pause shows however fast the machine is.
+		if took := time.Since(began); took != 0 {
+			t.Errorf("it took %v to ask three nodes", took)
+		}
+	})
 }
