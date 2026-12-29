@@ -83,7 +83,7 @@ func (s *scenario) removalThatCostsTheQuorum(away string, rest []string) bool {
 	}
 	victim := s.pick(rest)
 	if !s.inject("remove-refused", victim, true, func() error {
-		err := s.api.RemoveMember(victim, rest)
+		err := s.api.RemoveNeededMember(victim, rest)
 		if refused := (*refusedChange)(nil); errors.As(err, &refused) {
 			s.t.Logf("the cluster keeps %s while %s cannot be reached: %v", victim, away, err)
 			return nil
