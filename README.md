@@ -1436,30 +1436,13 @@ release from v0.8.0 on publishes as `oci://ghcr.io/osvaldoandrade/charts/codeq`.
 
 ## Documentation
 
-The documents in [`docs/`](docs) change together with the code. The
-[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) explains more of the
-ideas behind it, but it was last changed in May 2026 and describes the server of that
-time. Where the two disagree, this repository is right, and
-[docs/wiki-review.md](docs/wiki-review.md) lists what is wrong on each page. The wiki
-has 43 pages across six sections:
-
-- [Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Overview) —
-  install, run locally, run in Docker, Docker Compose, Kubernetes.
-- [Concepts and Architecture](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Overview) —
-  tasks, queue model, sharding, leases, multi-tenancy, persistence engine,
-  consensus, failover, deployment modes.
-- [Sous Functions](https://github.com/osvaldoandrade/codeq/wiki/Sous-Functions-Overview) —
-  the FaaS layer ([github.com/osvaldoandrade/sous](https://github.com/osvaldoandrade/sous))
-  built on top of codeQ.
-- [CodeQ IO](https://github.com/osvaldoandrade/codeq/wiki/IO-Overview) —
-  gRPC producer/worker streams, REST API, persistence engine, group commit,
-  Raft replication, mux transport.
-- [Observability](https://github.com/osvaldoandrade/codeq/wiki/Observability-Overview) —
-  distributed tracing (OpenTelemetry), Prometheus metrics, pprof profiling,
-  structured logging.
-- [Performance](https://github.com/osvaldoandrade/codeq/wiki/Performance-Overview) —
-  measured throughput, the cost of HA, multi-shard scaling, tuning knobs, bench
-  harness.
+The documents in [`docs/`](docs) are the reference and change together with the code.
+The [codeQ wiki](https://github.com/osvaldoandrade/codeq/wiki) explains the ideas behind
+them: [what a task goes through](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Tasks-And-Results),
+[what a lease promises](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Leases-And-Ownership),
+[how a cluster replicates](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Consensus-And-Replication),
+[where to look when something is wrong](https://github.com/osvaldoandrade/codeq/wiki/Observability-Overview).
+It is a repository of its own. Where the two disagree, this one is right.
 
 The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
 server to: [docs/api.md](docs/api.md) says where to get it and how to read it. The

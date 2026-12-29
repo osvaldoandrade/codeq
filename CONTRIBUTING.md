@@ -424,7 +424,7 @@ not exist.
 
 - `/docs/`: Technical specifications (architecture, API, internals)
 - `README.md`: Project overview, quick start
-- The [wiki](https://github.com/osvaldoandrade/codeq/wiki): Concepts and guides. It is a repository of its own that no pull request reaches; [`docs/wiki-review.md`](docs/wiki-review.md) lists what is wrong there
+- The [wiki](https://github.com/osvaldoandrade/codeq/wiki): How codeQ works, and why. It is a repository of its own that no pull request reaches, so it links to the documents here and does not repeat them
 - Code comments: Implementation details, rationale
 
 ## Submitting Changes
@@ -548,8 +548,9 @@ minor release from its branch `release/x.y`:
    For a minor release, and from 1.0.0 on for each of its candidates, also close
    the cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
-   Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
-   nothing fails when it is wrong.
+   Then correct the pages of the [wiki](https://github.com/osvaldoandrade/codeq/wiki)
+   that describe what the release changes, and the version in its footer: nothing
+   fails when they are wrong.
 2. Commit the result, open a pull request and merge it.
 3. Start [the long tests](#the-long-tests) on that commit, and leave the branch
    there until they are green, which takes about two and a quarter hours:

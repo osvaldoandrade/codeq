@@ -327,7 +327,7 @@ func TestTheFilesInTheHelp(t *testing.T) {
 // The commands in the documents exist, with the flags that they have there. A document that
 // is about other releases as well is left out.
 func TestTheCommandsInTheDocuments(t *testing.T) {
-	aboutOtherReleases := []string{"CHANGELOG.md", "UPGRADING.md", "changelog.d", "adr", "roadmap-1.0.md", "wiki-review.md"}
+	aboutOtherReleases := []string{"CHANGELOG.md", "UPGRADING.md", "changelog.d", "adr", "roadmap-1.0.md"}
 	prompt := regexp.MustCompile(`(?m)^ *\$ .*$`)
 	repository, seen := shipped.Path(), 0
 	err := filepath.WalkDir(repository, func(path string, entry fs.DirEntry, err error) error {
