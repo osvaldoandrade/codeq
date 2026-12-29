@@ -242,6 +242,9 @@ func labeledValue(t *testing.T, name string, labels map[string]string) float64 {
 // moment, whichever two nodes are up and whatever their modes are, and no
 // acknowledged task is lost.
 func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} { // the peers listen before node-1 bootstraps
@@ -303,6 +306,9 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 // node back, on the listener that the shards share and on one per shard. What
 // shows no certificate of the cluster does not get in, and does not disturb it.
 func TestAClusterThatRequiresCertificates(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	for name, layout := range map[string]func(*config.Config){
 		"shared listener": func(cfg *config.Config) {
 			cfg.PersistenceConfig = raftStorage(persistencePath(t, cfg), 2, false)
@@ -367,6 +373,9 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 // open or accept a connection any more, and the metric says since when. A new
 // certificate on disk repairs it, and no process is restarted.
 func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} {
@@ -406,6 +415,9 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 // forward is refused as one that was not carried out, and a new certificate on
 // disk is all it takes to forward again.
 func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	certs := newClusterCerts(t)
 	listeners := make(map[*versionNode]*atomic.Pointer[tls.Config])
@@ -430,8 +442,7 @@ func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
 		c.start(n, current, func(cfg *config.Config) {
 			cfg.TLS.HTTP = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
 			cfg.Raft.PeerHTTPCAFile = files.CA
-			// The leader stays the same however busy the machine is.
-			cfg.Raft.HeartbeatMS, cfg.Raft.ElectionMS, cfg.Raft.LeaderLeaseMS = 1000, 1000, 1000
+			lastingLead(cfg)
 		})
 		listeners[n].Store(n.app.HTTPTLS)
 	}

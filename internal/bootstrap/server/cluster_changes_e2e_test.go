@@ -291,6 +291,7 @@ func did(r audit.Record) string {
 // beginning, so it needs a snapshot of every group. Then it leads, and the nodes
 // that know it from its record only forward to it. In the end it removes itself.
 func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
+	parallelCluster(t)
 	for name, layout := range map[string]struct{ mux, certificates bool }{
 		"one listener":                             {mux: true},
 		"a port for each group":                    {},
@@ -370,6 +371,7 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 // A node dies for good. It is removed while it is dead, and a new one with
 // another ID takes its place. No task is lost on the way, whichever node died.
 func TestADeadNodeIsReplacedUnderLoad(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	l := startWorkload(t, c.nodes...)
 	dead := c.leaderOf(0, c.nodes...)
@@ -399,6 +401,7 @@ func TestADeadNodeIsReplacedUnderLoad(t *testing.T) {
 // A removal that would leave too few voters is refused, and force gets as far as
 // the voters that stay can still confirm it.
 func TestARemovalLeavesAQuorum(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	refused := func(through *versionNode, id, query, reason string) {
@@ -435,6 +438,7 @@ func TestARemovalLeavesAQuorum(t *testing.T) {
 
 // A transfer hands over what an election would have to decide after a timeout.
 func TestATransferStopsTheWritesForAMoment(t *testing.T) {
+	parallelCluster(t)
 	const election = 5 * time.Second
 	c := newMemberCluster(t, 2, func(cfg *config.Config) {
 		ms := int(election / time.Millisecond)
@@ -510,6 +514,7 @@ func (s *lateStep) serve(w http.ResponseWriter, r *http.Request, app http.Handle
 // finish the change or take it back, and the step that the dead node has sent
 // does nothing when it arrives after that.
 func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
+	parallelCluster(t)
 	const add, remove = http.MethodPost, http.MethodDelete
 	for name, tc := range map[string]struct {
 		step        membership.Action // that does not get to the second group in time
@@ -521,9 +526,7 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 		"a removal is taken back": {membership.Demote, remove, add},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newMemberCluster(t, 2, func(cfg *config.Config) {
-				cfg.Raft.HeartbeatMS, cfg.Raft.ElectionMS, cfg.Raft.LeaderLeaseMS = 500, 500, 250 // a lead stays where the test puts it
-			})
+			c := newMemberCluster(t, 2, nil)
 			decides, leads, asked := c.nodes[0], c.nodes[1], c.nodes[2]
 			four := c.newcomer("node-4", nil)
 			if tc.first == remove {
@@ -613,6 +616,9 @@ func rawJSON(client *http.Client, method, url string, body any) (int, string) {
 // which is what it answers from. Until the store holds what the cluster had when
 // the node was added, the node has no vote and serves nobody.
 func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	const id = "node-4"
 	var store hold.Gate
 	raftBeforeApply = func(node string, _ uint64) {
@@ -655,6 +661,7 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 // While one member holds the cluster at the version of the last release, nobody
 // changes the members, whichever node is asked.
 func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
+	parallelCluster(t)
 	version := clusterversion.ClusterMembers.Since()
 	pin, pinned := int(version)-1, true
 	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
@@ -686,6 +693,7 @@ func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
 // node that was added knows the others by these alone, and by the new ones once
 // somebody has added a node, or the same one once more.
 func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 1, nil)
 	one, four := c.nodes[0], c.newcomer("node-4", nil)
 	c.add(one, four)
@@ -727,6 +735,9 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 
 // Nodes that do not fit are refused before anything changes.
 func TestNodesThatCannotJoin(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newMemberCluster(t, 2, nil)
 	other := newMemberCluster(t, 2, nil)
 	waits := c.newcomer("node-4", nil)

@@ -90,11 +90,17 @@ func (s *wakeupServer) takeWaiting(t *testing.T, command string, ids ...string) 
 	return requireDelivered(t, got, ids...)
 }
 
-// settle ends the delivery of a task: result, nack, defer or abandon.
+// settle ends the delivery of a task: result, nack, defer or abandon. The server has to
+// grant the delay that the test asks for, or the task comes back while the test counts on
+// it being away. A task that is cancelled does not come back, and gets no delay.
 func (s *wakeupServer) settle(t *testing.T, id, how string, body map[string]any) {
 	t.Helper()
-	if r := s.call(t, http.MethodPost, pathTasks+"/"+id+"/"+how, body); r.status != http.StatusOK {
+	r := s.call(t, http.MethodPost, pathTasks+"/"+id+"/"+how, body)
+	if r.status != http.StatusOK {
 		t.Fatalf("%s of %s: status %d, %s", how, id, r.status, r.raw)
+	}
+	if delay, asked := body[fwdDelay].(int); asked && r.body[keyStatus] != "cancelled" && r.body[fwdDelay] != float64(delay) {
+		t.Fatalf("%s of %s: %s, want a delay of %d seconds", how, id, r.raw, delay)
 	}
 }
 
@@ -334,6 +340,7 @@ func (c *fwdCluster) limitQueue(leader int, command string, limits map[string]an
 // A new leader counts what the old one handed out. The nodes that do not lead
 // say nothing about it.
 func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
+	parallelCluster(t)
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
@@ -412,6 +419,7 @@ func TestClusterAppliesNoCapsBeforeEveryNodeKnowsThem(t *testing.T) {
 // A claim over the rate waits and gets its task when the next token comes, not
 // when it looks again on its own. The deliveries stay at the rate and the burst.
 func TestThrottleSpacesOutDeliveries(t *testing.T) {
+	t.Parallel()
 	const rate, burst = 4, 3
 	s := startWakeupServer(t, 2)
 	s.limitQueue(t, limitedQueue, map[string]any{keyMaxDispatch: rate, keyDispatchBurst: burst})

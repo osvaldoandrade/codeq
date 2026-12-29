@@ -314,6 +314,7 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 // nothing to answer with, and after it has what the cluster was the day it
 // left; it also remembers the leader of that day.
 func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	task := c.createTask()
 	streams, err := ports.Free(2)

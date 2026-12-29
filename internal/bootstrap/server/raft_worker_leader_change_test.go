@@ -118,6 +118,7 @@ func (c *fwdCluster) startWorker(node, slots int, before func()) *atomic.Int64 {
 // goes to work, and so does the first one once its node leads again. Every task is
 // completed, also those that a worker held when its node lost the leadership.
 func TestWorkersAcrossLeaderChanges(t *testing.T) {
+	parallelCluster(t)
 	links := raftLinks{}
 	c := startForwardCluster(t, fwdOptions{
 		shards: 1, httpPeers: true,

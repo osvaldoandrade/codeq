@@ -231,6 +231,7 @@ func TestRaftLeaderAndFollowersAreReadyWhileOnlyTheLeaderVerifiesQuorum(t *testi
 // A follower that can reach no leader cannot serve its role: it is not ready.
 // It is still live, so the liveness probe does not restart it.
 func TestFollowerThatLosesItsLeaderIsNotReadyButLive(t *testing.T) {
+	parallelCluster(t)
 	nodes := startHealthCluster(t)
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	var follower, other *raftTestNode

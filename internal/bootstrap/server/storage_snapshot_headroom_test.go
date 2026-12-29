@@ -94,6 +94,9 @@ func TestSnapshotRetainResolvesFromVolumeSize(t *testing.T) {
 // snapshot exists the admission threshold drops from 80% to
 // 1 - 300 MiB / 1 GiB, refusing new tasks at 75% used.
 func TestRaftSnapshotHeadroomRefusesCreates(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	vol := &gibVolume{total: 1 << 30}
 	vol.usedMiB.Store(768) // 75%: below the configured 80%
 	useStorageStat(t, vol.stat)

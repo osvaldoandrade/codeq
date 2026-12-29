@@ -281,6 +281,7 @@ func requireNoTrace(t *testing.T, n *versionNode, shards int, old *versionCluste
 // A tenant that uses everything finds everything after the restore, and goes on
 // with it, wherever the backup is from and whatever the node becomes with it.
 func TestATenantGoesOnAfterARestore(t *testing.T) {
+	parallelCluster(t)
 	for _, from := range []struct {
 		name   string
 		shards int
@@ -369,6 +370,7 @@ func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
 // A cluster begins with the node that has the state of the backup. One that
 // waits for the others would never serve it.
 func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
+	parallelCluster(t)
 	_, single := startSingle(t, 2)
 	backup := saveBackup(t, single)
 	c := newVersionCluster(t)

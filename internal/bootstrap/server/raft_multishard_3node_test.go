@@ -23,6 +23,7 @@ import (
 // Writes hash to a shard via fnv64a (taskID), then to that shard's
 // leader (whichever node currently holds it).
 func TestRaft_MultiShard_3Node(t *testing.T) {
+	parallelCluster(t)
 	const numShards = 4
 	const numNodes = 3
 

@@ -13,6 +13,7 @@ import (
 // cluster: a task committed on the old leader must be claimable on the
 // leader that replaces it, without restarting that process.
 func TestRaftClaimAfterLeaderLoss(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{
 		topicNodeOne:   "127.0.0.1:" + ports[0],

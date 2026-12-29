@@ -375,6 +375,7 @@ func TestKeysHoldAfterARestart(t *testing.T) {
 // A server whose version is pinned below the keys, to be able to go back, refuses
 // what the previous release would not understand. Everything else works as before.
 func TestKeysWaitForTheClusterVersion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	previous := int(clusterversion.ConcurrencyKeys.Since()) - 1
 	addr, stream := withProducerStream(t)
@@ -429,6 +430,7 @@ func (c *fwdCluster) createKeyed(node int, command, key string, n int) []string 
 // wait again, the key of a task in progress and that of a delayed one stay taken,
 // and the order goes on where it was.
 func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
+	parallelCluster(t)
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
@@ -443,6 +445,9 @@ func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
 	requireSame(t, "the claims on the old leader", held, []string{a[0], b[0]})
 	r := c.call(old, http.MethodPost, pathTasks+"/"+b[0]+"/nack", fwdToken, map[string]any{fwdDelay: 3600}, nil)
 	c.expect(r, http.StatusOK, "", "nack of "+b[0])
+	if r.body[fwdDelay] != 3600.0 {
+		t.Fatalf("the nack of %s: %s, want a delay that outlasts the test", b[0], r.raw)
+	}
 
 	c.nodes[old].stop()
 	next := c.waitLeaderOfAll(20 * time.Second)

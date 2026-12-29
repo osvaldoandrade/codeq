@@ -28,6 +28,7 @@ import (
 // recovers, and the rest of codeq stays oblivious to which node is
 // leader at any moment.
 func TestRaft3NodeFailover(t *testing.T) {
+	parallelCluster(t)
 	// 1. Pre-grab three free loopback ports so the bootstrap
 	//    configuration can reference them by their final address.
 	ports := pickThreeFreePorts(t)
@@ -53,7 +54,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 	})
 
 	// 3. Wait for a leader to emerge. A single-shard cluster should
-	//    elect one within a second (steadyTimeouts).
+	//    elect one within two seconds (steadyTimeouts).
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	t.Logf("first leader elected: %s", leader.id)
 

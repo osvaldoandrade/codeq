@@ -57,6 +57,9 @@ func newStorageGuardServer(t *testing.T, path string, mutate func(*config.Config
 }
 
 func TestStorageGuardHTTPRefusesCreatesButDrains(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	vol := &simulatedVolume{}
 	vol.usedMiB.Store(50)
 	useStorageStat(t, vol.stat)

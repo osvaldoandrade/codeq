@@ -27,6 +27,7 @@ import (
 // records POSTs keyed by taskId so the asserts don't race on delivery
 // order.
 func TestWebhookCoverage_E2E(t *testing.T) {
+	t.Parallel()
 	sink := newCaptureSink()
 	hookSrv := httptest.NewServer(sink)
 	defer hookSrv.Close()

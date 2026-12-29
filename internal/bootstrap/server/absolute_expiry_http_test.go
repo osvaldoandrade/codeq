@@ -127,6 +127,7 @@ func TestAbsoluteExpiryHTTPBudgetReturnsActionable429AndPreservesLegacy(t *testi
 }
 
 func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{topicNodeOne: "127.0.0.1:" + ports[0], topicNodeTwo: "127.0.0.1:" + ports[1], topicNodeThree: "127.0.0.1:" + ports[2]}
 	nodes := make([]*raftTestNode, 0, 3)
@@ -231,6 +232,7 @@ func TestAbsoluteExpiryHTTPKeepsLargeJSONNumbersSingleAndBatch(t *testing.T) {
 // waits for its result hears then that there is no such task, and not only when
 // the time to wait is up.
 func TestAWaiterHearsThatATaskWithADeadlineIsGone(t *testing.T) {
+	t.Parallel()
 	const command, patience = "deadline-awaited", 30 * time.Second
 	s := newBindingSuite(t, true)
 	s.absoluteTopic(command)

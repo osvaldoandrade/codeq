@@ -571,6 +571,7 @@ func counterValue(t *testing.T, name string) float64 {
 // the request that the follower saw, and every node has the same trail. Once
 // the leader is gone, the next one goes on with it.
 func TestTheTrailOutlivesItsLeader(t *testing.T) {
+	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	c.waitClusterVersion(clusterversion.Build().Max) // for the cancel
 	leader := c.waitLeaderOfAll(30 * time.Second)

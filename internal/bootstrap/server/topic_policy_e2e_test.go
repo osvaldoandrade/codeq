@@ -70,6 +70,7 @@ func TestDeletedTopicPolicyStopsApplying(t *testing.T) {
 // the leader and reaches the others in the log. A follower must follow it, and
 // must still do so when it is elected.
 func TestRaftTopicPolicyIsCurrentOnEveryNode(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{topicNodeOne: "127.0.0.1:" + ports[0], topicNodeTwo: "127.0.0.1:" + ports[1], topicNodeThree: "127.0.0.1:" + ports[2]}
 	nodes := make([]*raftTestNode, 0, len(peers))

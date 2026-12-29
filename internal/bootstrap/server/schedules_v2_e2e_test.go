@@ -156,6 +156,7 @@ func TestAScheduleForAbsoluteExpiryIsRefusedE2E(t *testing.T) {
 // cluster with a node of v0.7.0, which does not know that outcome, has them as
 // missed.
 func TestTheHistorySaysWhyASlotIsRefusedE2E(t *testing.T) {
+	t.Parallel()
 	const command = "slots-refused"
 	for name, tc := range map[string]struct {
 		pin     int
@@ -270,6 +271,7 @@ func TestScheduleJitterE2E(t *testing.T) {
 // longer. No slot fires while the task waits or runs, each is in the history as
 // skipped, and the first slot after the task has finished fires.
 func TestScheduleOverlapSkipE2E(t *testing.T) {
+	t.Parallel()
 	const name = "long-task"
 	s := newBindingSuite(t)
 	s.putSchedule(name, map[string]any{keyCron: "@every 1s", keyCommand: name, "overlap": "skip"})

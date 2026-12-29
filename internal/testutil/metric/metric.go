@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,10 +25,11 @@ const commandLabel = "command"
 // the text format writes them.
 type Samples map[string]float64
 
-// Scrape reads the metrics of the server at baseURL.
-func Scrape(tb testing.TB, baseURL string) Samples {
+// Scrape reads the metrics of the server at baseURL, or only those with the names, see
+// Process.
+func Scrape(tb testing.TB, baseURL string, names ...string) Samples {
 	tb.Helper()
-	resp, err := http.Get(baseURL + "/metrics")
+	resp, err := http.Get(baseURL + "/metrics?" + url.Values{"name[]": names}.Encode())
 	if err != nil {
 		tb.Fatalf("scrape: %v", err)
 	}

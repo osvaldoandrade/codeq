@@ -14,6 +14,7 @@ const dedupeRaftCommand = "SYNC_CHANNEL"
 // mapping is replicated with the task: after the leader that wrote it stops,
 // a create of the same key on the new leader still joins the waiting task.
 func TestRaftDeduplicationSurvivesLeaderTransfer(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{
 		topicNodeOne:   "127.0.0.1:" + ports[0],

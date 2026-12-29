@@ -128,13 +128,14 @@ func (c *memberCluster) expectBegan(since time.Time, nodes ...*versionNode) {
 // two that are added to it. Then the restored node dies as well, and what it brought
 // has to be on the others.
 func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	start := time.Now()
-	old := newMemberCluster(t, shards, nil)
+	old := newMemberCluster(t, shards, lastingLead)
 	before := settle(newFinishedClient(t, old.nodes[0].server.URL))
 	saw := before.sees()
 	l := startProducers(t, old.nodes...)
-	wait.Until(t, wait.DefaultTimeout, "some tasks", func() bool { return len(l.before(time.Now())) >= 200 })
+	wait.Until(t, time.Minute, "some tasks", func() bool { return len(l.before(time.Now())) >= 200 })
 	backup := old.backUp(old.nodes[1], old.nodes[2])
 	oldID := old.nodes[0].app.ClusterReport().ClusterID
 	l.stop()
@@ -232,6 +233,7 @@ func (c *memberCluster) createOn(n *versionNode, tasks int) []string {
 // by side all the same, because nobody answered in time, neither cluster gets
 // anything of the other.
 func TestNodesOfTheOldClusterComeBack(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	c := newMemberCluster(t, shards, func(cfg *config.Config) { cfg.Raft.TrailingLogs = 1 })
 	first, second, third := c.nodes[0], c.nodes[1], c.nodes[2]
