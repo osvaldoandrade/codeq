@@ -48,7 +48,10 @@ import (
 )
 
 // Handler runs one task and returns what became of it. Run calls it from
-// Config.Concurrency goroutines at the same time.
+// Config.Concurrency goroutines at the same time. Each of them calls it for one
+// task after the other, so what a handler leaves on its goroutine is there for the
+// next one: the labels of pprof.SetGoroutineLabels, a thread that it has locked and
+// not unlocked, debug.SetPanicOnFault.
 //
 // ctx is in the trace that the task was created in. It does not end when Run is
 // told to stop: a handler has Config.DrainTimeout to finish then. It ends early
@@ -120,8 +123,11 @@ type Config struct {
 
 	// BatchSize is how many tasks the client asks for at a time. They run one
 	// after another in the place of one handler, so it only pays for tasks that
-	// take milliseconds. Defaults to 1. The server refuses more than its
-	// limits.maxClaimBatch, which is 10 unless the operator changed it.
+	// take milliseconds. Over Addr the server hears in one message what became of
+	// those whose handlers return within a millisecond of each other, and stores
+	// it in one go. No result waits longer than that for the next one. Defaults
+	// to 1. The server refuses more than its limits.maxClaimBatch, which is 10
+	// unless the operator changed it.
 	BatchSize int
 
 	// LeaseSeconds is how long the server waits for a sign of life from the
@@ -226,6 +232,9 @@ func (e *AddressError) Unwrap() error { return e.err }
 
 // exported returns err as the caller gets it, with an AddressError of this package.
 func exported(err error) error {
+	if err == nil {
+		return nil
+	}
 	var wrong *remote.AddressError
 	if !errors.As(err, &wrong) {
 		return err
@@ -274,7 +283,7 @@ func New(cfg Config) (*Client, error) {
 	c := &Client{cfg: cfg, remote: server, timing: usual}
 	c.open = func(r *run) transport {
 		if server.Streams != nil {
-			return newOverStream(r, server)
+			return newOverStream(r, server, openStream)
 		}
 		return newOverHTTP(r, server)
 	}

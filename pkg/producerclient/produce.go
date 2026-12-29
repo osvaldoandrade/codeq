@@ -117,9 +117,9 @@ type BatchResult struct {
 // when every task was created. Otherwise it wraps the first error of the results
 // and says how many there are.
 func (c *Client) ProduceBatch(ctx context.Context, reqs []CreateRequest) (results []BatchResult, err error) {
-	creates := make([]*create, len(reqs))
+	all, creates := make([]create, len(reqs)), make([]*create, len(reqs))
 	for i, req := range reqs {
-		creates[i] = newCreate(req)
+		creates[i] = all[i].of(req)
 	}
 	c.create(ctx, slices.Clone(creates))
 	results = make([]BatchResult, len(creates))
@@ -152,8 +152,11 @@ type create struct {
 
 // newCreate returns the request as it is sent: with a payload, and so that it can be sent
 // again.
-func newCreate(req CreateRequest) *create {
-	r := &create{CreateRequest: req}
+func newCreate(req CreateRequest) *create { return new(create).of(req) }
+
+// of makes r the create of a request.
+func (r *create) of(req CreateRequest) *create {
+	r.CreateRequest = req
 	if len(r.Payload) == 0 {
 		r.Payload = []byte("{}")
 	}
@@ -234,13 +237,19 @@ func (c *Client) create(ctx context.Context, creates []*create) {
 	if len(left) == 0 {
 		return
 	}
-	ctx, returned, err := c.life.Begin(ctx)
-	if err != nil {
+	if err := c.life.Enter(); err != nil {
 		fail(left, err)
 		return
 	}
-	defer returned()
-	past := remote.NewTries(c.out.nodes())
+	defer c.life.Leave()
+	// The first try at a stream ends with the client by itself. Everything else needs a
+	// context that ends with it: a request over HTTP, and the pause before another try.
+	var release func()
+	if !c.out.closes() {
+		ctx, release = c.life.Bound(ctx)
+		defer release()
+	}
+	var past *remote.Tries
 	for {
 		err := c.out.create(ctx, left)
 		if err != nil && remote.MayBeApplied(err) {
@@ -253,6 +262,13 @@ func (c *Client) create(ctx context.Context, creates []*create) {
 		}
 		if err == nil {
 			return
+		}
+		if past == nil {
+			past = remote.NewTries(c.out.nodes())
+		}
+		if release == nil {
+			ctx, release = c.life.Bound(ctx)
+			defer release()
 		}
 		if err := past.Next(ctx, err); err != nil {
 			fail(left, err)

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
@@ -27,13 +30,19 @@ type overStream struct {
 	held   *holdings
 	// take makes the worker hold the tasks that have come, and giveBack returns those that
 	// no place waits for.
-	take     func([]delivery) []*holding
-	giveBack func([]*holding)
-	// run ends when the run is to stop.
-	run   context.Context
-	ready *workerv1.Ready
+	take     func([]*workerv1.Task) []*holding
+	giveBack func(got []*holding, reason string)
+	// run ends when the run is to stop, and unhook ends what the transport does about
+	// that.
+	run    context.Context
+	unhook func() bool
+	// ready is the message with which every place asks for tasks. Nobody changes it.
+	ready *workerv1.WorkerEvent
 	// alone says that the server has refused results that came together.
 	alone atomic.Bool
+	// claims are the channels at which places have waited for tasks that came, for the
+	// next claims.
+	claims sync.Pool
 
 	// The lock of the stream guards the rest.
 
@@ -57,28 +66,66 @@ type claimed struct {
 	err   error
 }
 
-func newOverStream(r *run, server *remote.Remote) *overStream {
+// opener opens the worker stream of a node.
+type opener = func(context.Context, *grpc.ClientConn) (grpc.BidiStreamingClient[workerv1.WorkerEvent, workerv1.ServerEvent], error)
+
+func newOverStream(r *run, server *remote.Remote, open opener) *overStream {
 	t := &overStream{
-		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held, take: r.take, giveBack: r.giveBack, run: r.stopping,
-		ready:  &workerv1.Ready{Commands: r.cfg.Commands, LeaseSeconds: wireInt32(r.cfg.LeaseSeconds), Count: wireInt32(r.cfg.BatchSize)},
+		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held, take: r.takeOff, giveBack: r.giveBack, run: r.stopping,
 		readys: map[*link]int{}, drained: make(chan struct{}),
 	}
+	t.ready = &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{
+		Commands: r.cfg.Commands, LeaseSeconds: wireInt32(r.cfg.LeaseSeconds), Count: wireInt32(r.cfg.BatchSize),
+	}}}
 	t.stream = remote.NewStream(r.wire, server, r.timing.silence, protocol{
-		Kind: "worker", Open: openStream, Greeting: greeting, Final: final,
+		Kind: "worker", Open: open, Greeting: greeting, Final: final,
 		Hello: func(token string) *workerv1.WorkerEvent {
 			return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token, WorkerId: r.cfg.WorkerID}}}
 		},
-		Together: func(messages []*message) []*workerv1.WorkerEvent { return together(messages, t.alone.Load()) },
-		Event:    t.event, Attached: t.attached, Ended: t.ended, Refused: t.refused, Failed: t.outage.failed,
+		Together: func(messages []*message, into []*workerv1.WorkerEvent) []*workerv1.WorkerEvent {
+			return together(messages, t.alone.Load(), into)
+		},
+		Event: t.event, Attached: t.attached, Ended: t.ended, Refused: t.refused, Failed: t.outage.failed,
 	})
+	t.unhook = context.AfterFunc(r.stopping, t.noMore)
 	return t
 }
 
-func (t *overStream) claim(ctx context.Context) ([]*holding, error) {
-	came := make(chan claimed, 1)
+// noMore is called when the run is to stop. A place that waits for a task can be busy
+// with the answers to its results then, and the server is to hand out no more tasks all
+// the same. A place that comes to wait after this asks for none: see wait.
+func (t *overStream) noMore() {
+	t.Lock()
+	waits := len(t.waiting) > 0
+	t.Unlock()
+	if waits {
+		t.stopClaiming()
+	}
+}
+
+func (t *overStream) claim(ctx context.Context) ([]*holding, error) { return t.claimWhile(ctx, nil) }
+
+func (t *overStream) claimWhile(ctx context.Context, meanwhile func()) ([]*holding, error) {
+	came, _ := t.claims.Get().(chan claimed)
+	if came == nil {
+		came = make(chan claimed, 1)
+	}
 	t.wait(came)
+	if meanwhile != nil {
+		// It is the owner's logger, at the least, that meanwhile can call, and that can end
+		// the goroutine. Nobody waits at came then.
+		returned := false
+		defer func() {
+			if !returned {
+				t.left(came)
+			}
+		}()
+		meanwhile()
+		returned = true
+	}
 	select {
 	case got := <-came:
+		t.claims.Put(came) // no link has it any more
 		return got.tasks, got.err
 	case <-ctx.Done():
 	}
@@ -96,14 +143,31 @@ func (t *overStream) claim(ctx context.Context) ([]*holding, error) {
 	}
 }
 
+// left takes a place away that waits for a task and whose goroutine is gone. The Ready
+// that it has sent is one that has nobody waiting from now on, and the tasks that have
+// come for it go back.
+func (t *overStream) left(came chan claimed) {
+	t.Lock()
+	if i := slices.Index(t.waiting, came); i >= 0 {
+		t.waiting = slices.Delete(t.waiting, i, i+1)
+	}
+	t.Unlock()
+	select {
+	case got := <-came:
+		t.giveBack(got.tasks, noPlace)
+	default:
+	}
+}
+
 // wait makes a place wait for a task. It takes over a Ready that has nobody waiting, if
-// there is one: a late task of an earlier link leaves one behind.
+// there is one: a late task of an earlier link leaves one behind. Once the run is to stop
+// it asks for none: the place may not look at what comes for some time.
 func (t *overStream) wait(came chan claimed) {
 	t.Lock()
 	defer t.Unlock()
 	t.waiting = append(t.waiting, came)
 	switch l := t.Current(); {
-	case t.stopping:
+	case t.stopping, t.run.Err() != nil:
 	case l == nil:
 		t.Connect()
 	case l == t.leaving: // the next link gets a Ready
@@ -115,7 +179,7 @@ func (t *overStream) wait(came chan claimed) {
 // askFor sends one more Ready (locked).
 func (t *overStream) askFor(l *link) {
 	t.readys[l]++
-	l.Post(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: t.ready}})
+	l.Post(t.ready)
 }
 
 // stopClaiming lets the server hand out no more tasks. The current link closes, and the
@@ -154,7 +218,7 @@ func isClosed(c chan struct{}) bool {
 func (t *overStream) attached(l *link) {
 	t.outage.excuse(time.Time{})
 	t.outage.worked()
-	if t.stopping {
+	if t.stopping || t.run.Err() != nil {
 		return
 	}
 	for range t.waiting {
@@ -195,7 +259,7 @@ func (t *overStream) event(l *link, event *workerv1.ServerEvent) {
 	case *workerv1.ServerEvent_Error:
 		t.failed(l, e.Error)
 	default:
-		if !acknowledged(l, event) {
+		if !t.acknowledged(l, event) {
 			// A later release can have events that this one does not know.
 			t.log.Debug("workerclient: an unknown event of the server", "addr", l.Node)
 		}
@@ -272,26 +336,31 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 // assign finds a place for the tasks with which the server answers a Ready. When none
 // waits, they go back. The worker holds them from now on, before it hears what the server
 // says next.
+//
+// They go back as well once the run is to stop, and at once: the place that would get them
+// may wait for the answers to its results, and would only give them back after that.
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
-	came := make([]delivery, len(tasks))
-	for i, task := range tasks {
-		came[i] = deliveryOf(taskOnStream(task), claimedOnStream(task), timeOf(task.GetLeaseUntil()))
-	}
-	if got := (claimed{tasks: t.take(came), err: err}); !t.answered(l, got) {
-		t.giveBack(got.tasks)
+	got := claimed{tasks: t.take(tasks), err: err}
+	switch stopped := t.run.Err() != nil && err == nil; {
+	case t.answered(l, got, !stopped):
+	case stopped:
+		t.giveBack(got.tasks, notBegun)
+	default:
+		t.giveBack(got.tasks, noPlace)
 	}
 }
 
-// answered hands the answer to a Ready to the place that has waited longest, and reports
-// whether one waits. It does not matter which one it is: the Readys of a worker are all
-// the same. Once drained is closed, the places have gone.
-func (t *overStream) answered(l *link, got claimed) bool {
+// answered takes note of the answer to a Ready and, if it is to, hands it to the place
+// that has waited longest. It reports whether it has done so, which takes a place that
+// waits. It does not matter which one it is: the Readys of a worker are all the same.
+// Once drained is closed, the places have gone.
+func (t *overStream) answered(l *link, got claimed, hand bool) bool {
 	t.Lock()
 	defer t.Unlock()
 	if n, asked := t.readys[l]; asked {
 		t.readys[l] = n - 1
 	}
-	if len(t.waiting) == 0 || isClosed(t.drained) {
+	if !hand || len(t.waiting) == 0 || isClosed(t.drained) {
 		return false
 	}
 	t.waiting[0] <- got
@@ -332,12 +401,102 @@ func asked(a ack) bool {
 	return can && of.GetCancelRequested()
 }
 
+// gathered is what the server was told about several tasks at once, and what it has
+// answered so far. One goroutine at a time looks at it.
+type gathered struct {
+	batch remote.Batch[workerv1.WorkerEvent, workerv1.ServerEvent, key, ack]
+	// began is when it was told.
+	began time.Time
+	// index has the ending that each message of the batch is about.
+	index []int
+	// answers has what the server said about each ending, in their order: nil when it has
+	// taken it. apart says that the answer can be about the other results that went out
+	// with this one, so that the server is to be told of it again, by itself.
+	answers []error
+	apart   []bool
+	// due are the endings that can be concluded, because their answers are there or they
+	// need none, and next is the first of them that nobody has taken yet. open counts the
+	// endings whose answers have not come.
+	due  []int
+	next int
+	open int
+}
+
+func (t *overStream) tell(told *gathered, ended []*ending, now time.Time) {
+	told.began, told.next = now, 0
+	told.index, told.answers, told.apart, told.due = told.index[:0], told.answers[:0], told.apart[:0], told.due[:0]
+	told.batch.Messages = told.batch.Messages[:0]
+	// What is sent is not used again: it is in one piece, and that is all.
+	wires := make([]wire, len(ended))
+	for i, e := range ended {
+		told.answers, told.apart = append(told.answers, nil), append(told.apart, false)
+		if e.silent {
+			told.due = append(told.due, i)
+			continue
+		}
+		told.batch.Messages, told.index = append(told.batch.Messages, wires[i].of(e)), append(told.index, i)
+	}
+	told.open = len(told.index)
+	t.Send(&told.batch)
+}
+
+func (t *overStream) heard(ctx context.Context, told *gathered) {
+	replied := t.Wait(ctx, &told.batch)
+	slices.Sort(replied) // those that were answered together are due in the order of their claim
+	for _, at := range replied {
+		m, i := told.batch.Messages[at], told.index[at]
+		if told.answers[i] = answerOf(m); m.InBatch && notTogether(told.answers[i]) {
+			t.alone.Store(true)
+			told.apart[i] = true
+		}
+		told.due = append(told.due, i)
+	}
+	told.open -= len(replied)
+}
+
+// answerOf returns what the server has said to a message of a batch that was waited for.
+func answerOf(m *message) error {
+	a, err := m.Answer()
+	if err != nil {
+		return err
+	}
+	return remote.WhyNot(a.GetOk(), a.GetRefusal())
+}
+
+// notTogether reports whether the refusal of a result that went out with others can be
+// about that and not about the result: the server bounds how many come together, and
+// their size.
+func notTogether(err error) bool {
+	return isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge)
+}
+
+// wire is the message of one ending, with what a result needs in the same piece of memory.
+type wire struct {
+	message message
+	event   workerv1.WorkerEvent
+	is      workerv1.WorkerEvent_Result
+	result  workerv1.Result
+}
+
+// of makes w the message of an ending as its handler has left it: its texts are UTF-8,
+// because the task ID has come from the server and shortened has seen the reason.
+func (w *wire) of(e *ending) *message {
+	id := e.of.task.ID
+	w.message.Key, w.message.Sound = key{aboutSettling, id}, true
+	status, ends := statuses[e.tell.kind]
+	if !ends {
+		w.message.Body = endingOnStream(id, e.tell)
+		return &w.message
+	}
+	w.result.TaskId, w.result.Status, w.result.ResultJson, w.result.Error = id, string(status), e.tell.body, e.tell.reason
+	w.is.Result, w.event.Event, w.message.Body = &w.result, &w.is, &w.event
+	return &w.message
+}
+
 func (t *overStream) settle(ctx context.Context, taskID string, o outcome) error {
 	m := &message{Key: key{aboutSettling, taskID}, Body: endingOnStream(taskID, o)}
 	_, err := t.call(ctx, m)
-	if m.InBatch && isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge) {
-		// This can be about the batch and not about this result: the server bounds how many
-		// come together, and their size.
+	if m.InBatch && notTogether(err) {
 		t.alone.Store(true)
 		_, err = t.call(ctx, &message{Key: m.Key, Body: m.Body})
 	}
@@ -362,7 +521,10 @@ func endingOnStream(taskID string, o outcome) *workerv1.WorkerEvent {
 // reason returns nothing: a TaskCancel has the reason, and an ack has not.
 func (t *overStream) reason(context.Context, string) string { return "" }
 
-func (t *overStream) close() { t.Close() }
+func (t *overStream) close() {
+	t.unhook()
+	t.Close()
+}
 
 func claimedOnStream(p *workerv1.Task) time.Time {
 	if at := p.GetClaimedAt(); at != nil {
@@ -387,7 +549,7 @@ func timeOf(t *timestamppb.Timestamp) time.Time {
 	return t.AsTime()
 }
 
-// taskOnStream returns the task that the stream has assigned.
+// taskOnStream returns the task that the stream has assigned, but for its LeaseUntil.
 func taskOnStream(p *workerv1.Task) Task {
 	task := Task{
 		ID:               p.GetId(),
@@ -400,7 +562,6 @@ func taskOnStream(p *workerv1.Task) Task {
 		MaxDeferrals:     int(p.GetMaxDeferrals()),
 		TenantID:         p.GetTenantId(),
 		Webhook:          p.GetWebhook(),
-		LeaseUntil:       leaseText(p),
 		CreatedAt:        timeOf(p.GetCreatedAt()),
 		Metadata:         p.GetMetadata(),
 		TraceParent:      p.GetTraceParent(),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -34,9 +35,9 @@ type Protocol[Out, In any, K comparable, A any] struct {
 	// too. Then nobody waits for a link any longer.
 	Final func(error) bool
 
-	// Together returns what goes out for these messages (locked). Without it each one
-	// goes out by itself.
-	Together func([]*Message[Out, In, K, A]) []*Out
+	// Together returns what goes out for these messages, appended to into (locked).
+	// Without it each one goes out by itself.
+	Together func(messages []*Message[Out, In, K, A], into []*Out) []*Out
 	// Attached is told of a new link before anything is sent on it, and Ended that a link
 	// is over (locked). Refused is told of a Final error (locked). They can be missing.
 	Attached func(*Link[Out, In, K, A])
@@ -78,6 +79,9 @@ type Stream[Out, In any, K comparable, A any] struct {
 	// pause and last, the last link, belong to the goroutine that connects.
 	pause Backoff
 	last  *Link[Out, In, K, A]
+
+	// replies are the channels of calls that have their answer, for the next calls.
+	replies sync.Pool
 }
 
 // NewStream returns a stream that has not connected yet. It ends with life at the latest.
@@ -276,7 +280,7 @@ func (s *Stream[Out, In, K, A]) refuse(err error) {
 	defer s.Unlock()
 	s.connecting = false
 	for _, m := range s.takeWaiting() {
-		m.answered <- reply[A]{err: err}
+		m.answer(reply[A]{err: err})
 	}
 	if s.protocol.Refused != nil {
 		s.protocol.Refused(err)
@@ -297,7 +301,7 @@ func (s *Stream[Out, In, K, A]) ended(l *Link[Out, In, K, A]) {
 		mayBeDone := m.sent && !l.undone
 		m.Unclear = m.Unclear || mayBeDone
 		if mayBeDone && !m.Again {
-			m.answered <- reply[A]{err: &Failure{Sent: true, Err: l.err}}
+			m.answer(reply[A]{err: &Failure{Sent: true, Err: l.err}})
 			continue
 		}
 		m.sent = false
@@ -363,13 +367,19 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 	if err := m.prepare(); err != nil {
 		return answer, err
 	}
+	answered, _ := s.replies.Get().(chan reply[A])
+	if answered == nil {
+		answered = make(chan reply[A], 1)
+	}
+	m.answered = answered
 	s.Lock()
 	s.numbered++
 	m.number = s.numbered
 	s.submit(m)
 	s.Unlock()
 	select {
-	case r := <-m.answered:
+	case r := <-answered:
+		s.replies.Put(answered) // a message has one reply
 		return r.answer, r.err
 	case <-ctx.Done():
 		err = Ended(ctx)
@@ -379,14 +389,137 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 	s.Lock()
 	defer s.Unlock()
 	select {
-	case r := <-m.answered: // at the last moment
+	case r := <-answered: // at the last moment
 		return r.answer, r.err
 	default:
 	}
+	return answer, s.giveUp(m, err)
+}
+
+// giveUp takes a message back that nobody waits for any longer, because of err, and
+// returns the error of its call (locked).
+func (s *Stream[Out, In, K, A]) giveUp(m *Message[Out, In, K, A], err error) error {
 	delete(s.waiting, m.number)
 	m.gone = true
 	if s.current == nil && s.failed != nil {
 		err = &expired{ended: err, last: s.failed}
 	}
-	return answer, &Failure{Sent: m.sent || m.Unclear, Err: err}
+	return &Failure{Sent: m.sent || m.Unclear, Err: err}
 }
+
+// answer gives a message its reply, the only one (locked).
+func (m *Message[Out, In, K, A]) answer(r reply[A]) {
+	if m.in == nil {
+		m.answered <- r
+		return
+	}
+	if m.has || m.gone {
+		return
+	}
+	m.got, m.has = r, true
+	m.in.replied(m)
+}
+
+// Batch is a set of messages that one caller sends at once and waits for. So they are in
+// the queue of the writer at the same moment, and what Protocol.Together can join travels
+// in one message. Their answers come as the server gives them, which is not at once when
+// they went out in several messages. A batch can be used again once Wait has returned all
+// of its messages.
+type Batch[Out, In any, K comparable, A any] struct {
+	// Messages are sent in this order. Each one is good for one batch.
+	Messages []*Message[Out, In, K, A]
+
+	// first is the number of the first message. The others have those after it, so the
+	// number of a message says where in Messages it is.
+	first uint64
+	// replies has the places of the messages in Messages, in the order of their replies,
+	// and count says how many of them have one. Whoever has the lock of the stream writes
+	// them, and Wait reads what count says there is without it.
+	replies []uint64
+	count   atomic.Int32
+	// seen is how many of them Wait has returned, and more gets a value with every reply.
+	seen int
+	more chan struct{}
+}
+
+// replied takes note that a message of the batch has its reply (locked).
+func (b *Batch[Out, In, K, A]) replied(m *Message[Out, In, K, A]) {
+	n := b.count.Load()
+	b.replies[n] = m.number - b.first
+	b.count.Store(n + 1)
+	select {
+	case b.more <- struct{}{}:
+	default:
+	}
+}
+
+// Send hands the messages of a batch to the writer. It does not wait for the answers:
+// Wait does.
+func (s *Stream[Out, In, K, A]) Send(b *Batch[Out, In, K, A]) {
+	if b.more == nil {
+		b.more = make(chan struct{}, 1)
+	}
+	for _, m := range b.Messages {
+		m.in = b
+		if err := m.prepare(); err != nil {
+			m.got, m.has = reply[A]{err: err}, true
+		}
+	}
+	s.Lock()
+	defer s.Unlock()
+	select {
+	case <-b.more: // of the messages before these
+	default:
+	}
+	b.seen, b.first = 0, s.numbered+1
+	b.count.Store(0)
+	b.replies = slices.Grow(b.replies[:0], len(b.Messages))[:len(b.Messages)]
+	for _, m := range b.Messages {
+		s.numbered++
+		if m.number = s.numbered; m.has {
+			b.replied(m) // it does not go out
+			continue
+		}
+		s.submit(m)
+	}
+}
+
+// Wait waits until messages of a batch have their replies that had none when it was sent,
+// or when Wait has returned last, and returns where in Messages they are. Answer has the
+// reply of each. Wait returns nothing once it has returned them all.
+//
+// As Call does, it gives up when ctx ends or the stream is closed. The messages without an
+// answer have the error of a call that has given up then.
+func (s *Stream[Out, In, K, A]) Wait(ctx context.Context, b *Batch[Out, In, K, A]) []uint64 {
+	for {
+		if n := int(b.count.Load()); n > b.seen {
+			replied := b.replies[b.seen:n]
+			b.seen = n
+			return replied
+		}
+		if b.seen == len(b.Messages) {
+			return nil
+		}
+		var err error
+		select {
+		case <-b.more:
+			continue
+		case <-ctx.Done():
+			err = Ended(ctx)
+		case <-s.life.Done():
+			err = ErrClosed
+		}
+		s.Lock()
+		for _, m := range b.Messages {
+			if !m.has {
+				m.got, m.has = reply[A]{err: s.giveUp(m, err)}, true
+				b.replied(m)
+			}
+		}
+		s.Unlock()
+	}
+}
+
+// Answer returns what Call would have returned for a message of a batch that Wait has
+// returned.
+func (m *Message[Out, In, K, A]) Answer() (A, error) { return m.got.answer, m.got.err }

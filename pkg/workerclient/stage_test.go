@@ -36,6 +36,9 @@ type side struct {
 	t     *testing.T
 	stage *stage
 
+	// readys counts the Readys that results has read.
+	readys int
+
 	mu    sync.Mutex
 	beats []string // the tasks of the heartbeats
 	// most is how long a lease lasts at most from its renewal, when it is not zero.

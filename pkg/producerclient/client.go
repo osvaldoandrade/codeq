@@ -128,6 +128,9 @@ type transport interface {
 	// create sends the creates once, and notes in each one what the server has answered.
 	// It returns an error when there is no answer, or one that is for all of them.
 	create(ctx context.Context, creates []*create) error
+	// closes reports whether create returns by itself when the client is closed, with a
+	// context that goes on.
+	closes() bool
 	// cancel sends the cancel of a task until it is answered.
 	cancel(ctx context.Context, taskID, reason string) (domain.TaskStatus, error)
 	// publish sends a message until it is answered, and returns how many tasks it has
@@ -156,7 +159,7 @@ func New(cfg Config) (*Client, error) {
 		c.out = &overHTTP{api: c.api}
 	}
 	if server.Streams != nil {
-		c.out = newOverStream(c.life.Context(), server)
+		c.out = newOverStream(c.life.Context(), server, openStream)
 	}
 	return c, nil
 }

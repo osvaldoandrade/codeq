@@ -13,11 +13,21 @@ import (
 // settle tells the server what became of a task, as often as it takes to get an
 // answer. The error says why the task has not ended as o says.
 func (r *run) settle(h *holding, o outcome) error {
-	s := settling{run: r, of: h, tell: o, began: time.Now()}
+	began := time.Now()
+	return r.settled(h, o, began, r.transport.settle(r.wire, h.task.ID, o))
+}
+
+// settled is settle after a first try, which began at that time and was answered so.
+func (r *run) settled(h *holding, o outcome, began time.Time, answer error) error {
+	if answer == nil {
+		return nil
+	}
+	s := settling{run: r, of: h, tell: o, began: began}
 	for {
-		if done, err := s.next(r.transport.settle(r.wire, h.task.ID, s.tell)); done {
+		if done, err := s.next(answer); done {
 			return err
 		}
+		answer = r.transport.settle(r.wire, h.task.ID, s.tell)
 	}
 }
 

@@ -43,11 +43,15 @@ type delivery struct {
 // deliveryOf returns a task that the server has handed out at claimed, with a lease until
 // then. Both are zero when the server does not say so.
 func deliveryOf(t Task, claimed, until time.Time) delivery {
-	d := delivery{task: t, lease: defaultLease, clock: clock{there: claimed, here: time.Now()}}
+	return delivery{task: t, lease: leaseFrom(claimed, until), clock: clock{there: claimed, here: time.Now()}}
+}
+
+// leaseFrom returns how long a lease lasts that began at claimed and ends at until.
+func leaseFrom(claimed, until time.Time) time.Duration {
 	if !claimed.IsZero() && until.After(claimed) {
-		d.lease = until.Sub(claimed)
+		return until.Sub(claimed)
 	}
-	return d
+	return defaultLease
 }
 
 // defaultLease is the length of a lease that nothing says.

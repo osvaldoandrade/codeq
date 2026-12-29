@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
@@ -40,6 +42,24 @@ type holdings struct {
 	// holdings are closed.
 	busy   sync.WaitGroup
 	closed bool
+
+	// spare are timers of tasks that are gone. Most tasks are done long before their
+	// first renewal, and the next ones use their timers.
+	spare []*renewer
+	// deliveries counts the tasks that take has made known. A Task has its number.
+	deliveries uint64
+}
+
+// renewer is the timer that renews the lease of one task at a time.
+type renewer struct {
+	timer *time.Timer
+	of    atomic.Pointer[holding]
+}
+
+func (rn *renewer) fire() {
+	if h := rn.of.Load(); h != nil {
+		h.renew()
+	}
 }
 
 // earlyCancel is the cancel of a task the client does not have.
@@ -53,27 +73,92 @@ func (c earlyCancel) old() bool { return time.Since(c.at) >= earlyCancelFor }
 // take makes the tasks of a claim known. From now on a cancel finds them and their
 // leases are renewed, also while they wait for a handler.
 func (hs *holdings) take(r *run, got []delivery) []*holding {
+	// They are one piece of memory, as they come and mostly go together.
+	all, taken := make([]holding, len(got)), make([]*holding, len(got))
+	for i := range got {
+		h := &all[i]
+		h.task = got[i].task
+		h.begin(r, got[i].lease, got[i].clock)
+		taken[i] = h
+	}
+	hs.keep(taken)
+	return taken
+}
+
+// takeOff is take for the tasks that a stream has brought.
+func (hs *holdings) takeOff(r *run, tasks []*workerv1.Task) []*holding {
+	if len(tasks) == 0 {
+		return nil
+	}
+	now := time.Now()
+	all, taken := make([]holding, len(tasks)), make([]*holding, len(tasks))
+	// The leases of tasks that were claimed together mostly end together, and the text
+	// of that time is written once.
+	var until time.Time
+	var text string
+	for i, p := range tasks {
+		h := &all[i]
+		h.task = taskOnStream(p)
+		if end := timeOf(p.GetLeaseUntil()); end != until || i == 0 {
+			until, text = end, leaseText(p)
+		}
+		h.task.LeaseUntil = text
+		claimed := claimedOnStream(p)
+		h.begin(r, leaseFrom(claimed, until), clock{there: claimed, here: now})
+		taken[i] = h
+	}
+	hs.keep(taken)
+	return taken
+}
+
+// keep is the part of take that needs the lock.
+func (hs *holdings) keep(taken []*holding) {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	if hs.byID == nil {
 		hs.byID = make(map[string]*holding)
 	}
-	taken := make([]*holding, len(got))
-	for i, d := range got {
-		h := newHolding(r, d)
-		if older := hs.byID[d.task.ID]; older != nil {
+	for _, h := range taken {
+		id := h.task.ID
+		if older := hs.byID[id]; older != nil {
 			older.lose(errHandedOutAgain)
 		}
-		hs.byID[d.task.ID] = h
-		if c, early := hs.early[d.task.ID]; early {
-			delete(hs.early, d.task.ID)
+		hs.deliveries++
+		hs.byID[id], h.task.delivery = h, hs.deliveries
+		if c, early := hs.early[id]; early {
+			delete(hs.early, id)
 			if !c.old() {
 				h.cancel(c.reason)
 			}
 		}
-		taken[i] = h
+		h.renewWith(hs.renewer())
 	}
-	return taken
+}
+
+// of returns the holding of a task as a handler has got it, for its progress. When the
+// worker does not hold that delivery any more, it returns one that nothing else knows:
+// the server is asked all the same, and says what has become of the task.
+func (hs *holdings) of(t *Task) *holding {
+	hs.mu.Lock()
+	h := hs.byID[t.ID]
+	hs.mu.Unlock()
+	if h != nil && h.task.delivery == t.delivery {
+		return h
+	}
+	return &holding{run: t.run, task: *t, end: func(error) {}}
+}
+
+// renewer returns a timer for the renewals of a task: one that a task before has not
+// needed any more, if there is one (locked).
+func (hs *holdings) renewer() *renewer {
+	n := len(hs.spare)
+	if n == 0 {
+		return &renewer{}
+	}
+	rn := hs.spare[n-1]
+	hs.spare[n-1] = nil
+	hs.spare = hs.spare[:n-1]
+	return rn
 }
 
 // cancel tells the task with this ID that somebody has asked to cancel it.
@@ -95,11 +180,16 @@ func (hs *holdings) cancel(taskID, reason string) {
 	}
 }
 
-func (hs *holdings) forget(h *holding) {
+// forget is called when a task is not the worker's any more. rn is the timer of its
+// renewals, if another task can have it.
+func (hs *holdings) forget(h *holding, rn *renewer) {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	if hs.byID[h.task.ID] == h {
 		delete(hs.byID, h.task.ID)
+	}
+	if rn != nil && !hs.closed {
+		hs.spare = append(hs.spare, rn)
 	}
 	hs.checkEmpty()
 }
@@ -180,13 +270,14 @@ type holding struct {
 	// ctx is the context of the handler, and end ends it.
 	ctx context.Context
 	end context.CancelCauseFunc
-	// reporting has room for the one report that is under way. The server works on
-	// several requests at a time, and an older value could be the one that stays.
-	reporting chan struct{}
 
 	mu sync.Mutex
+	// reporting has room for the one report that is under way. The server works on
+	// several requests at a time, and an older value could be the one that stays. It is
+	// made for the first report.
+	reporting chan struct{}
 	// renewal renews the lease. It is nil once there is no need for that.
-	renewal *time.Timer
+	renewal *renewer
 	pause   remote.Backoff
 	// kept is a time until which the lease has not ended for sure, but for the deadline.
 	kept      time.Time
@@ -199,19 +290,30 @@ var (
 	errOver           = errors.New("the client does not run any more")
 )
 
-func newHolding(r *run, d delivery) *holding {
-	h := &holding{run: r, task: d.task, lease: d.lease, clock: d.clock, reporting: make(chan struct{}, 1)}
-	if d.task.ExpiresAt != nil {
-		h.deadline = d.clock.local(*d.task.ExpiresAt)
+// begin makes h the holding of the task that is in it, which was handed out at that
+// moment with this lease.
+func (h *holding) begin(r *run, lease time.Duration, at clock) {
+	h.run, h.lease, h.clock = r, lease, at
+	if h.task.ExpiresAt != nil {
+		h.deadline = at.local(*h.task.ExpiresAt)
 	}
-	h.ctx, h.end = context.WithCancelCause(inTraceOf(r.handling, d.task))
-	h.task.report = h.report
+	h.ctx, h.end = context.WithCancelCause(inTraceOf(r.handling, &h.task))
+	h.task.run = r
 	// The lease began before the answer came, but not long before.
-	h.kept = time.Now().Add(d.lease / 2)
+	h.kept = at.here.Add(lease / 2)
+}
+
+// renewWith has rn renew the lease from now on.
+func (h *holding) renewWith(rn *renewer) {
 	h.mu.Lock() // the timer may be quicker than the assignment
 	defer h.mu.Unlock()
-	h.renewal = time.AfterFunc(h.interval(), h.renew)
-	return h
+	h.renewal = rn
+	rn.of.Store(h)
+	if rn.timer == nil {
+		rn.timer = time.AfterFunc(h.interval(), rn.fire)
+		return
+	}
+	rn.timer.Reset(h.interval())
 }
 
 // interval is the time between two renewals. Two of them can fail before the lease
@@ -257,7 +359,7 @@ func (h *holding) renewed(began, until time.Time, err error) {
 		_, atLeast := remote.Judge(err)
 		next = max(min(h.pause.Next(atLeast), next), atLeast)
 	}
-	h.renewal.Reset(next)
+	h.renewal.timer.Reset(next)
 }
 
 // extended takes note of the new end of the lease, and returns the time until the next
@@ -280,24 +382,33 @@ func (h *holding) renewNow() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.renewal != nil {
-		h.renewal.Reset(0)
+		h.renewal.timer.Reset(0)
 	}
 }
 
 // release ends the renewals. The task is settled, or lost, or left to its lease.
 func (h *holding) release() {
 	h.mu.Lock()
-	h.stopRenewing()
+	rn := h.stopRenewing()
 	h.mu.Unlock()
 	h.end(nil)
-	h.run.held.forget(h)
+	h.run.held.forget(h, rn)
 }
 
-func (h *holding) stopRenewing() {
-	if h.renewal != nil {
-		h.renewal.Stop()
-		h.renewal = nil
+// stopRenewing returns the timer of the renewals when it can serve another task: one
+// that has not come to its time does nothing more for this task.
+func (h *holding) stopRenewing() *renewer {
+	rn := h.renewal
+	if rn == nil {
+		return nil
 	}
+	h.renewal = nil
+	pending := rn.timer.Stop()
+	rn.of.Store(nil)
+	if !pending {
+		return nil
+	}
+	return rn
 }
 
 // lose notes that the task is not the worker's any more, and tells its handler.
@@ -374,15 +485,26 @@ func (h *holding) report(ctx context.Context, value []byte) error {
 		ctx, cancel := context.WithTimeout(ctx, reportTimeout)
 		defer cancel()
 		defer context.AfterFunc(h.run.wire, cancel)()
+		reporting := h.turn()
 		select {
-		case h.reporting <- struct{}{}:
-			defer func() { <-h.reporting }()
+		case reporting <- struct{}{}:
+			defer func() { <-reporting }()
 			err = h.tryToReport(ctx, value)
 		case <-ctx.Done():
 			err = remote.Ended(ctx)
 		}
 	})
 	return err
+}
+
+// turn returns reporting.
+func (h *holding) turn() chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reporting == nil {
+		h.reporting = make(chan struct{}, 1)
+	}
+	return h.reporting
 }
 
 func (h *holding) tryToReport(ctx context.Context, value []byte) error {

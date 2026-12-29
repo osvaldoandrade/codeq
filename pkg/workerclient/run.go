@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
 
@@ -114,8 +116,9 @@ func (r *run) work() error {
 	defer unhook()
 
 	var places sync.WaitGroup
-	for range r.cfg.Concurrency {
-		places.Go(r.place)
+	all := make([]*place, r.cfg.Concurrency)
+	for i := range all {
+		all[i] = r.newPlace(&places)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -130,6 +133,9 @@ func (r *run) work() error {
 	r.interrupt(why)
 	await(done, nil, r.timing.grace)
 	close(r.abandoned)
+	for _, p := range all {
+		p.abandon()
+	}
 	await(done, nil, r.timing.goodbye)
 	r.hangUp()
 	<-done // nothing holds up a place now
@@ -161,30 +167,349 @@ func await(done, cut <-chan struct{}, d time.Duration) {
 // The server is told what became of them while the place claims the next ones, which
 // saves the time of a request. No handler begins before the answers are there: if the
 // server took no results, the worker would otherwise collect more and more of them.
-func (r *run) place() {
-	var settling sync.WaitGroup
-	for {
-		tasks := r.claim()
-		settling.Wait()
-		if len(tasks) == 0 {
-			return
+//
+// A place has one goroutine, in which its handlers run as well. When the run waits no
+// longer for a handler, or a handler ends the goroutine, another goroutine goes on with
+// the place, so that a handler that does not return holds up nothing but itself. When
+// something else of the owner's ends the goroutine, the place is given up: see fallen.
+type place struct {
+	run *run
+	// left is told when the place is not needed any more, once.
+	left *sync.WaitGroup
+	gone sync.Once
+	// gathers is the transport, if the endings of several tasks travel together on it.
+	gathers gatherer
+
+	// tasks are those of the claim at hand, of which next is the first that has had no
+	// handler, and endings has room for what becomes of each.
+	tasks   []*holding
+	next    int
+	endings []ending
+	// busy is the ending that a handler fills in this moment. The goroutine that takes
+	// it away has the place from then on.
+	busy atomic.Pointer[ending]
+	// told is what the server has heard at the end of the claim before, and has not
+	// answered, and settling counts the endings that have gone ahead of their claim, or by
+	// themselves.
+	told     gathered
+	settling sync.WaitGroup
+
+	// mu guards what the lull shares with the place.
+	mu sync.Mutex
+	// ended are the endings of the claim at hand that wait for those after them. lull
+	// ends when they have waited long enough, and it runs while waits is true.
+	ended []*ending
+	lull  *time.Timer
+	waits bool
+}
+
+// lull is how long an ending waits for those of the tasks that were claimed with it, so
+// that the server gets them in one message and stores them in one go. Handlers that take
+// longer than that do not make each other wait.
+const lull = time.Millisecond
+
+// newPlace returns a place that works.
+func (r *run) newPlace(left *sync.WaitGroup) *place {
+	p := &place{run: r, left: left}
+	p.gathers, _ = r.transport.(gatherer)
+	left.Add(1)
+	go p.work()
+	return p
+}
+
+// work runs the handlers of a place from where it is, until the run stops or another
+// goroutine has the place.
+func (p *place) work() {
+	var kept [stackInUse]byte
+	inUse(&kept)
+	// calls is the ending that a handler fills which this goroutine has called and which
+	// has not returned. returns says that the goroutine ends because the place has no
+	// use for it, and not because something has ended it.
+	var calls *ending
+	returns := false
+	defer func() {
+		if !returns {
+			p.fallen(calls)
 		}
-		for _, h := range tasks {
-			if e := r.handle(h); e != nil {
-				settling.Go(func() { r.conclude(e) })
+	}()
+	concluded := p.concluded
+	for {
+		for p.next < len(p.tasks) {
+			h, room := p.tasks[p.next], &p.endings[p.next]
+			p.next++
+			if !p.handle(h, room, p.next < len(p.tasks), &calls) {
+				returns = true
+				return
 			}
 		}
+		p.tasks, p.next = p.run.claim(p.gathers, concluded, p.tell()), 0
+		if len(p.tasks) == 0 {
+			returns = true
+			p.leave()
+			return
+		}
+		// Their endings are one piece of memory, as they are told together.
+		p.endings = make([]ending, len(p.tasks))
 	}
 }
 
-// claim returns the next tasks of a place, and none when the run stops.
-func (r *run) claim() []*holding {
+// stackInUse is how much of its stack a place has in use while it waits for tasks. The
+// collector halves a stack of which less than a quarter is in use, and the next handler
+// that needs more has it grown again: that is a copy of the stack after every collection,
+// for every place. With this much in use a stack does not get smaller than 8 kilobytes,
+// which is enough to encode a result.
+const stackInUse = 2 << 10
+
+// inUse does nothing with a part of the stack, so that the compiler leaves it there.
+//
+//go:noinline
+func inUse(*[stackInUse]byte) {}
+
+// handle runs the handler for a task and takes note of how it has ended, in room. more
+// says that the claim has brought other tasks, which come after this one. It reports
+// false when the place belongs to another goroutine by now. calls is that of work.
+func (p *place) handle(h *holding, room *ending, more bool, calls **ending) (mine bool) {
+	r := p.run
+	switch {
+	case h.isLost() != nil:
+		// The task is let go before the log has it, which is the owner's and can end the
+		// goroutine.
+		lost := h.attrs(h.isLost())
+		h.release()
+		r.log.Warn("workerclient: the lease of a task was lost before its handler began", lost...)
+		return true
+	case r.stopping.Err() != nil:
+		*room = ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}
+		p.note(room, false)
+		return true
+	case h.isCancelled():
+		*room = ending{of: h, tell: outcome{kind: resultCancelled}}
+		p.note(room, false)
+		return true
+	}
+	*room = ending{of: h, returned: true}
+	// A handler that takes longer than the lull sends its ending ahead: the next one may
+	// take as long. Nobody looks at the clock for a task that came alone.
+	var began time.Time
+	if p.gathers != nil && more {
+		began = time.Now()
+	}
+	switch p.invoke(room, calls) {
+	case placeTaken:
+		return false
+	case hasReturned:
+		h.end(nil)
+		p.note(r.checked(room), more && time.Since(began) > lull)
+	case runsOn:
+		p.unfinished(h)
+	}
+	return true
+}
+
+// unfinished takes note of a task whose handler the run does not wait for any longer. The
+// handler still has the room of its ending.
+func (p *place) unfinished(h *holding) {
+	h.end(nil)
+	p.note(&ending{
+		of: h, tell: outcome{kind: resultDeferred, reason: notDone},
+		why: fmt.Errorf("its handler has not returned: %w", context.Cause(p.run.handling)),
+	}, false)
+}
+
+// called is how a call of the handler has ended for the goroutine of its place.
+type called int
+
+const (
+	// hasReturned is a handler that has returned.
+	hasReturned called = iota
+	// runsOn is one that has a goroutine of its own, because the run waits for no
+	// handler any more.
+	runsOn
+	// placeTaken is one that has returned to a place that another goroutine has by now.
+	placeTaken
+)
+
+// invoke runs the handler in the goroutine of the place. calls is that of work.
+func (p *place) invoke(e *ending, calls **ending) called {
+	p.busy.Store(e)
+	if isClosed(p.run.abandoned) {
+		// abandon may not have seen this handler.
+		if !p.busy.CompareAndSwap(e, nil) {
+			return placeTaken
+		}
+		go p.run.invoke(e)
+		return runsOn
+	}
+	*calls = e
+	p.run.invoke(e)
+	*calls = nil
+	if !p.busy.CompareAndSwap(e, nil) {
+		return placeTaken
+	}
+	return hasReturned
+}
+
+// abandon is called when the run does not wait for its handlers any longer. The place of
+// a handler that still runs goes on in another goroutine.
+func (p *place) abandon() {
+	e := p.busy.Load()
+	if e == nil || !p.busy.CompareAndSwap(e, nil) {
+		return
+	}
+	go func() {
+		p.unfinished(e.of)
+		p.work()
+	}()
+}
+
+// fallen is called when something has ended the goroutine of a place, with the ending
+// that a handler fills which it has called and which has not returned.
+//
+// If there is one, it is the handler that has ended the goroutine, as a test does that
+// fails, and the place goes on in another goroutine with what the handler has left.
+//
+// Otherwise it was something else of the owner's that the place has called: the transport
+// or the token source of a claim over HTTP, or the logger. The place is given up, as it
+// would be the same again, and another goroutine sees to what it has begun.
+func (p *place) fallen(e *ending) {
+	switch {
+	case e == nil:
+		go p.giveUp()
+	case p.busy.CompareAndSwap(e, nil):
+		go func() {
+			e.of.end(nil)
+			p.note(p.run.checked(e), false)
+			p.work()
+		}()
+	}
+}
+
+// giveUp ends a place whose goroutine is gone. The tasks that it has claimed and not begun
+// go back, the server hears of those that are done, and the place waits for the answers as
+// it would have.
+func (p *place) giveUp() {
+	defer p.leave() // whatever else ends this goroutine too
+	rest := p.tasks[p.next:]
+	p.next = len(p.tasks)
+	p.run.giveBack(rest, noPlace)
+	p.tell()
+	p.concluded()
+}
+
+// note takes note of how a task has ended. With ahead the server is told at once, of this
+// ending and of those that wait.
+func (p *place) note(e *ending, ahead bool) {
+	if p.gathers == nil {
+		p.settling.Go(func() { p.run.conclude(e) })
+		return
+	}
+	p.mu.Lock()
+	p.ended = append(p.ended, e)
+	var ended []*ending
+	switch more := p.next < len(p.tasks); {
+	case ahead:
+		ended, p.ended = p.ended, nil
+	case more && !p.waits:
+		if p.waits = true; p.lull == nil {
+			p.lull = time.AfterFunc(lull, p.lullOver)
+		} else {
+			p.lull.Reset(lull)
+		}
+	}
+	p.mu.Unlock()
+	if ended != nil {
+		p.ahead(ended)
+	}
+}
+
+// lullOver is called when the endings that wait have waited long enough.
+func (p *place) lullOver() {
+	p.mu.Lock()
+	var ended []*ending
+	if p.waits {
+		p.waits = false
+		if ended, p.ended = p.ended, nil; ended != nil {
+			p.settling.Add(1) // before the place can wait for it
+		}
+	}
+	p.mu.Unlock()
+	if ended != nil {
+		p.ahead(ended)
+		p.settling.Done()
+	}
+}
+
+// ahead tells the server of endings, and does not wait for the rest of their claim. They
+// are in the queue of the writer when it returns.
+func (p *place) ahead(ended []*ending) {
+	told := &gathered{}
+	p.gathers.tell(told, ended, time.Now())
+	p.settling.Go(func() { p.run.concludeAll(p.gathers, told, ended, &p.settling) })
+}
+
+// tell lets the server know how the tasks of a claim have ended, those that it does not
+// know of yet. The answers are for concluded. It returns the time, if it has read it.
+func (p *place) tell() (now time.Time) {
+	if p.gathers == nil {
+		return now
+	}
+	p.mu.Lock()
+	if p.waits {
+		p.waits = false
+		p.lull.Stop()
+	}
+	p.mu.Unlock()
+	// Nobody else has the endings from here on.
+	if len(p.ended) > 0 {
+		now = time.Now()
+		p.gathers.tell(&p.told, p.ended, now)
+	}
+	return now
+}
+
+// concluded returns when the server has answered everything about the tasks of the place,
+// and their owner knows of it. The place calls it once its next claim is under way.
+func (p *place) concluded() {
+	// The endings are not the place's to tell any more, whatever ends this goroutine.
+	ended := p.ended
+	p.ended = nil
+	switch {
+	case len(ended) == 0:
+	case p.run.cfg.OnSettled == nil:
+		p.run.concludeAll(p.gathers, &p.told, ended, &p.settling)
+	default:
+		// What the owner of the client does there is not done in the goroutine of the
+		// place: a test that fails ends its goroutine.
+		p.settling.Go(func() { p.run.concludeAll(p.gathers, &p.told, ended, &p.settling) })
+	}
+	p.settling.Wait()
+	clear(ended)
+	p.ended = ended[:0]
+}
+
+// leave is called when the place is not needed any more.
+func (p *place) leave() {
+	p.gone.Do(func() {
+		if p.lull != nil {
+			p.lull.Stop()
+		}
+		p.left.Done()
+	})
+}
+
+// claim returns the next tasks of a place, and none when the run stops. It calls
+// meanwhile once, when the first request is under way if the transport says when that is,
+// and returns after it. now is the time, if the caller has just read it.
+func (r *run) claim(gathers gatherer, meanwhile func(), now time.Time) []*holding {
 	var pause remote.Backoff
 	failed := 0 // tries in a row
 	for r.stopping.Err() == nil {
-		began := time.Now()
-		got, err := r.transport.claim(r.stopping)
-		waited := time.Since(began)
+		began := now
+		if now = (time.Time{}); began.IsZero() {
+			began = time.Now()
+		}
+		got, waited, err := r.ask(gathers, meanwhile, began)
+		meanwhile = nil
 		if waited > remote.LongestPause {
 			failed = 0 // it has worked for a while
 			pause.Reset()
@@ -210,7 +535,27 @@ func (r *run) claim() []*holding {
 		_, atLeast := remote.Judge(err)
 		pause.Wait(r.stopping, atLeast)
 	}
+	if meanwhile != nil {
+		meanwhile()
+	}
 	return nil
+}
+
+// ask is one try of claim, which began at that time. waited is how long it took when it
+// has brought no task: nobody asks otherwise.
+func (r *run) ask(gathers gatherer, meanwhile func(), began time.Time) (got []*holding, waited time.Duration, err error) {
+	if gathers != nil {
+		got, err = gathers.claimWhile(r.stopping, meanwhile)
+	} else {
+		got, err = r.transport.claim(r.stopping)
+	}
+	if len(got) == 0 {
+		waited = time.Since(began)
+	}
+	if meanwhile != nil && gathers == nil {
+		meanwhile()
+	}
+	return got, waited, err
 }
 
 // claimFailed notes that a claim has failed, for a place for which this has happened
@@ -254,46 +599,13 @@ const (
 // take makes the tasks that the server has handed out those of the worker.
 func (r *run) take(got []delivery) []*holding { return r.held.take(r, got) }
 
-// giveBack returns tasks to the server that no place waits for.
-func (r *run) giveBack(got []*holding) {
-	for _, h := range got {
-		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: noPlace}}) })
-	}
-}
+// takeOff is take for the tasks that a stream has brought.
+func (r *run) takeOff(tasks []*workerv1.Task) []*holding { return r.held.takeOff(r, tasks) }
 
-// handle runs the handler for a task, unless there is no need for it any more. It
-// returns nothing when there is nothing to say either.
-func (r *run) handle(h *holding) *ending {
-	switch {
-	case h.isLost() != nil:
-		r.log.Warn("workerclient: the lease of a task was lost before its handler began", h.attrs(h.isLost())...)
-		h.release()
-		return nil
-	case r.stopping.Err() != nil:
-		return &ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}
-	case h.isCancelled():
-		return &ending{of: h, tell: outcome{kind: resultCancelled}}
-	}
-	// The handler has a goroutine of its own, so that one that does not return
-	// holds up nothing but itself.
-	e, done := &ending{of: h, returned: true}, make(chan struct{})
-	go func() {
-		defer close(done)
-		r.invoke(e)
-	}()
-	select {
-	case <-done:
-	case <-r.abandoned:
-	}
-	h.end(nil)
-	select {
-	case <-done:
-		return r.checked(e)
-	default:
-		return &ending{
-			of: h, tell: outcome{kind: resultDeferred, reason: notDone},
-			why: fmt.Errorf("its handler has not returned: %w", context.Cause(r.handling)),
-		}
+// giveBack returns tasks to the server that no place takes, for this reason.
+func (r *run) giveBack(got []*holding, reason string) {
+	for _, h := range got {
+		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: reason}}) })
 	}
 }
 
@@ -320,15 +632,66 @@ func (r *run) conclude(e *ending) {
 	err := e.why
 	if !e.silent {
 		// What the server says about the ending comes after why there is another one.
-		if failed := r.settle(e.of, e.tell); failed != nil {
-			err = cmp.Or(err, failed)
-		}
+		err = cmp.Or(err, r.settle(e.of, e.tell))
 	}
+	r.concluded(e, err)
+}
+
+// concluded is called when it is known what became of a task: err is why it has not ended
+// as its handler said.
+func (r *run) concluded(e *ending, err error) {
 	e.of.release()
 	if err != nil {
 		r.log.Warn("workerclient: a task did not end as its handler said", e.of.attrs(err)...)
 	}
 	if e.returned && r.cfg.OnSettled != nil {
 		r.cfg.OnSettled(e.of.task, exported(err))
+	}
+}
+
+// gatherer is a transport on which the endings of several tasks travel together.
+type gatherer interface {
+	// tell sends the server what became of tasks, at this time, in as few messages as
+	// that takes. It does not wait for the answers.
+	tell(told *gathered, ended []*ending, now time.Time)
+	// heard waits until the server has answered more of it, and puts the endings that it
+	// has answered among those that are due. Each answer is that of one try, as settle
+	// returns it.
+	heard(ctx context.Context, told *gathered)
+	// claimWhile is claim for a place that has something to do while it waits: it calls
+	// meanwhile, if there is one, when the request is on its way, and returns after it.
+	claimWhile(ctx context.Context, meanwhile func()) ([]*holding, error)
+}
+
+// concludeAll is conclude for endings of which the server was told at once. Each one is
+// concluded when its own answer is there: the server can take its time for another. Those
+// that it has not taken go on by themselves, counted by later, so that they hold up nobody.
+//
+// What the owner of the client does about an ending, in OnSettled or in its logger, can end
+// the goroutine, as a test does that fails. The other endings then go on in another one.
+func (r *run) concludeAll(gathers gatherer, told *gathered, ended []*ending, later *sync.WaitGroup) {
+	defer func() {
+		if told.next < len(told.due) || told.open > 0 {
+			later.Go(func() { r.concludeAll(gathers, told, ended, later) })
+		}
+	}()
+	for {
+		for told.next < len(told.due) {
+			i := told.due[told.next]
+			told.next++
+			e := ended[i]
+			switch answer, began := told.answers[i], told.began; {
+			case e.silent, answer == nil:
+				r.concluded(e, e.why)
+			case told.apart[i]:
+				later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settle(e.of, e.tell))) })
+			default:
+				later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settled(e.of, e.tell, began, answer))) })
+			}
+		}
+		if told.open == 0 {
+			return
+		}
+		gathers.heard(r.wire, told)
 	}
 }

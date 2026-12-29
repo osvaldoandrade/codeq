@@ -2,6 +2,7 @@ package workerclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 
@@ -21,8 +22,7 @@ const (
 // span of a run that failed says so, whether or not the task is retried.
 func (r *run) invoke(e *ending) {
 	t := e.of.task
-	ctx, span := r.tracer.Start(e.of.ctx, handleSpan,
-		trace.WithSpanKind(trace.SpanKindConsumer),
+	ctx, span := r.tracer.Start(e.of.ctx, handleSpan, asConsumer,
 		trace.WithAttributes(
 			attribute.String("codeq.task_id", t.ID),
 			attribute.String("codeq.command", t.Command),
@@ -38,7 +38,7 @@ func (r *run) invoke(e *ending) {
 	}()
 	// This is what stays when the handler ends its goroutine, as a test does that
 	// fails.
-	e.crashed("the handler ended its goroutine and did not return")
+	e.tell, e.why = outcome{kind: resultNackedWithBackoff, reason: gone}, errGone
 	defer func() {
 		if p := recover(); p != nil {
 			e.crashed(fmt.Sprintf("the handler panicked: %v", p))
@@ -47,6 +47,14 @@ func (r *run) invoke(e *ending) {
 	}()
 	e.tell, e.why = r.handler(ctx, t).outcome()
 }
+
+// asConsumer is what every span of a handler begins with.
+var asConsumer = trace.WithSpanKind(trace.SpanKindConsumer)
+
+// gone is the reason of a task whose handler has ended its goroutine.
+const gone = "the handler ended its goroutine and did not return"
+
+var errGone = errors.New(gone)
 
 // crashed makes e the ending of a task whose handler has not returned a Result.
 func (e *ending) crashed(how string) {
@@ -57,7 +65,7 @@ func (e *ending) crashed(how string) {
 // inTraceOf returns ctx in the trace that t was created in, or ctx as it is
 // when t has no trace context. The fields hold W3C values by contract, so this
 // does not depend on the propagator the program has set, if it has set one.
-func inTraceOf(ctx context.Context, t Task) context.Context {
+func inTraceOf(ctx context.Context, t *Task) context.Context {
 	if t.TraceParent == "" {
 		return ctx
 	}
