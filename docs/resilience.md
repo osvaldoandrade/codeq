@@ -5,8 +5,7 @@ replicated state survives the loss of a node. `internal/chaos` tests those
 promises against real server processes while nodes are killed, paused and
 cut off from each other.
 
-This is the first part of roadmap item R4 (#802): the harness and eight
-scenarios. Disk and clock faults and the soak report come later.
+This is roadmap item R4 (#802).
 
 ## What runs
 
@@ -35,6 +34,11 @@ therefore:
 | Lose a disk | kill a node and start it with an empty data directory and the settings it has always had |
 | Lose the cluster | `SIGKILL` for every node at once, and their data directories are deleted |
 | Restore it | `codeq-server restore` with a [backup](recovery.md), then the start of the one node it wrote |
+| Kill a node while it starts | start it and `SIGKILL` it again after 10 ms to 1.5 s, several times in a row |
+| Kill a node as its store opens | start it and `SIGKILL` it 0 to 20 ms after the line that says its store is open, eleven times in a row |
+| Leave a node behind a snapshot | kill it and keep it down until the metrics of the two others show a snapshot that ends after its last entry, behind which they have cut their logs |
+| Kill a node while a snapshot comes in | start it and `SIGKILL` it when its log says that it receives a snapshot of the leader, that it replaces the state of a shard with one, or that one shard has its snapshot |
+| Fill a volume | each node has a small volume to itself; a file beside its data directory takes it to nine tenths, or takes all there is |
 
 `raft.peerDialAddrs` (`RAFT_PEER_DIAL_ADDRS`, `id=host:port,...`) exists for
 this. It makes a voter dial each peer at the given address instead of the
@@ -97,9 +101,9 @@ windows that only exist while a message is on its way.
 
 A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
 `503 feature_unavailable`, the answer of a cluster that does not offer the
-request, are refusals. A `503 leader_unavailable` says that nothing was written: the
-client sends the operation again, and the checker holds the server to its
-word. A write waits for up to two seconds for a new leader before it gets that
+request, are refusals. A `503 leader_unavailable` and a `429 storage_capacity` say
+that nothing was written: the client sends the operation again, and the checker
+holds the server to its word. A write waits for up to two seconds for a new leader before it gets that
 answer, so a cluster without a quorum refuses every write only after that time. Any other 5xx, a timeout and a broken connection are an **unknown
 outcome**: the operation may or may not have happened, and may still happen
 ([errors](errors.md#which-requests-to-send-again)).
@@ -186,12 +190,21 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_OneWayPartition` | between the leader and one follower: stall one direction, then the other, then slow the link |
 | `TestChaos_PauseFollower` | pause a follower for five to ten election timeouts, resume |
 | `TestChaos_PauseLeader` | pause the leader for five to ten election timeouts, resume |
-| `TestChaos_RestartLoop` | shut down and start every node in turn |
+| `TestChaos_RestartLoop` | shut down and start every node in turn. No create that a client sends again may fail a second time |
+| `TestChaos_KillBeforeReady` | kill a node, then start it and kill it again before it is ready, two to five times; then let it start |
+| `TestChaos_KillInTheFirstMilliseconds` | kill a node, then start it and kill it within 20 ms of the moment its store is open, eleven times; then let it start, and ask it at once for the schedules and for tasks that it had returned before. It may refuse while it is not ready, and must not answer from a store that went back (I8) |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
 | `TestChaos_LoseDisk` | cut a follower off while tasks are written, kill both others, connect the follower again and start one of the two without its disk; then start the last one, and remove and add the empty one |
 | `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node, restore the last backup on one of them, add the others to it with empty disks and kill the restored one |
-| `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without an election before |
+| `TestChaos_MembersAcrossACut` | cut a node off and ask the two others to remove one of them, which they have to refuse; replace the node behind the cut and end the cut while it is added; ask a leader that is cut off to remove a follower and end the cut meanwhile |
+| `TestChaos_MembersAcrossACutShards` | the same with three shards, where every change of the members is three changes |
+| `TestChaos_FullDisk` | fill the volume of the leader, of the leader and a follower, above the threshold of the [guard](storage-safety.md); fill the volume of the leader to the brim; make room again each time |
+| `TestChaos_Shards` | in a cluster with three shards, at the node that leads most of them or at one that leads none: kill, cut off, pause, stall one direction, shut down. After each step every shard has to take writes again |
+| `TestChaos_KillWhileASnapshotLoads` | in a cluster with three shards: kill a node and leave it down until the others can only send it snapshots; start it and kill it two to five times while they come in; then let it start. It has to become ready and to hold everything, in every shard (`-chaos.duration` of five minutes or more) |
+| `TestChaos_ClockSteps` | set the clock of the machine forward by half an hour and back, back by two hours and forward again, and forward by two hours (Linux, `-chaos.clock`) |
+| `TestChaos_Soak` | rounds of faults picked at random from all of the above, each on a new cluster (`-chaos.soak`) |
+| `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without a reason: an election before, or the stop of its node, which [hands its shards over](cluster-operations.md#stop-a-node) |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is
@@ -201,6 +214,214 @@ whole one has all tasks that were acknowledged before the request for it. After 
 restore the same clients go on, and send again what they had created since the backup.
 The two nodes that are added have only what the restored one sends them. When it is
 killed they go on with that, and no task may be missing.
+
+### A node that is stopped in order
+
+`TestChaos_RestartLoop` sends every node a `SIGTERM` in turn. A node that is told
+to stop [hands its shards over](cluster-operations.md#stop-a-node) without an
+election and passes on what still reaches it, and a node that is down refuses the
+connection, which sends a client to the next one. So the scenario requires that no
+create fails twice in a row. Only an attempt at a node that was down does not count
+as the second failure: that the client asked it says nothing about the cluster.
+
+### A start that dies at once
+
+`TestChaos_KillInTheFirstMilliseconds` is there for one defect (#992). A start
+that was killed after it had opened its store, and before its Raft group ran,
+left a store that the next start did not trust. That start built its state again
+from the log, and meanwhile the node answered reads from what was rebuilt so far:
+with a schedule as it had been fifteen seconds before. The soak found it in one
+round of nine, with a start that had lived for 28 ms.
+
+The scenario kills a node, starts it eleven times and kills it 0 to 20 ms after
+the line that says its store is open. The kills count from that line and not
+from the start, because a machine decides how long a store takes to open: 16 ms
+on a runner of CI, 280 ms on a laptop that is busy. Then it starts the node on
+links that are slower by 200 ms, so that what the leader has committed reaches
+it that much later, and asks it without a pause, until it is ready, for the
+schedules and for tasks that the node had returned before the kill. A node that
+is not ready may refuse a read with `503 leader_unavailable`. What it answers
+has to be at least as new as its last answer before the kill: no schedule after
+an earlier slot, which the checker finds (I8), and no schedule or task that is
+missing, which the scenario finds. It logs in how many of its starts the node
+built its state again.
+
+### A full volume
+
+`TestChaos_FullDisk` needs a small volume for each node (`-chaos.volumes`) and is
+skipped without them. The nodes run with the guard as it is shipped, except that it
+looks at the volume every second.
+
+- **Above the threshold.** A file takes the volume of the leader to nine tenths.
+  Within ten seconds the leader has to refuse a create with `429 storage_capacity`.
+  Tasks that became ready after that have to be claimed and finished all the same.
+  Then the file goes, and a create has to be acknowledged again without anybody's
+  help (I6). The same with the leader and one follower together.
+- **To the brim.** The file takes everything. A node that notices in time gives up
+  its reserve and goes on with that. One that writes first is refused the write
+  and ends, as the [storage guide](storage-safety.md#when-a-sync-fails) says it
+  does; its log has to say why. If its reserve is still there, it has to start
+  again on the volume as it is, because a start gives the reserve up before it
+  opens the store. Then the file goes.
+
+The answer `storage_capacity` says that nothing was written, so the clients send
+the create again and the checker holds the server to its word (I9). Everything
+that was acknowledged before, during and after has to be there at the end (I1),
+on the node whose volume was full as on the others (I7).
+
+A Raft snapshot is written every two minutes at the earliest, so only the long
+runs fill a volume while one is under way.
+
+### Several shards
+
+Every shard is a Raft group of its own on the one port of a node. After a fault
+each elects a leader, often on different nodes, and a write goes to the leader of
+its shard. `TestChaos_Shards` therefore asks more of a recovery than the scenarios
+with one shard: after every step, creates with names of their own, eight for each
+shard on average, are sent to all nodes and all of them have to be acknowledged
+within the bound of I6. The harness does not know which name goes to which shard;
+with that many, a shard that is asked by none is one case in tens of thousands.
+`TestChaos_MembersAcrossACutShards` and every second round of the soak run with
+three shards too.
+
+### A node behind a snapshot
+
+A node that was down for seconds gets the entries it lacks. One that was down
+for long cannot: the leader has written a snapshot since and cut its log behind
+it, so it sends the snapshot, and the node replaces the state of the shard with
+it. Until that is done its store holds nothing of the shard, or a part. The other
+scenarios never get there, because a node looks only every two to four minutes
+whether its log has grown by 8192 entries, and keeps 2048 entries behind the
+snapshot it writes then.
+
+`TestChaos_KillWhileASnapshotLoads` runs three shards with `RAFT_TRAILING_LOGS=128`.
+How long the node has to stay down it reads from the metrics of the others, not
+from the clock:
+
+- It kills a node and waits until every shard has acknowledged a write. What
+  the two others call committed then is at least what the node has.
+- It reads the metrics of the two others until each has, for every shard, a
+  snapshot that was begun after the node had applied 256 entries more than that.
+  Such a node has cut its log behind the last entry of the one that is down, so
+  whichever of the two leads a shard can only send its snapshot. With the
+  workload of the harness that took between 5 min 42 s and 7 min 30 s in the
+  first forty runs on runners of CI, and three times as long on a busy machine;
+  after twenty-five minutes the scenario gives up and says that it did not get
+  its fault.
+- It starts the node and stops its process with `SIGSTOP` as soon as one, two or
+  all three of its Raft groups run, for a little more than ten seconds, as on a
+  machine that has no CPU for it. A leader asks a node that it did not reach only
+  every 10.24 seconds, so without that its snapshot would come seconds after the
+  start. With it the requests of the leaders wait at the port of the node, and
+  when the process goes on the snapshots arrive while it opens the other groups
+  and reads the queues from its store. The links of the node are slower by up to
+  60 ms, another delay each time, so that a snapshot meets another moment of the
+  start.
+- It kills the node at a line of its log: when it receives a snapshot, when it
+  has it on its disk and replaces the state of the shard, or when one shard is
+  done and the others are not. Two to five times, each after a start as above. A
+  leader sends its snapshot again until it has the answer to it, and none after
+  that. So the node is killed behind an installed snapshot at most once, and the
+  last kill comes while a snapshot is received: the next start then has one to
+  get, in all but a few runs.
+- It starts the node once more, held in the same way, and does not kill it. As
+  soon as the node has installed a snapshot, what it sends to the others is
+  stalled for a little more than ten seconds, which is how long a leader waits
+  for an answer. The leader has the answer to the snapshot by then and sends the
+  entries behind it; the node takes them, and its answer to them never arrives.
+  The leader sends them again, to a node whose log no longer ends at the
+  snapshot. A broken connection does that too, or a disk that takes ten seconds
+  for the write. The scenario logs how many entries the node had taken behind
+  the snapshot when its answers were let through again, or that no snapshot came
+  in this start and nothing was held back.
+- Then it leaves the node alone. The node has to become ready, every shard has
+  to take writes, and the node has to return every task that was finished
+  before, from its own store. At the end it is compared with the others like any
+  node (I7).
+
+A process that ends by itself during any of the starts fails the scenario. So
+does a run in which the node got the entries of a shard instead of a snapshot:
+it did not have its fault, and must not pass for one that had. The scenario logs
+each start in which a snapshot was being loaded while the node read its queues,
+which is the moment the stop aims at.
+
+The groups of the shards open one after the other, so with three shards the
+snapshot of the first can arrive while the others still open. That is why the
+scenario has three, and why the rounds of the soak with three shards do the same
+once, when a third of the round is over.
+
+It runs when `-chaos.duration` is five minutes or more, which the long set and
+the soak give it, and takes eleven to thirteen minutes: six or seven until the
+others have their snapshots, and nearly half a minute for each start.
+
+Before v0.8.0 the scenario found two defects, in four seeds of six each. A node
+that got a snapshot while it started ended with "this node is loading a snapshot
+of the shard" (#950). And a node whose answer to the first entries behind a
+snapshot was lost refused them when they came again, was sent the same snapshot,
+and went on like that until the leader wrote a newer one (#958): several hundred
+installs and tens of thousands of refusals in a run of a quarter of an hour,
+where a run that passes has one install for each shard and no refusal behind a
+snapshot. The two columns of the report exist for that.
+
+### The clock
+
+codeQ keeps the end of a lease, the moment a delayed task becomes ready and the
+slots of a schedule as instants of the wall clock. Raft measures its heartbeats
+and its lease on the clock that no step moves.
+
+A step cannot be given to one node. A Go program reads the clock without the C
+library, so a preloaded library such as libfaketime sees none of it, and Linux
+gives a process no wall clock of its own. `TestChaos_ClockSteps` sets the clock of
+the whole machine with `sudo date`, which all three nodes share: a step for the
+cluster as a whole, as a time service that was away makes it, and **not a
+difference between the nodes**. That is not covered.
+
+The scenario runs without the workload of the others, because their checker
+compares the times of the server with one another and takes a lease to last as
+long as it was granted for. It asks one thing after the other, around each step:
+
+- The node that led still leads, in the same term: no step causes an election.
+- A create is acknowledged, and a create with the idempotency key of a finished
+  task is answered with that task.
+- A task in the hands of a worker for five minutes is finished by exactly one
+  worker: by the one that had it, or, when the step ended the lease, by the one
+  that got it then. Never by both and never by nobody. A step forward of half an
+  hour or more does end the lease, and the result of the first worker is refused;
+  after a step back the lease lasts longer by the step.
+- A task that was to wait for an hour is handed out after a step forward of two
+  hours, and not after a smaller one or a step back.
+- A schedule that fires every five seconds: where the clock has not been before,
+  the one with the defaults makes a task or two for the time that was skipped,
+  and the one with `catchUp` `all` makes up for as many slots as it is allowed.
+  Where the clock has been, every slot has its task and no other is made, so
+  after a step back a schedule is silent until the clock is where it was. No slot
+  ever has two tasks.
+
+It needs `-chaos.clock` and a machine of its own, and runs in the nightly workflow
+in a job of its own.
+
+### The soak
+
+`make test-chaos-soak` runs `TestChaos_Soak` for two hours (`SOAK=`): rounds of
+ten minutes of faults (`SOAK_ROUND=`), each on a new cluster with a seed of its
+own, with one shard and with three in turn. A round picks one fault after the
+other at random from all the harness has, the full volumes among them when it is
+given volumes, and is checked like any scenario. Ten minutes are long enough for
+Raft snapshots, for the log to be cut behind them and for the store to be
+compacted while faults go on, which the short scenarios never see. A round with
+three shards also leaves [a node behind a snapshot](#a-node-behind-a-snapshot)
+once, which no fault picked at random does: the nodes are restarted too often to
+write one.
+
+A node with three shards has written about 100 MiB after such a round, so the
+volumes of the soak hold 384 MiB each. On volumes that are too small the leader
+refuses new tasks by the end of a round, as the guard is meant to, and the round
+fails; the harness then says that the volumes are full of what the nodes
+themselves have written.
+
+A round ends with its cluster. **Nothing here keeps one cluster for hours**, so
+what only shows after days of one store, such as the retirement of old tasks, is
+not covered by it.
 
 ### A leader that stood still
 
@@ -229,13 +450,24 @@ it off, and asks it for everything its store would answer without a commit.
 ## Run it
 
 ```
-make test-chaos         # every scenario with 20 s of faults: about 6 minutes
+make test-chaos         # every scenario with 20 s of faults: about 11 minutes
 make test-chaos-long    # 5 minutes of faults per scenario
+make test-chaos-soak    # rounds of random faults for two hours
 ```
 
 CI runs the short set on every pull request and on `main` (job `chaos`). The
-workflow `Chaos (nightly)` runs the long set once a day with the run number
-as seed.
+workflow `Chaos (nightly)` runs the long set, the soak, the steps of the clock and
+[every fuzz target](#fuzzing) once a day, with the run number as seed. Each job
+puts a table of its scenarios into the summary of the run: seed, operations,
+tasks, faults, how long the cluster took to acknowledge a write again, and the
+result. `-chaos.report` names the file for it.
+
+Two columns of the table are counted in the logs of the nodes, because a scenario
+that passes keeps none: how often a node installed a snapshot of a leader, and how
+often one refused entries because it lacked the entry before them. When a cluster
+starts, each follower refuses once for each shard, and a leader that looks for the
+place where a node goes on adds a few. Thousands mean that the two do not find
+it. Each scenario also logs both figures for every node.
 
 `make test-upgrade` uses the same harness, workload and checker to run two
 releases in one cluster; [upgrading a cluster](upgrading.md#what-is-tested)
@@ -254,6 +486,22 @@ Flags go in `CHAOS_ARGS`:
 | `-chaos.keep` | `false` | keep the files of scenarios that pass |
 | `-chaos.race` | `false` | build the server with the race detector |
 | `-chaos.server` | | test this binary instead of building one |
+| `-chaos.volumes` | | three directories, each a small volume of its own, for the scenarios that fill a disk; they are skipped without |
+| `-chaos.soak` | `0` | time the soak runs; it is skipped without |
+| `-chaos.clock` | `false` | let `TestChaos_ClockSteps` set the clock of the machine |
+| `-chaos.report` | | file that gets a row of a Markdown table for every scenario |
+
+`scripts/chaos-volumes.sh up <directory> [MiB]` makes three volumes and prints
+the value for `-chaos.volumes`: tmpfs on Linux, which asks for `sudo`, and disk
+images on macOS. `down` removes them. A volume holds 96 MiB unless a size is
+given. That is enough for the short set; the nightly run asks for 384 MiB, because
+a node writes more than 96 MiB in a round of the soak. The harness refuses a
+directory that is no volume of its own or holds more than 1 GiB, because it fills
+what it is given.
+
+```
+make test-chaos CHAOS_ARGS="-chaos.volumes=$(scripts/chaos-volumes.sh up /tmp/codeq-volumes)"
+```
 
 ## When a scenario fails
 
@@ -299,11 +547,168 @@ scenario runs again when ports are available. After three void attempts it
 fails with `environment: out of ephemeral ports`, which says nothing about
 the server.
 
-## Not covered yet
+## Fuzzing
 
-- Full and slow disks, clock jumps.
-- One-way isolating the leader, which the proxy and the cluster already
-  support.
-- More than one Pebble shard, the gRPC streams (and with them the `TaskCancel`
-  event), absolute-expiry topics.
-- A soak of hours and its report.
+`make fuzz` fuzzes every fuzz target of the module, one after the other, for ten
+seconds each (`FUZZ_TIME=`). `scripts/fuzz.sh` finds the targets in the test files,
+so a new one needs no entry anywhere. The nightly workflow gives each a minute.
+An input that fails is written to `testdata/fuzz/<target>/` beside the test, and
+the job uploads it: commit it with the fix, and `go test` runs it from then on.
+The tests of every pull request run the targets on their seed inputs only.
+
+## When a nightly run is red
+
+A job of `Chaos (nightly)` is red for a defect, or because a scenario had no fair
+run. The rule for the second: **the scenario failed with `environment:`**. Such a
+run is repeated with its seed; a scheduled run takes the seed from its number, and
+every scenario prints it. Anything else is explained before it is repeated.
+
+```
+gh workflow run chaos-nightly.yml -f seed=<seed>
+```
+
+| The log says | Then |
+|---|---|
+| `environment: out of ephemeral ports` | The runner had no local port left, three times in a row. Run again |
+| `environment: … the volumes are too small for this run` | The nodes filled their volumes with their own data. Give `scripts/chaos-volumes.sh` a larger size in the workflow, and run again |
+| `environment: … logs were not cut behind a new snapshot within 25m0s` | The nodes that stayed wrote no snapshot in time. Run again; twice in a row means the workload writes too little for one |
+| `environment: … the clock of the machine …` | Something else set the clock of the runner, or the runner does not allow it. Run again; twice in a row means the image of the runner has changed |
+| `VIOLATION: I…`, or `PROBLEM:` with a node that `exited on its own`, `was not ready`, `still lacks … finished tasks`, or creates that `failed twice in a row` | Look for a defect of the server. The artifact of the job has the history and the logs of the nodes |
+| the same, and `load of the machine` far above the number of CPUs | The runner was too busy for the bounds. Run again with the seed: a defect shows again |
+| `got a snapshot of … shards … did not get its fault` | The scenario was wrong about what the leaders keep: a defect of the harness, not of the server |
+| `panic: test timed out after 3h0m0s` | The long set took longer than it may. A scenario that waited for a server is a defect; a runner at half its speed is not |
+| `Failing input written to testdata/fuzz/…` (job `fuzz`) | A defect of the code behind the target. The job uploads the input: commit it with the fix |
+| a fuzz target fails without that line | The fuzzing engine or the runner. Run again |
+| the job ends without a result: a lost runner, a download that failed in a setup step | Run again |
+
+A scenario that failed with `environment:` may have reported violations too. They
+count only if they show again. A scenario that is reported as **skipped** broke
+only invariants with an open issue, and does not make its job red.
+
+## Not covered
+
+- A slow disk. Nothing that needs no root makes one, and the harness does not
+  ask for more than `sudo mount` and `sudo date`.
+- Clocks that differ between the nodes ([the clock](#the-clock)).
+- A volume that fills while a Raft snapshot is written, in a running cluster.
+  `TestASnapshotThatFindsTheVolumeFull` in `internal/raft` fails the write of a
+  snapshot, at the state and at the metadata, on one voter.
+- One cluster that runs for hours or days ([the soak](#the-soak)).
+- The gRPC streams (and with them the `TaskCancel` event) and absolute-expiry
+  topics: the clients of the harness speak HTTP.
+
+## Report of a run
+
+The workflow `Chaos (nightly)`, started on 2026-12-29 with seed 6
+([run 52438704379](https://github.com/osvaldoandrade/codeq/actions/runs/52438704379)),
+on runners `ubuntu-latest` of GitHub with four CPUs. It ran on commit `fbd4f0f1d`:
+this change as it was before the report and before
+`TestChaos_KillInTheFirstMilliseconds`, on `06c8a3de8` of `main`, which is v0.8.0
+and the first changes of v0.9.0. The tables and figures below are copied from
+that run. A later run has its own in its summary.
+
+| Job | Result | Minutes |
+|---|---|---|
+| `chaos (long)` | success | 126 |
+| `chaos (soak)` | failure | 129 |
+| `chaos (clock)` | success | 3 |
+| `fuzz` | success | 12 |
+
+**The soak is red, and that is a finding.** Round 7 has one violation, I8: a node
+answered a read of a schedule with the state of fifteen seconds before. The node
+had been killed 28 ms after one of its starts. The start after that took its
+store for one that had been opened without Raft, built the state again from the
+log, and answered reads from what was rebuilt so far (#992). It is a defect of
+the server, repaired in the same release as this report, and
+`TestChaos_KillInTheFirstMilliseconds` repeats those early kills in every run
+of the short set since. The report shows the run as it was. A release needs a
+green run of this workflow on its own commit (#803).
+
+### The long set
+
+18 scenarios, 737,474 operations, 160,938 tasks and 1,927 faults; the nodes installed 6 snapshots of a leader and refused entries 203 times. Each row was checked against every invariant of [the list above](#invariants), and a scenario that passed then damaged a copy of its own record and required the checker to notice.
+
+| Scenario | Seed | Faults for | Operations | Tasks | Faults | A write was acknowledged again after (median, longest) | Snapshots installed | Entries refused | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| `TestChaos_FullDisk` | 6 | 5m0s | 47605 | 6895 | 150 | 557ms, 1.065s | 0 | 2 | passed |
+| `TestChaos_LeadersTogether` | 6 | 5m0s | 58852 | 13152 | 55 | 25ms, 4.016s | 0 | 23 | passed |
+| `TestChaos_MembersAcrossACut` | 6 | 5m0s | 42366 | 9902 | 124 | 26ms, 43ms | 0 | 18 | passed |
+| `TestChaos_MembersAcrossACutShards` | 6 | 5m0s | 44024 | 10123 | 91 | 21ms, 50ms | 1 | 49 | passed |
+| `TestChaos_KillLeader` | 6 | 5m0s | 51481 | 9457 | 181 | 39ms, 1.36s | 0 | 3 | passed |
+| `TestChaos_PartitionLeader` | 6 | 5m0s | 24073 | 5204 | 175 | 21ms, 39ms | 0 | 2 | passed |
+| `TestChaos_OneWayPartition` | 6 | 5m0s | 33533 | 7728 | 187 | 26ms, 59ms | 0 | 2 | passed |
+| `TestChaos_PauseFollower` | 6 | 5m0s | 30286 | 7173 | 187 | 26ms, 45ms | 0 | 2 | passed |
+| `TestChaos_PauseLeader` | 6 | 5m0s | 14727 | 3223 | 129 | 35ms, 2.143s | 0 | 2 | passed |
+| `TestChaos_RestartLoop` | 6 | 5m0s | 48036 | 11311 | 49 | 27ms, 39ms | 0 | 2 | passed |
+| `TestChaos_KillBeforeReady` | 6 | 5m0s | 45993 | 10692 | 108 | 28ms, 830ms | 0 | 2 | passed |
+| `TestChaos_FollowerCatchUp` | 6 | 5m0s | 45732 | 10827 | 31 | 30ms, 41ms | 0 | 2 | passed |
+| `TestChaos_RestoreBackup` | 6 | 5m0s | 40098 | 8372 | 123 | 29ms, 2.14s | 2 | 4 | passed |
+| `TestChaos_ReplaceMember` | 6 | 5m0s | 41848 | 9826 | 121 | 25ms, 92ms | 0 | 21 | passed |
+| `TestChaos_LoseDisk` | 6 | 5m0s | 44568 | 8735 | 137 | 26ms, 61ms | 0 | 51 | passed |
+| `TestChaos_AttemptWithoutPortsIsVoid` | 6 | 5m0s | 425 | 77 | 1 | 40ms, 40ms | 0 | 2 | passed |
+| `TestChaos_Shards` | 6 | 5m0s | 42467 | 9795 | 72 | 28ms, 2.131s | 0 | 10 | passed |
+| `TestChaos_KillWhileASnapshotLoads` | 6 | 5m0s | 81360 | 18446 | 6 | 24ms, 38ms | 3 | 6 | passed |
+
+### The soak
+
+9 rounds, 803,331 operations, 181,923 tasks and 1,045 faults; the nodes installed 21 snapshots of a leader and refused entries 83 times.
+
+| Scenario | Seed | Faults for | Operations | Tasks | Faults | A write was acknowledged again after (median, longest) | Snapshots installed | Entries refused | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| `TestChaos_Soak/round-1` | 7 | 10m0s | 87302 | 20057 | 118 | 26ms, 2.131s | 0 | 6 | passed |
+| `TestChaos_Soak/round-2` | 8 | 10m0s | 90857 | 20555 | 69 | 27ms, 2.127s | 3 | 11 | passed |
+| `TestChaos_Soak/round-3` | 9 | 10m0s | 83715 | 18821 | 184 | 23ms, 2.136s | 1 | 11 | passed |
+| `TestChaos_Soak/round-4` | 10 | 10m0s | 90881 | 20817 | 80 | 21ms, 2.141s | 3 | 11 | passed |
+| `TestChaos_Soak/round-5` | 11 | 10m0s | 81656 | 18329 | 171 | 25ms, 2.141s | 1 | 7 | passed |
+| `TestChaos_Soak/round-6` | 12 | 10m0s | 91042 | 20617 | 68 | 23ms, 2.131s | 3 | 13 | passed |
+| `TestChaos_Soak/round-7` | 13 | 10m0s | 89411 | 20581 | 125 | 24ms, 2.133s | 2 | 7 | **failed**: 1 violations, 0 problems |
+| `TestChaos_Soak/round-8` | 14 | 10m0s | 101913 | 23237 | 78 | 24ms, 2.129s | 6 | 11 | passed |
+| `TestChaos_Soak/round-9` | 15 | 10m0s | 86554 | 18909 | 152 | 26ms, 2.134s | 2 | 6 | passed |
+
+### The clock
+
+```
+03:41:03.503  the clock of the machine is moved by 30m0s, 30m0s in all
+after step 1, by 30m0s: the lease of 300 s was ended by the step: true
+after step 1, by 30m0s: the schedule with the defaults made 3 tasks, the one that catches up 104
+03:11:26.138  the clock of the machine is moved by -30m0s, 0s in all
+after step 2, by -30m0s: the lease of 300 s was ended by the step: false
+after step 2, by -30m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+01:11:57.080  the clock of the machine is moved by -2h0m0s, -2h0m0s in all
+after step 3, by -2h0m0s: the lease of 300 s was ended by the step: false
+after step 3, by -2h0m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+03:12:27.919  the clock of the machine is moved by 2h0m0s, 0s in all
+after step 4, by 2h0m0s: the lease of 300 s was ended by the step: true
+after step 4, by 2h0m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+05:12:39.277  the clock of the machine is moved by 2h0m0s, 2h0m0s in all
+after step 5, by 2h0m0s: the lease of 300 s was ended by the step: true
+after step 5, by 2h0m0s: the schedule with the defaults made 1 tasks, the one that catches up 102
+03:12:47.203  the clock of the machine is moved by -2h0m0s, 0s in all
+--- PASS: TestChaos_ClockSteps (131.77s)
+```
+
+### Fuzzing
+
+| Target | Package | Inputs run | Result |
+|---|---|---|---|
+| `FuzzParseCron` | `internal/application/schedules` | 401,501 | passed |
+| `FuzzResolveTenantID` | `internal/authclaims` | 3,341,565 | passed |
+| `FuzzIdempotencyKeyForms` | `internal/core/task` | 86,239 | passed |
+| `FuzzClaimWaitSeconds` | `internal/leaderforward` | 280,740 | passed |
+| `FuzzForwardTarget` | `internal/leaderforward` | 307,112 | passed |
+| `FuzzCanonicalPayload` | `internal/server/http/tasks` | 135,129 | passed |
+| `FuzzCreateExpiryContext` | `internal/server/http/tasks` | 137,537 | passed |
+| `FuzzStorageIdempotencyKey` | `internal/server/http/tasks` | 51,676 | passed |
+| `FuzzRead` | `internal/storage/queuekey` | 699,884 | passed |
+
+### What ran where
+
+- Everything above ran on runners of GitHub, the four jobs side by side and each
+  on a machine of its own: three server processes, the workload, the proxies
+  between the nodes and the checker together. The volumes of the scenarios that
+  fill one were tmpfs of 384 MiB.
+- These are the figures of one run with one seed. The workflow repeats it with
+  another seed every night, and puts its tables into the summary of each run.
+- Nothing here ran on machines of their own, on real disks or over a real
+  network. What that leaves out is under [Not covered](#not-covered).
+

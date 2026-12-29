@@ -237,7 +237,7 @@ jobs:
   chaos:
     name: chaos
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -246,8 +246,14 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
+      # The scenarios that fill a disk need a small volume for each node.
       - name: Fault-injection scenarios (short set)
-        run: make test-chaos CHAOS_ARGS="-chaos.artifacts=${RUNNER_TEMP}/chaos"
+        run: |
+          volumes="$(scripts/chaos-volumes.sh up "${RUNNER_TEMP}/chaos-volumes")"
+          make test-chaos CHAOS_ARGS="-chaos.artifacts=${RUNNER_TEMP}/chaos -chaos.report=${RUNNER_TEMP}/chaos/report.md -chaos.volumes=${volumes}"
+      - name: Report
+        if: always()
+        run: cat "${RUNNER_TEMP}/chaos/report.md" >> "${GITHUB_STEP_SUMMARY}" || true
       # A scenario that passes removes its files; what is left belongs to
       # scenarios that failed or hit a known issue.
       - name: Upload histories, final states and node logs

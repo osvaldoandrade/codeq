@@ -119,9 +119,11 @@ test: ## Run unit tests with race detector.
 test-short: ## Run short unit tests (no race, faster local loop).
 	$(GO) test -short -count=1 -timeout=5m $(PKGS)
 
-fuzz: tenant-fuzz ## Run every fuzz target for a short, fixed time.
-	$(GO) test ./internal/leaderforward -run '^$$' -fuzz '^FuzzForwardTarget$$' -fuzztime=10s
-	$(GO) test ./internal/application/schedules -run '^$$' -fuzz '^FuzzParseCron$$' -fuzztime=10s
+# How long `make fuzz` gives each target.
+FUZZ_TIME ?= 10s
+
+fuzz: ## Fuzz every fuzz target of the module for FUZZ_TIME each (default 10s).
+	GO="$(GO)" scripts/fuzz.sh $(FUZZ_TIME)
 
 tenant-fuzz: ## Fuzz canonical and legacy tenant claim resolution.
 	$(GO) test ./internal/authclaims -run '^$$' -fuzz '^FuzzResolveTenantID$$' -fuzztime=10s
@@ -282,10 +284,19 @@ CHAOS_ARGS ?=
 
 .PHONY: test-chaos test-chaos-long
 test-chaos: ## Run the fault-injection scenarios on three-node clusters (short set; docs/resilience.md).
-	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=15m -v ./internal/chaos/ $(CHAOS_ARGS)
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=25m -v ./internal/chaos/ $(CHAOS_ARGS)
 
 test-chaos-long: ## Run the fault-injection scenarios with five minutes of faults each.
-	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=90m -v ./internal/chaos/ -chaos.duration=5m $(CHAOS_ARGS)
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=180m -v ./internal/chaos/ -chaos.duration=5m $(CHAOS_ARGS)
+
+# How long the soak runs, and how long each of its rounds injects faults.
+SOAK       ?= 2h
+SOAK_ROUND ?= 10m
+
+.PHONY: test-chaos-soak
+test-chaos-soak: ## Run rounds of random faults for SOAK (default 2h), each round for SOAK_ROUND on a new cluster.
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=0 -v ./internal/chaos/ -run '^TestChaos_Soak$$' \
+		-chaos.soak=$(SOAK) -chaos.duration=$(SOAK_ROUND) $(CHAOS_ARGS)
 
 ##@ Upgrades
 

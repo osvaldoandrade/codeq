@@ -142,12 +142,14 @@ type answer struct {
 	err    error
 }
 
-// The codes of a 503 that says nothing was written (docs/errors.md): there is
-// no leader to write now, or the cluster does not offer the request.
+// The codes of an answer that says nothing was written (docs/errors.md): there
+// is no leader to write now, the cluster does not offer the request, or the
+// data volume of the leader takes no new task.
 const (
 	leaderUnavailable  = "leader_unavailable"
 	featureUnavailable = "feature_unavailable"
 	quorumAtRisk       = "quorum_at_risk"
+	storageCapacity    = "storage_capacity"
 )
 
 // outcome classifies an answer. 403, 404, 409 and feature_unavailable are
@@ -166,6 +168,8 @@ func (a answer) outcome() Outcome {
 	case a.status == http.StatusServiceUnavailable && a.reason() == featureUnavailable:
 		return Rejected
 	case a.status == http.StatusServiceUnavailable && a.reason() == leaderUnavailable:
+		return NotWritten
+	case a.status == http.StatusTooManyRequests && a.reason() == storageCapacity:
 		return NotWritten
 	default:
 		return Unknown
@@ -196,6 +200,9 @@ func (a answer) reason() string {
 	return addressPattern.ReplaceAllString(text, "<peer>")
 }
 
+// connectionRefused is the reason of a request to a node that does not run.
+const connectionRefused = "connection refused"
+
 func transportReason(err error) string {
 	var netErr net.Error
 	switch {
@@ -204,7 +211,7 @@ func transportReason(err error) string {
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
 		return "timeout"
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection refused"
+		return connectionRefused
 	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE):
 		return "connection lost"
 	default:

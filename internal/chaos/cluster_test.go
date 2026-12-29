@@ -59,6 +59,9 @@ type node struct {
 	raftAddr string
 	env      []string
 	log      *os.File
+	// volume is the mount point of the volume that holds the data directory,
+	// when the node has one to itself.
+	volume string
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -66,12 +69,20 @@ type node struct {
 	stopping bool
 	paused   bool
 	crash    error
+	// mayEnd says that the harness has done something that a node may answer
+	// by ending its process, as a full volume: such an end is no crash.
+	mayEnd bool
 }
 
 func (n *node) url() string { return "http://127.0.0.1:" + strconv.Itoa(n.httpPort) }
 
 // data is the data directory of the node.
-func (n *node) data() string { return filepath.Join(n.dir, "data") }
+func (n *node) data() string {
+	if n.volume != "" {
+		return filepath.Join(n.volume, "data")
+	}
+	return filepath.Join(n.dir, "data")
+}
 
 // mark writes a line into the node's log, so a fault can be found next to
 // what the node logged around it.
@@ -104,7 +115,7 @@ func (n *node) start() error {
 		n.mu.Lock()
 		if n.cmd == cmd {
 			n.cmd = nil
-			if !n.stopping {
+			if !n.stopping && !n.mayEnd {
 				n.crash = fmt.Errorf("%s exited on its own: %w", n.id, errors.Join(errExited, err))
 			}
 		}
@@ -193,6 +204,8 @@ type Cluster struct {
 	logf  func(format string, args ...any)
 	// watchdog kills the nodes if the test process dies before Close.
 	watchdog *exec.Cmd
+	// shards is how many shards every node has, as far as the harness set it.
+	shards int
 	// delay is what every link adds in each direction when nothing is
 	// wrong with it. Loopback has no latency at all, which no real
 	// network has, and which hides every window that only opens while a
@@ -209,6 +222,9 @@ type clusterSpec struct {
 	// shards is how many shards every node has. Zero leaves it to the server,
 	// which then has one.
 	shards int
+	// volumes are the mount points of one small volume for each node. A node
+	// keeps its data directory there, and the harness can fill it.
+	volumes []string
 }
 
 // startCluster starts three nodes under dir, each with its own data
@@ -223,6 +239,8 @@ func startCluster(spec clusterSpec, dir string, env *environment, delay time.Dur
 		ctl:   env.client(),
 		logf:  logf,
 		delay: delay,
+
+		shards: spec.shards,
 	}
 	if err := c.layout(spec, dir); err != nil {
 		c.Close()
@@ -267,16 +285,26 @@ func (c *Cluster) layout(spec clusterSpec, dir string) error {
 	}
 	for i, id := range c.ids {
 		nodeDir := filepath.Join(dir, id)
-		if err := os.MkdirAll(filepath.Join(nodeDir, "data"), 0o755); err != nil {
+		if err := os.MkdirAll(nodeDir, 0o755); err != nil {
 			return err
 		}
 		logFile, err := os.OpenFile(filepath.Join(nodeDir, "node.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
 			return err
 		}
-		c.nodes[id] = &node{
+		n := &node{
 			id: id, binary: spec.binary, dir: nodeDir, log: logFile,
 			httpPort: free[2*i], raftAddr: "127.0.0.1:" + strconv.Itoa(free[2*i+1]),
+		}
+		c.nodes[id] = n
+		if len(spec.volumes) > 0 {
+			n.volume = spec.volumes[i]
+			if err := emptyVolume(n.volume); err != nil {
+				return err
+			}
+		}
+		if err := os.MkdirAll(n.data(), 0o755); err != nil {
+			return err
 		}
 	}
 	for _, from := range c.ids {
@@ -558,6 +586,21 @@ func (c *Cluster) Restart(id string) error {
 	return c.waitReady(id, startTimeout)
 }
 
+// StartAndKill starts a node that is down and kills it after the given time,
+// whether it is ready by then or not.
+func (c *Cluster) StartAndKill(id string, after time.Duration) error {
+	n := c.nodes[id]
+	n.mark("start, to be killed after %s", after)
+	if err := n.start(); err != nil {
+		return err
+	}
+	time.Sleep(after)
+	if err := n.crashed(); err != nil {
+		return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
+	}
+	return c.Kill(id)
+}
+
 // Replace restarts a node with another binary on the same data directory, as
 // an upgrade or a rollback does. env is added to its environment and wins
 // over what is there.
@@ -692,6 +735,30 @@ func (c *Cluster) OutOfPorts() bool {
 	return false
 }
 
+// What a node logs when it has replaced the state of a shard with a snapshot of
+// the leader, and when it refuses entries because it lacks the one before them.
+// When a cluster starts each follower has one of the second for each shard;
+// thousands mean that a leader and a node do not find where the node goes on.
+const (
+	snapshotInstalled = "raft: Installed remote snapshot"
+	entriesRefused    = "raft: failed to get previous log"
+)
+
+// raftCounts returns how often each node installed a snapshot of a leader and
+// how often it refused entries, as its log says, in the order of the nodes. A
+// scenario that passes keeps no logs, so these figures are what is left of them.
+func (c *Cluster) raftCounts() (installed, refused []int) {
+	for _, id := range c.ids {
+		log, err := os.ReadFile(filepath.Join(c.nodes[id].dir, "node.log"))
+		if err != nil {
+			c.logf("the log of %s: %v", id, err)
+		}
+		installed = append(installed, strings.Count(string(log), snapshotInstalled))
+		refused = append(refused, strings.Count(string(log), entriesRefused))
+	}
+	return installed, refused
+}
+
 // LogTail returns the last lines of a node's log.
 func (c *Cluster) LogTail(id string, lines int) string {
 	data, err := os.ReadFile(filepath.Join(c.nodes[id].dir, "node.log"))
@@ -713,6 +780,11 @@ func (c *Cluster) Close() {
 			_ = waitExit(id, exited)
 		}
 		_ = n.log.Close()
+		if n.volume != "" {
+			// The next scenario gets the volume, and a volume in memory holds
+			// what is on it until then.
+			_ = emptyVolume(n.volume)
+		}
 	}
 	for _, links := range []map[link]*Proxy{c.raft, c.http} {
 		for _, p := range links {

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -120,7 +119,7 @@ func (c *Cluster) joins(id string) []string {
 func (c *Cluster) StartEmpty(id string, env ...string) error {
 	n := c.nodes[id]
 	n.mark("start with an empty data directory")
-	data := filepath.Join(n.dir, "data")
+	data := n.data()
 	if err := errors.Join(os.RemoveAll(data), os.MkdirAll(data, 0o755)); err != nil {
 		return err
 	}
@@ -158,7 +157,7 @@ func (s *scenario) removeBehindItsBack(node string, rest []string) bool {
 	target := node + " | " + strings.Join(rest, ",")
 	if !s.inject("partition", target, true, func() error {
 		s.cluster.Partition([]string{node}, rest)
-		_, err := s.cluster.WaitLeaderAmong(rest, *flagRecovery)
+		_, err := s.cluster.WaitLeaderAmong(rest, s.electionBound())
 		return err
 	}) || !s.settle("partition "+target) {
 		return false
