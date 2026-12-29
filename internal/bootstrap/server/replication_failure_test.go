@@ -210,15 +210,14 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
 	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
-	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
+	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
 		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
-		Subs:          services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
-		Queues:        queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
+		Queues:        queuesapp.NewService(queueStates, tasks, func() error { return nil }, discard, time.Now),
 		Topics:        topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
@@ -231,7 +230,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		},
 		WorkerValidator: claimsByToken{worker: {
 			Subject: worker, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": tenant},
-			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
+			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"},
 		}},
 	}
 	SetupMappings(app)
@@ -264,8 +263,6 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	must(db.Set(pebblestore.KeyTTLIndex(1, finished), nil)) // its retention is over
 	held := claim(create())
 	waiting := create().ID
-	subscription, err := app.Subs.Create(ctx, tenant, "https://example.com/hook", []domain.Command{command}, "", "", 600, 0)
-	must(err)
 	_, err = app.Queues.Pause(ctx, halted, tenant, "admin", "")
 	must(err)
 	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
@@ -278,32 +275,30 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
 	out.writes = map[string]writeRequest{
-		"POST /v1/codeq/tasks":                               {pathTasks, "admin", map[string]any{keyCommand: command, keyPayload: 1}},
-		"POST /v1/codeq/tasks/batch":                         {pathTasksBatch, "admin", map[string]any{keyTasks: []any{map[string]any{keyCommand: command, keyPayload: 1}, map[string]any{keyCommand: command, keyPayload: 2}}}},
-		"POST /v1/codeq/tasks/:id/cancel":                    {pathTasks + "/" + waiting + "/cancel", "admin", nil},
-		"POST /v1/codeq/tasks/claim":                         {pathClaim, worker, map[string]any{keyCommands: []string{command}}},
-		"POST /v1/codeq/tasks/claim/batch":                   {pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 1}},
-		"POST /v1/codeq/tasks/:id/heartbeat":                 {pathTasks + "/" + held + "/heartbeat", worker, map[string]any{}},
-		"POST /v1/codeq/tasks/:id/progress":                  {pathTasks + "/" + held + "/progress", worker, map[string]any{keyProgress: 1}},
-		"POST /v1/codeq/tasks/:id/abandon":                   {pathTasks + "/" + held + "/abandon", worker, nil},
-		"POST /v1/codeq/tasks/:id/nack":                      {pathTasks + "/" + held + "/nack", worker, map[string]any{}},
-		"POST /v1/codeq/tasks/:id/defer":                     {pathTasks + "/" + held + "/defer", worker, map[string]any{}},
-		"POST /v1/codeq/tasks/:id/result":                    {pathTasks + "/" + held + "/result", worker, done},
-		"POST /v1/codeq/tasks/batch/results":                 {pathTasks + "/batch/results", worker, map[string]any{keyResults: []any{map[string]any{fwdTaskID: held, keyStatus: statusCompleted, keyResult: okResult}}}},
-		"POST /v1/codeq/workers/subscriptions":               {pathSubscriptions, worker, map[string]any{"callbackUrl": "https://example.com/other"}},
-		"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {pathSubscriptions + "/" + subscription.ID + "/heartbeat", worker, map[string]any{}},
-		"PUT /v1/codeq/admin/topics/:topicName":              {pathAdmin + "/topics/events", "admin", policy},
-		"DELETE /v1/codeq/admin/topics/:topicName":           {pathAdmin + "/topics/events?deletionPolicy=Delete", "admin", nil},
-		"PUT /v1/codeq/admin/schedules/:name":                {pathAdmin + "/schedules/nightly", "admin", map[string]any{"cron": "@daily", keyCommand: command}},
-		"DELETE /v1/codeq/admin/schedules/:name":             {pathAdmin + "/schedules/nightly", "admin", nil},
-		"POST /v1/codeq/admin/schedules/:name/run":           {pathAdmin + "/schedules/hourly/run", "admin", nil},
-		"POST /v1/codeq/admin/tasks/:id/requeue":             {pathAdminTask(dead) + "/requeue", "admin", nil},
-		"DELETE /v1/codeq/admin/tasks/:id":                   {pathAdminTask(waiting), "admin", nil},
-		"POST /v1/codeq/admin/queues/:command/dlq/requeue":   {pathAdminQueues + "/" + command + "/dlq/requeue", "admin", nil},
-		"POST /v1/codeq/admin/queues/:command/pause":         {pathAdminQueues + "/" + command + "/" + pauseAction, "admin", nil},
-		"POST /v1/codeq/admin/queues/:command/resume":        {pathAdminQueues + "/" + halted + "/" + endOfPause, "admin", nil},
-		"POST /v1/codeq/admin/queues/:command/purge":         {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
-		"POST /v1/codeq/admin/tasks/cleanup":                 {pathCleanup, "admin", nil},
+		"POST /v1/codeq/tasks":                             {pathTasks, "admin", map[string]any{keyCommand: command, keyPayload: 1}},
+		"POST /v1/codeq/tasks/batch":                       {pathTasksBatch, "admin", map[string]any{keyTasks: []any{map[string]any{keyCommand: command, keyPayload: 1}, map[string]any{keyCommand: command, keyPayload: 2}}}},
+		"POST /v1/codeq/tasks/:id/cancel":                  {pathTasks + "/" + waiting + "/cancel", "admin", nil},
+		"POST /v1/codeq/tasks/claim":                       {pathClaim, worker, map[string]any{keyCommands: []string{command}}},
+		"POST /v1/codeq/tasks/claim/batch":                 {pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 1}},
+		"POST /v1/codeq/tasks/:id/heartbeat":               {pathTasks + "/" + held + "/heartbeat", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/progress":                {pathTasks + "/" + held + "/progress", worker, map[string]any{keyProgress: 1}},
+		"POST /v1/codeq/tasks/:id/abandon":                 {pathTasks + "/" + held + "/abandon", worker, nil},
+		"POST /v1/codeq/tasks/:id/nack":                    {pathTasks + "/" + held + "/nack", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/defer":                   {pathTasks + "/" + held + "/defer", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/result":                  {pathTasks + "/" + held + "/result", worker, done},
+		"POST /v1/codeq/tasks/batch/results":               {pathTasks + "/batch/results", worker, map[string]any{keyResults: []any{map[string]any{fwdTaskID: held, keyStatus: statusCompleted, keyResult: okResult}}}},
+		"PUT /v1/codeq/admin/topics/:topicName":            {pathAdmin + "/topics/events", "admin", policy},
+		"DELETE /v1/codeq/admin/topics/:topicName":         {pathAdmin + "/topics/events?deletionPolicy=Delete", "admin", nil},
+		"PUT /v1/codeq/admin/schedules/:name":              {pathAdmin + "/schedules/nightly", "admin", map[string]any{"cron": "@daily", keyCommand: command}},
+		"DELETE /v1/codeq/admin/schedules/:name":           {pathAdmin + "/schedules/nightly", "admin", nil},
+		"POST /v1/codeq/admin/schedules/:name/run":         {pathAdmin + "/schedules/hourly/run", "admin", nil},
+		"POST /v1/codeq/admin/tasks/:id/requeue":           {pathAdminTask(dead) + "/requeue", "admin", nil},
+		"DELETE /v1/codeq/admin/tasks/:id":                 {pathAdminTask(waiting), "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/dlq/requeue": {pathAdminQueues + "/" + command + "/dlq/requeue", "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/pause":       {pathAdminQueues + "/" + command + "/" + pauseAction, "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/resume":      {pathAdminQueues + "/" + halted + "/" + endOfPause, "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/purge":       {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
+		"POST /v1/codeq/admin/tasks/cleanup":               {pathCleanup, "admin", nil},
 
 		addsMember:    {pathAdmin + "/cluster/members", "operator", membership.Member{ID: "node-4", RaftAddr: "node-4:7000", HTTPAddr: "http://node-4"}},
 		removesMember: {pathAdmin + "/cluster/members/node-3", "operator", nil},

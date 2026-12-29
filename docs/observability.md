@@ -59,8 +59,20 @@ max by (command) (codeq_queue_oldest_ready_age_seconds)
 - `codeq_dispatch_parked{command}` counts the ready tasks that wait for another task
   with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
   most ready tasks are parked, more workers do not help.
-- `codeq_queue_depth{command,queue="ready"}` is the old name of
-  `codeq_queue_tasks{state="ready"}`. It is deprecated, and v0.9.0 removes it.
+
+## How many tasks come and go
+
+| Metric | What it counts |
+|---|---|
+| `codeq_task_created_total{command}` | The tasks that were created |
+| `codeq_task_claimed_total{command}` | The deliveries to a worker. A task that is delivered three times counts three times |
+| `codeq_task_completed_total{command,status,reason}` | The tasks that ended, by the status they have now: `COMPLETED`, `FAILED` or `CANCELLED`. The `reason` says [why one failed](#codeqhighfailurerate) |
+| `codeq_task_cancelled_total{command,phase}` | The [cancelled](../README.md#cancel-a-task) ones among them, by where the cancel found the task: `waiting`, or `in_progress` at a worker |
+| `codeq_claim_attempts_total{outcome}` | How often a claim looked for a task: `claimed` when it got one or more, `empty` when there was none for it, `error` when the look failed |
+
+While more tasks are created than end, the queue grows. Many looks that find nothing are
+no fault: a claim that waits looks again when a task may be ready for it, and every five
+seconds. They show that workers are idle.
 
 ## How long tasks wait and run
 
@@ -107,8 +119,16 @@ for it. When one of these three goes on, the log says why.
 
 The keys go slowly, so that creates and claims do not notice it. Every ten minutes the
 leader of a shard begins to go through all its keys, and it looks at 1,000 of them a
-second at most: a million take about 17 minutes. When creates add more than 500 keys a
-second it looks at two for each new one, so the store does not grow for ever.
+second at most: a million take 17 minutes or more. When creates add more than 500 keys
+a second it looks at two for each new one, so that they do not pile up.
+
+What a shard can remove has a limit. The retention reads every finished task once more,
+and it works for 10 seconds in every 30. That is enough for about 14,000 tasks a second
+while they are in memory, and for about 2,500 when they come from a disk that takes
+110 µs for a read. A shard that finishes more than that for days grows without end.
+More memory helps, and so does a shorter retention with which the tasks fit into it.
+More shards help too, but their number is
+[chosen before the first start](upgrading.md#the-data-directory).
 
 ## Raft
 
@@ -325,9 +345,8 @@ queue is paused.
 
 ### CodeqWebhookFailureRate
 
-More than a fifth of the webhooks for a command fail. The label `kind` says which:
-`task_result` tells a producer about a finished task, `queue_ready` tells a
-subscription about new ones. The receiver is down, too slow, or refuses them.
+More than a fifth of the callbacks that tell producers of a command about finished
+tasks fail. The receiver is down, too slow, or refuses them.
 
 ### CodeqSchedulesMissed
 

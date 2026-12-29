@@ -28,8 +28,8 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 		return nil, refused(span, err)
 	}
 	var created coretask.Created
-	created.Task, created.Ready, created.Err = s.repo.EnqueueWithReady(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
-	created = s.endCreate(span, &c, created)
+	created.Task, created.Err = s.repo.Enqueue(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
+	created = endCreate(span, created)
 	return created.Task, created.Err
 }
 
@@ -49,7 +49,7 @@ func (s *schedulerService) CreateTasks(creates []coretask.Create) []coretask.Cre
 	}
 	for n, created := range s.repo.EnqueueMany(valid) {
 		i := items[n]
-		out[i] = s.endCreate(spans[i], &valid[n], created)
+		out[i] = endCreate(spans[i], created)
 		spans[i].End()
 	}
 	return out
@@ -96,16 +96,12 @@ func (s *schedulerService) beginCreate(c *coretask.Create) (trace.Span, error) {
 	return span, nil
 }
 
-// endCreate notes in the span what the store made of c, and tells the subscriptions of
-// the queue, which are those of the task's tenant, that there is a task to claim.
-func (s *schedulerService) endCreate(span trace.Span, c *coretask.Create, created coretask.Created) coretask.Created {
+// endCreate notes in the span of a create what the store made of it.
+func endCreate(span trace.Span, created coretask.Created) coretask.Created {
 	if created.Err != nil {
 		span.RecordError(created.Err)
 		return coretask.Created{Err: refused(span, created.Err)}
 	}
 	span.SetAttributes(attribute.String("codeq.task_id", created.Task.ID))
-	if s.notifier != nil && created.Ready {
-		s.notifier.NotifyQueueReady(c.Context, c.Command, c.TenantID)
-	}
 	return created
 }

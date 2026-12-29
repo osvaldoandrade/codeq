@@ -24,25 +24,26 @@ import (
 const scopeTenant = "tenant-a"
 
 func TestQueuesAdminControllerAsksForTheCallersTenant(t *testing.T) {
-	var asked []string
-	svc := &mockSchedulerService{adminQueuesFunc: func(_ context.Context, tenantID string) (map[string]any, error) {
-		asked = append(asked, tenantID)
-		return map[string]any{"codeq:q:render:" + tenantID + ":pending:0": int64(2)}, nil
+	var asked []domain.QueueQuery
+	svc := &mockSchedulerService{queuesFunc: func(_ context.Context, query domain.QueueQuery) (*domain.QueuePage, error) {
+		asked = append(asked, query)
+		return &domain.QueuePage{Queues: []domain.QueueStats{}, NextCursor: "next"}, nil
 	}}
 	c, rec := newTestContext(t, jsonBody(t, map[string]any{}))
+	c.Request.URL.RawQuery = "limit=7&cursor=here"
 	c.Set("tenantID", scopeTenant)
 	NewQueuesAdminController(svc).Handle(c)
 
-	if rec.Code != http.StatusOK || len(asked) != 1 || asked[0] != scopeTenant {
-		t.Fatalf("status %d, tenants asked %q; want 200 and only %q", rec.Code, asked, scopeTenant)
+	if want := []domain.QueueQuery{{TenantID: scopeTenant, Limit: 7, Cursor: "here"}}; rec.Code != http.StatusOK || !slices.Equal(asked, want) {
+		t.Fatalf("status %d, asked for %+v; want 200 and %+v", rec.Code, asked, want)
 	}
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"codeq:q:render:tenant-a:pending:0":2}` {
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"queues":[],"nextCursor":"next"}` {
 		t.Fatalf("body %s", got)
 	}
 }
 
 func TestQueuesAdminControllerReportsAStorageFailure(t *testing.T) {
-	svc := &mockSchedulerService{adminQueuesFunc: func(context.Context, string) (map[string]any, error) {
+	svc := &mockSchedulerService{queuesFunc: func(context.Context, domain.QueueQuery) (*domain.QueuePage, error) {
 		return nil, errors.New("storage unavailable")
 	}}
 	c, rec := newTestContext(t, jsonBody(t, map[string]any{}))
@@ -55,17 +56,11 @@ func TestQueuesAdminControllerReportsAStorageFailure(t *testing.T) {
 // TestQueuesAdminControllerLooksPastTheTenantOnlyWhenLetThrough: the handler
 // goes by what the middleware decided, never by the parameter itself.
 func TestQueuesAdminControllerLooksPastTheTenantOnlyWhenLetThrough(t *testing.T) {
-	var asked []string
-	svc := &mockSchedulerService{
-		adminQueuesFunc: func(_ context.Context, tenantID string) (map[string]any, error) {
-			asked = append(asked, tenantID)
-			return map[string]any{}, nil
-		},
-		allQueuesFunc: func(context.Context) (map[string]any, error) {
-			asked = append(asked, "every tenant")
-			return map[string]any{"codeq:q:render:tenant-a:pending:0": int64(2), "codeq:q:render:tenant-b:dlq": int64(1)}, nil
-		},
-	}
+	var asked []domain.QueueQuery
+	svc := &mockSchedulerService{queuesFunc: func(_ context.Context, query domain.QueueQuery) (*domain.QueuePage, error) {
+		asked = append(asked, query)
+		return &domain.QueuePage{Queues: []domain.QueueStats{}}, nil
+	}}
 	serve := func(guards ...gin.HandlerFunc) *httptest.ResponseRecorder {
 		asked = nil
 		c, rec := newTestContext(t, jsonBody(t, map[string]any{}))
@@ -78,19 +73,13 @@ func TestQueuesAdminControllerLooksPastTheTenantOnlyWhenLetThrough(t *testing.T)
 		NewQueuesAdminController(svc).Handle(c)
 		return rec
 	}
-	if rec := serve(); rec.Code != http.StatusOK || !slices.Equal(asked, []string{scopeTenant}) {
-		t.Fatalf("without the guard: status %d, asked for %q; want only the caller's tenant", rec.Code, asked)
+	if rec := serve(); rec.Code != http.StatusOK || !slices.Equal(asked, []domain.QueueQuery{{TenantID: scopeTenant}}) {
+		t.Fatalf("without the guard: status %d, asked for %+v; want only the caller's tenant", rec.Code, asked)
 	}
 	rec := serve(middleware.OperatorForAllTenants(middleware.RequireScope()))
-	if rec.Code != http.StatusOK || !slices.Equal(asked, []string{"every tenant"}) {
-		t.Fatalf("an operator: status %d, asked for %q; want every tenant", rec.Code, asked)
+	if rec.Code != http.StatusOK || !slices.Equal(asked, []domain.QueueQuery{{TenantID: scopeTenant, AllTenants: true}}) {
+		t.Fatalf("an operator: status %d, asked for %+v; want every tenant", rec.Code, asked)
 	}
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"codeq:q:render:tenant-a:pending:0":2,"codeq:q:render:tenant-b:dlq":1}` {
-		t.Fatalf("body %s", got)
-	}
-
-	svc.allQueuesFunc = func(context.Context) (map[string]any, error) { return nil, errors.New("storage unavailable") }
-	expectError(t, "storage failure", serve(middleware.OperatorForAllTenants(middleware.RequireScope())), domain.ErrInternal)
 }
 
 type cleanupCall struct {

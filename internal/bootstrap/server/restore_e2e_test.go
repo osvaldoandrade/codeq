@@ -28,7 +28,6 @@ import (
 // a backup and after the restore, and lets it go on with what it had begun.
 type tenant struct {
 	finishedClient
-	subscription string
 	// keys has the task that was created with each key, by the fields that name
 	// the key in a request.
 	keys map[string]string
@@ -62,10 +61,6 @@ func settle(c finishedClient) *tenant {
 	u.call(http.StatusCreated, http.MethodPut, "/admin/schedules/yearly",
 		`{"cron":"0 0 1 1 *","timezone":"America/Sao_Paulo","command":"yearly","payload":{"full":true},"catchUp":{"policy":"all","max":3},"overlap":"skip"}`, nil)
 	u.call(http.StatusAccepted, http.MethodPost, "/admin/schedules/yearly/run", "", nil)
-
-	var subscribed struct{ SubscriptionID string }
-	u.call(http.StatusOK, http.MethodPost, "/workers/subscriptions", `{"callbackUrl":"https://hooks.example.com/ready","eventTypes":["yearly"],"ttlSeconds":3600}`, &subscribed)
-	u.subscription = subscribed.SubscriptionID
 
 	// Finished tasks: with a result, after more than one attempt, dead-lettered
 	// and cancelled.
@@ -204,9 +199,8 @@ func (u *tenant) goOn() {
 			u.end(id, "result", completedBody)
 		}
 	}
-	// The topic decides about new tasks, and the subscription is alive.
+	// The topic decides about new tasks.
 	u.call(http.StatusBadRequest, http.MethodPost, "/tasks", `{"command":"render","payload":{},"priority":2}`, nil)
-	u.call(http.StatusOK, http.MethodPost, "/workers/subscriptions/"+u.subscription+"/heartbeat", `{}`, nil)
 }
 
 // withoutRaft is operated for a node that is alone.

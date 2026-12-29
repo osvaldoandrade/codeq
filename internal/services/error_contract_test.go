@@ -51,15 +51,15 @@ func (expiredTasks) RequeueDLQTask(context.Context, string) (*domain.Task, error
 
 func (expiredTasks) DeleteTask(context.Context, string) error { return domain.ErrTaskExpired }
 
-func (expiredTasks) EnqueueWithReady(context.Context, domain.Command, string, int, string, int, string, string, string, time.Time, string) (*domain.Task, bool, error) {
-	return nil, false, domain.ErrTaskExpired
+func (expiredTasks) Enqueue(context.Context, domain.Command, string, int, string, int, string, string, string, time.Time, string) (*domain.Task, error) {
+	return nil, domain.ErrTaskExpired
 }
 
 // TestOnlyACreateSaysThatATaskExpired: a stored task past its deadline is no
 // task to every request but the create that names it.
 func TestOnlyACreateSaysThatATaskExpired(t *testing.T) {
 	ctx := context.Background()
-	svc := NewSchedulerService(expiredTasks{}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
+	svc := NewSchedulerService(expiredTasks{}, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
 
 	got := schedulerLeaseCalls(svc, "t-1", scopeWorker, scopeTenantA)
 	_, got["get"] = svc.GetTask(ctx, "t-1")

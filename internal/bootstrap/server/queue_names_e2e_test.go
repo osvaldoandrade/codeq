@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"net/http"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,15 +32,16 @@ func TestQueuesNamedLikeAStateSurviveARestartE2E(t *testing.T) {
 		})
 	})
 
-	queues := s.call(http.MethodGet, pathAdminQueues, s.adminToken(tenant), nil)
-	s.expect(queues, http.StatusOK, "", "queue list")
-	for _, command := range commands {
-		if n := queues.body["codeq:q:"+command+":"+tenant+":pending:2"]; n != float64(1) {
-			t.Errorf("the list counts %v ready tasks of %q, want 1: %s", n, command, queues.raw)
+	names := []string{}
+	for _, q := range s.queueList(s.adminToken(tenant), "", 500) {
+		command, _ := q[keyCommand].(string)
+		names = append(names, command)
+		if ready := []any{map[string]any{"priority": 2.0, "count": 1.0}}; !reflect.DeepEqual(q["readyByPriority"], ready) {
+			t.Errorf("the queue %q has %v ready, want %v", command, q["readyByPriority"], ready)
 		}
 	}
-	if len(queues.body) != len(commands) {
-		t.Errorf("the list has %d queues, want %d: %s", len(queues.body), len(commands), queues.raw)
+	if want := slices.Sorted(slices.Values(commands)); !slices.Equal(names, want) {
+		t.Errorf("the list has the queues %q, want %q", names, want)
 	}
 	worker := s.workerToken(tenant, "worker-1")
 	for _, command := range commands {
@@ -51,7 +54,7 @@ func TestQueuesNamedLikeAStateSurviveARestartE2E(t *testing.T) {
 	// Another tenant sees none of it.
 	other := s.call(http.MethodGet, pathAdminQueues, s.adminToken("daily"), nil)
 	s.expect(other, http.StatusOK, "", "queue list of another tenant")
-	if len(other.body) != 0 {
+	if other.raw != noQueues {
 		t.Errorf("another tenant sees %s", other.raw)
 	}
 }

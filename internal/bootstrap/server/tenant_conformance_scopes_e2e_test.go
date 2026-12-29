@@ -39,17 +39,15 @@ var routeScopes = map[string][]string{
 	"GET /v1/codeq/tasks/:id/result":  nil,
 	"GET /v1/codeq/raft/status":       nil,
 
-	"POST /v1/codeq/tasks/claim":                         {auth.ScopeClaim},
-	"POST /v1/codeq/tasks/claim/batch":                   {auth.ScopeClaim},
-	"POST /v1/codeq/tasks/:id/heartbeat":                 {auth.ScopeHeartbeat},
-	"POST /v1/codeq/tasks/:id/progress":                  {auth.ScopeHeartbeat},
-	"POST /v1/codeq/tasks/:id/abandon":                   {auth.ScopeAbandon},
-	"POST /v1/codeq/tasks/:id/nack":                      {auth.ScopeNack},
-	"POST /v1/codeq/tasks/:id/defer":                     {auth.ScopeNack},
-	"POST /v1/codeq/tasks/:id/result":                    {auth.ScopeResult},
-	"POST /v1/codeq/tasks/batch/results":                 {auth.ScopeResult},
-	"POST /v1/codeq/workers/subscriptions":               {auth.ScopeSubscribe},
-	"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {auth.ScopeSubscribe},
+	"POST /v1/codeq/tasks/claim":         {auth.ScopeClaim},
+	"POST /v1/codeq/tasks/claim/batch":   {auth.ScopeClaim},
+	"POST /v1/codeq/tasks/:id/heartbeat": {auth.ScopeHeartbeat},
+	"POST /v1/codeq/tasks/:id/progress":  {auth.ScopeHeartbeat},
+	"POST /v1/codeq/tasks/:id/abandon":   {auth.ScopeAbandon},
+	"POST /v1/codeq/tasks/:id/nack":      {auth.ScopeNack},
+	"POST /v1/codeq/tasks/:id/defer":     {auth.ScopeNack},
+	"POST /v1/codeq/tasks/:id/result":    {auth.ScopeResult},
+	"POST /v1/codeq/tasks/batch/results": {auth.ScopeResult},
 
 	"PUT /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
 	"GET /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
@@ -174,8 +172,8 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 	s := newBindingSuite(t)
 	everyCommand := []string{"*"}
 	scopes := tableScopes()
-	if len(scopes) < 12 {
-		t.Fatalf("the table has %d scopes %q; there are 6 for a worker and 6 for administration", len(scopes), scopes)
+	if len(scopes) < 11 {
+		t.Fatalf("the table has %d scopes %q; there are 5 for a worker and 6 for administration", len(scopes), scopes)
 	}
 	single := map[string]string{}
 	for _, scope := range scopes {
@@ -227,7 +225,7 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 				refused = forbidden(none, "without a scope")
 			} else {
 				// A token without any scope is no worker's.
-				s.expect(s.request(row, none), http.StatusUnauthorized, domain.ErrUnauthorized.Code, "without a scope")
+				s.expect(s.request(row, none), http.StatusForbidden, domain.ErrForbidden.Code, "without a scope")
 				others := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return slices.Contains(opens, scope) })
 				refused = forbidden(s.scopedToken(isoTenantA, others, everyCommand), "every scope but the one it needs")
 			}
@@ -257,7 +255,7 @@ func TestAnAdministratorOpensEveryRouteOfItsTenant(t *testing.T) {
 				}
 			default:
 				// Administering a tenant does not make a worker.
-				s.expect(got, http.StatusUnauthorized, domain.ErrUnauthorized.Code, name+", "+row)
+				s.expect(got, http.StatusForbidden, domain.ErrForbidden.Code, name+", "+row)
 			}
 		}
 	}

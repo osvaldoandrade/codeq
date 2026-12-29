@@ -70,7 +70,7 @@ func TestCallbacksContinueTheTraceOfTheirTask(t *testing.T) {
 			stores := openPebbleStores(t)
 			callback := NewResultCallbackService(slog.Default(), "", 1, 1, 1, nil, ratelimit.Bucket{}, hook.Client())
 			s := services{
-				SchedulerService: NewSchedulerService(stores.tasks, nil, callback, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900),
+				SchedulerService: NewSchedulerService(stores.tasks, callback, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900),
 				results:          NewResultsService(stores.results, &mockResultsUploader{}, callback, slog.Default(), time.Now, time.UTC),
 			}
 			for name, end := range ends {

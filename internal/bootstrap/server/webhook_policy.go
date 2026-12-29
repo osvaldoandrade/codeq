@@ -8,7 +8,7 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-// webhookTimeout bounds one callback or notification request.
+// webhookTimeout bounds one callback request.
 const webhookTimeout = 15 * time.Second
 
 // newWebhookPolicy builds the outbound policy from the webhooks settings. An

@@ -370,10 +370,9 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		"heartbeatTask": claimed, "reportProgress": claimed, "submitResult": claimed, "submitResult cancelled": withdrawn,
 		"nackTask": claimed, "deferTask": claimed, "abandonTask": claimed,
 		"getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
-		"heartbeatSubscription": func() string { return s.subscribeE2E(worker, "https://worker-7.example.com/ready", idle) },
-		"getTopic":              stored(topicPath("payments-events"), topicBody(1)),
-		"getSchedule":           stored(schedulePath("nightly-sync"), scheduleBody("examples")),
-		"runSchedule":           stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"getTopic":    stored(topicPath("payments-events"), topicBody(1)),
+		"getSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"runSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 	}
 	// A server without Raft leads nothing and has no members. The test of the Raft
 	// readiness has the answer of a leader.

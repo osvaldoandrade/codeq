@@ -375,23 +375,22 @@ func snapshotStore(t *testing.T, db *DB) map[string]string {
 	return out
 }
 
-// A create that joins a waiting task is a pure read: it writes nothing,
-// reports the task as not newly ready (so no worker is notified), and
+// A create that joins a waiting task is a pure read: it writes nothing and
 // returns the same task however many times it repeats.
 func TestDedupeJoinIsSideEffectFree(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	cmd := domain.CmdGenerateMaster
-	first, ready, err := repo.EnqueueWithReady(context.Background(), cmd, payloadN1, 5, "", 3, "", dedupeKey, "", time.Time{}, dedupeTenant)
-	if err != nil || !ready {
-		t.Fatalf("first create: ready=%v err=%v", ready, err)
+	first, err := repo.Enqueue(context.Background(), cmd, payloadN1, 5, "", 3, "", dedupeKey, "", time.Time{}, dedupeTenant)
+	if err != nil {
+		t.Fatalf("first create: %v", err)
 	}
 	before := snapshotStore(t, db)
 
 	for i := range 3 {
-		again, ready, err := repo.EnqueueWithReady(context.Background(), cmd, `{"n":2}`, 9, "", 3, "", dedupeKey, "", time.Now().Add(time.Hour), dedupeTenant)
-		if err != nil || ready || again.ID != first.ID || again.Payload != first.Payload || again.Priority != first.Priority {
-			t.Fatalf("join %d = %+v ready=%v err=%v; want the unchanged first task, not ready", i, again, ready, err)
+		again, err := repo.Enqueue(context.Background(), cmd, `{"n":2}`, 9, "", 3, "", dedupeKey, "", time.Now().Add(time.Hour), dedupeTenant)
+		if err != nil || again.ID != first.ID || again.Payload != first.Payload || again.Priority != first.Priority {
+			t.Fatalf("join %d = %+v err=%v; want the unchanged first task", i, again, err)
 		}
 	}
 	after := snapshotStore(t, db)

@@ -34,7 +34,7 @@ func newDeliveryFixture(t *testing.T, opts ...SchedulerOption) *deliveryFixture 
 	t.Helper()
 	cb := &captureCallback{}
 	return &deliveryFixture{
-		SchedulerService: NewSchedulerService(openPebbleStores(t).tasks, nil, cb, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait, opts...),
+		SchedulerService: NewSchedulerService(openPebbleStores(t).tasks, cb, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait, opts...),
 		callbacks:        cb,
 	}
 }
@@ -203,7 +203,7 @@ func TestFailedResultCanBeRequeued(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
 	cb := &captureCallback{}
-	scheduler := NewSchedulerService(stores.tasks, nil, cb, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
+	scheduler := NewSchedulerService(stores.tasks, cb, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
 	results := NewResultsService(stores.results, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
 	f := &deliveryFixture{SchedulerService: scheduler, callbacks: cb}
 	task := f.held(ctx, t, 5)
@@ -231,7 +231,7 @@ func TestFailedResultCanBeRequeued(t *testing.T) {
 func TestNackLeavesTheDelayToOneSide(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStoresWith(t, "exponential")
-	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 1, deliveryMaxWait)}
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 1, deliveryMaxWait)}
 	task := f.held(ctx, t, 5)
 	for _, delay := range []int{1, -1, deliveryMaxWait * 2} {
 		_, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{Backoff: true, DelaySeconds: delay})
@@ -301,7 +301,7 @@ func TestReleaseClaimsPastTheBoundSendsTheCallback(t *testing.T) {
 func TestARunEndsWithTheResultOrTheNack(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
 	results := NewResultsService(stores.results, nil, nil, slog.Default(), time.Now, time.UTC)
 	done := domain.SubmitResultRequest{WorkerID: deliveryWorker, TenantID: deliveryTenant, Status: domain.StatusCompleted}
 	runs := func() float64 {

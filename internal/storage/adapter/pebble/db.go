@@ -9,7 +9,6 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
-	"github.com/cockroachdb/pebble/bloom"
 	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
@@ -373,9 +372,6 @@ func Open(opts Options) (*DB, error) {
 	cache := pebbledb.NewCache(opts.CacheBytes)
 	defer cache.Unref()
 	pOpts := &pebbledb.Options{
-		// Bloom filters speed up negative point lookups (HGET-style misses
-		// on the ghost path). Bits-per-key 10 is the standard trade-off
-		// (~1% FP rate, ~10 bits per key memory).
 		Cache: cache,
 		// A 4 MiB memtable fills in a fraction of a second at the create
 		// rate, and Pebble stops writes once 12 L0 files are waiting on
@@ -390,12 +386,6 @@ func Open(opts Options) (*DB, error) {
 		FormatMajorVersion: datadir.PebbleFormat,
 		FS:                 opts.FS,
 	}
-	// Single L0 level option to favor write throughput in our queue workload.
-	for i := range pOpts.Levels {
-		pOpts.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
-		pOpts.Levels[i].FilterType = pebbledb.TableFilter
-	}
-
 	store, err := storeopen.Open(opts.Path, pOpts)
 	if err != nil {
 		return nil, fmt.Errorf("pebble open %s: %w", opts.Path, err)
@@ -661,14 +651,20 @@ func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b,
 
 // commitCounted is the one way a write leaves this DB, and the numbers of
 // waiting tasks follow it. For known and places see shardCount.begin.
+//
+// The HTTP server survives a handler that panics. When it did so in the middle of
+// a write, nobody knows whether the write was made, and the numbers do not follow
+// it. The next recount puts them right, and it must not wait for this write.
 func (d *DB) commitCounted(b *pebbledb.Batch, known bool, places []*place) error {
 	d.noteWrite()
 	counted, err := d.waiting.begin(b, known, places)
 	if err != nil {
 		return err
 	}
+	written := false
+	defer func() { counted.end(written) }()
 	err = d.write(b)
-	counted.end(err == nil)
+	written = err == nil
 	return err
 }
 

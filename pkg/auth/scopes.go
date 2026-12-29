@@ -50,8 +50,4 @@ const (
 	ScopeNack = "codeq:nack"
 	// ScopeResult lets it submit results.
 	ScopeResult = "codeq:result"
-	// ScopeSubscribe lets it subscribe to queue-ready notifications. Its routes
-	// are deprecated, and v0.9.0 removes them and this constant
-	// (docs/worker-subscriptions.md).
-	ScopeSubscribe = "codeq:subscribe"
 )

@@ -59,10 +59,10 @@ func TestEnqueueWithIDIdempotencyIsTenantBound(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	cmd := domain.CmdGenerateMaster
-	if _, _, err := repo.EnqueueWithID(ctx, "id-a", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantA); err != nil {
+	if _, err := repo.EnqueueWithID(ctx, "id-a", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantA); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	got, _, err := repo.EnqueueWithID(ctx, "id-b", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantB)
+	got, err := repo.EnqueueWithID(ctx, "id-b", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantB)
 	if !errors.Is(err, domain.ErrIdempotencyConflict) || got != nil {
 		t.Fatalf("EnqueueWithID cross-tenant: got %v, %v", got, err)
 	}

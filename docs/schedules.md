@@ -61,7 +61,10 @@ priorities its tasks may have, and a `PUT` with another `priority` answers `422`
 A schedule that is stored already goes on with its own when the topic changes. A
 topic with [`absoluteExpiry`](absolute-expiry.md) wants an `expiresAt` in each of
 its tasks. A schedule has none for them, so a `PUT` for such a topic answers `422`
-too.
+too. A `PUT` that changes nothing except `paused` to `true` always works: a stored
+schedule can be paused whatever its topic, the [limits](limits.md) or the outbound
+policy say by now, and is checked when you resume it.
+
 The tasks of a schedule have no
 [`concurrencyKey`](dispatch-limits.md#tasks-that-share-a-key). To run them one at a
 time, set [`overlap`](#overlap) to `skip`, or `maxConsumers` of the topic to 1.

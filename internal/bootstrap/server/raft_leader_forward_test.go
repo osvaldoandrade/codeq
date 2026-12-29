@@ -104,13 +104,12 @@ func staticForwardConfig(t *testing.T) *config.Config {
 		// The maximum also limits the delay that a worker asks for when it gives a task back.
 		BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: notInThisTest,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience,
-		SubscriptionMinIntervalSeconds: 5, SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts: 1, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
 		ProducerAuthProvider: topicTestAuthProvider,
 		ProducerAuthConfig:   json.RawMessage(`{"token":"dev-token","subject":"producer-dev","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
 		WorkerAuthProvider:   topicTestAuthProvider,
 		WorkerAuthConfig: json.RawMessage(`{"token":"dev-token","subject":"worker-dev","eventTypes":["*"],
- "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"raw":{"tenantId":"dev-tenant"}}`),
+ "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"raw":{"tenantId":"dev-tenant"}}`),
 	}
 }
 
@@ -663,6 +662,16 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 	}
 	c.expect(c.call(f[0], http.MethodGet, "/v1/codeq/admin/queues", publish, nil, nil), http.StatusForbidden, "route_not_allowed", "admin via follower")
 	c.expect(c.call(f[0], http.MethodPost, pathClaim, publish, map[string]any{}, nil), http.StatusUnauthorized, "", "publish token claims")
+	for lacking, token := range map[string]string{
+		"a subject":  s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), []string{"*"}, func(claims map[string]any) { delete(claims, claimSubject) }),
+		"a scope":    s.scopedToken(tenantConveste, nil, []string{"*"}),
+		"eventTypes": s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), nil),
+	} {
+		for _, row := range workerRoutes(t) {
+			method, path, _ := strings.Cut(row, " ")
+			c.expect(c.call(f[0], method, path, token, map[string]any{}, nil), http.StatusForbidden, "forbidden", row+" via follower without "+lacking)
+		}
+	}
 
 	// The claim names no command: the topic comes from the grant.
 	r = c.call(f[1], http.MethodPost, pathClaim, subscribe, map[string]any{fwdLease: 60, "waitSeconds": 0}, nil)

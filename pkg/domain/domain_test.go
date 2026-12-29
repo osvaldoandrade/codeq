@@ -177,27 +177,6 @@ func TestResultRecordFields(t *testing.T) {
 	}
 }
 
-func TestSubscriptionFields(t *testing.T) {
-	sub := Subscription{
-		ID:                 "sub-123",
-		EventTypes:         []Command{CmdGenerateMaster},
-		CallbackURL:        "https://example.com/callback",
-		DeliveryMode:       "fanout",
-		GroupID:            "group-1",
-		MinIntervalSeconds: 30,
-	}
-
-	if sub.ID != "sub-123" {
-		t.Errorf("Expected ID 'sub-123', got %s", sub.ID)
-	}
-	if len(sub.EventTypes) != 1 || sub.EventTypes[0] != CmdGenerateMaster {
-		t.Errorf("Expected event type %s, got %v", CmdGenerateMaster, sub.EventTypes)
-	}
-	if sub.DeliveryMode != "fanout" {
-		t.Errorf("Expected delivery mode 'fanout', got %s", sub.DeliveryMode)
-	}
-}
-
 func TestQueueStatsFields(t *testing.T) {
 	stats := QueueStats{
 		Command:    CmdGenerateMaster,

@@ -3,6 +3,9 @@ package storeopen
 import (
 	"errors"
 	"fmt"
+	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -290,5 +293,152 @@ func TestNoCrashKeepsAForeignWriteAndLosesItsMark(t *testing.T) {
 	t.Logf("crashes that lost the mark and every write: %d; that kept the mark: %d", lost, kept)
 	if lost == 0 || kept == 0 {
 		t.Fatal("the test must see crashes on both sides of the mark")
+	}
+}
+
+// optionsOf reads what Pebble has noted about the last open: its options, and the
+// name of the filter policy of each level.
+func optionsOf(t *testing.T, fs vfs.FS) (opts *pebble.Options, filters []string) {
+	t.Helper()
+	number, err := newestOptions(fs, testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := fs.Open(fs.PathJoin(testDir, fmt.Sprintf("OPTIONS-%06d", number)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	noted, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts = &pebble.Options{}
+	if err := opts.Parse(string(noted), &pebble.ParseHooks{NewFilterPolicy: func(name string) (pebble.FilterPolicy, error) {
+		filters = append(filters, name)
+		return nil, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return opts, filters
+}
+
+// Every level has filters but the last one. Nothing else differs from what Pebble
+// takes by itself, although the levels are given.
+func TestTheLevelsHaveFilters(t *testing.T) {
+	fs := vfs.NewMem()
+	defer mustClose(t, mustOpen(t, fs))
+	opts, filters := optionsOf(t, fs)
+	const bloom = "rocksdb.BuiltinBloomFilter"
+	if want := []string{bloom, bloom, bloom, bloom, bloom, bloom, "none"}; !slices.Equal(filters, want) {
+		t.Errorf("the filters of the levels are %q, want %q", filters, want)
+	}
+	own := (&pebble.Options{}).EnsureDefaults()
+	for i, level := range opts.Levels {
+		want := own.Level(i)
+		want.FilterPolicy = level.FilterPolicy
+		if fmt.Sprint(level) != fmt.Sprint(want) {
+			t.Errorf("level %d has %+v, want %+v", i, level, want)
+		}
+	}
+}
+
+// filterBytes is how large the filters of all tables are.
+func filterBytes(t *testing.T, db *pebble.DB) (all uint64) {
+	t.Helper()
+	levels, err := db.SSTables(pebble.WithProperties())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tables := range levels {
+		for _, table := range tables {
+			all += table.Properties.FilterSize
+		}
+	}
+	return all
+}
+
+// A filter answers for a key that is not in a table, and the tables of the last
+// level do without one.
+func TestAFilterAnswersForAKeyThatIsNotThere(t *testing.T) {
+	s := mustOpen(t, vfs.NewMem())
+	defer mustClose(t, s)
+	db := s.DB()
+	table := func() {
+		t.Helper()
+		for i := range 1000 {
+			if err := db.Set(fmt.Appendf(nil, "key-%04d", 2*i), nil, pebble.NoSync); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// missing counts the lookups of keys between the others that a filter has answered.
+	missing := func() int64 {
+		before := db.Metrics().Filter.Hits
+		for i := range 999 {
+			if _, _, err := db.Get(fmt.Appendf(nil, "key-%04d", 2*i+1)); !errors.Is(err, pebble.ErrNotFound) {
+				t.Fatalf("a key that is not there: %v", err)
+			}
+		}
+		return db.Metrics().Filter.Hits - before
+	}
+	table()
+	if n, size := missing(), filterBytes(t, db); n < 950 || size == 0 {
+		t.Errorf("filters of %d bytes answered %d of 999 lookups in the first level, want nearly all", size, n)
+	}
+	table() // Pebble would move a single one down as it is
+	if err := db.Compact([]byte("a"), []byte("z"), false); err != nil {
+		t.Fatal(err)
+	}
+	if n, size := missing(), filterBytes(t, db); n != 0 || size != 0 {
+		t.Errorf("the last level has filters of %d bytes, and they answered %d lookups", size, n)
+	}
+}
+
+// The releases before v0.9.0 gave their stores no filters. A directory goes from such a
+// build to this one, back, and here again, and each reads what the others have written.
+func TestABuildWithoutFiltersReadsAndWritesTheStore(t *testing.T) {
+	// Without compactions the tables of one build are still there for the next one.
+	opts := &pebble.Options{FS: vfs.NewMem(), DisableAutomaticCompactions: true}
+	older := func() (*pebble.DB, func() error, error) {
+		db, err := pebble.Open(testDir, opts)
+		return db, db.Close, err
+	}
+	this := func() (*pebble.DB, func() error, error) {
+		s, err := Open(testDir, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.DB(), s.Close, nil
+	}
+	key := func(i int) []byte { return fmt.Appendf(nil, "key-%04d", i*3001%4000) } // all tables overlap
+	written := 0
+	for turn, open := range []func() (*pebble.DB, func() error, error){older, this, older, this} {
+		db, done, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := filterBytes(t, db) > 0; found != (turn > 1) {
+			t.Errorf("turn %d finds tables with filters: %v", turn, found)
+		}
+		for i := range written {
+			value, closer, err := db.Get(key(i))
+			if err != nil || string(value) != strconv.Itoa(i) {
+				t.Fatalf("turn %d: key %d has %q, %v", turn, i, value, err)
+			}
+			_ = closer.Close()
+		}
+		for range 1000 {
+			if err := db.Set(key(written), []byte(strconv.Itoa(written)), pebble.NoSync); err != nil {
+				t.Fatal(err)
+			}
+			written++
+		}
+		if err := errors.Join(db.Flush(), done()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

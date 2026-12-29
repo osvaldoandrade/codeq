@@ -72,7 +72,7 @@ out a change calls the others with the token of the request, so all nodes have t
 the same tokens.
 
 ```bash
-curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \
+curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
   -H 'Authorization: Bearer <operator-token>'
 ```
 
@@ -106,7 +106,6 @@ the same scopes, by message.
 | `codeq:abandon` | `POST /v1/codeq/tasks/{id}/abandon` | `Abandon` |
 | `codeq:nack` | `POST /v1/codeq/tasks/{id}/nack`<br>`POST /v1/codeq/tasks/{id}/defer` | `Nack`, `Defer` |
 | `codeq:result` | `POST /v1/codeq/tasks/{id}/result`<br>`POST /v1/codeq/tasks/batch/results` | `Result`, `ResultBatch` |
-| `codeq:subscribe` | `POST /v1/codeq/workers/subscriptions`<br>`POST /v1/codeq/workers/subscriptions/{id}/heartbeat`<br>[Deprecated](../worker-subscriptions.md): v0.9.0 removes both, and the scope opens nothing then | |
 
 Besides its scopes, a worker token needs two things:
 
@@ -122,9 +121,9 @@ apart and does not protect them from each other: one that sends the name of anot
 worker of its tenant acts for it. Give a worker that must not be able to do so a
 [binding-scoped token](#binding-scoped-tokens).
 
-A token without a grant, without any worker scope or without a subject is
-refused on these routes, and a stream whose `Hello` and token name no worker
-does not open.
+These routes answer `403` with `forbidden` to a valid token without a grant,
+without any worker scope or without a subject. A stream whose `Hello` and token
+name no worker does not open.
 
 ### The commands of a claim
 
@@ -162,10 +161,9 @@ Two things to know about such a token:
 
 A binding-scoped token ([ADR 0003](../adr/0003-binding-scoped-tokens.md)) gives
 one workload one topic. Its scopes are fixed: `codeq:publish` alone to create
-tasks, or the worker scopes but `codeq:subscribe` to work on them. No scope of
-this page widens it. A binding-scoped token that carries another scope, and a
-token with `codeq:publish` that is not binding-scoped, get
-`403 binding_scope_denied`.
+tasks, or all worker scopes to work on them. No scope of this page widens it. A
+binding-scoped token that carries another scope, and a token with `codeq:publish`
+that is not binding-scoped, get `403 binding_scope_denied`.
 
 A binding-scoped token holds the leases of its tasks under its subject, and works on
 no others. The server ignores the header `X-Worker-Id` of its requests.

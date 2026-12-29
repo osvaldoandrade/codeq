@@ -22,6 +22,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/internal/testutil/releases"
 )
 
 // The upgrade scenarios run two builds in one cluster (ADR 0024): the server
@@ -74,11 +75,10 @@ func previousRelease(t *testing.T) (version, binary string) {
 	t.Helper()
 	previous.once.Do(func() {
 		if previous.version = *flagPrevious; previous.version == "" {
-			previous.version, previous.err = releaseBefore(".")
+			previous.version, previous.err = releases.Before(".")
 		}
 		switch {
 		case previous.err != nil:
-			previous.err = fmt.Errorf("there is no release tag before HEAD; fetch the tags with git fetch --tags: %w", previous.err)
 		case *flagPreviousServer != "":
 			previous.binary, previous.err = filepath.Abs(*flagPreviousServer)
 		case work.err != nil:
@@ -96,57 +96,6 @@ func previousRelease(t *testing.T) (version, binary string) {
 		t.Fatalf("the binary of the previous release must be called %s, or the watchdog cannot end it: %s", serverName, previous.binary)
 	}
 	return previous.version, previous.binary
-}
-
-// releaseBefore returns the tag of the newest release before the commit that is
-// checked out in the repository at dir.
-func releaseBefore(dir string) (string, error) {
-	own, err := output("git", "-C", dir, "tag", "--points-at", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	// A release candidate, v1.2.3-rc.1, is not a release.
-	args := []string{"-C", dir, "describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", "v*-*"}
-	for _, tag := range strings.Fields(own) {
-		args = append(args, "--exclude", tag)
-	}
-	return output("git", args...)
-}
-
-// TestUpgrade_StartsFromTheReleaseBefore goes through the commits of two
-// releases. CI also runs on the commit of a release that has its tag already,
-// and an upgrade of a release from itself would test nothing.
-func TestUpgrade_StartsFromTheReleaseBefore(t *testing.T) {
-	// The settings of this machine stay out of it.
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := output("git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "--quiet")
-	for _, commit := range []struct {
-		tags []string
-		want string
-	}{
-		{tags: []string{"v0.1.0"}, want: ""},
-		{want: "v0.1.0"},
-		{tags: []string{"v0.2.0-rc.1"}, want: "v0.1.0"},
-		{tags: []string{"v0.2.0-rc.2", "v0.2.0"}, want: "v0.1.0"},
-		{want: "v0.2.0"},
-	} {
-		git("commit", "--quiet", "--allow-empty", "--message", "a change")
-		for _, tag := range commit.tags {
-			git("tag", tag)
-		}
-		got, err := releaseBefore(dir)
-		if got != commit.want || (err == nil) != (commit.want != "") {
-			t.Errorf("on the commit with the tags %q: %q, %v; want %q", commit.tags, got, err, commit.want)
-		}
-	}
 }
 
 // buildRelease builds the server of a release into dir.
@@ -323,8 +272,15 @@ func (c *Cluster) refuses(id, binary, reason string) error {
 	case <-time.After(startTimeout):
 		return fmt.Errorf("%s runs with the binary that has to refuse its data directory", id)
 	}
+	return c.endedBecause(id, reason)
+}
+
+// endedBecause requires that a node which has ended on its own gave the reason. It is no
+// crash then.
+func (c *Cluster) endedBecause(id, reason string) error {
+	n := c.nodes[id]
 	n.mu.Lock()
-	n.crash = nil // it is what this wants
+	n.crash = nil
 	n.mu.Unlock()
 	if said := c.LogTail(id, 20); !strings.Contains(said, reason) {
 		return fmt.Errorf("%s ends for another reason than %q\n%s", id, reason, said)
@@ -667,18 +623,28 @@ func waitsEmpty(version string) bool {
 	return n == 0 || minor >= 8
 }
 
+// waitsOrCannotJoin starts a release that waitsEmpty knows on the directory of a node
+// that is down. start returns once the node waits. The release may also end, when the
+// cluster is at the newest version of this build and it does not support that one.
+func (c *Cluster) waitsOrCannotJoin(id, binary string, start func() error) error {
+	err := c.with(id, binary, start)
+	if errors.Is(err, errExited) {
+		return c.endedBecause(id, fmt.Sprintf("the cluster is at version %d and this build supports", clusterversion.Build().Max))
+	}
+	return errors.Join(err, c.Kill(id))
+}
+
 // goBackEmpty starts a node that waits to be added with the previous release on its
 // directory, and then with its own binary again.
 func (u *upgrade) goBackEmpty(id string) error {
 	if err := u.cluster.Kill(id); err != nil {
 		return err
 	}
+	outside := func() error { return u.cluster.StartOutside(id) }
 	if !waitsEmpty(previous.version) {
-		return errors.Join(u.cluster.refuses(id, u.previous, "has data format 2"), u.cluster.StartOutside(id))
+		return errors.Join(u.cluster.refuses(id, u.previous, "has data format 2"), outside())
 	}
-	return errors.Join(u.cluster.with(id, u.previous, func() error {
-		return errors.Join(u.cluster.StartOutside(id), u.cluster.Kill(id))
-	}), u.cluster.StartOutside(id))
+	return errors.Join(u.cluster.waitsOrCannotJoin(id, u.previous, outside), outside())
 }
 
 // A node loses its disk while the upgrade is half done. With this build it waits to be
@@ -710,10 +676,11 @@ func TestUpgrade_LoseDisk(t *testing.T) {
 
 // A node that has begun empty goes back to the previous release: one that waits to be
 // added, and one that still asks. The previous release has to do the same on that
-// directory, or to refuse it. Only the first store says what the node is
-// (datadir.Joining), and a release opens one store after the other. So one that refuses
-// has to do it at the first store, before it changes any of the others. This build goes
-// on with the directory afterwards.
+// directory, or to refuse it, or to say that it does not support the version of the
+// cluster. Only the first store says what the node is (datadir.Joining), and a release
+// opens one store after the other. So one that refuses the directory has to do it at the
+// first store, before it changes any of the others. This build goes on with the directory
+// afterwards.
 func TestUpgrade_GoBackWithoutData(t *testing.T) {
 	version, previous := previousRelease(t)
 	var minor int
@@ -754,8 +721,8 @@ func TestUpgrade_GoBackWithoutData(t *testing.T) {
 		must(c.Kill(lost))
 
 		if waitsEmpty(version) {
-			must(c.with(lost, previous, func() error {
-				return errors.Join(c.nodes[lost].start(), c.awaitReason(lost, tc.reason), c.Kill(lost))
+			must(c.waitsOrCannotJoin(lost, previous, func() error {
+				return errors.Join(c.nodes[lost].start(), c.awaitReason(lost, tc.reason))
 			}))
 		} else {
 			before, err := otherStores(data, shards)

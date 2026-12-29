@@ -32,6 +32,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0  # the OpenAPI document of the last release comes from its tag
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version-file: .go-version
@@ -44,6 +46,8 @@ jobs:
         run: make proto-check
       - name: The fragments of the changelog are valid
         run: make changelog-check
+      - name: The changelog announces what breaks clients of the HTTP API
+        run: make api-check
 
   # The tests of "make test" and of "make test-integration" in one run: without
   # -short, which leaves out what takes a minute. The time limit is for each package:
@@ -164,7 +168,7 @@ jobs:
       - name: gosec
         run: make gosec
 
-  # The workflows, the installer and the scripts of a release.
+  # The workflows, the installer, the scripts of a release and the alert rules.
   scripts:
     name: scripts
     runs-on: ubuntu-latest
@@ -178,6 +182,8 @@ jobs:
           cache: true
       - name: actionlint and shellcheck
         run: make lint-workflows
+      - name: The alerts fire when they should
+        run: make test-alerts
 
   npm:
     name: npm (node ${{ matrix.node }})
@@ -301,8 +307,9 @@ jobs:
         run: make lint-helm
 
   # The chart in a Kubernetes cluster made with kind (internal/charttest): three
-  # nodes form a codeQ cluster and work through an upgrade, and a release of the
-  # last chart with a Deployment moves to this one and back.
+  # nodes form a codeQ cluster and work through an upgrade, a cluster of the last
+  # release, with its published chart and image, is upgraded to this tree, and a
+  # release of the last chart with a Deployment moves to this one and back.
   helm-e2e:
     name: helm-e2e
     runs-on: ubuntu-latest

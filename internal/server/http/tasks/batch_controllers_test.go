@@ -36,10 +36,9 @@ type mockSchedulerService struct {
 	requeueDLQFunc  func(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error)
 	deleteTaskFunc  func(ctx context.Context, taskID string) error
 	// Tenant-scoped administration (ADR 0018).
-	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
-	allQueuesFunc   func(ctx context.Context) (map[string]any, error)
-	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
-	leaseFunc       func(op, taskID, workerID, tenantID string) error
+	queuesFunc  func(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
+	cleanupFunc func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
+	leaseFunc   func(op, taskID, workerID, tenantID string) error
 	// returned is the outcome of nack, defer and abandon (ADR 0016); nacked
 	// and deferred are what the last nack and the last defer asked for.
 	returned coretask.Returned
@@ -162,26 +161,15 @@ func (m *mockSchedulerService) GetTask(ctx context.Context, id string) (*domain.
 	return nil, nil
 }
 
-func (m *mockSchedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	if m.adminQueuesFunc != nil {
-		return m.adminQueuesFunc(ctx, tenantID)
-	}
-	return nil, nil
-}
-
-func (m *mockSchedulerService) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
-	if m.allQueuesFunc != nil {
-		return m.allQueuesFunc(ctx)
-	}
-	return nil, nil
-}
-
 func (m *mockSchedulerService) QueueStats(context.Context, domain.Command, string) (*domain.QueueStats, error) {
 	return nil, nil
 }
 
-func (m *mockSchedulerService) ListQueues(context.Context, domain.QueueQuery) (*domain.QueuePage, error) {
-	return &domain.QueuePage{Queues: []domain.QueueStats{}}, nil
+func (m *mockSchedulerService) ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error) {
+	if m.queuesFunc != nil {
+		return m.queuesFunc(ctx, query)
+	}
+	return nil, nil
 }
 
 func (m *mockSchedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {

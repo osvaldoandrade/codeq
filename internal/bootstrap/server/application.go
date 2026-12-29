@@ -44,7 +44,6 @@ type Application struct {
 	Engine            *gin.Engine
 	Scheduler         services.SchedulerService
 	Results           services.ResultsService
-	Subs              services.SubscriptionService
 	Queues            *queuesapp.Service
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service

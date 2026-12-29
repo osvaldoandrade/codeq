@@ -29,6 +29,9 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 				anyAuthWorker(c, claims)
 				return
 			}
+			// The token is valid, so the answer says what it lacks, unless it is
+			// a producer's too.
+			workerErr = errMissingEventTypes
 		}
 
 		claims, producerErr := validateWith(c.Request.Context(), producerValidator, header)

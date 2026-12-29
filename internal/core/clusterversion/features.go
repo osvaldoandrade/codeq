@@ -97,6 +97,7 @@ var introduced []Feature
 // The features, by the cluster version that introduces them. Version 1 is
 // v0.6.0, which can apply both catalogs, each behind a configuration key of its
 // own. Version 2 is v0.7.0 and version 3 is v0.8.0. All of them are closed.
+// Version 4 is v0.9.0 and open.
 var (
 	TopicCatalog    = introduce(1, "topic-catalog", "topic administration answers 503")
 	ScheduleCatalog = introduce(1, "schedule-catalog", "schedule administration answers 503 and no schedule fires")
@@ -112,6 +113,7 @@ var (
 	ClusterMembers  = introduce(3, "cluster-members", "listing and changing the members, and moving the leadership, answer 503")
 	WorkerNames     = introduce(3, "worker-names", "the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token")
 	ClusterBackup   = introduce(3, "cluster-backup", "the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name")
+	WorkerSubSweep  = introduce(4, "worker-subscription-sweep", "what worker subscriptions have stored stays, because a node of v0.8.0 still uses it")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

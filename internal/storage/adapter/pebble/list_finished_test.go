@@ -378,7 +378,7 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	// one lie below the prefix of the finished tasks of the first.
 	commands := []domain.Command{"render", "x/done", "a/done/b", "render/" + listTenant + "/done/c"}
 	ready := map[domain.Command]string{}
-	want := map[string]any{}
+	want := map[string]int64{}
 	for _, cmd := range commands {
 		held, err := repo.Enqueue(ctx, cmd, `{}`, 0, "", 3, "", "", "", time.Time{}, listTenant)
 		if err != nil {
@@ -395,8 +395,8 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 			t.Fatal(err)
 		}
 		ready[cmd] = waiting.ID
-		label := "codeq:q:" + string(cmd) + ":" + listTenant
-		want[label+":pending:0"], want[label+":inprog"], want[label+":delayed"] = int64(1), int64(1), int64(1)
+		label := queueLabel(string(cmd), listTenant)
+		want[label+":ready:0"], want[label+":inProgress"], want[label+":delayed"] = 1, 1, 1
 		b := db.Raw().NewBatch()
 		for i := range finished {
 			if err := b.Set(KeyDone(cmd, listTenant, uint64(i), fmt.Sprintf("done-%d", i)), []byte(domain.StatusCompleted), nil); err != nil {
@@ -438,14 +438,12 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if counted := db.waiting.queues(); len(counted) != len(commands) {
 		t.Errorf("tasks wait in %d queues, want %d: %+v", len(counted), len(commands), counted)
 	}
-	if queues, err := repo.AdminQueues(ctx, listTenant); err != nil || !maps.Equal(queues, want) {
-		t.Errorf("the queues of the tenant are %v, %v; want %v", queues, err, want)
+	if queues := queueCounts(t, repo, listTenant); !maps.Equal(queues, want) {
+		t.Errorf("the queues of the tenant are %v, want %v", queues, want)
 	}
-	if queues, err := repo.AdminQueuesAllTenants(ctx); err != nil || !maps.Equal(queues, want) {
-		t.Errorf("the queues are %v, %v; want %v", queues, err, want)
+	if queues := allQueueCounts(t, repo); !maps.Equal(queues, want) {
+		t.Errorf("the queues are %v, want %v", queues, want)
 	}
-	sameCounts(t, repo, want, domain.QueueQuery{TenantID: listTenant})
-	sameCounts(t, repo, want, domain.QueueQuery{AllTenants: true})
 	if old, err := db.oldCommands(); err != nil || !slices.Equal(old, slices.Sorted(slices.Values(commands[1:]))) {
 		t.Errorf("the old commands are %q, %v; want %q", old, err, commands[1:])
 	}

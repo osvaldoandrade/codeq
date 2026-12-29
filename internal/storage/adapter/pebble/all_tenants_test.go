@@ -3,9 +3,7 @@ package pebble
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"maps"
-	"strconv"
 	"testing"
 	"time"
 
@@ -14,15 +12,10 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// allQueueCounts reads AdminQueuesAllTenants as plain counts, and holds ListQueues to
-// them.
+// allQueueCounts returns the numbers in the list of the queues of every tenant.
 func allQueueCounts(t *testing.T, repo repository.TaskRepository) map[string]int64 {
 	t.Helper()
-	raw, err := repo.AdminQueuesAllTenants(context.Background())
-	if err != nil {
-		t.Fatalf("AdminQueuesAllTenants: %v", err)
-	}
-	return sameCounts(t, repo, raw, domain.QueueQuery{AllTenants: true})
+	return listedCounts(t, repo, domain.QueueQuery{AllTenants: true})
 }
 
 // assertAllTenantsAreCounted: the view across tenants is the views of the
@@ -43,7 +36,7 @@ func assertAllTenantsAreCounted(t *testing.T, repo repository.TaskRepository) {
 	for _, tenant := range []string{scopeTenantA, scopeTenantB, ""} {
 		maps.Copy(want, queueCounts(t, repo, tenant))
 	}
-	if want["codeq:q:render:tenant-a:pending:0"] != 2 || want["codeq:q:billing:tenant-b:pending:3"] != 1 || want["codeq:q:legacy:pending:0"] != 2 || len(want) != 8 {
+	if want["render:tenant-a:ready:0"] != 2 || want["billing:tenant-b:ready:3"] != 1 || want["legacy:ready:0"] != 2 || len(want) != 8 {
 		t.Fatalf("the views of the tenants: %v", want)
 	}
 	if got := allQueueCounts(t, repo); !maps.Equal(got, want) {
@@ -64,31 +57,18 @@ func layouts(t *testing.T) map[string]repository.TaskRepository {
 	}
 }
 
-func TestAdminQueuesAllTenants(t *testing.T) {
+func TestTheQueueListAcrossTenants(t *testing.T) {
 	for name, repo := range layouts(t) {
 		t.Run(name, func(t *testing.T) { assertAllTenantsAreCounted(t, repo) })
 	}
 }
 
-// TestAdminQueuesAllTenantsStopsWithTheRequest: the walk reads the whole
-// store, so it ends when the caller has left, and gives no partial counts.
-func TestAdminQueuesAllTenantsStopsWithTheRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	for name, repo := range layouts(t) {
-		seedTenantQueues(t, repo)
-		if out, err := repo.AdminQueuesAllTenants(ctx); !errors.Is(err, context.Canceled) || out != nil {
-			t.Errorf("%s: got %v, %v; want no counts and context.Canceled", name, out, err)
-		}
-	}
-}
-
-// TestEntryLabelNamesEveryQueue: a label names the command and the tenant the
-// key was built from, for every queue. That holds for the commands stored
+// TestEveryQueueKeyIsReadBack: a key gives back the command, the tenant, the state
+// and the priority that it was built from. That holds for the commands stored
 // before new ones had to pass domain.ValidCommand, for a tenant called like a
 // queue, and when the bytes of a sequence number or a score read like a
 // separator.
-func TestEntryLabelNamesEveryQueue(t *testing.T) {
+func TestEveryQueueKeyIsReadBack(t *testing.T) {
 	commands := []domain.Command{"render", "pending", "reports/daily", "reports/daily/eu", "a/tenant-b", "x/pending/y", "x/inprog", "/", "with space"}
 	tenants := []string{scopeTenantA, "", "pending", "inprog", "delayed", "dlq"}
 	numbers := []uint64{
@@ -96,35 +76,35 @@ func TestEntryLabelNamesEveryQueue(t *testing.T) {
 		binary.BigEndian.Uint64([]byte("/inprog/")), binary.BigEndian.Uint64([]byte("\x00\x00\x00/dlq/")), binary.BigEndian.Uint64([]byte("////////")),
 	}
 	const id = "5f0c1a4e-0000-4000-8000-000000000001"
-	check := func(key []byte, want string) {
+	type place struct {
+		command, tenant string
+		state           domain.QueueState
+		priority        int
+	}
+	check := func(key []byte, want place) {
 		t.Helper()
-		entry, ok := queuekey.Read(key, func([]byte) ([]byte, error) { return nil, ErrNotFound })
-		got := ""
-		if ok {
-			got = entryLabel(entry)
+		var got place
+		if entry, ok := queuekey.Read(key, func([]byte) ([]byte, error) { return nil, ErrNotFound }); ok {
+			got = place{string(entry.Command), string(entry.Tenant), entry.State, entry.Priority}
 		}
 		if got != want {
-			t.Errorf("%q is labeled %q, want %q", key, got, want)
+			t.Errorf("%q is read as %+v, want %+v", key, got, want)
 		}
 	}
 	for _, cmd := range commands {
 		for _, tenant := range tenants {
-			queue := "codeq:q:" + string(cmd)
-			if tenant != "" {
-				queue += ":" + tenant
-			}
 			for _, n := range numbers {
 				for _, prio := range []int{0, 5, 9} {
-					check(KeyPending(cmd, tenant, prio, n, id), queue+":pending:"+strconv.Itoa(prio))
+					check(KeyPending(cmd, tenant, prio, n, id), place{string(cmd), tenant, domain.QueueStateReady, prio})
 				}
-				check(KeyDelayed(cmd, tenant, n, id), queue+":delayed")
+				check(KeyDelayed(cmd, tenant, n, id), place{string(cmd), tenant, domain.QueueStateDelayed, 0})
 			}
-			check(KeyInprog(cmd, tenant, id), queue+":inprog")
-			check(KeyDLQ(cmd, tenant, id), queue+":dlq")
+			check(KeyInprog(cmd, tenant, id), place{string(cmd), tenant, domain.QueueStateInProgress, 0})
+			check(KeyDLQ(cmd, tenant, id), place{string(cmd), tenant, domain.QueueStateDLQ, 0})
 		}
 	}
 	for _, key := range [][]byte{nil, KeyTask(id), []byte(pQueue), []byte(pQueue + "render"), []byte(pQueue + "render/acme/other/" + id), []byte(pQueue + "/pending/"), []byte(pQueue + "render/dlq/" + id)} {
-		check(key, "")
+		check(key, place{})
 	}
 }
 
@@ -138,7 +118,7 @@ func TestOldCommandNamesShowAcrossTenants(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := map[string]int64{"codeq:q:reports/daily:tenant-a:pending:4": 1, "codeq:q:reports/daily:dlq:pending:4": 1}
+	want := map[string]int64{"reports/daily:tenant-a:ready:4": 1, "reports/daily:dlq:ready:4": 1}
 	if got := allQueueCounts(t, repo); !maps.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}

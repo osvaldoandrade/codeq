@@ -29,12 +29,12 @@ import (
 
 // enqueueEach creates tasks one after another, each in a commit of its own.
 func enqueueEach(repo interface {
-	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
+	Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error)
 }, creates []coretask.Create,
 ) []coretask.Created {
 	out := make([]coretask.Created, len(creates))
 	for i, c := range creates {
-		out[i].Task, out[i].Ready, out[i].Err = repo.EnqueueWithReady(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
+		out[i].Task, out[i].Err = repo.Enqueue(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
 	}
 	return out
 }
@@ -115,7 +115,7 @@ func (w *batchTwin) answers(t *testing.T, created []coretask.Created) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out[i] = names.Replace(string(body)) + " ready: " + strconv.FormatBool(c.Ready)
+		out[i] = names.Replace(string(body))
 	}
 	return out
 }
@@ -302,7 +302,7 @@ func (p *batchTwins) createSome(t *testing.T) {
 		case !strings.HasPrefix(want[i], "{"):
 		case !strings.Contains(want[i], fmt.Sprintf(`%q:"%d"`, madeBy, p.creates-len(creates)+i+1)):
 			what = "the task of an earlier create"
-		case strings.HasSuffix(want[i], "true"):
+		case strings.Contains(want[i], fmt.Sprintf(`"lastKnownLocation":%q`, domain.LocationPending)):
 			what = "a ready task"
 		default:
 			what = "a delayed task"
@@ -609,7 +609,7 @@ func TestTheRepositoryOfAShardCreatesABatch(t *testing.T) {
 		t.Fatalf("%d commits", writes)
 	}
 	for i, c := range created {
-		if got := f.claim(t, "one-shard"); got.ID != c.Task.ID || !c.Ready {
+		if got := f.claim(t, "one-shard"); got.ID != c.Task.ID {
 			t.Fatalf("claim %d got %s, want %s", i, got.ID, c.Task.ID)
 		}
 	}
@@ -960,6 +960,7 @@ func TestACreateWaitsForTheBatchWithItsKey(t *testing.T) {
 				create := func(n int) func() error {
 					return func() error {
 						creates := plainCreates(cmd, 3)
+						creates[1].Context = domain.WithTaskMetadata(creates[1].Context, map[string]string{madeBy: strconv.Itoa(n)})
 						give(&creates[1])
 						if orders[n] {
 							got[n] = f.repo.EnqueueMany(creates)[1]
@@ -972,8 +973,10 @@ func TestACreateWaitsForTheBatchWithItsKey(t *testing.T) {
 				if first, second := interleave(f.db, create(0), create(1)); first != nil || second != nil {
 					t.Fatalf("%v, %v", first, second)
 				}
-				if got[0].Task.ID != got[1].Task.ID || !got[0].Ready || got[1].Ready {
-					t.Fatalf("one key has made %+v and %+v", got[0], got[1])
+				for n, c := range got {
+					if c.Task.ID != got[0].Task.ID || c.Task.Metadata[madeBy] != "0" {
+						t.Fatalf("create %d got %+v, want the task that create 0 has made", n, c.Task)
+					}
 				}
 			})
 		}

@@ -60,17 +60,17 @@ func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFun
 var (
 	errMissingAuthorization = domain.ErrUnauthorized.Withf("missing Authorization header")
 	errInvalidAuthorization = domain.ErrUnauthorized.Withf("invalid Authorization header (use 'Bearer <token>')")
-	errMissingEventTypes    = domain.ErrUnauthorized.Withf("the token has no eventTypes")
-	errMissingScope         = domain.ErrUnauthorized.Withf("the token has no scope")
-	errMissingSubject       = domain.ErrUnauthorized.Withf("a worker token must name its subject")
 	errInvalidToken         = domain.ErrUnauthorized.Withf("invalid token")
 )
 
 // The answers to a valid token that does not allow the request.
 var (
-	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
-	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
-	errNoWorkerScope   = domain.ErrForbidden.Withf("the token has no worker scope")
+	errTenantClaims      = domain.ErrForbidden.Withf("invalid tenant claims")
+	errTopicController   = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
+	errMissingEventTypes = domain.ErrForbidden.Withf("the token has no eventTypes")
+	errMissingScope      = domain.ErrForbidden.Withf("the token has no scope")
+	errMissingSubject    = domain.ErrForbidden.Withf("a worker token must name its subject")
+	errNoWorkerScope     = domain.ErrForbidden.Withf("the token has no worker scope")
 )
 
 // A server without a validator refuses every token, and says why in its log.

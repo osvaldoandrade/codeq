@@ -102,7 +102,7 @@ func TestABlankGrantReadsLikeNoGrant(t *testing.T) {
 			continue
 		}
 		rec, kind := as(refused)
-		expectRefusal(t, rec, errInvalidToken)
+		expectRefusal(t, rec, errMissingEventTypes)
 		if kind != nil {
 			t.Errorf("%s: goes on as %v", name, kind)
 		}
@@ -163,11 +163,11 @@ func TestEitherValidatorLeadsToTheSameAnswer(t *testing.T) {
 		claims *auth.Claims
 		status int
 	}{
-		"nothing":                        {apiKey(nil, nil), http.StatusUnauthorized},
-		"worker scopes without a grant":  {apiKey([]string{auth.ScopeClaim}, nil), http.StatusUnauthorized},
-		"worker scopes and blank grants": {apiKey([]string{auth.ScopeClaim}, []string{"", " "}), http.StatusUnauthorized},
+		"nothing":                        {apiKey(nil, nil), http.StatusForbidden},
+		"worker scopes without a grant":  {apiKey([]string{auth.ScopeClaim}, nil), http.StatusForbidden},
+		"worker scopes and blank grants": {apiKey([]string{auth.ScopeClaim}, []string{"", " "}), http.StatusForbidden},
 		"a blank grant and a command":    {apiKey([]string{auth.ScopeClaim}, []string{" ", "render"}), http.StatusNoContent},
-		"a grant without a scope":        {apiKey(nil, grant), http.StatusUnauthorized},
+		"a grant without a scope":        {apiKey(nil, grant), http.StatusForbidden},
 		"a grant and an unrelated scope": {apiKey([]string{auth.ScopeSchedulesManage}, grant), http.StatusForbidden},
 		"a grant and another operation":  {apiKey([]string{auth.ScopeNack}, grant), http.StatusForbidden},
 		"a grant and the scope":          {apiKey([]string{auth.ScopeClaim}, grant), http.StatusNoContent},
@@ -235,7 +235,7 @@ func TestAnUnavailableValidatorIsNoRefusal(t *testing.T) {
 		"no producer validator, and the worker's could not":       {down, nil, http.StatusServiceUnavailable},
 		"no producer validator, and the worker's refused it":      {refused, nil, http.StatusUnauthorized},
 		"a producer validator that returns no claims":             {refused, fakeValidator{"x": nil}, http.StatusUnauthorized},
-		"a worker token without its grant, for both validators":   {producer, producer, http.StatusUnauthorized},
+		"a worker token without its grant, for both validators":   {producer, producer, http.StatusForbidden},
 		"no grant for the worker validator, one for the producer": {producer, worker, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {

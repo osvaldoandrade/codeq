@@ -29,14 +29,12 @@ var (
 // what it is asked for, in order.
 type fakeStore struct {
 	paused  *domain.QueuePause
-	ready   int
 	purge   domain.QueuePurge
 	failing string // the name of the call that fails
 	calls   []string
 
 	purgeState domain.QueueState
 	purgeLimit int
-	listCtx    context.Context
 }
 
 func (f *fakeStore) did(call string) error {
@@ -70,20 +68,6 @@ func (f *fakeStore) Resume(context.Context, domain.Command, string) (domain.Queu
 
 func (f *fakeStore) AwaitClaims(context.Context) error { return f.did("await claims") }
 
-func (f *fakeStore) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, _ string) (*domain.TaskPage, error) {
-	f.listCtx = ctx
-	if err := f.did("list"); err != nil {
-		return nil, err
-	}
-	page := &domain.TaskPage{}
-	if cmd == testCmd && tenantID == testTenant && state == domain.QueueStateReady && len(metadata) == 0 {
-		for range min(f.ready, limit) {
-			page.Tasks = append(page.Tasks, &domain.Task{})
-		}
-	}
-	return page, nil
-}
-
 func (f *fakeStore) PurgeQueue(_ context.Context, _ domain.Command, _ string, state domain.QueueState, limit int) (*domain.QueuePurge, error) {
 	f.purgeState, f.purgeLimit = state, limit
 	if err := f.did("purge"); err != nil {
@@ -91,12 +75,6 @@ func (f *fakeStore) PurgeQueue(_ context.Context, _ domain.Command, _ string, st
 	}
 	out := f.purge
 	return &out, nil
-}
-
-func (f *fakeStore) NotifyQueueReady(ctx context.Context, cmd domain.Command, tenantID string) {
-	if cmd == testCmd && tenantID == testTenant && ctx.Err() == nil {
-		_ = f.did("notify")
-	}
 }
 
 func (f *fakeStore) requireCalls(t *testing.T, what string, want ...string) {
@@ -116,7 +94,7 @@ type fixture struct {
 
 func newFixture() *fixture {
 	f := &fixture{store: &fakeStore{}}
-	f.Service = NewService(f.store, f.store, f.store, func() error { return f.unavailable }, slog.New(slog.NewTextHandler(&f.log, nil)), func() time.Time { return testNow })
+	f.Service = NewService(f.store, f.store, func() error { return f.unavailable }, slog.New(slog.NewTextHandler(&f.log, nil)), func() time.Time { return testNow })
 	return f
 }
 
@@ -157,65 +135,36 @@ func TestPauseReturnsOnceNoClaimCanTakeATask(t *testing.T) {
 	}
 }
 
-func TestResumeTellsTheSubscriptionsOfTasksThatWait(t *testing.T) {
+func TestResume(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture()
-	pause := func() {
-		t.Helper()
-		if _, err := f.Pause(ctx, testCmd, testTenant, testUser, ""); err != nil {
-			t.Fatal(err)
-		}
-		f.store.calls = nil
-		f.logged()
-	}
-	resume := func(ctx context.Context) {
+	resume := func() {
 		t.Helper()
 		if err := f.Resume(ctx, testCmd, testTenant, "bob", "fixed"); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	resume(ctx)
+	resume()
 	f.store.requireCalls(t, "resume of a queue that is not paused", "resume")
 	if log := f.logged(); log != "" {
 		t.Fatalf("a resume that changed nothing was logged: %s", log)
 	}
 
-	pause()
-	resume(ctx)
-	f.store.requireCalls(t, "resume of an empty queue", "resume", "list")
+	if _, err := f.Pause(ctx, testCmd, testTenant, testUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.store.calls = nil
+	resume()
+	f.store.requireCalls(t, "resume", "resume")
 	if log := f.logged(); !strings.Contains(log, "event=codeq_queue_resumed command=render tenant=tenant-a by=bob reason=fixed") || !strings.Contains(log, "pausedBy=alice") {
 		t.Fatalf("log: %s", log)
 	}
 
-	f.store.ready = 3
-	pause()
-	resume(ctx)
-	f.store.requireCalls(t, "resume of a queue with tasks", "resume", "list", "notify")
-
-	// The one who asked leaves as soon as the queue is resumed.
-	pause()
-	gone, leave := context.WithCancel(ctx)
-	leave()
-	resume(gone)
-	f.store.requireCalls(t, "resume by somebody who left", "resume", "list", "notify")
-	if f.store.listCtx.Err() != nil {
-		t.Fatal("the notification ends with the request")
-	}
-
-	// The queue is resumed, whatever comes of the notification.
-	pause()
-	f.store.failing = "list"
-	resume(ctx)
-	f.store.requireCalls(t, "resume with a failing listing", "resume", "list")
-	if log := f.logged(); !strings.Contains(log, "event=codeq_queue_resume_not_notified") {
-		t.Fatalf("log: %s", log)
-	}
 	f.store.failing = "resume"
 	if err := f.Resume(ctx, testCmd, testTenant, testUser, ""); !errors.Is(err, errBroken) {
 		t.Fatalf("resume with a failing store: %v", err)
 	}
-	f.store.requireCalls(t, "resume with a failing store", "resume")
 }
 
 func TestPurge(t *testing.T) {

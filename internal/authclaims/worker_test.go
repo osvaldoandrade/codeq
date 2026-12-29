@@ -24,7 +24,7 @@ func producerToken(scopes, eventTypes []string) *auth.Claims {
 
 func TestIsWorker(t *testing.T) {
 	t.Parallel()
-	all := []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"}
+	all := []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"}
 	binding := producerToken([]string{auth.ScopeClaim}, []string{testRender})
 	binding.Raw[BindingClaim] = map[string]any{}
 	for name, tc := range map[string]struct {
@@ -32,7 +32,7 @@ func TestIsWorker(t *testing.T) {
 		want   bool
 	}{
 		"worker scopes and a grant":                       {producerToken([]string{auth.ScopeClaim, auth.ScopeResult}, []string{testRender}), true},
-		"one worker scope among others, and the wildcard": {producerToken([]string{auth.ScopeAdmin, auth.ScopeSubscribe}, []string{"*"}), true},
+		"one worker scope among others, and the wildcard": {producerToken([]string{auth.ScopeAdmin, auth.ScopeNack}, []string{"*"}), true},
 		"a grant that names a reserved command":           {producerToken([]string{auth.ScopeClaim}, []string{testReserved}), true},
 
 		"no scope and no grant":         {producerToken(nil, nil), false},
@@ -42,6 +42,8 @@ func TestIsWorker(t *testing.T) {
 		// Its event types let it create the command, not claim it.
 		"a producer of a reserved command": {producerToken(nil, []string{testReserved}), false},
 		"scopes that only look alike":      {producerToken([]string{"codeq:claims", "claim", "codeq:"}, []string{"*"}), false},
+		// It opened the worker subscriptions, which v0.9.0 has removed.
+		"a scope that opens nothing any more": {producerToken([]string{"codeq:subscribe"}, []string{testRender}), false},
 
 		"a topic controller":                  {producerToken([]string{auth.ScopeTopicsManage}, nil), false},
 		"a topic controller that is a worker": {producerToken(append(slices.Clone(all), auth.ScopeTopicsManage), []string{"*"}), false},

@@ -255,11 +255,11 @@ func TestTheListOfTheQueuesNamesThePausedOnes(t *testing.T) {
 			mustPause(t, states, "old/name", scopeTenantB)
 			mustPause(t, states, "mail", "")
 
-			const task, paused = "codeq:q:render:tenant-a:pending:0", "codeq:q:render:tenant-a:paused"
+			const task, paused = "render:tenant-a:ready:0", "render:tenant-a:paused"
 			for tenant, want := range map[string]map[string]int64{
 				scopeTenantA: {task: 1, paused: 1},
-				scopeTenantB: {"codeq:q:old/name:tenant-b:paused": 1},
-				"":           {"codeq:q:mail:paused": 1},
+				scopeTenantB: {"old/name:tenant-b:paused": 1},
+				"":           {"mail:paused": 1},
 				"tenant-c":   {},
 			} {
 				if got := queueCounts(t, repo, tenant); !maps.Equal(got, want) {
@@ -267,7 +267,7 @@ func TestTheListOfTheQueuesNamesThePausedOnes(t *testing.T) {
 				}
 			}
 			mustResume(t, states, "Render", scopeTenantA)
-			want := map[string]int64{task: 1, "codeq:q:old/name:tenant-b:paused": 1, "codeq:q:mail:paused": 1}
+			want := map[string]int64{task: 1, "old/name:tenant-b:paused": 1, "mail:paused": 1}
 			if all := allQueueCounts(t, repo); !maps.Equal(all, want) {
 				t.Errorf("the operator sees %v, want %v", all, want)
 			}

@@ -57,38 +57,36 @@ type Config struct {
 	// access, so it is off unless set, whatever Env is; never enable it
 	// outside development. The server logs a warning at startup while it is
 	// on. Env DEV_ALLOW_ROLE_HEADER.
-	DevAllowRoleHeader                 bool            `yaml:"devAllowRoleHeader"`
-	DefaultLeaseSeconds                int             `yaml:"defaultLeaseSeconds"`
-	RequeueInspectLimit                int             `yaml:"requeueInspectLimit"`
-	LocalArtifactsDir                  string          `yaml:"localArtifactsDir"`
-	MaxAttemptsDefault                 int             `yaml:"maxAttemptsDefault"`
-	MaxDeferralsDefault                int             `yaml:"maxDeferralsDefault"`
-	AbsoluteIdentityBudget             int             `yaml:"absoluteExpiryMaxIdentitiesPerShard"`
-	BackoffPolicy                      string          `yaml:"backoffPolicy"`
-	BackoffBaseSeconds                 int             `yaml:"backoffBaseSeconds"`
-	BackoffMaxSeconds                  int             `yaml:"backoffMaxSeconds"`
-	WorkerJwksURL                      string          `yaml:"workerJwksUrl"`
-	WorkerAudience                     string          `yaml:"workerAudience"`
-	WorkerIssuer                       string          `yaml:"workerIssuer"`
-	WorkerAuthProvider                 string          `yaml:"workerAuthProvider"`
-	WorkerAuthConfig                   json.RawMessage `yaml:"-"`
-	AllowedClockSkewSeconds            int             `yaml:"allowedClockSkewSeconds"`
-	WebhookHmacSecret                  string          `yaml:"webhookHmacSecret"`
-	SubscriptionMinIntervalSeconds     int             `yaml:"subscriptionMinIntervalSeconds"`     // deprecated and without effect, see Deprecations
-	SubscriptionCleanupIntervalSeconds int             `yaml:"subscriptionCleanupIntervalSeconds"` // deprecated, see Deprecations
-	ResultWebhookMaxAttempts           int             `yaml:"resultWebhookMaxAttempts"`
-	ResultWebhookBaseBackoffSeconds    int             `yaml:"resultWebhookBaseBackoffSeconds"`
-	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
-	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
-	Raft                               RaftConfig      `yaml:"raft"`
-	TLS                                TLSConfig       `yaml:"tls"`
-	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
-	Limits                             LimitsConfig    `yaml:"limits"`
-	Audit                              AuditConfig     `yaml:"audit"`
-	Shutdown                           ShutdownConfig  `yaml:"shutdown"`
-	Metrics                            MetricsConfig   `yaml:"metrics"`
-	Storage                            StorageConfig   `yaml:"storage"`
-	Memory                             MemoryConfig    `yaml:"memory"`
+	DevAllowRoleHeader              bool            `yaml:"devAllowRoleHeader"`
+	DefaultLeaseSeconds             int             `yaml:"defaultLeaseSeconds"`
+	RequeueInspectLimit             int             `yaml:"requeueInspectLimit"`
+	LocalArtifactsDir               string          `yaml:"localArtifactsDir"`
+	MaxAttemptsDefault              int             `yaml:"maxAttemptsDefault"`
+	MaxDeferralsDefault             int             `yaml:"maxDeferralsDefault"`
+	AbsoluteIdentityBudget          int             `yaml:"absoluteExpiryMaxIdentitiesPerShard"`
+	BackoffPolicy                   string          `yaml:"backoffPolicy"`
+	BackoffBaseSeconds              int             `yaml:"backoffBaseSeconds"`
+	BackoffMaxSeconds               int             `yaml:"backoffMaxSeconds"`
+	WorkerJwksURL                   string          `yaml:"workerJwksUrl"`
+	WorkerAudience                  string          `yaml:"workerAudience"`
+	WorkerIssuer                    string          `yaml:"workerIssuer"`
+	WorkerAuthProvider              string          `yaml:"workerAuthProvider"`
+	WorkerAuthConfig                json.RawMessage `yaml:"-"`
+	AllowedClockSkewSeconds         int             `yaml:"allowedClockSkewSeconds"`
+	WebhookHmacSecret               string          `yaml:"webhookHmacSecret"`
+	ResultWebhookMaxAttempts        int             `yaml:"resultWebhookMaxAttempts"`
+	ResultWebhookBaseBackoffSeconds int             `yaml:"resultWebhookBaseBackoffSeconds"`
+	ResultWebhookMaxBackoffSeconds  int             `yaml:"resultWebhookMaxBackoffSeconds"`
+	RateLimit                       RateLimitConfig `yaml:"rateLimit"`
+	Raft                            RaftConfig      `yaml:"raft"`
+	TLS                             TLSConfig       `yaml:"tls"`
+	Webhooks                        WebhooksConfig  `yaml:"webhooks"`
+	Limits                          LimitsConfig    `yaml:"limits"`
+	Audit                           AuditConfig     `yaml:"audit"`
+	Shutdown                        ShutdownConfig  `yaml:"shutdown"`
+	Metrics                         MetricsConfig   `yaml:"metrics"`
+	Storage                         StorageConfig   `yaml:"storage"`
+	Memory                          MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
 	// non-empty (e.g. ":9091"). Use this to escape the HTTP middleware
 	// tax on the claim+result hot path — one stream per worker carries
@@ -278,7 +276,6 @@ func overlay(f *file, errs []error) (*Config, []error) {
 	}
 	c := f.config()
 	errs = append(errs, c.dropProducerAsWorker(f.AllowProducerAsWorker)...)
-	c.noteSubscriptionSettings(f.keys)
 	errs = append(errs, removedVariables()...)
 	errs = append(errs, applyEnvironment(c, os.Getenv)...)
 	if !usable {
@@ -432,7 +429,7 @@ func applyIdentityEnv(env *environment, c *Config) {
 	env.text(&c.LocalArtifactsDir, "LOCAL_ARTIFACTS_DIR")
 }
 
-// applyTaskPolicyEnv reads the retry, lease, webhook and subscription overrides.
+// applyTaskPolicyEnv reads the retry, lease and webhook overrides.
 func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.integer(&c.DefaultLeaseSeconds, "DEFAULT_LEASE_SECONDS")
 	env.integer(&c.RequeueInspectLimit, "REQUEUE_INSPECT_LIMIT")
@@ -447,8 +444,6 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
 	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
 	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
-	env.integer(&c.SubscriptionMinIntervalSeconds, envSubscriptionMinInterval)
-	env.integer(&c.SubscriptionCleanupIntervalSeconds, envSubscriptionCleanupInterval)
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
 	env.integer(&c.ResultWebhookMaxBackoffSeconds, "RESULT_WEBHOOK_MAX_BACKOFF_SECONDS")
@@ -525,14 +520,8 @@ func applyDefaults(c *Config) {
 	if c.AllowedClockSkewSeconds <= 0 {
 		c.AllowedClockSkewSeconds = 60
 	}
-	if c.SubscriptionMinIntervalSeconds <= 0 {
-		c.SubscriptionMinIntervalSeconds = 5
-	}
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000
-	}
-	if c.SubscriptionCleanupIntervalSeconds <= 0 {
-		c.SubscriptionCleanupIntervalSeconds = 60
 	}
 	if c.ResultWebhookMaxAttempts <= 0 {
 		c.ResultWebhookMaxAttempts = 5
@@ -664,7 +653,7 @@ func missingInProd(c *Config) []error {
 	)
 	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
 	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
-	webhooks := c.SubscriptionMinIntervalSeconds > 0 || c.ResultWebhookMaxAttempts > 0
+	webhooks := c.ResultWebhookMaxAttempts > 0
 	var errs []error
 	for _, setting := range []struct {
 		needed     bool

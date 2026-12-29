@@ -36,14 +36,14 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 					continue
 				}
 				r := s.request(row, token)
-				s.expect(r, http.StatusUnauthorized, domain.ErrUnauthorized.Code, from+", "+row)
+				s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, from+", "+row)
 				if r.body["message"] != "the token has no eventTypes" {
 					t.Errorf("%s, %q, %s: %s", from, eventTypes, row, r.raw)
 				}
 				asked++
 			}
-			if asked < 10 {
-				t.Fatalf("%d worker routes were called, want at least 10", asked)
+			if asked < 9 {
+				t.Fatalf("%d worker routes were called, want at least 9", asked)
 			}
 			if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.Unauthenticated {
 				t.Errorf("%s, %q on the stream: %v, want %s", from, eventTypes, err, codes.Unauthenticated)
@@ -60,6 +60,29 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 		id = s.createTask(s.producerToken(isoTenantA), command)
 		if task, err := s.streamClaim(token, command); err != nil || task.GetId() != id {
 			t.Fatalf("%s: claimed %v on the stream, %v; want task %s", from, task, err, id)
+		}
+	}
+}
+
+// TestAWorkerTokenWithoutAGrantReadsNothing: some routes take the tokens of producers
+// and of workers. A worker token without a grant is neither, and hears what it lacks.
+func TestAWorkerTokenWithoutAGrantReadsNothing(t *testing.T) {
+	s := newBindingSuite(t)
+	scopes := strings.Fields(isoWorkerScopes)
+	forWorkers := func(claims map[string]any) { claims[claimAudience] = topicTestWorkerAudience }
+	for _, row := range []string{"GET /v1/codeq/tasks/:id", "GET /v1/codeq/tasks/:id/result", "GET /v1/codeq/raft/status"} {
+		r := s.request(row, s.scopedToken(isoTenantA, scopes, nil, forWorkers))
+		s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, row)
+		if r.body["message"] != "the token has no eventTypes" {
+			t.Errorf("%s: %s", row, r.raw)
+		}
+		for who, token := range map[string]string{
+			"a worker with a grant": s.scopedToken(isoTenantA, scopes, []string{"*"}, forWorkers),
+			"a producer":            s.scopedToken(isoTenantA, nil, nil),
+		} {
+			if r := s.request(row, token); !opened(r) {
+				t.Errorf("%s, %s: %d %s", row, who, r.status, r.raw)
+			}
 		}
 	}
 }

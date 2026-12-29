@@ -86,7 +86,6 @@ const (
 	keyDedupe  = "deduplicationKey"
 	keyTaskID  = "taskId"
 	keyDelay   = "delaySeconds"
-	keyTTL     = "ttlSeconds"
 	codeTaskID = "task_id_conflict"
 
 	// backgroundCleanupEvery is how often the server's own retention sweep
@@ -111,19 +110,14 @@ type isolationWorld struct {
 	producerA, workerA, adminA string
 	producerB, workerB, adminB string
 	adminC                     string
-	// tasks are tenant A's tasks by state, and subscription its
-	// subscription, which calls hookA.
-	tasks        map[string]string
-	subscription string
-	hookA        *hookReceiver
+	// tasks are tenant A's tasks by state.
+	tasks map[string]string
 	// pastRetention is a finished task of tenant A whose retention has
 	// ended. The server's own sweep removes it sooner or later, so it is not
 	// one of tasks.
 	pastRetention string
 	// opened is a time before the server started.
 	opened time.Time
-	// hooksB are the callbacks of the subscriptions tenant B created.
-	hooksB []*hookReceiver
 	// baseline is tenant A's view of its objects before tenant B acted.
 	baseline map[string]string
 }
@@ -137,8 +131,6 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.producerA, w.workerA, w.adminA = w.producerToken(isoTenantA), w.workerToken(isoTenantA, confWorkerID), w.adminToken(isoTenantA)
 	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, "worker-of-tenant-b"), w.adminToken(isoTenantB)
 	w.adminC = w.adminToken("tenant-c")
-	w.hookA = newHookReceiver(t)
-	w.subscription = w.subscribeE2E(w.workerA, w.hookA.url, confCommands...)
 
 	w.tasks[taskReady] = w.createA(map[string]any{keyCommand: confReady, keyIdempotency: confKey})
 	w.tasks[taskReady2] = w.createA(map[string]any{keyCommand: confReady})
@@ -172,7 +164,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 
 	w.baseline = w.snapshot()
 	for name, view := range w.baseline {
-		if !strings.HasPrefix(view, "20") && name != keyNotifications {
+		if !strings.HasPrefix(view, "20") {
 			t.Fatalf("tenant A cannot read its own %s: %s", name, view)
 		}
 	}
@@ -272,7 +264,6 @@ func (w *isolationWorld) finishA(id string) {
 // Names of what a snapshot holds besides the objects themselves.
 const (
 	keyTrail            = "audit trail"
-	keyNotifications    = "notifications to its subscription"
 	replayOfKey         = "create with its idempotency key"
 	replayOfStreamKey   = "create with the idempotency key it used on the stream"
 	replayOfDedupe      = "create with its deduplication key"
@@ -299,15 +290,13 @@ func (w *isolationWorld) snapshot() map[string]string {
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
-		"queue list":                  read(pathQueueList),
-		"queue counts":                read(pathAdminQueues),
+		"queue list":                  read(pathAdminQueues),
 		keyTrail:                      read(pathAudit),
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
 		replayOfDedupe:                replay(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
 		replayOfKeyedKey:              replay(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyIdempotency: confKey}),
 		replayOfKeyedDedupe:           replay(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe}),
-		keyNotifications:              strconv.FormatInt(w.hookA.hits.Load(), 10),
 	}
 	for state, id := range w.tasks {
 		view[state+" task"] = read(pathTasks + "/" + id)
@@ -462,9 +451,6 @@ func isolationCases() map[string]isolationCase {
 		"POST /v1/codeq/tasks/:id/result":    lease("result", map[string]any{keyStatus: statusCompleted, keyResult: map[string]any{"by": isoTenantB}}),
 		"POST /v1/codeq/tasks/batch/results": {run: (*isolationWorld).batchResultsCase},
 
-		"POST /v1/codeq/workers/subscriptions":               {run: (*isolationWorld).subscribeCase},
-		"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {run: (*isolationWorld).subscriptionHeartbeatCase},
-
 		"GET /v1/codeq/tasks/:id":        {run: (*isolationWorld).readTaskCase},
 		"GET /v1/codeq/tasks/:id/result": {run: (*isolationWorld).readResultCase},
 
@@ -569,8 +555,6 @@ func TestTenantIsolationConformance(t *testing.T) {
 	for _, key := range slices.Sorted(maps.Keys(messages)) {
 		w.runCase("stream "+key, messages[key])
 	}
-
-	w.subscriptionsHearOnlyTheirTenant()
 }
 
 // TestConformanceTablesRejectWhatHasNoCase holds the suite to its own rule:
@@ -605,10 +589,10 @@ func TestConformanceTablesRejectWhatHasNoCase(t *testing.T) {
 
 // exemptCase calls a route that is exempt from the table as tenant B and
 // requires that its answer names nothing of tenant A: not the tenant, not a
-// task, not its subscription and not a payload.
+// task and not a payload.
 func (w *isolationWorld) exemptCase(path string) {
 	r := w.call(http.MethodGet, path, w.adminB, nil)
-	owned := []string{isoTenantA, confSecret, w.subscription, w.pastRetention}
+	owned := []string{isoTenantA, confSecret, w.pastRetention}
 	for _, id := range w.tasks {
 		owned = append(owned, id)
 	}
@@ -616,41 +600,6 @@ func (w *isolationWorld) exemptCase(path string) {
 		if strings.Contains(r.raw, mark) {
 			w.t.Errorf("GET %s is listed as exempt and its answer names %q of tenant A", path, mark)
 		}
-	}
-}
-
-// subscriptionsHearOnlyTheirTenant closes the suite: tenant A still renews
-// its subscription, a task of tenant A that becomes ready notifies it and no
-// subscription of tenant B, and a task of tenant B does the reverse.
-func (w *isolationWorld) subscriptionsHearOnlyTheirTenant() {
-	w.t.Helper()
-	renewed := w.call(http.MethodPost, pathSubscriptions+"/"+w.subscription+"/heartbeat", w.workerA, map[string]any{keyTTL: 600})
-	w.expect(renewed, http.StatusOK, "", "tenant A renews its subscription")
-	if len(w.hooksB) == 0 {
-		w.t.Fatal("no case subscribed as tenant B")
-	}
-	heard := func() (a int64, b []int64) {
-		for _, hook := range w.hooksB {
-			b = append(b, hook.hits.Load())
-		}
-		return w.hookA.hits.Load(), b
-	}
-	plusOne := func(counts []int64) []int64 {
-		next := make([]int64, len(counts))
-		for i, n := range counts {
-			next[i] = n + 1
-		}
-		return next
-	}
-
-	a0, b0 := heard()
-	w.createA(map[string]any{keyCommand: confReady})
-	if a, b := heard(); a != a0+1 || !slices.Equal(b, b0) {
-		w.t.Errorf("a task of tenant A became ready: its subscription heard %d notifications and tenant B's %v; want %d and %v", a, b, a0+1, b0)
-	}
-	w.ownTask(confReady)
-	if a, b := heard(); a != a0+1 || !slices.Equal(b, plusOne(b0)) {
-		w.t.Errorf("a task of tenant B became ready: tenant A's subscription heard %d notifications and tenant B's %v; want %d and %v", a, b, a0+1, plusOne(b0))
 	}
 }
 
@@ -810,21 +759,6 @@ func (w *isolationWorld) taskIDs() (ids, names []string) {
 	return ids, names
 }
 
-// ---------------------------------------------------------- subscriptions
-
-// subscribeCase: tenant B subscribes to the commands tenant A has tasks in.
-// The suite closes by checking that no task of tenant A notifies it.
-func (w *isolationWorld) subscribeCase() {
-	hook := newHookReceiver(w.root)
-	w.hooksB = append(w.hooksB, hook)
-	w.subscribeE2E(w.workerB, hook.url, confCommands...)
-}
-
-func (w *isolationWorld) subscriptionHeartbeatCase() {
-	path := func(id string) string { return pathSubscriptions + "/" + id + "/heartbeat" }
-	w.expectAsMissing(w.workerB, post(path, map[string]any{keyTTL: 1}), map[string]string{"subscription": w.subscription}, uuid.NewString())
-}
-
 // ------------------------------------------------------------------ reads
 
 func (w *isolationWorld) readTaskCase() {
@@ -946,12 +880,10 @@ func (w *isolationWorld) listSchedulesCase() {
 // queueListCase: nothing of tenant A is in the lists of tenant B, and a cursor from
 // tenant A's list is no cursor for it.
 func (w *isolationWorld) queueListCase() {
-	for path, empty := range map[string]string{pathAdminQueues: `{}`, pathQueueList: `{"queues":[]}`} {
-		if got := w.sameAsTenantC(http.MethodGet, path, nil); got.raw != empty {
-			w.t.Fatalf("queue list of tenant B at %s: %s", path, got.raw)
-		}
+	if got := w.sameAsTenantC(http.MethodGet, pathAdminQueues, nil); got.raw != noQueues {
+		w.t.Fatalf("queue list of tenant B: %s", got.raw)
 	}
-	w.expectNoCursor(pathQueueList)
+	w.expectNoCursor(pathAdminQueues + "?allTenants=false")
 }
 
 // expectNoCursor requires that the cursor of tenant A's first page of a listing gets
@@ -1009,9 +941,8 @@ func (w *isolationWorld) whilePaused(act func()) {
 			w.expect(r, http.StatusOK, "", action+" as tenant A")
 		}
 	}
-	notified := func() string { return strconv.FormatInt(w.hookA.hits.Load(), 10) }
 	view := func() string {
-		all := []string{"notifications: " + notified(), w.call(http.MethodGet, pathAudit, w.adminA, nil).raw}
+		all := []string{w.call(http.MethodGet, pathAudit, w.adminA, nil).raw}
 		for _, command := range confCommands {
 			all = append(all, w.call(http.MethodGet, pathAdminQueues+"/"+command, w.adminA, nil).raw)
 		}
@@ -1024,9 +955,7 @@ func (w *isolationWorld) whilePaused(act func()) {
 		w.t.Errorf("tenant A's paused queues changed:\n before %s\n after  %s", before, after)
 	}
 	each("resume")
-	// Its own resume tells tenant A's subscription about the tasks that wait,
-	// and what tenant A did is in its trail.
-	w.baseline[keyNotifications] = notified()
+	// What tenant A did is in its trail.
 	w.baseline[keyTrail] = w.snapshot()[keyTrail]
 }
 

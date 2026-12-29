@@ -45,31 +45,29 @@ func exampleConfig(t *testing.T, port int) *config.Config {
 		t.Fatalf("persistence config: %v", err)
 	}
 	return &config.Config{
-		Port:                               port,
-		Timezone:                           "UTC",
-		LogLevel:                           "error",
-		LogFormat:                          "json",
-		Env:                                "prod",
-		DefaultLeaseSeconds:                60,
-		RequeueInspectLimit:                50,
-		LocalArtifactsDir:                  t.TempDir(),
-		MaxAttemptsDefault:                 5,
-		BackoffPolicy:                      "fixed",
-		BackoffBaseSeconds:                 1,
-		BackoffMaxSeconds:                  3,
-		WebhookHmacSecret:                  "secret",
-		WorkerAudience:                     "codeq-worker",
-		SubscriptionMinIntervalSeconds:     5,
-		SubscriptionCleanupIntervalSeconds: 60,
-		ResultWebhookMaxAttempts:           3,
-		ResultWebhookBaseBackoffSeconds:    1,
-		ResultWebhookMaxBackoffSeconds:     2,
-		ProducerAuthProvider:               providerName,
-		ProducerAuthConfig:                 json.RawMessage(producerKeys),
-		WorkerAuthProvider:                 providerName,
-		WorkerAuthConfig:                   json.RawMessage(workerKeys),
-		PersistenceProvider:                "pebble",
-		PersistenceConfig:                  persistence,
+		Port:                            port,
+		Timezone:                        "UTC",
+		LogLevel:                        "error",
+		LogFormat:                       "json",
+		Env:                             "prod",
+		DefaultLeaseSeconds:             60,
+		RequeueInspectLimit:             50,
+		LocalArtifactsDir:               t.TempDir(),
+		MaxAttemptsDefault:              5,
+		BackoffPolicy:                   "fixed",
+		BackoffBaseSeconds:              1,
+		BackoffMaxSeconds:               3,
+		WebhookHmacSecret:               "secret",
+		WorkerAudience:                  "codeq-worker",
+		ResultWebhookMaxAttempts:        3,
+		ResultWebhookBaseBackoffSeconds: 1,
+		ResultWebhookMaxBackoffSeconds:  2,
+		ProducerAuthProvider:            providerName,
+		ProducerAuthConfig:              json.RawMessage(producerKeys),
+		WorkerAuthProvider:              providerName,
+		WorkerAuthConfig:                json.RawMessage(workerKeys),
+		PersistenceProvider:             "pebble",
+		PersistenceConfig:               persistence,
 	}
 }
 
@@ -213,8 +211,8 @@ func TestTheExampleServesAndAuthenticatesWithItsProvider(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(answer, task.ID) {
 		t.Fatalf("claim with the worker key: status %d, body %s; want 200 with task %s", status, answer, task.ID)
 	}
-	if status, answer := mustRequest(t, http.MethodPost, baseURL+"/v1/codeq/tasks/claim", producerKey, claim); status != http.StatusUnauthorized {
-		t.Errorf("claim with a producer key: status %d, body %s; want 401", status, answer)
+	if status, answer := mustRequest(t, http.MethodPost, baseURL+"/v1/codeq/tasks/claim", producerKey, claim); status != http.StatusForbidden {
+		t.Errorf("claim with a producer key: status %d, body %s; want 403", status, answer)
 	}
 
 	if err := stop(); err != nil {

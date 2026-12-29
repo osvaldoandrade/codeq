@@ -9,7 +9,6 @@ import (
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -17,57 +16,10 @@ func setupSchedulerTest(t *testing.T, opts ...SchedulerOption) (context.Context,
 	t.Helper()
 	repo := openPebbleStores(t).tasks
 
-	// Create a mock subscription repository for the notifier
-	mockSubRepo := &mockSubscriptionRepo{}
-	notifier := NewNotifierService(mockSubRepo, nil, "test-secret", 5, nil, ratelimit.Bucket{}, nil)
-
 	now := func() time.Time { return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) }
-	svc := NewSchedulerService(repo, notifier, nil, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900, opts...)
+	svc := NewSchedulerService(repo, nil, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900, opts...)
 
 	return context.Background(), svc
-}
-
-// Mock subscription repository
-type mockSubscriptionRepo struct{}
-
-func (m *mockSubscriptionRepo) Create(ctx context.Context, sub domain.Subscription, ttlSeconds int) (*domain.Subscription, error) {
-	return nil, nil
-}
-
-func (m *mockSubscriptionRepo) Get(ctx context.Context, id string) (*domain.Subscription, error) {
-	return nil, nil
-}
-
-func (m *mockSubscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error) {
-	return nil, nil
-}
-
-func (m *mockSubscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, tenantID string, now time.Time) ([]domain.Subscription, error) {
-	return nil, nil
-}
-
-func (m *mockSubscriptionRepo) HasActive(ctx context.Context, cmd domain.Command, tenantID string) bool {
-	return false
-}
-
-func (m *mockSubscriptionRepo) AllowNotify(ctx context.Context, id string, minIntervalSeconds int) (bool, error) {
-	return true, nil
-}
-
-func (m *mockSubscriptionRepo) AllowNotifyBatch(ctx context.Context, subs []domain.Subscription) (map[string]bool, error) {
-	result := make(map[string]bool, len(subs))
-	for _, sub := range subs {
-		result[sub.ID] = true
-	}
-	return result, nil
-}
-
-func (m *mockSubscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, tenantID, groupID string, mod int) (int, error) {
-	return 0, nil
-}
-
-func (m *mockSubscriptionRepo) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
-	return 0, nil
 }
 
 func TestCreateTaskSuccess(t *testing.T) {
@@ -418,18 +370,6 @@ func TestGetTask(t *testing.T) {
 	}
 }
 
-func TestAdminQueues(t *testing.T) {
-	ctx, svc := setupSchedulerTest(t)
-
-	queues, err := svc.AdminQueues(ctx, "")
-	if err != nil {
-		t.Fatalf("AdminQueues failed: %v", err)
-	}
-	if queues == nil {
-		t.Fatal("Expected queues to be non-nil")
-	}
-}
-
 func TestQueueStats(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
@@ -508,8 +448,6 @@ func TestCleanupExpiredRefusesAFutureCutoff(t *testing.T) {
 
 func TestNewSchedulerServiceDefaults(t *testing.T) {
 	repo := openPebbleStores(t).tasks
-	mockSubRepo := &mockSubscriptionRepo{}
-	notifier := NewNotifierService(mockSubRepo, nil, "test-secret", 5, nil, ratelimit.Bucket{}, nil)
 
 	tests := []struct {
 		name               string
@@ -528,7 +466,7 @@ func TestNewSchedulerServiceDefaults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Now
-			svc := NewSchedulerService(repo, notifier, nil, time.UTC, now, 60, 50, tt.maxAttemptsInput, tt.backoffPolicyInput, tt.backoffBaseInput, tt.backoffMaxInput)
+			svc := NewSchedulerService(repo, nil, time.UTC, now, 60, 50, tt.maxAttemptsInput, tt.backoffPolicyInput, tt.backoffBaseInput, tt.backoffMaxInput)
 			if svc == nil {
 				t.Fatal("Expected service to be non-nil")
 			}

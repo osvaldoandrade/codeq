@@ -152,12 +152,7 @@ func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cm
 			return nil, false, ctx.Err()
 		}
 		h := heldHint{cmd: cmd, priority: priority, hint: hint}
-		var task *domain.Task
-		result := claimSkipped
-		err := ctx.Err()
-		if err == nil {
-			task, result, err = r.completeClaim(ctx, workerID, tenantID, leaseSeconds, h)
-		}
+		task, result, err := r.claimHint(ctx, workerID, tenantID, leaseSeconds, h)
 		if err == nil && result == claimExpired {
 			// The hint stays in flight until its row retires with the rest. The
 			// task will never run, so the next one, for which this claim may need
@@ -183,6 +178,23 @@ func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cm
 		// looking before the caller backs off and fresh tasks expire behind it.
 	}
 	return nil, false, ctx.Err()
+}
+
+// claimHint is completeClaim for a hint that the claim has just taken. If it panics, the
+// hint goes back to the queue.
+func (r *TaskRepository) claimHint(ctx context.Context, workerID, tenantID string, leaseSeconds int, h heldHint) (*domain.Task, claimResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, claimSkipped, err
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			r.letGo(tenantID, h, true)
+		}
+	}()
+	task, result, err := r.completeClaim(ctx, workerID, tenantID, leaseSeconds, h)
+	returned = true
+	return task, result, err
 }
 
 // claimResult is what completeClaim did with one hint.

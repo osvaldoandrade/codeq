@@ -1,11 +1,9 @@
 package server
 
 import (
-	"io"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +17,7 @@ import (
 const (
 	isoTenantA      = "tenant-a"
 	isoTenantB      = "tenant-b"
-	isoWorkerScopes = "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result codeq:subscribe"
+	isoWorkerScopes = "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result"
 	pathAdminQueues = pathAdmin + "/queues"
 	pathCleanup     = pathAdmin + "/tasks/cleanup"
 	keyLimit        = "limit"
@@ -58,20 +56,16 @@ func TestAdminQueueListIsTenantScopedE2E(t *testing.T) {
 	s.createTask(s.producerToken(isoTenantB), "iso-render")
 	s.createTask(s.producerToken(isoTenantB), "iso-billing")
 
-	a := s.call(http.MethodGet, pathAdminQueues, adminA, nil)
-	s.expect(a, http.StatusOK, "", "tenant A queue list")
-	if a.raw != `{"codeq:q:iso-render:tenant-a:pending:0":2}` {
-		t.Fatalf("tenant A sees %s, want only its own queue", a.raw)
+	if a := s.readyQueues(adminA, ""); !slices.Equal(a, []string{"iso-render 2"}) {
+		t.Fatalf("tenant A sees %q, want only its own queue", a)
 	}
-	b := s.call(http.MethodGet, pathAdminQueues, adminB, nil)
-	s.expect(b, http.StatusOK, "", "tenant B queue list")
-	if len(b.body) != 2 || b.body["codeq:q:iso-render:tenant-b:pending:0"] != float64(1) || b.body["codeq:q:iso-billing:tenant-b:pending:0"] != float64(1) {
-		t.Fatalf("tenant B sees %s, want only its own two queues", b.raw)
+	if b := s.readyQueues(adminB, ""); !slices.Equal(b, []string{"iso-billing 1", "iso-render 1"}) {
+		t.Fatalf("tenant B sees %q, want only its own two queues", b)
 	}
 	// A tenant without tasks gets the empty list, whatever the others hold.
 	empty := s.call(http.MethodGet, pathAdminQueues, s.adminToken("tenant-c"), nil)
 	s.expect(empty, http.StatusOK, "", "tenant C queue list")
-	if empty.raw != `{}` {
+	if empty.raw != noQueues {
 		t.Fatalf("a tenant without tasks sees %s", empty.raw)
 	}
 }
@@ -201,105 +195,6 @@ func TestLeaseHolderRoutesNeedTheTasksTenantE2E(t *testing.T) {
 	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", adminA, nil), http.StatusOK, "", "the holder's result")
 }
 
-const pathSubscriptions = "/v1/codeq/workers/subscriptions"
-
-// hookReceiver is a callback destination that counts what it receives. The
-// server delivers a queue-ready notification inside the request that made a
-// task ready, so a count read after that request returned is final.
-type hookReceiver struct {
-	url  string
-	hits atomic.Int64
-}
-
-func newHookReceiver(t *testing.T) *hookReceiver {
-	t.Helper()
-	h := &hookReceiver{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		h.hits.Add(1)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	h.url = server.URL
-	return h
-}
-
-// subscribeE2E creates a subscription with token and returns its ID.
-func (s *bindingSuite) subscribeE2E(token, callbackURL string, eventTypes ...string) string {
-	s.t.Helper()
-	body := map[string]any{"callbackUrl": callbackURL, "ttlSeconds": 600}
-	if len(eventTypes) > 0 {
-		body[claimEventTypes] = eventTypes
-	}
-	r := s.call(http.MethodPost, pathSubscriptions, token, body)
-	s.expect(r, http.StatusOK, "", "subscribe")
-	id, _ := r.body["subscriptionId"].(string)
-	if id == "" {
-		s.t.Fatalf("subscribe returned no id: %s", r.raw)
-	}
-	return id
-}
-
-// TestSubscriptionsAreTenantScopedE2E: a subscription belongs to the tenant
-// of the token that created it. Only tasks of that tenant notify it, only
-// that tenant renews it, and it covers only commands its token may claim.
-func TestSubscriptionsAreTenantScopedE2E(t *testing.T) {
-	s := newBindingSuite(t)
-	const command = "iso-notify"
-	hookA, hookB, hookNarrow := newHookReceiver(t), newHookReceiver(t), newHookReceiver(t)
-	workerA, workerB := s.workerToken(isoTenantA, "worker-1"), s.workerToken(isoTenantB, "worker-1")
-	producerA, producerB := s.producerToken(isoTenantA), s.producerToken(isoTenantB)
-	expect := func(step string, wantA, wantB int64) {
-		t.Helper()
-		if hookA.hits.Load() != wantA || hookB.hits.Load() != wantB {
-			t.Fatalf("%s: tenant A was notified %d times and tenant B %d; want %d and %d", step, hookA.hits.Load(), hookB.hits.Load(), wantA, wantB)
-		}
-	}
-
-	subA := s.subscribeE2E(workerA, hookA.url, command)
-	s.subscribeE2E(workerB, hookB.url, command)
-
-	s.createTask(producerA, command)
-	expect("a task of tenant A became ready", 1, 0)
-	s.createTask(producerB, command)
-	expect("a task of tenant B became ready", 1, 1)
-
-	// Another tenant cannot renew, shorten or probe the subscription: it
-	// gets the answer of an unknown one.
-	missing := s.call(http.MethodPost, pathSubscriptions+"/"+missingID+"/heartbeat", workerB, map[string]any{"ttlSeconds": 1})
-	foreign := s.call(http.MethodPost, pathSubscriptions+"/"+subA+"/heartbeat", workerB, map[string]any{"ttlSeconds": 1})
-	s.expect(missing, http.StatusNotFound, "not_found", "heartbeat of an unknown subscription")
-	s.expectSameAsMissing(foreign, subA, missing, missingID, "heartbeat of another tenant's subscription")
-	s.expect(s.call(http.MethodPost, pathSubscriptions+"/"+subA+"/heartbeat", workerA, map[string]any{"ttlSeconds": 600}), http.StatusOK, "", "owner heartbeat")
-	s.createTask(producerA, command)
-	expect("tenant A is still subscribed", 2, 1)
-
-	// The subscription covers only what its token may claim.
-	narrow := s.workerToken(isoTenantA, "worker-2", command)
-	for name, tc := range map[string]struct {
-		token      string
-		eventTypes []string
-	}{
-		"a command the grant does not name":  {narrow, []string{"iso-other"}},
-		"a reserved command with a wildcard": {workerA, []string{"cf-logs"}},
-	} {
-		r := s.call(http.MethodPost, pathSubscriptions, tc.token, map[string]any{"callbackUrl": hookNarrow.url, claimEventTypes: tc.eventTypes})
-		s.expect(r, http.StatusForbidden, "event_type_not_allowed", name)
-	}
-	// Without event types a token subscribes to the commands it names.
-	s.subscribeE2E(narrow, hookNarrow.url)
-	s.createTask(producerA, command)
-	expect("a third task of tenant A became ready", 3, 1)
-	if hookNarrow.hits.Load() != 1 {
-		t.Fatalf("the subscription of the named grant was notified %d times, want 1", hookNarrow.hits.Load())
-	}
-	s.createTask(producerB, command)
-	expect("a second task of tenant B became ready", 3, 2)
-	if hookNarrow.hits.Load() != 1 {
-		t.Fatalf("a task of tenant B notified a subscription of tenant A (%d notifications)", hookNarrow.hits.Load())
-	}
-}
-
 // TestRoleHeaderNeedsItsSettingE2E: the X-Role request header gives a token
 // without a role nothing unless devAllowRoleHeader is set (ADR 0018 rule 7).
 // The environment name, dev by default, does not turn it on.
@@ -337,7 +232,7 @@ func TestRoleHeaderNeedsItsSettingE2E(t *testing.T) {
 		s.createTask(s.producerToken(isoTenantB), "iso-role")
 		queues := s.callWith(http.MethodGet, pathAdminQueues, producer, nil, header, admin)
 		s.expect(queues, http.StatusOK, "", "queue list through the shortcut")
-		if queues.raw != `{}` {
+		if queues.raw != noQueues {
 			t.Fatalf("the shortcut showed queues of another tenant: %s", queues.raw)
 		}
 	})

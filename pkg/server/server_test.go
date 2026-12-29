@@ -34,7 +34,7 @@ const (
 	workerToken   = "worker-token"
 
 	producerAuthConfig = `{"token":"producer-token","subject":"producer","raw":{"tenantId":"acme"}}`
-	workerAuthConfig   = `{"token":"worker-token","subject":"worker","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"acme"}}`
+	workerAuthConfig   = `{"token":"worker-token","subject":"worker","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"acme"}}`
 
 	// runTimeout bounds every wait for Run to listen or to return.
 	runTimeout = 30 * time.Second
@@ -157,30 +157,28 @@ func testConfig(t *testing.T) *config.Config {
 		t.Fatalf("persistence config: %v", err)
 	}
 	return &config.Config{
-		Timezone:                           "UTC",
-		LogLevel:                           "error",
-		LogFormat:                          "json",
-		Env:                                "dev",
-		DefaultLeaseSeconds:                60,
-		RequeueInspectLimit:                50,
-		LocalArtifactsDir:                  t.TempDir(),
-		MaxAttemptsDefault:                 5,
-		BackoffPolicy:                      "fixed",
-		BackoffBaseSeconds:                 1,
-		BackoffMaxSeconds:                  3,
-		WebhookHmacSecret:                  "secret",
-		WorkerAudience:                     "codeq-worker",
-		SubscriptionMinIntervalSeconds:     5,
-		SubscriptionCleanupIntervalSeconds: 60,
-		ResultWebhookMaxAttempts:           3,
-		ResultWebhookBaseBackoffSeconds:    1,
-		ResultWebhookMaxBackoffSeconds:     2,
-		ProducerAuthProvider:               "static",
-		ProducerAuthConfig:                 json.RawMessage(producerAuthConfig),
-		WorkerAuthProvider:                 "static",
-		WorkerAuthConfig:                   json.RawMessage(workerAuthConfig),
-		PersistenceProvider:                "pebble",
-		PersistenceConfig:                  persistence,
+		Timezone:                        "UTC",
+		LogLevel:                        "error",
+		LogFormat:                       "json",
+		Env:                             "dev",
+		DefaultLeaseSeconds:             60,
+		RequeueInspectLimit:             50,
+		LocalArtifactsDir:               t.TempDir(),
+		MaxAttemptsDefault:              5,
+		BackoffPolicy:                   "fixed",
+		BackoffBaseSeconds:              1,
+		BackoffMaxSeconds:               3,
+		WebhookHmacSecret:               "secret",
+		WorkerAudience:                  "codeq-worker",
+		ResultWebhookMaxAttempts:        3,
+		ResultWebhookBaseBackoffSeconds: 1,
+		ResultWebhookMaxBackoffSeconds:  2,
+		ProducerAuthProvider:            "static",
+		ProducerAuthConfig:              json.RawMessage(producerAuthConfig),
+		WorkerAuthProvider:              "static",
+		WorkerAuthConfig:                json.RawMessage(workerAuthConfig),
+		PersistenceProvider:             "pebble",
+		PersistenceConfig:               persistence,
 	}
 }
 

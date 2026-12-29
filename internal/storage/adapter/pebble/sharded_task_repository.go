@@ -42,7 +42,7 @@ func isNotLeader(err error) bool {
 //   - Claim / ClaimMany: round-robin across shards each call; per-shard
 //     channels give the fast-path drain
 //   - MoveDueDelayed: fan-out per shard
-//   - AdminQueues / PendingLength / QueueStats: aggregate across shards
+//   - ListQueues / PendingLength / QueueStats: aggregate across shards
 //   - Idempotency: lookup goes to the shard hash(idempotency_key) % N;
 //     the original Enqueue wrote the idempo map into the same shard, so
 //     replays land back on the right entry
@@ -87,21 +87,14 @@ func (s *ShardedTaskRepository) nextStart() int {
 // ---------------- TaskRepository interface ----------------
 
 // Enqueue creates a task on the shard its ID (or its concurrency, idempotency or
-// deduplication key) routes to. See EnqueueWithReady.
+// deduplication key) routes to.
 func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
-	task, _, err := s.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	return task, err
-}
-
-// EnqueueWithReady is Enqueue that also reports whether the new task is
-// immediately ready to claim.
-func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	c := coretask.Create{Context: ctx, Command: cmd, IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, TaskID: taskID, TenantID: tenantID}
 	if err := s.checkKeys(&c); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if replay, err := s.replayOf(&c); replay != nil || err != nil {
-		return replay, false, err
+		return replay, err
 	}
 	if taskID != "" {
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
@@ -396,34 +389,6 @@ func (s *ShardedTaskRepository) Get(ctx context.Context, taskID string) (*domain
 	return s.shards[s.shardOf(taskID)].Get(ctx, taskID)
 }
 
-// AdminQueues sums the queue counts of one tenant across the shards.
-func (s *ShardedTaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueues(ctx, tenantID) })
-}
-
-// AdminQueuesAllTenants sums the queue counts of every tenant across the
-// shards.
-func (s *ShardedTaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
-	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueuesAllTenants(ctx) })
-}
-
-// sumQueues adds up, by label, the queue counts each shard gives.
-func (s *ShardedTaskRepository) sumQueues(counts func(*TaskRepository) (map[string]any, error)) (map[string]any, error) {
-	out := make(map[string]any)
-	for _, sh := range s.shards {
-		m, err := counts(sh)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range m {
-			n, _ := v.(int64)
-			prev, _ := out[k].(int64)
-			out[k] = prev + n
-		}
-	}
-	return out, nil
-}
-
 // QueueStats counts the tasks of a queue in all shards.
 func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
 	return queueStats(ctx, s.shards, cmd, tenantID)
@@ -544,19 +509,13 @@ type shardPinnedRepository struct {
 	idx int
 }
 
-// Enqueue creates the task on the pinned shard.
+// Enqueue creates the task on the pinned shard with an ID that shard owns, so
+// every later lookup by ID routes back to it. A client-chosen ID or a
+// deduplication key keeps the ordinary routing: those keys decide their own
+// shard.
 func (p *shardPinnedRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
-	task, _, err := p.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	return task, err
-}
-
-// EnqueueWithReady creates the task on the pinned shard with an ID that
-// shard owns, so every later lookup by ID routes back to it. A client-chosen
-// ID or a deduplication key keeps the ordinary routing: those keys decide
-// their own shard.
-func (p *shardPinnedRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	if taskID != "" || deduplicationKey != "" {
-		return p.ShardedTaskRepository.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
+		return p.ShardedTaskRepository.Enqueue(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	}
 	return p.shards[p.idx].EnqueueWithID(ctx, p.idOnShard(p.idx), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, "", visibleAt, tenantID)
 }
@@ -566,7 +525,7 @@ func (p *shardPinnedRepository) EnqueueWithReady(ctx context.Context, cmd domain
 func (p *shardPinnedRepository) EnqueueMany(creates []coretask.Create) []coretask.Created {
 	out := make([]coretask.Created, len(creates))
 	for i, c := range creates {
-		out[i].Task, out[i].Ready, out[i].Err = p.EnqueueWithReady(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
+		out[i].Task, out[i].Err = p.Enqueue(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
 	}
 	return out
 }

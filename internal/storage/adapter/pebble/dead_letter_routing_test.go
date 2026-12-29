@@ -450,57 +450,6 @@ func TestACopyWakesTheClaimThatWaitsForIt(t *testing.T) {
 	closeAll([]*claimWaiter{sleeping})
 }
 
-// TestTheCallbackOfACopy: it is told of the queue once per copy, after the
-// commit, on its own. A dead letter does not wait for it, and Close does.
-func TestTheCallbackOfACopy(t *testing.T) {
-	db, err := Open(Options{Path: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &policyFixture{changeFixture: &changeFixture{countFixture: &countFixture{db: db, repo: NewTaskRepository(db, time.UTC, "fixed", 1, 5)}, t: t}}
-	keepFinished(db)
-	enforcePolicies(db)
-	f.topics = NewTopicStore(db)
-	db.SetTopicPolicyReader(f.topics)
-	f.topic(t, "render", queuetopic.Policy{DeadLetterTopicRef: "render-dlq"})
-	f.topic(t, "render-dlq", queuetopic.Policy{})
-
-	entered, release, told := make(chan struct{}, 4), make(chan struct{}), make(chan string, 4)
-	f.repo.SetRoutedCallback(func(cmd domain.Command, tenantID string) {
-		entered <- struct{}{}
-		<-release
-		stats, err := f.repo.QueueStats(context.Background(), cmd, tenantID) // the store is open
-		if err != nil || stats.Ready != 2 {
-			t.Errorf("the callback finds %+v, %v; want the copies", stats, err)
-		}
-		told <- string(cmd) + " of " + tenantID
-	})
-	f.fail(t, renderCmd)
-	f.fail(t, renderCmd)
-	f.fail(t, "other")
-	<-entered
-	<-entered
-	closed := make(chan error, 1)
-	go func() { closed <- db.Close() }()
-	select {
-	case <-closed:
-		t.Fatal("Close did not wait for the callbacks")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	if err := <-closed; err != nil {
-		t.Fatal(err)
-	}
-	close(told)
-	var got []string
-	for queue := range told {
-		got = append(got, queue)
-	}
-	if want := []string{"render-dlq of " + countTenant, "render-dlq of " + countTenant}; !slices.Equal(got, want) {
-		t.Errorf("told of %q, want %q", got, want)
-	}
-}
-
 // TestUnroutedDeadLettersAreInTheLog once an hour per topic, whichever shard
 // they are in.
 func TestUnroutedDeadLettersAreInTheLog(t *testing.T) {

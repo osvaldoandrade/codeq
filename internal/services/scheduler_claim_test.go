@@ -94,7 +94,7 @@ func newSpyService(t *testing.T, wrap func(*spyRepo) repository.TaskRepository, 
 			t.Errorf("%d waiters were not closed", n)
 		}
 	})
-	return NewSchedulerService(repo, nil, nil, time.UTC, time.Now, awaitLease, 50, 5, "fixed", 1, 5, options...), spy
+	return NewSchedulerService(repo, nil, time.UTC, time.Now, awaitLease, 50, 5, "fixed", 1, 5, options...), spy
 }
 
 func createAwaited(t *testing.T, svc SchedulerService) *domain.Task {

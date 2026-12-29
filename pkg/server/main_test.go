@@ -274,6 +274,22 @@ func TestAllowProducerAsWorkerStopsTheStartWhenItIsOn(t *testing.T) {
 	}
 }
 
+// The settings of the worker subscriptions are gone, and their defaults are
+// refused like any other value. Whoever checks the configuration before an upgrade
+// reads of every one that is to go.
+func TestTheSettingsOfWorkerSubscriptionsStopTheStart(t *testing.T) {
+	const minimum, cleanup = "subscriptionMinIntervalSeconds", "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
+	env := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, "identityAudience: codeq-producer\n"+minimum+": 5\n"), cleanup: "60"}
+	for first, args := range map[string][]string{"[ERROR] ": {"--validate"}, "[ERROR] invalid configuration:\n[ERROR] ": nil} {
+		stdout, stderr, status := run(t, env, args...)
+		want := first + `configuration key "` + minimum + `" was removed in v0.9.0: `
+		if status != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Contains(stderr, "[WARN]") ||
+			!strings.Contains(stderr, "\n[ERROR] environment variable \""+cleanup+`" was removed in v0.9.0: `) {
+			t.Errorf("%q: exit status %d, output %q, standard error:\n%s\nwant 1 and an error about the key and the variable", args, status, stdout, stderr)
+		}
+	}
+}
+
 // A file that is not there is one mistake; the ones of the environment are
 // reported with it, and nothing is made up about settings nobody could read.
 func TestValidateReportsAMissingFile(t *testing.T) {

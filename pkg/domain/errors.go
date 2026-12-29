@@ -126,8 +126,8 @@ var (
 	// its batch was refused. Only the producer stream answers it.
 	ErrBatchRefused = newCode("batch_refused", "another item of the batch was refused, so none of it was created")
 
-	// ErrNotFound: no such route, topic, schedule or subscription, or the
-	// task has no result yet.
+	// ErrNotFound: no such route, topic or schedule, or the task has no result
+	// yet.
 	ErrNotFound = newCode("not_found", "not found")
 	// ErrTaskNotFound: the tenant of the caller has no such task.
 	ErrTaskNotFound = newCode("task_not_found", "no such task")

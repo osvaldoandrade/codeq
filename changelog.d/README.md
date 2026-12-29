@@ -27,6 +27,10 @@ matters, what they have to do. A `breaking` fragment says what breaks and what
 to do about it. An `upcoming` fragment says what the next release will change
 and what to do now.
 
+A `breaking` or `removed` fragment about the HTTP API names each operation that
+it is about, like `GET /v1/codeq/admin/queues`. `make api-check` fails when an
+operation breaks its clients and no fragment names it.
+
 Write a link as a whole URL
 (`https://github.com/osvaldoandrade/codeq/blob/main/docs/...`): the bullets are
 also the text of the release on GitHub, where a relative link leads nowhere.

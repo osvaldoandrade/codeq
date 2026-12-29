@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -404,6 +406,44 @@ func TestTransportFailureIsRetryable(t *testing.T) {
 	leader.Close()
 	f := newForwarder(t, url, []Leadership{follower(url)}, nil)
 	expectUnavailable(t, do(engine(f.Single(), nil), testRoute, `{}`, nil), "closed leader")
+}
+
+// TestAConnectionServesMoreThanOneRequest: the second time that many requests come at
+// once, they find the connections of the first.
+func TestAConnectionServesMoreThanOneRequest(t *testing.T) {
+	const atOnce = 200
+	var (
+		opened  atomic.Int32
+		arrived sync.WaitGroup
+	)
+	leader := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait()
+		accepted(w, r)
+	}))
+	leader.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	leader.Start()
+	defer leader.Close()
+	e := engine(newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil).Batch(), nil)
+	for round := range 3 {
+		arrived.Add(atOnce)
+		var answered sync.WaitGroup
+		for range atOnce {
+			answered.Go(func() {
+				if rec := do(e, testRoute, "{}", nil); rec.Code != http.StatusAccepted {
+					t.Errorf("round %d: %d %s", round, rec.Code, rec.Body)
+				}
+			})
+		}
+		answered.Wait()
+		if got := opened.Load(); got != atOnce {
+			t.Fatalf("round %d: %d connections for %d requests at once", round, got, atOnce)
+		}
+	}
 }
 
 func TestTimeoutAndClaimWaitExtension(t *testing.T) {

@@ -36,7 +36,7 @@ var (
 
 	// bindingRoutes is the complete ADR-0022 C1.2 allow-list, keyed on the
 	// registered route template. Anything absent is refused, including every
-	// /admin route and the subscription routes.
+	// /admin route.
 	bindingRoutes = map[bindingRoute][]authclaims.BindingPolicy{
 		{http.MethodPost, routeTasks}:                    publishOnly,
 		{http.MethodPost, routeTasks + "/batch"}:         publishOnly,

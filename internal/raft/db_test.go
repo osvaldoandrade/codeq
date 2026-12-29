@@ -341,3 +341,24 @@ func TestRecoverSeqStepsOverFinishedTasks(t *testing.T) {
 		t.Errorf("the next seq is %d, want 78", next)
 	}
 }
+
+// TestDB_OpensItsStoreWithFilters: a key that is not in a table costs no read of a
+// block (#957).
+func TestDB_OpensItsStoreWithFilters(t *testing.T) {
+	d := openSingleNodeDB(t)
+	for _, key := range []string{"key-1", "key-3"} {
+		if err := d.pebble.Set([]byte(key), nil, pebbledb.NoSync); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.pebble.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	before := d.pebble.Metrics().Filter.Hits
+	if _, _, err := d.pebble.Get([]byte("key-2")); !errors.Is(err, pebbledb.ErrNotFound) {
+		t.Fatalf("a key that is not there: %v", err)
+	}
+	if after := d.pebble.Metrics().Filter.Hits; after == before {
+		t.Error("no filter answered for a key that is not there")
+	}
+}

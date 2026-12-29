@@ -79,7 +79,7 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 - The gRPC streams for producers and workers. Their protocol is in
   [`pkg/api`](../pkg/api).
 - The requests that the server sends: the result it posts to the `webhook` of a
-  task, and the notice it posts to the `callbackUrl` of a subscription.
+  task.
 
 ## How it stays true
 

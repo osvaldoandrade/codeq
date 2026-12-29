@@ -22,15 +22,15 @@ may add codes.
 | Code | Status | When |
 |---|---|---|
 | `invalid_request` | 400 | The request is wrong: a malformed body, a missing or malformed field, two options that exclude each other, or a value over a [limit](limits.md). The message says what. |
-| `unauthorized` | 401 | The request has no token, or one that is not valid: the header `WWW-Authenticate` has `error="invalid_token"` then. A worker route also answers it to a valid token without a subject, without `eventTypes` or without any scope, and a route for producers and workers to a worker token without `eventTypes`; from v0.9.0 these tokens get `forbidden`. |
-| `forbidden` | 403 | The token is valid and does not allow the request, for example because a [scope](security/scopes.md) is missing. The message says what is. |
+| `unauthorized` | 401 | The request has no token, or one that is not valid: the header `WWW-Authenticate` has `error="invalid_token"` then. |
+| `forbidden` | 403 | The token is valid and does not allow the request: it lacks a [scope](security/scopes.md), for example, or the token of a worker lacks its subject or its `eventTypes`. The message says what is missing. A new token of the same kind gets the same answer. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
-| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create or a cancel of a reserved `cf-` command. |
+| `event_type_not_allowed` | 403 | The token does not cover the command: a claim outside its event types, or a create or a cancel of a reserved `cf-` command. |
 | `webhook_not_allowed` | 403 | A binding-scoped token tried to set a `webhook`. |
 | `not_lease_owner` | 403 | Another worker holds the lease of the task. A binding-scoped token gets it for every task it does not hold, an unknown one included. |
 | `batch_refused` | 403 | Producer stream only: another create of the batch was refused, so none of it was created. |
-| `not_found` | 404 | No such route, topic, schedule or subscription, or the task has no result yet. |
+| `not_found` | 404 | No such route, topic or schedule, or the task has no result yet. |
 | `task_not_found` | 404 | The tenant of the token has no such task. A task of another tenant and a task past its `expiresAt` get the same answer. |
 | `task_in_progress` | 409 | A worker holds the task, so it cannot be deleted. |
 | `task_not_in_progress` | 409 | No worker holds the task: it waits to be claimed, or it is finished. |
@@ -68,7 +68,7 @@ may add codes.
 |---|---|
 | `leader_unavailable`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
 | `member_not_ready` | Yes, the same request. It goes on where the last one stopped. |
-| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again; a subscription created twice notifies twice until one of the two ends. These answers have no `Retry-After`. |
+| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 

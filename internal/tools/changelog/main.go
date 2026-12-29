@@ -4,11 +4,14 @@
 // into the notes of a release.
 //
 //	changelog check
+//	changelog api <version> --report <file>
 //	changelog release <version> [--date YYYY-MM-DD]
 //	changelog notes <version>
 //
-// check validates the fragments. release moves them into a new section of
-// CHANGELOG.md and of UPGRADING.md, deletes them, and gives the Helm chart the
+// check validates the fragments. api reads what oasdiff found in the OpenAPI
+// document since the release of that version, and fails when something breaks
+// clients and no fragment says so. release moves the fragments into a new section
+// of CHANGELOG.md and of UPGRADING.md, deletes them, and gives the Helm chart the
 // version of the release. notes prints the CHANGELOG.md section of one release,
 // which the release workflow publishes as the body of the GitHub release.
 //
@@ -30,6 +33,7 @@ import (
 const usage = `usage: changelog <command> [--dir <repository root>]
 
   check                                  validate the fragments in changelog.d
+  api <version> --report <file>          check that the changes of the HTTP API since a release that break clients are announced
   release <version> [--date YYYY-MM-DD]  move the fragments into CHANGELOG.md and UPGRADING.md, and set the version of the chart
   notes <version>                        print the CHANGELOG.md section of a release
 
@@ -49,6 +53,9 @@ const dateLayout = "2006-01-02"
 // dateFlag is the flag of release that sets that date.
 const dateFlag = "date"
 
+// reportFlag is the flag of api that names the report of oasdiff.
+const reportFlag = "report"
+
 // versionPattern is the rule the Cut Release workflow applies to its input.
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
 
@@ -62,24 +69,28 @@ type options struct {
 	dir     string
 	version string // without the leading "v"; empty for check
 	date    string // YYYY-MM-DD; set for release only
+	report  string // a path below dir; set for api only
 }
 
 // command is one subcommand and the arguments it takes.
 type command struct {
 	takesVersion bool
 	takesDate    bool
+	takesReport  bool
 	run          func(repo *os.Root, opts options, stdout io.Writer) error
 }
 
 // The commands.
 const (
 	commandCheck   = "check"
+	commandAPI     = "api"
 	commandRelease = "release"
 	commandNotes   = "notes"
 )
 
 var commands = map[string]command{
 	commandCheck:   {run: check},
+	commandAPI:     {takesVersion: true, takesReport: true, run: api},
 	commandRelease: {takesVersion: true, takesDate: true, run: release},
 	commandNotes:   {takesVersion: true, run: notes},
 }
@@ -153,6 +164,9 @@ func parseOptions(name string, cmd command, args []string, now func() time.Time)
 	if cmd.takesDate {
 		flags.StringVar(&opts.date, dateFlag, "", "release date, YYYY-MM-DD (default: today)")
 	}
+	if cmd.takesReport {
+		flags.StringVar(&opts.report, reportFlag, "", "what oasdiff found, in JSON")
+	}
 	positional, err := parseInterleaved(flags, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -169,6 +183,9 @@ func parseOptions(name string, cmd command, args []string, now func() time.Time)
 		}
 	} else if len(positional) != 0 {
 		return options{}, &usageError{msg: name + " takes no argument"}
+	}
+	if cmd.takesReport && opts.report == "" {
+		return options{}, &usageError{msg: name + " needs --" + reportFlag}
 	}
 	if cmd.takesDate {
 		if opts.date, err = releaseDate(flags, opts.date, now); err != nil {

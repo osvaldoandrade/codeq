@@ -84,7 +84,7 @@ codeq/
 ├── internal/             # Private implementation
 │   ├── core/            # Domain rules; no storage or transport imports
 │   ├── application/     # Use-cases
-│   ├── services/        # Scheduler, results, callbacks, subscriptions
+│   ├── services/        # Scheduler, results, callbacks
 │   ├── storage/         # Pebble adapter
 │   ├── server/          # HTTP handlers, gRPC servers, middleware
 │   ├── bootstrap/       # Wiring invoked by cmd/server
@@ -179,7 +179,8 @@ make fmt
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
-| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl and the release tags; never uses your kubeconfig. |
+| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
+| `make test-alerts` | `promtool` over the [alert rules](deploy/observability/alerting-rules.yml): when each alert fires and when it does not. Needs Docker. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -205,9 +206,10 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
 - **The chart is held to the server by `pkg/server/chart_test.go`**, which
   renders it and gives the configuration of every pod to the server. What takes
   a Kubernetes cluster to see carries `//go:build helm` and is in
-  `internal/charttest`. It runs the commands of the chart's README under "Moving
-  from the chart of v0.7.0" as they are written there, so change the two
-  together.
+  `internal/charttest`. It runs commands of the chart's README as they are written
+  there, such as those under "Upgrades" and "Moving from the chart of v0.7.0", so
+  change the two together. The cluster of the last release is installed with the
+  commands under "Install" in the README of that release.
 - **A change to what a node writes into the replicated state is behind the
   cluster version**, because the other nodes may still run the previous release:
   see [For contributors](docs/upgrading.md#for-contributors) and run
@@ -252,6 +254,20 @@ The end-to-end tests of the route then check its answers against the document.
 
 The tests notice a success that no request gets, but not a refusal. Give an operation
 only the statuses and codes that its handler, or a middleware before it, can answer.
+
+`make api-check` compares the document with the one of the last release, which it
+reads from the release tag (`git fetch --tags`). An addition passes, and so does a
+higher limit, also in an answer: the document tells clients to expect both. A change
+that breaks a client fails, such as a route or a field that is gone, a new required
+field, or a value that the server no longer takes. Take it back, or announce it in a
+`breaking` or `removed` [fragment](#changelog) that names the operation as the check
+prints it, like `GET /v1/codeq/admin/queues`.
+
+[oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and
+`internal/tools/changelog/api.go` has those that codeQ judges in another way. The
+check does not see a change inside `if`, `then` or `else`, nor one of the names and
+values that the parameter `metadata.<key>` allows. When you change a schema there,
+decide for yourself whether it breaks a client.
 
 Write for a person who calls the route and has not read the code: a summary, a
 description that says what the caller needs, and an example. Do not close the
@@ -387,6 +403,8 @@ the changelog.
   release.
 - The file holds one or more markdown bullets and no heading. Say what changed
   and, when it matters, what the reader has to do.
+- A `breaking` or `removed` fragment about the HTTP API names the operation, like
+  `GET /v1/codeq/admin/queues`. `make api-check` looks for that name.
 - A change that breaks clients or operators is announced one release ahead:
   an `upcoming` fragment in the release before it, and a `breaking` fragment
   in the pull request that makes the change.
@@ -411,7 +429,8 @@ and on every commit of both:
 - **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
   `make ci`, with the end-to-end tests of `make test-integration`;
 - **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
-- **scripts** and **npm** are `make lint-workflows` and `make test-npm`;
+- **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
+  `make test-npm`;
 - **release-build** builds one binary of each kind and the image, the way a
   release does.
 

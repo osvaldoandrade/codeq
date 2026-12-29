@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -12,16 +13,18 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// pathQueueList asks for the queues in the form that v0.9.0 always answers with.
-const pathQueueList = pathAdminQueues + "?format=list"
+const (
+	everyTenant = "&allTenants=true"
+	noQueues    = `{"queues":[]}`
+)
 
 // queueList reads a list of queues to its last page, and returns the entries in the
-// order they came in.
-func (s *bindingSuite) queueList(token, path string, limit int) []map[string]any {
+// order they came in. more is empty, or parameters that begin with an "&".
+func (s *bindingSuite) queueList(token, more string, limit int) []map[string]any {
 	s.t.Helper()
 	all, cursor := []map[string]any{}, ""
 	for {
-		page := s.call(http.MethodGet, path+"&limit="+strconv.Itoa(limit)+"&cursor="+url.QueryEscape(cursor), token, nil)
+		page := s.call(http.MethodGet, pathAdminQueues+"?limit="+strconv.Itoa(limit)+"&cursor="+url.QueryEscape(cursor)+more, token, nil)
 		s.expect(page, http.StatusOK, "", "a page of the queues")
 		queues, _ := page.body["queues"].([]any)
 		if len(queues) > limit {
@@ -31,11 +34,26 @@ func (s *bindingSuite) queueList(token, path string, limit int) []map[string]any
 			entry, _ := q.(map[string]any)
 			all = append(all, entry)
 		}
-		var more bool
-		if cursor, more = page.body["nextCursor"].(string); !more {
+		var goesOn bool
+		if cursor, goesOn = page.body["nextCursor"].(string); !goesOn {
 			return all
 		}
 	}
+}
+
+// readyQueues lists queues and returns each as "<command> <ready tasks>", after its
+// tenant when the list names that.
+func (s *bindingSuite) readyQueues(token, more string) []string {
+	s.t.Helper()
+	ready := []string{}
+	for _, q := range s.queueList(token, more, 500) {
+		entry := fmt.Sprint(q[keyCommand], " ", q["ready"])
+		if tenant, named := q["tenantId"]; named {
+			entry = fmt.Sprint(tenant, " ", entry)
+		}
+		ready = append(ready, entry)
+	}
+	return ready
 }
 
 // TestListQueuesE2E: the list has a queue in each state it can be in, with the same
@@ -58,7 +76,7 @@ func TestListQueuesE2E(t *testing.T) {
 		id, _ := r.body[keyID].(string)
 		return id
 	}
-	if empty := s.call(http.MethodGet, pathQueueList, admin, nil); empty.raw != `{"queues":[]}` {
+	if empty := s.call(http.MethodGet, pathAdminQueues, admin, nil); empty.raw != noQueues {
 		t.Fatalf("the list of a tenant without queues: %d %s", empty.status, empty.raw)
 	}
 
@@ -88,7 +106,7 @@ func TestListQueuesE2E(t *testing.T) {
 	}
 	ofA := []map[string]any{alone(isoTenantA, "list-idle"), alone(isoTenantA, "list-mail"), alone(isoTenantA, "list_render")}
 	for _, limit := range []int{1, 2, 3, 500} {
-		if got := s.queueList(admin, pathQueueList, limit); !reflect.DeepEqual(got, ofA) {
+		if got := s.queueList(admin, "", limit); !reflect.DeepEqual(got, ofA) {
 			t.Errorf("pages of %d queues:\n%v, want\n%v", limit, got, ofA)
 		}
 	}
@@ -111,32 +129,51 @@ func TestListQueuesE2E(t *testing.T) {
 	}
 	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 	for _, limit := range []int{2, 500} {
-		if got := s.queueList(operator, pathQueueList+"&allTenants=true", limit); !reflect.DeepEqual(got, everyone) {
+		if got := s.queueList(operator, everyTenant, limit); !reflect.DeepEqual(got, everyone) {
 			t.Errorf("the queues of every tenant on pages of %d:\n%v, want\n%v", limit, got, everyone)
 		}
 	}
-	s.expect(s.call(http.MethodGet, pathQueueList+"&allTenants=true", admin, nil), http.StatusForbidden, domain.ErrForbidden.Code, "every tenant as an administrator of one")
+	s.expect(s.call(http.MethodGet, pathAdminQueues+"?allTenants=true", admin, nil), http.StatusForbidden, domain.ErrForbidden.Code, "every tenant as an administrator of one")
+}
 
-	// Who does not ask for the list gets the answer of v0.7.0.
-	counts := map[string]any{
-		"codeq:q:list-idle:tenant-a:paused": 1.0, "codeq:q:list-mail:tenant-a:pending:0": 1.0, "codeq:q:list_render:tenant-a:paused": 1.0,
-		"codeq:q:list_render:tenant-a:pending:0": 2.0, "codeq:q:list_render:tenant-a:pending:7": 1.0, "codeq:q:list_render:tenant-a:delayed": 1.0,
-		"codeq:q:list_render:tenant-a:inprog": 1.0, "codeq:q:list_render:tenant-a:dlq": 1.0,
+// TestListQueuesTakesTheFormatOfOldClientsE2E: v0.8.0 answers with the list only to
+// format=list. A client that still sends that gets the list, and no other value of the
+// parameter gets it anything else.
+func TestListQueuesTakesTheFormatOfOldClientsE2E(t *testing.T) {
+	s := newBindingSuite(t)
+	admin := s.adminToken(isoTenantA)
+	for _, command := range []string{"old-a", "old-b"} {
+		s.createTask(s.producerToken(isoTenantA), command)
 	}
-	if got := s.call(http.MethodGet, pathAdminQueues, admin, nil); !reflect.DeepEqual(got.body, counts) {
-		t.Errorf("without a format: %d %s, want %v", got.status, got.raw, counts)
+	s.checked.Allow("format")
+	for _, query := range []string{"", "limit=1", "limit=1&cursor=" + url.QueryEscape(s.nextCursor(admin, pathAdminQueues+"?limit=1"))} {
+		want := s.call(http.MethodGet, pathAdminQueues+"?"+query, admin, nil)
+		s.expect(want, http.StatusOK, "", "without a format, "+query)
+		for _, format := range []string{"list", "LIST", "json", "", "list&format=json"} {
+			if got := s.call(http.MethodGet, pathAdminQueues+"?format="+format+"&"+query, admin, nil); got.status != want.status || got.raw != want.raw {
+				t.Errorf("format=%s with %q: %d %s, want %s", format, query, got.status, got.raw, want.raw)
+			}
+		}
 	}
 }
 
-// TestListQueuesRefusesE2E: a parameter with a value that the list cannot use, or that
-// the answer without a list would leave out, is refused.
+// nextCursor returns the cursor for the page after the one at path.
+func (s *bindingSuite) nextCursor(token, path string) string {
+	s.t.Helper()
+	page := s.call(http.MethodGet, path, token, nil)
+	cursor, _ := page.body["nextCursor"].(string)
+	if page.status != http.StatusOK || cursor == "" {
+		s.t.Fatalf("%s has no next page: %d %s", path, page.status, page.raw)
+	}
+	return cursor
+}
+
+// TestListQueuesRefusesE2E: a parameter with a value that the list cannot use is
+// refused.
 func TestListQueuesRefusesE2E(t *testing.T) {
 	s := newBindingSuite(t)
 	admin := s.adminToken(isoTenantA)
-	for _, query := range []string{
-		"?format=json", "?format=LIST", "?format=json&limit=2", "?limit=2", "?cursor=bm9wZQ",
-		"?format=list&limit=501", "?format=list&limit=-1", "?format=list&limit=many", "?format=list&cursor=bm9wZQ", "?format=list&cursor=%25",
-	} {
+	for _, query := range []string{"?limit=501", "?limit=-1", "?limit=many", "?cursor=bm9wZQ", "?cursor=%25"} {
 		s.expect(s.call(http.MethodGet, pathAdminQueues+query, admin, nil), http.StatusBadRequest, domain.ErrInvalidRequest.Code, query)
 	}
 }

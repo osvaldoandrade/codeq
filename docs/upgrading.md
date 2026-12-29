@@ -54,6 +54,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `cluster-members` | [The members of a running cluster](cluster-operations.md) (`/v1/codeq/admin/cluster`): adding and removing nodes and moving the leadership | listing and changing the members, and moving the leadership, answer 503 |
 | 3 | `worker-names` | The header `X-Worker-Id`, with which [workers that share a token](security/scopes.md#working-on-tasks) name themselves over HTTP | the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token |
 | 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
+| 4 | `worker-subscription-sweep` | What the [worker subscriptions](worker-subscriptions.md) of earlier releases have stored is deleted | what worker subscriptions have stored stays, because a node of v0.8.0 still uses it |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
@@ -195,10 +196,10 @@ has waited to be added (`has data format 2`).
 ### The catalog protocol settings
 
 `raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` turned the two
-catalogs on before the cluster version did. v0.7.0 honors them as before: a
-node that sets one to `v1` has the catalog on at any cluster version. It logs a
-warning for each, `codeq-server --validate` names them too, and the next release
-ignores them. Delete them once `clusterVersion` is 1 or above.
+catalogs on before the cluster version did. They still work in v0.9.0: a node that
+sets one to `v1` has the catalog on at any cluster version. It logs a warning for
+each, and `codeq-server --validate` names them too. v1.0.0 does not start with them, so
+delete them once `clusterVersion` is 1 or above.
 
 ## A node without Raft
 
@@ -335,12 +336,13 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   them, which goes back to the old release and is upgraded again.
 - **A lost disk**, when the old release is v0.7.0 or newer: a node starts empty with the
   new release while another one still runs the old one. The version rises although the
-  node waits. With the old release the node waits as well, or does not start when that is
-  v0.7.0. Then it is removed and added.
+  node waits. With the old release the node waits as well, or ends when that release does
+  not support the new version. v0.7.0 does not start. Then it is removed and added.
 - **The way back without data**, when the old release is v0.7.0 or newer: a node starts
   empty with the new release, and once more while no other node answers. The old release
-  says the same on its directory as the new one. v0.7.0 refuses the directory at the first
-  of three stores and leaves the others as they are. This one has no workload.
+  says the same on its directory as the new one, or that it does not support the version
+  of the cluster. v0.7.0 refuses the directory at the first of three stores and leaves the
+  others as they are. This one has no workload.
 
 Each of the others adds a schedule with `catchUp` once the cluster has the version that it asks
 for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer
@@ -357,6 +359,15 @@ The previous release is the newest `v*` tag before the checked-out commit. A tag
 on the commit itself does not count, and neither does a release candidate. To
 test an upgrade from another one:
 `make test-upgrade CHAOS_ARGS='-chaos.previous=v0.6.0'`.
+
+`make test-helm`, the job `helm-e2e`, takes the same step in Kubernetes. It installs a
+cluster with the chart and the image that the previous release has published, as the
+README of that chart says, and upgrades it to the current tree with
+[`helm upgrade`](../helm/codeq/README.md#upgrades), while producers and workers go on.
+Afterwards no acknowledged task may be lost, and every node runs the current tree and
+reports its highest cluster version. Another release goes into
+`HELM_ARGS='-chart.previous=v0.8.0'`; v0.8.0 is the first one whose chart installs a
+cluster.
 
 ## For contributors
 

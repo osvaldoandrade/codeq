@@ -32,6 +32,7 @@ ACTIONLINT_VERSION       := v1.7.12
 BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
+OASDIFF_VERSION          := v1.46.0
 KIND_VERSION             := v0.33.0
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
@@ -183,15 +184,21 @@ changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md, and
 	@test -n "$(VERSION)" || { echo "usage: make changelog-release VERSION=x.y.z" >&2; exit 2; }
 	@$(GO) run ./internal/tools/changelog release "$(VERSION)"
 
+# The tests come first: they show that the tool still finds what breaks a client.
+.PHONY: api-check
+api-check: $(TOOL_BIN)/oasdiff ## Check that the changelog announces what breaks clients of the HTTP API (needs the release tags).
+	@$(GO) test -count=1 ./internal/tools/changelog -oasdiff=$(TOOL_BIN)/oasdiff
+	@scripts/api-check.sh
+
 ##@ CI
 
 .PHONY: ci
-ci: tidy-check changelog-check vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check changelog-check api-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint ## Install all dev tools.
+tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint $(TOOL_BIN)/oasdiff ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
@@ -239,6 +246,10 @@ $(TOOL_BIN)/protoc-gen-go-grpc:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+
+$(TOOL_BIN)/oasdiff:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
 
 $(TOOL_BIN)/kind:
 	@mkdir -p $(TOOL_BIN)
@@ -301,3 +312,15 @@ lint-helm: ## Lint and render the Helm chart with each of its value files (needs
 
 test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).
 	$(GO) test -tags=$(HELM_TAG) -count=1 -timeout=20m -v ./internal/charttest/ $(HELM_ARGS)
+
+##@ Alert rules
+
+# promtool cannot be installed with "go install", so it comes from the image that
+# the local development stack runs.
+PROMETHEUS_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/docker-compose/local-dev/compose.yaml)
+
+.PHONY: test-alerts
+test-alerts: ## Test when each Prometheus alert fires and when it does not (needs Docker).
+	@docker run --rm --network none --entrypoint promtool \
+		--volume "$(CURDIR)/deploy/observability:/rules:ro" \
+		$(PROMETHEUS_IMAGE) test rules /rules/alerting-rules.test.yml
