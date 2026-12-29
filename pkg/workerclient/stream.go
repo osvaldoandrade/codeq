@@ -93,7 +93,7 @@ func newOverStream(r *run, server *remote.Remote, open opener) *overStream {
 
 // noMore is called when the run is to stop. A place that waits for a task can be busy
 // with the answers to its results then, and the server is to hand out no more tasks all
-// the same.
+// the same. A place that comes to wait after this asks for none: see wait.
 func (t *overStream) noMore() {
 	t.Lock()
 	waits := len(t.waiting) > 0
@@ -160,13 +160,14 @@ func (t *overStream) left(came chan claimed) {
 }
 
 // wait makes a place wait for a task. It takes over a Ready that has nobody waiting, if
-// there is one: a late task of an earlier link leaves one behind.
+// there is one: a late task of an earlier link leaves one behind. Once the run is to stop
+// it asks for none: the place may not look at what comes for some time.
 func (t *overStream) wait(came chan claimed) {
 	t.Lock()
 	defer t.Unlock()
 	t.waiting = append(t.waiting, came)
 	switch l := t.Current(); {
-	case t.stopping:
+	case t.stopping, t.run.Err() != nil:
 	case l == nil:
 		t.Connect()
 	case l == t.leaving: // the next link gets a Ready
@@ -217,7 +218,7 @@ func isClosed(c chan struct{}) bool {
 func (t *overStream) attached(l *link) {
 	t.outage.excuse(time.Time{})
 	t.outage.worked()
-	if t.stopping {
+	if t.stopping || t.run.Err() != nil {
 		return
 	}
 	for range t.waiting {
@@ -335,22 +336,31 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 // assign finds a place for the tasks with which the server answers a Ready. When none
 // waits, they go back. The worker holds them from now on, before it hears what the server
 // says next.
+//
+// They go back as well once the run is to stop, and at once: the place that would get them
+// may wait for the answers to its results, and would only give them back after that.
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
-	if got := (claimed{tasks: t.take(tasks), err: err}); !t.answered(l, got) {
+	got := claimed{tasks: t.take(tasks), err: err}
+	switch stopped := t.run.Err() != nil && err == nil; {
+	case t.answered(l, got, !stopped):
+	case stopped:
+		t.giveBack(got.tasks, notBegun)
+	default:
 		t.giveBack(got.tasks, noPlace)
 	}
 }
 
-// answered hands the answer to a Ready to the place that has waited longest, and reports
-// whether one waits. It does not matter which one it is: the Readys of a worker are all
-// the same. Once drained is closed, the places have gone.
-func (t *overStream) answered(l *link, got claimed) bool {
+// answered takes note of the answer to a Ready and, if it is to, hands it to the place
+// that has waited longest. It reports whether it has done so, which takes a place that
+// waits. It does not matter which one it is: the Readys of a worker are all the same.
+// Once drained is closed, the places have gone.
+func (t *overStream) answered(l *link, got claimed, hand bool) bool {
 	t.Lock()
 	defer t.Unlock()
 	if n, asked := t.readys[l]; asked {
 		t.readys[l] = n - 1
 	}
-	if len(t.waiting) == 0 || isClosed(t.drained) {
+	if !hand || len(t.waiting) == 0 || isClosed(t.drained) {
 		return false
 	}
 	t.waiting[0] <- got

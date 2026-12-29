@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
@@ -278,6 +279,37 @@ func TestAnAnswerDoesNotWaitForThoseOfItsClaim(t *testing.T) {
 		after(0)
 		if ends := w.ends(); len(ends) != 2 || ends[1] != (settled{"b", nil}) {
 			t.Errorf("OnSettled was called for %v, want b after a", ends)
+		}
+	})
+}
+
+// A worker that stops gives back a task that comes in that moment, and at once: the place
+// that has asked for it may wait for the answer to its last result, for as long as the
+// server takes.
+func TestATaskAtTheStopDoesNotWaitForAnAnswer(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		w := st.run(Config{}, done)
+		s := st.node(1).open()
+		s.ready(1)
+		s.hand("a")
+		result, readys := s.told("a")
+		s.ready(1 - readys) // the place has asked for the next task, and waits for the answer about a
+		w.cancel()
+		synctest.Wait()
+		began := time.Now()
+		s.hand("late")
+		back := st.node(1).open() // the first stream is closed for what the worker says
+		if event, _ := back.about("late"); event.GetDefer().GetReason() != notBegun {
+			t.Errorf("the worker said %v, want the task back", event)
+		}
+		tookLess(t, began, moment, "the task is back")
+		s.answer(result, nil)
+		s.Closed()
+		if took, err := w.stop(); took > 0 || err != nil {
+			t.Errorf("Run went on for %v and returned %v", took, err)
+		}
+		if ends := w.ends(); len(ends) != 1 || ends[0] != (settled{"a", nil}) {
+			t.Errorf("OnSettled was called with %v, want a", ends)
 		}
 	})
 }
