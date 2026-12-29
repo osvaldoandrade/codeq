@@ -453,8 +453,58 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 	// The rest of raft is the operator's, and works without a cluster too: a
 	// single node can be kept from taking a new format before its upgrade.
 	for _, replicas := range []string{"1", "3"} {
-		raft := at(validated(t, chart(t, "--set", "replicaCount="+replicas, "--set", "config.raft.maxClusterVersion=2")), "raft")
-		expect(t, raft.(map[string]any), map[string]any{"enabled": replicas != "1", "maxClusterVersion": 2})
+		raft := at(validated(t, chart(t, "--set", "replicaCount="+replicas, "--set", "config.raft.maxClusterVersion=2,config.raft.allowInsecure=true")), "raft")
+		expect(t, raft.(map[string]any), map[string]any{"enabled": replicas != "1", "maxClusterVersion": 2, "allowInsecure": true})
+	}
+}
+
+// The nodes of a cluster replicate on a port that every pod reaches. The server
+// does not start with that port in plaintext unless it is told that this is
+// meant, so the chart refuses such a release before Helm replaces a pod, and
+// names both ways out. The chart does not choose one of them itself.
+func TestTheChartRefusesAClusterInPlaintext(t *testing.T) {
+	for _, set := range []string{
+		"replicaCount=3",
+		"replicaCount=5,config.raft.allowInsecure=false",
+		"replicaCount=3,tls.raft.mode=off",
+		"replicaCount=3,tls.raft.secretName=raft-tls",
+		// A certificate for the other listeners turns nothing on for Raft.
+		"replicaCount=3,tls.default.secretName=codeq-tls",
+	} {
+		refusal := refusalOf(t, "--set", set)
+		for _, part := range []string{
+			"would replicate in plaintext on a port that other pods can reach", "since v0.9.0 the server does not start like that",
+			"tls.raft.secretName and tls.raft.mode", `under "TLS"`, "port 7000", "config.raft.allowInsecure: true",
+		} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("%s: helm refuses it with %q, want it to say %q", set, refusal, part)
+			}
+		}
+	}
+
+	// The cluster values of the chart say that plaintext is meant, and what that means.
+	env := chart(t, "-f", shipped.Path("helm", "codeq", raftValues))
+	expect(t, at(validated(t, env), "raft").(map[string]any), map[string]any{"enabled": true, "bindAddr": ":7000", "allowInsecure": true})
+	// Without the setting the server refuses the file that the chart would have written.
+	env["RAFT_ALLOW_INSECURE"] = "false"
+	if _, stderr, status := run(t, env, "--validate"); status != 1 || !strings.HasPrefix(stderr, `[ERROR] raft.allowInsecure is not true, and Raft would listen without TLS at raft.bindAddr ":7000"`) {
+		t.Errorf("without the setting: exit status %d, errors:\n%s\nwant the refusal of the server", status, stderr)
+	}
+
+	// Certificates are the other way, and the mode in which a cluster that runs begins with them.
+	for _, mode := range []string{"strict", "permissive"} {
+		pods, _ := withSecrets(t, manifestsOf(t, "codeq", "--set", "replicaCount=3,tls.raft.secretName=raft-tls,tls.raft.mode="+mode))
+		for pod, env := range pods {
+			got := validated(t, env)
+			if at(got, "tls", "raft", "mode") != mode || at(got, "raft", "allowInsecure") != false {
+				t.Errorf("%s: tls.raft.mode is %v and raft.allowInsecure %v, want %s and false", pod, at(got, "tls", "raft", "mode"), at(got, "raft", "allowInsecure"), mode)
+			}
+		}
+	}
+
+	// A single node has no such port.
+	if raft := at(validated(t, chart(t)), "raft"); at(raft, "enabled") != false {
+		t.Errorf("a single node runs with raft = %v", raft)
 	}
 }
 

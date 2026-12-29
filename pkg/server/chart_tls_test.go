@@ -168,7 +168,7 @@ func TestTheChartCallsTheHTTPListenerTheWayItSpeaks(t *testing.T) {
 		// The streams may require a certificate, as long as HTTP does not.
 		"tls.default.secretName=a,tls.default.clientAuth=require,tls.http.secretName=b,tls.http.clientAuth=request": "https",
 	} {
-		manifests := manifestsOf(t, "codeq", "--set", set, "--set", "replicaCount=3,serviceMonitor.enabled=true")
+		manifests := manifestsOf(t, "codeq", "--set", set, "--set", "replicaCount=3,config.raft.allowInsecure=true,serviceMonitor.enabled=true")
 		all := chartObjects(t, manifests)
 		schemes := make(map[string]string)
 		server := list(all["StatefulSet/codeq"], "spec", "template", "spec", "containers")[0]
@@ -261,7 +261,7 @@ func TestTheChartDropsNoSettingOfTLS(t *testing.T) {
 
 	// What the operator sets wins over the files of the Secret. Without quotes
 	// YAML reads the mode off as false.
-	cfg, err := config.Check(chart(t, "--set", "replicaCount=3,config.raft.peerHTTPCAFile=/nodes/ca.crt,tls.raft.mode=false,"+
+	cfg, err := config.Check(chart(t, "--set", "replicaCount=3,config.raft.allowInsecure=true,config.raft.peerHTTPCAFile=/nodes/ca.crt,tls.raft.mode=false,"+
 		"tls.http.secretName=a,tls.http.clientAuth=request,tls.http.clientCAFile=/clients/ca.crt")["CODEQ_CONFIG_PATH"])
 	if err != nil {
 		t.Fatal(err)

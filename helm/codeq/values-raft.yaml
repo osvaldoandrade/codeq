@@ -15,10 +15,19 @@ config:
   # With prod the server also insists on secrets.webhookHmacSecret.
   # env: prod
 
-# TLS between the nodes: it encrypts what they replicate and lets no node in that
-# has no certificate of the CA. Without it every start logs a warning, and a server
-# of v0.9.0 does not start. "TLS" in README.md says what the Secret has to hold,
-# and how to turn this on in a cluster that already runs.
+  # The nodes replicate the tasks on port 7000, here in plaintext, and this line
+  # says that it is meant: nothing encrypts the tasks on their way, and whoever
+  # reaches that port of a pod can be a node. So something else has to keep
+  # everyone but the nodes from it, such as networkPolicy.enabled where the
+  # network plugin enforces policies, or a service mesh. Without the line and
+  # without TLS the chart installs no cluster, and the server would not start.
+  raft:
+    allowInsecure: true
+
+# Better: TLS between the nodes. It encrypts what they replicate and lets no node
+# in that has no certificate of the CA. Delete config.raft.allowInsecure then.
+# "TLS" in README.md says what the Secret has to hold, and how to turn this on in
+# a cluster that already runs.
 # tls:
 #   raft:
 #     secretName: codeq-raft-tls

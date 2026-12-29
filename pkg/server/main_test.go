@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -287,6 +289,49 @@ func TestTheSettingsOfWorkerSubscriptionsStopTheStart(t *testing.T) {
 		if status != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Contains(stderr, "[WARN]") ||
 			!strings.Contains(stderr, "\n[ERROR] environment variable \""+cleanup+`" was removed in v0.9.0: `) {
 			t.Errorf("%q: exit status %d, output %q, standard error:\n%s\nwant 1 and an error about the key and the variable", args, status, stdout, stderr)
+		}
+	}
+}
+
+// Raft in plaintext on an address that other machines reach stops the start, and
+// the check says so to whoever runs it before an upgrade: v0.8.0 logged
+// codeq_raft_plaintext and went on. The ways out are to say that it is meant, an
+// address on loopback, and certificates.
+func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "pebble")
+	env := func(more map[string]string) map[string]string {
+		all := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, "identityAudience: codeq-producer\npersistenceConfig:\n  path: "+data+"\n"+
+			"raft: {enabled: true, selfId: node-1, bindAddr: \"10.0.0.7:7000\"}\n")}
+		maps.Copy(all, more)
+		return all
+	}
+	const refusal = `[ERROR] raft.allowInsecure is not true, and Raft would listen without TLS at raft.bindAddr "10.0.0.7:7000", which is off loopback: `
+	for first, args := range map[string][]string{refusal: {"--validate"}, "[ERROR] invalid configuration:\n" + refusal: nil} {
+		stdout, stderr, status := run(t, env(nil), args...)
+		if status != 1 || stdout != "" || !strings.HasPrefix(stderr, first) || strings.Count(stderr, "\n") != strings.Count(first, "\n")+1 {
+			t.Errorf("%q: exit status %d, output %q, standard error:\n%s\nwant 1 and nothing but %q", args, status, stdout, stderr, first)
+		}
+		for _, way := range []string{"Give the nodes certificates (tls.raft, see docs/security/transport.md)", "or set raft.allowInsecure: true where something else protects the port"} {
+			if !strings.Contains(stderr, way) {
+				t.Errorf("%q: the error does not say %q:\n%s", args, way, stderr)
+			}
+		}
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Errorf("the data directory was opened before the configuration was refused (stat: %v)", err)
+	}
+
+	ca := pki.NewCA(t, "nodes")
+	files := pki.Write(t, t.TempDir(), ca.Issue(t, "node"), ca)
+	for name, more := range map[string]map[string]string{
+		"it is meant": {"RAFT_ALLOW_INSECURE": "true"},
+		"loopback":    {"RAFT_BIND_ADDR": "127.0.0.1:7000"},
+		"no Raft":     {"RAFT_ENABLED": "false"},
+		"strict":      {"TLS_RAFT_MODE": "strict", "TLS_RAFT_CERT_FILE": files.Cert, "TLS_RAFT_KEY_FILE": files.Key, "TLS_RAFT_CLIENT_CA_FILE": files.CA},
+		"permissive":  {"TLS_RAFT_MODE": "permissive", "TLS_RAFT_CERT_FILE": files.Cert, "TLS_RAFT_KEY_FILE": files.Key, "TLS_RAFT_CLIENT_CA_FILE": files.CA},
+	} {
+		if _, stderr, status := run(t, env(more), "--validate"); status != 0 || stderr != "" {
+			t.Errorf("%s: exit status %d, standard error:\n%s\nwant 0 and nothing", name, status, stderr)
 		}
 	}
 }
