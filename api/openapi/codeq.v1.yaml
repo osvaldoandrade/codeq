@@ -1545,6 +1545,9 @@ paths:
         it has no `expiresAt` for its tasks. If the topic of a stored schedule gets
         that policy later, the slots create no task, and `recentRuns` says why.
 
+        A request that changes nothing except `paused` to `true` always works,
+        whatever the topic, the limits or the outbound policy say by now.
+
         These need
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
         2, and the answer is `503` below it: `jitterSeconds`, `catchUp`, `overlap`,
