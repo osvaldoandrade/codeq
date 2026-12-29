@@ -136,9 +136,12 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
-	warnOpenRaft(rt.logger, cfg)
-	// The policy is built and the certificates are read before any store
-	// opens, so a mistake in them stops the start without side effects.
+	// The port of Raft is looked at, the policy is built and the certificates
+	// are read before any store opens, so a mistake in them stops the start
+	// without side effects.
+	if err = checkOpenRaft(rt.logger, cfg); err != nil {
+		return nil, err
+	}
 	policy, err := newWebhookPolicy(cfg)
 	if err != nil {
 		return nil, err
