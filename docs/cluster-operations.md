@@ -311,10 +311,10 @@ from v0.8.0 on it does the same by itself.
 
 With `numShards` above 1 each shard elects its own leader, and after a failure these
 are often different nodes. A claim only finds the tasks of the shards that its node
-leads. So the nodes bring the leaders back together: ten seconds after the last
-election, each node hands the shards that it leads to the leader of the first shard,
-one after the other. After a failure one node leads them all again within about 15
-seconds.
+leads, and a message to a topic waits until one node leads every shard that gets a task
+of it. So the nodes bring the leaders back together: three seconds after the last
+election, each node hands the shards that it leads to the leader of the first shard, one
+after the other. After a failure one node leads them all again within about 8 seconds.
 
 A shard takes no writes for some milliseconds while it moves. A write over HTTP that
 comes just then waits for the new leader, and gets `503` `leader_unavailable` only if

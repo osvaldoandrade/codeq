@@ -126,8 +126,10 @@ operators is [Operating a cluster](../cluster-operations.md).
 leads. When the groups have different leaders, a worker that asks one node misses
 tasks, and a node that leads no group cannot answer. Every group elects on its own, so
 this is common after a failure. Each node therefore hands the groups it leads to the
-leader of group 0, ten seconds after the last election, one after the other
-([#882](https://github.com/osvaldoandrade/codeq/issues/882)).
+leader of group 0, three seconds after the last election, one after the other
+([#882](https://github.com/osvaldoandrade/codeq/issues/882)). That was ten seconds until
+v0.9.0. Nobody can publish to a topic meanwhile, because the tasks of a message go to
+several groups (ADR 0025), and nothing got better by a longer wait.
 
 - *The leader of a group decides alone.* It needs what Raft tells it and one
   `GET /readyz`. No node is preferred, nothing is stored, and a node of the previous
