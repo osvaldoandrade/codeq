@@ -322,44 +322,37 @@ footer {
 <section class="part" id="go">
   <h2>The same in Go</h2>
   <div class="body">
-    <p>The Go module has a client for producers and one for workers. Each keeps a gRPC stream open instead of sending requests.</p>
+    <p>The Go module has a client for producers and one for workers. Both go on by themselves after an outage.</p>
 <pre class="shell"><code><span>go get github.com/osvaldoandrade/codeq/<wbr>pkg/producerclient</span><span>go get github.com/osvaldoandrade/codeq/<wbr>pkg/workerclient</span></code></pre>
-    <p>The server opens the two streams only when it is told to. For the development server, put this into <code>codeq-install/compose.override.yaml</code> and run <code>docker compose up -d</code> there.</p>
-<pre tabindex="0"><code>services:
-  codeq:
-    environment:
-      PRODUCER_STREAM_ADDR: ":9092"
-      WORKER_STREAM_ADDR: ":9091"
-    ports: ["9091:9091", "9092:9092"]</code></pre>
     <h3>A producer</h3>
 <pre tabindex="0"><code>func main() {
 	ctx := context.Background()
 	client, err := producerclient.New(producerclient.Config{
-		Addr:  "localhost:9092",
-		Token: "dev-token",
+		HTTPBaseURL: "http://localhost:8080",
+		Token:       "dev-token",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	session, err := client.Connect(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-	id, err := session.Produce(ctx, producerclient.CreateRequest{
+	id, err := client.Produce(ctx, producerclient.CreateRequest{
 		Command: "RENDER",
 		Payload: []byte(`{"frame": 1}`),
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("created", id)
+	done, err := client.WaitResult(ctx, id)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("rendered", done.Result["file"])
 }</code></pre>
     <h3>A worker</h3>
 <pre tabindex="0"><code>func main() {
 	client, err := workerclient.New(workerclient.Config{
-		Addr:     "localhost:9091",
-		Token:    "dev-token",
-		Commands: []string{"RENDER"},
+		HTTPBaseURL: "http://localhost:8080",
+		Token:       "dev-token",
+		Commands:    []string{"RENDER"},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -371,7 +364,7 @@ func render(ctx context.Context, task workerclient.Task) workerclient.Result {
 	fmt.Printf("rendering %s\n", task.Payload)
 	return workerclient.Completed(map[string]any{"file": "frame-1.png"})
 }</code></pre>
-    <p>The worker client does not extend the lease while your function runs. If a task can take more than five minutes, set <code>LeaseSeconds</code> to more than it takes.</p>
+    <p>Your function can take as long as it needs, because the client renews the lease while it runs. The <a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#go-sdk">README</a> goes on from here: how to stop a worker, a third client for administrators, and gRPC streams for many tasks.</p>
   </div>
 </section>
 

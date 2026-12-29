@@ -4,8 +4,8 @@ description: codeQ, a durable multitenant task queue, as a single node or a Raft
 type: application
 # The release of codeQ that this chart is for. appVersion is also the tag of the
 # image it runs. "make changelog-release" sets both.
-version: "0.9.0-rc.1"
-appVersion: "0.9.0-rc.1"
+version: "0.9.0"
+appVersion: "0.9.0"
 kubeVersion: ">=1.23.0-0"
 home: https://github.com/osvaldoandrade/codeq
 sources:
