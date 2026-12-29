@@ -131,8 +131,8 @@ func TestANodeThatTakesNoStream(t *testing.T) {
 					n.Stop()
 				}
 				// The client begins with any of the nodes, so this one is the first of some
-				// of the workers.
-				workers := make([]*worker, 12)
+				// of the workers. 30 of them are enough to rely on that.
+				workers := make([]*worker, 30)
 				began := time.Now()
 				for i := range workers {
 					workers[i] = st.run(Config{}, done)

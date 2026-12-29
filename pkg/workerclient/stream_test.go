@@ -380,10 +380,13 @@ func (r *recorder) play(turns int) {
 // them, and loses its answers. It never holds more Readys than the worker has slots, and
 // when the failures are over it holds one for each slot. Every task that it has handed
 // out was settled or given back.
+//
+// It goes on until a task has come that no place waited for, which is the case that is
+// easy to get wrong. That happens about eight times in 30 games, and now and then in none.
 func TestNoReadyAndNoTaskIsLost(t *testing.T) {
 	const slots = 4
 	noPlace := 0
-	for seed := range uint64(30) {
+	for seed := uint64(0); seed < 30 || noPlace == 0 && seed < 300; seed++ {
 		onStage(t, nodes, func(st *stage) {
 			r, w := playedBy(st, slots, seed)
 			r.play(200)
