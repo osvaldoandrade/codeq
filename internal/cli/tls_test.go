@@ -121,12 +121,23 @@ func TestTheReasonOfARefusedConnection(t *testing.T) {
 		}
 	}
 
-	// So the outcome of a change is known: there is none.
-	want := srv.URL + ": remote error: tls: certificate required\n" +
+	// So the outcome of a change is known: there is none. The text begins with the server and
+	// ends with what that said. In between net/http has a word of its own when it has read the
+	// refusal before it sends the request, and which of the two comes first is a matter of
+	// timing, for each try of the command. So the reason is compared as the error that it is.
+	const said = "remote error: tls: certificate required"
+	begin, end := srv.URL+": ", said+"\n"+
 		"The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
 	err := run(t, "task", "create", "--event", "e", "--payload", "{}", "--base-url", srv.URL, "--producer-token", "tok", "--insecure")
-	if err == nil || err.Error() != want {
-		t.Errorf("codeq task create: %v\nwant\n%s", err, want)
+	if err == nil || !strings.HasPrefix(err.Error(), begin) || !strings.HasSuffix(err.Error(), end) {
+		t.Errorf("codeq task create: %v\nwant\n%s%s", err, begin, end)
+	}
+	away, refused := errors.AsType[*turnedAway](err)
+	if !refused {
+		t.Fatalf("codeq task create: %v, want a connection that the server has refused", err)
+	}
+	if alert, ok := errors.AsType[*net.OpError](away.said); !ok || alert.Error() != said {
+		t.Errorf("the reason is %q, want what the server said, %q", away, said)
 	}
 }
 
