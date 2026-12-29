@@ -246,8 +246,8 @@ func (p *place) work() {
 // stackInUse is how much of its stack a place has in use while it waits for tasks. The
 // collector halves a stack of which less than a quarter is in use, and the next handler
 // that needs more has it grown again: that is a copy of the stack after every collection,
-// for every place. With this much in use a stack stays at 8 kilobytes, which is enough to
-// encode a result.
+// for every place. With this much in use a stack does not get smaller than 8 kilobytes,
+// which is enough to encode a result.
 const stackInUse = 2 << 10
 
 // inUse does nothing with a part of the stack, so that the compiler leaves it there.
