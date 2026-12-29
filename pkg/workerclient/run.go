@@ -247,13 +247,10 @@ func (p *place) ahead() {
 	if len(p.ended) == 0 {
 		return
 	}
-	ended := p.ended
+	ended, told := p.ended, &gathered{}
 	p.ended = nil
-	p.settling.Go(func() {
-		var told gathered
-		p.gathers.tell(&told, ended)
-		p.run.concludeAll(p.gathers, &told, ended, &p.settling)
-	})
+	p.gathers.tell(told, ended)
+	p.settling.Go(func() { p.run.concludeAll(p.gathers, told, ended, &p.settling) })
 }
 
 // leave is called when the place is not needed any more.

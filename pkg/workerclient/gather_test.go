@@ -1,0 +1,202 @@
+package workerclient
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// ids returns n task IDs.
+func ids(n int) []string {
+	all := make([]string, n)
+	for i := range all {
+		all[i] = fmt.Sprint("t", i)
+	}
+	return all
+}
+
+// results waits for the next message with results, acknowledges it, and returns the tasks
+// whose results it has, in their order. The Readys that come before it are counted.
+func (s *side) results() (tasks []string) {
+	s.t.Helper()
+	for {
+		event := s.Next()
+		switch e := event.Event.(type) {
+		case *workerv1.WorkerEvent_Ready:
+			s.readys++
+			continue
+		case *workerv1.WorkerEvent_Result:
+			tasks = []string{e.Result.TaskId}
+		case *workerv1.WorkerEvent_ResultBatch:
+			for _, result := range e.ResultBatch.Results {
+				tasks = append(tasks, result.TaskId)
+			}
+		default:
+			s.t.Fatalf("the worker sent %v, want results", event)
+		}
+		s.answer(event, nil)
+		return tasks
+	}
+}
+
+// asked waits until the worker has asked for tasks n times since the stream began, with
+// the Readys that results has counted.
+func (s *side) asked(n int) {
+	s.t.Helper()
+	s.ready(n - s.readys)
+	s.readys = n
+}
+
+// The server stores the results of one message in one go, so a worker that asks for
+// several tasks at a time does not send a message for each of them.
+func TestTheResultsOfAClaimTravelTogether(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		w := st.run(Config{BatchSize: 32}, done)
+		s := st.node(1).open()
+		for claim := range 3 {
+			s.asked(claim + 1)
+			began := time.Now()
+			s.hand(ids(32)...)
+			if got := s.results(); !slices.Equal(got, ids(32)) {
+				t.Fatalf("the first message after 32 tasks has the results of %v, want all of them", got)
+			}
+			if took := time.Since(began); took != 0 {
+				t.Errorf("the results of handlers that take no time came after %v", took)
+			}
+		}
+		after(0)
+		if n := len(w.ends()); n != 96 {
+			t.Errorf("OnSettled was called %d times, want 96", n)
+		}
+	})
+}
+
+// More results than the server takes in one message need more than one, and no more than
+// that.
+func TestMoreResultsThanAMessageTakes(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		st.run(Config{BatchSize: 100}, done)
+		s := st.node(1).open()
+		s.ready(1)
+		s.hand(ids(100)...)
+		if first, second := s.results(), s.results(); len(first) != maxInBatch || !slices.Equal(slices.Concat(first, second), ids(100)) {
+			t.Errorf("100 results came as %d and %d, want %d and the rest", len(first), len(second), maxInBatch)
+		}
+	})
+}
+
+// A result that is there does not wait for a handler that takes its time, and those that
+// are there together still travel together.
+func TestAResultDoesNotWaitForASlowHandler(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		st.run(Config{BatchSize: 4}, func(_ context.Context, task Task) Result {
+			if task.ID == "c" {
+				time.Sleep(10 * time.Second)
+			}
+			return Completed(nil)
+		})
+		s := st.node(1).open()
+		s.ready(1)
+		began := time.Now()
+		s.hand("a", "b", "c", "d")
+		if got, took := s.results(), time.Since(began); !slices.Equal(got, []string{"a", "b"}) || took != lull {
+			t.Errorf("the first message came after %v with the results of %v, want a and b after %v", took, got, lull)
+		}
+		// The result of c does not wait for d either, whose handler is as quick as it can
+		// be: they travel in this order, together or not.
+		rest := s.results()
+		if len(rest) == 1 {
+			rest = append(rest, s.results()...)
+		}
+		if took := time.Since(began); !slices.Equal(rest, []string{"c", "d"}) || took != 10*time.Second {
+			t.Errorf("after %v came the results of %v, want c and d after 10 seconds", took, rest)
+		}
+	})
+}
+
+// Handlers that all take their time wait for nothing: each result leaves when it is there.
+func TestSlowHandlersDoNotWaitForEachOther(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		w := st.run(Config{BatchSize: 3}, takes(time.Second, Completed(nil)))
+		s := st.node(1).open()
+		s.ready(1)
+		began := time.Now()
+		s.hand("a", "b", "c")
+		for i, id := range []string{"a", "b", "c"} {
+			want := time.Duration(i+1) * time.Second
+			if got, took := s.results(), time.Since(began); !slices.Equal(got, []string{id}) || took != want {
+				t.Errorf("after %v came the results of %v, want %s after %v", took, got, id, want)
+			}
+		}
+		after(0)
+		if ends := w.ends(); len(ends) != 3 || ends[0].id != "a" || ends[2].id != "c" {
+			t.Errorf("OnSettled was called with %v", ends)
+		}
+	})
+}
+
+// Handlers that are quick, but not as quick as the worker waits, share messages, and no
+// result is older than that wait when it leaves.
+func TestQuickHandlersShareMessages(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		st.run(Config{BatchSize: 9}, takes(lull*2/5, Completed(nil)))
+		s := st.node(1).open()
+		s.ready(1)
+		began := time.Now()
+		s.hand(ids(9)...)
+		messages, seen := 0, 0
+		for seen < 9 {
+			got := s.results()
+			messages++
+			for _, id := range got {
+				var n int
+				_, _ = fmt.Sscanf(id, "t%d", &n)
+				if waited := time.Since(began) - time.Duration(n+1)*lull*2/5; waited < 0 || waited > lull {
+					t.Errorf("the result of %s left %v after its handler had returned", id, waited)
+				}
+			}
+			seen += len(got)
+		}
+		if messages > 5 {
+			t.Errorf("9 results of quick handlers took %d messages", messages)
+		}
+	})
+}
+
+// What the server does not take of several results does not hold up the others: the
+// worker tells it again, and OnSettled hears of each when it is known.
+func TestOneOfSeveralResultsIsRefused(t *testing.T) {
+	onStage(t, 1, func(st *stage) {
+		w := st.run(Config{BatchSize: 3}, done)
+		s := st.node(1).open()
+		s.ready(1)
+		s.hand("a", "b", "c")
+		event := s.Next()
+		if event.GetReady() != nil { // for the next tasks
+			event = s.Next()
+		}
+		batch := event.GetResultBatch()
+		if batch == nil || len(batch.Results) != 3 {
+			t.Fatalf("the worker sent %v, want three results", event)
+		}
+		gone := &workerv1.Refusal{Code: domain.ErrTaskNotInProgress.Code, Message: "somebody else has it"}
+		s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: &workerv1.ResultAckBatch{Acks: []*workerv1.ResultAck{
+			{TaskId: "a", Ok: true}, {TaskId: "b", Refusal: gone}, {TaskId: "c", Ok: true},
+		}}}})
+		after(0)
+		ends := w.ends()
+		if len(ends) != 3 {
+			t.Fatalf("OnSettled was called with %v, want three calls", ends)
+		}
+		for _, end := range ends {
+			if lost := end.id == "b"; lost != (end.err != nil) {
+				t.Errorf("OnSettled was told %v about %s", end.err, end.id)
+			}
+		}
+	})
+}
