@@ -243,11 +243,12 @@ func TestEveryRouteHasACommand(t *testing.T) {
 			names[name] = true
 		}
 	}
+	unknown, unknownFlags := maps.Clone(withoutCommand), maps.Clone(withoutFlag)
 	for _, o := range document.Operations {
+		delete(unknown, o.ID)
 		names, called := sent[o.ID]
 		switch _, without := withoutCommand[o.ID]; {
 		case o.Deprecated || without && !called:
-			delete(withoutCommand, o.ID)
 			continue
 		case without:
 			t.Errorf("a command calls %s: take it out of withoutCommand", o.ID)
@@ -261,11 +262,11 @@ func TestEveryRouteHasACommand(t *testing.T) {
 			if without == names[name] {
 				t.Errorf("%s: that a command sends %s is %v, and withoutFlag has it is %v", o.ID, name, names[name], without)
 			}
-			delete(withoutFlag, o.ID+" "+name)
+			delete(unknownFlags, o.ID+" "+name)
 		}
 	}
-	if len(withoutCommand)+len(withoutFlag) > 0 {
-		t.Errorf("the API does not have %v and %v", withoutCommand, withoutFlag)
+	if len(unknown)+len(unknownFlags) > 0 {
+		t.Errorf("the API does not have %v and %v", unknown, unknownFlags)
 	}
 }
 
