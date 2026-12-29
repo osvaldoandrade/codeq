@@ -105,6 +105,12 @@ func (w *Watch) look() {
 		w.lostAt = time.Now()
 	}
 	leader := w.leader()
+	// The node can have won an election between the two looks above. The groups
+	// name it as their leader then, and it is no other node to send the clients to.
+	if w.leads() {
+		w.lead()
+		return
+	}
 	if leader == "" && time.Since(w.lostAt) < patience {
 		return
 	}

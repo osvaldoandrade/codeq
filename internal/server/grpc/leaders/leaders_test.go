@@ -22,7 +22,12 @@ const (
 )
 
 // group is a Raft group whose leader the test names, as this node knows it.
-type group struct{ leader atomic.Value }
+type group struct {
+	leader atomic.Value
+	// winsWhenAsked makes this node the leader at the moment somebody asks who
+	// leads, once.
+	winsWhenAsked atomic.Bool
+}
 
 func ledBy(id string) *group {
 	g := &group{}
@@ -33,6 +38,9 @@ func ledBy(id string) *group {
 func (g *group) IsLeader() bool { return g.leader.Load() == self }
 
 func (g *group) LeaderInfo() (id, addr string) {
+	if g.winsWhenAsked.CompareAndSwap(true, false) {
+		g.leader.Store(self)
+	}
 	id, _ = g.leader.Load().(string)
 	return id, ""
 }
@@ -190,6 +198,26 @@ func TestStreamsOutliveAnElectionThatTheirNodeWins(t *testing.T) {
 		synctest.Wait()
 		if isOver(over) || n.log.Len() > 0 {
 			n.t.Errorf("the streams have ended; log %q", n.log)
+		}
+	}, shard)
+}
+
+// TestStreamsOutliveAnElectionWonBetweenTwoLooks: the watch asks a group whether the
+// node leads it, and then who does. A node that wins in between is named by the second
+// answer and not by the first, and it is no other node.
+func TestStreamsOutliveAnElectionWonBetweenTwoLooks(t *testing.T) {
+	shard := ledBy(self)
+	watched(t, func(n node) {
+		over := n.serve()
+		shard.leader.Store("")
+		shard.winsWhenAsked.Store(true)
+		time.Sleep(2 * interval)
+		synctest.Wait()
+		if isOver(over) || n.log.Len() > 0 {
+			n.t.Errorf("the streams have ended; log %q", n.log)
+		}
+		if shard.winsWhenAsked.Load() {
+			n.t.Error("nobody asked who leads: the test proves nothing")
 		}
 	}, shard)
 }
