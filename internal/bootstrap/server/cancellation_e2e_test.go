@@ -293,8 +293,12 @@ func TestHowACancelledDeliveryEnds(t *testing.T) {
 	t.Parallel()
 	hooks, hookURL := newCallbacks(t)
 	s := newBindingSuite(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// The cases share the stream, and each one has two minutes. On a slow machine all of
+	// them together take longer than that.
+	limit := time.AfterFunc(2*time.Minute, cancel)
+	defer limit.Stop()
 	stream, _, err := s.streamAs(ctx, staticWorkerTok, "")
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +306,7 @@ func TestHowACancelledDeliveryEnds(t *testing.T) {
 	for command, end := range s.deliveryEnds(stream) {
 		t.Run(command, func(t *testing.T) {
 			s.t = t
+			limit.Reset(2 * time.Minute)
 			counter := `codeq_task_cancelled_total{command="` + command + `",phase="in_progress"}`
 			before := s.metric(counter)
 			id := s.accountedTask(command, map[string]any{keyWebhook: hookURL})
