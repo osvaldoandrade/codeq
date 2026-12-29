@@ -104,8 +104,10 @@ for a cluster that has lost two of its three nodes for good.
 ## Certificates
 
 The nodes of this template talk to each other in plaintext, inside the network
-that Docker Compose creates for them, and the port of Raft is not published. For
-nodes on several machines, give them certificates:
+that Docker Compose creates for them, and the port of Raft is not published.
+`RAFT_ALLOW_INSECURE: "true"` says that this is meant: without it a node does not
+start, because other containers can reach the port. For nodes on several machines,
+give them certificates and take the variable out:
 [`docs/security/transport.md`](../../../docs/security/transport.md#raft).
 
 ## Upgrading

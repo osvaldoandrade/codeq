@@ -475,37 +475,44 @@ func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
 	expect(follower, http.StatusAccepted, "with the new certificate")
 }
 
-// A Raft port that takes peers without a certificate is announced at every
-// start, unless nobody else can reach it or the operator has said that it is
-// meant to be so.
-func TestAnOpenRaftPortIsAnnounced(t *testing.T) {
+// A Raft port that takes peers in plaintext stops the start, unless nobody else
+// can reach it or the operator has said that it is meant to be so. v0.8.0 logged
+// codeq_raft_plaintext and went on. The permissive mode is still announced at
+// every start.
+func TestAnOpenRaftPortIsRefusedOrAnnounced(t *testing.T) {
 	with := config.TLSListenerConfig{CertFile: "c", KeyFile: "k", ClientCAFile: "ca"}
 	for name, tc := range map[string]struct {
-		raft config.RaftConfig
-		tls  config.TLSRaftConfig
-		want string
+		raft    config.RaftConfig
+		tls     config.TLSRaftConfig
+		refused bool
+		logged  string
 	}{
 		"without Raft":           {raft: config.RaftConfig{BindAddr: ":7000"}},
-		"every interface":        {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000"}, want: "codeq_raft_plaintext"},
-		"a wildcard":             {raft: config.RaftConfig{Enabled: true, BindAddr: "[::]:7000"}, want: "codeq_raft_plaintext"},
-		"one interface":          {raft: config.RaftConfig{Enabled: true, BindAddr: "10.0.0.7:7000"}, want: "codeq_raft_plaintext"},
-		"a name":                 {raft: config.RaftConfig{Enabled: true, BindAddr: "codeq-0.codeq:7000"}, want: "codeq_raft_plaintext"},
+		"every interface":        {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000"}, refused: true},
+		"a wildcard":             {raft: config.RaftConfig{Enabled: true, BindAddr: "[::]:7000"}, refused: true},
+		"one interface":          {raft: config.RaftConfig{Enabled: true, BindAddr: "10.0.0.7:7000"}, refused: true},
+		"a name":                 {raft: config.RaftConfig{Enabled: true, BindAddr: "codeq-0.codeq:7000"}, refused: true},
 		"loopback":               {raft: config.RaftConfig{Enabled: true, BindAddr: "127.0.0.2:7000"}},
 		"loopback over IPv6":     {raft: config.RaftConfig{Enabled: true, BindAddr: "[::1]:7000"}},
 		"loopback by name":       {raft: config.RaftConfig{Enabled: true, BindAddr: "localhost:7000"}},
 		"allowed":                {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000", AllowInsecure: true}},
 		"strict":                 {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000"}, tls: config.TLSRaftConfig{TLSListenerConfig: with, Mode: "strict"}},
-		"permissive":             {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000"}, tls: config.TLSRaftConfig{TLSListenerConfig: with, Mode: "permissive"}, want: "codeq_raft_tls_permissive"},
-		"permissive and allowed": {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000", AllowInsecure: true}, tls: config.TLSRaftConfig{TLSListenerConfig: with, Mode: "permissive"}, want: "codeq_raft_tls_permissive"},
+		"permissive":             {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000"}, tls: config.TLSRaftConfig{TLSListenerConfig: with, Mode: "permissive"}, logged: "codeq_raft_tls_permissive"},
+		"permissive and allowed": {raft: config.RaftConfig{Enabled: true, BindAddr: ":7000", AllowInsecure: true}, tls: config.TLSRaftConfig{TLSListenerConfig: with, Mode: "permissive"}, logged: "codeq_raft_tls_permissive"},
 	} {
 		var log bytes.Buffer
-		warnOpenRaft(slog.New(slog.NewJSONHandler(&log, nil)), &config.Config{Raft: tc.raft, TLS: config.TLSConfig{Raft: tc.tls}})
+		cfg := &config.Config{Raft: tc.raft, TLS: config.TLSConfig{Raft: tc.tls}}
+		err := checkOpenRaft(slog.New(slog.NewJSONHandler(&log, nil)), cfg)
+		var refusal *config.ValueError
+		if errors.As(err, &refusal) != tc.refused || err != nil && (refusal == nil || refusal.Key != "raft.allowInsecure" || !strings.Contains(refusal.Problem, tc.raft.BindAddr)) {
+			t.Errorf("%s: the error is %v, want one about raft.allowInsecure and the address: %v", name, err, tc.refused)
+		}
 		want := 0
-		if tc.want != "" {
+		if tc.logged != "" {
 			want = 1
 		}
-		if got := log.String(); strings.Count(got, "\n") != want || !strings.Contains(got, `"level":"WARN"`) && want > 0 || !strings.Contains(got, tc.want) {
-			t.Errorf("%s: logged %q, want %q", name, got, tc.want)
+		if got := log.String(); strings.Count(got, "\n") != want || !strings.Contains(got, `"level":"WARN"`) && want > 0 || !strings.Contains(got, tc.logged) {
+			t.Errorf("%s: logged %q, want %q", name, got, tc.logged)
 		}
 	}
 }

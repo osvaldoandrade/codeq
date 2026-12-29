@@ -196,6 +196,25 @@ func TestHelmBundleWritesValidValuesAndTheHelmCommand(t *testing.T) {
 	if got := strings.Join(bundle.Command, " "); got != want {
 		t.Errorf("command = %q\nwant      %q", got, want)
 	}
+
+	// The nodes of a cluster replicate in plaintext, and the operator hears that the
+	// values say so. A single node has no such port.
+	raft, _ := parsed["config"].(map[string]any)["raft"].(map[string]any)
+	if raft["allowInsecure"] != true || len(bundle.Warnings) != 1 || !strings.Contains(bundle.Warnings[0], "config.raft.allowInsecure") {
+		t.Errorf("a cluster: config.raft = %v and the warnings %q, want allowInsecure and a word about it", raft, bundle.Warnings)
+	}
+	opts.OutputDir = t.TempDir()
+	single, err := writeInstallBundle(opts, mustProfile(t, "small"))
+	if err != nil {
+		t.Fatalf("writeInstallBundle: %v", err)
+	}
+	values, err = os.ReadFile(filepath.Join(opts.OutputDir, "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(values), "allowInsecure") || len(single.Warnings) != 0 {
+		t.Errorf("a single node: the warnings %q and the values\n%s\nwant neither to speak of Raft", single.Warnings, values)
+	}
 }
 
 // A CLI of a release installs the chart of that release, which runs the image

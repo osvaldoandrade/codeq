@@ -81,7 +81,7 @@ func checkShardAddrs(cfg *config.Config) error {
 	}
 	refused := refusedSettings(cfg)
 	check := func(setting, addr string) {
-		if _, err := bindAddrForShard(addr, lastShard); err != nil && !refused[setting] {
+		if _, err := bindAddrForShard(addr, lastShard); err != nil && refused[setting] == nil {
 			errs = append(errs, fmt.Errorf("%s: %w", setting, err))
 		}
 	}
@@ -95,16 +95,16 @@ func checkShardAddrs(cfg *config.Config) error {
 	return errors.Join(errs...)
 }
 
-// refusedSettings returns the settings that cfg.Validate has an error for, so
-// that one mistake is not reported twice.
-func refusedSettings(cfg *config.Config) map[string]bool {
-	refused := make(map[string]bool)
+// refusedSettings returns the settings that cfg.Validate has an error for,
+// each with the first one, so that one mistake is not reported twice.
+func refusedSettings(cfg *config.Config) map[string]*config.ValueError {
+	refused := make(map[string]*config.ValueError)
 	var all interface{ Unwrap() []error }
 	if errors.As(cfg.Validate(), &all) {
 		for _, err := range all.Unwrap() {
 			var invalid *config.ValueError
-			if errors.As(err, &invalid) {
-				refused[invalid.Key] = true
+			if errors.As(err, &invalid) && refused[invalid.Key] == nil {
+				refused[invalid.Key] = invalid
 			}
 		}
 	}

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +30,7 @@ const (
 	settingTLSProducerStream = "tls.producerStream"
 	settingTLSRaft           = "tls.raft"
 	settingPeerHTTPCA        = "raft.peerHTTPCAFile"
+	settingAllowInsecure     = "raft.allowInsecure"
 )
 
 // reloadInterval is how often the server looks for new certificates. Tests
@@ -197,39 +197,25 @@ func clusterFiles(cfg *config.Config) []certs.Files {
 	return all
 }
 
-// warnOpenRaft logs a warning at every start while the Raft port takes peers
-// that show no certificate: with plaintext on an address that other machines
-// may reach, unless the operator has said that this is meant, and in the
-// permissive mode that a cluster passes through on its way to TLS.
-func warnOpenRaft(logger *slog.Logger, cfg *config.Config) {
+// checkOpenRaft looks at a Raft port that takes peers without a certificate.
+// In plaintext, on an address that other machines may reach, the server does
+// not start unless the operator has said that this is meant. cfg.Validate has
+// the error, and it is returned here too: NewApplication also gets
+// configurations that nobody has validated. In the permissive mode, which a
+// cluster passes through on its way to TLS, every start logs a warning.
+func checkOpenRaft(logger *slog.Logger, cfg *config.Config) error {
 	if !cfg.Raft.Enabled {
-		return
+		return nil
 	}
-	switch cfg.TLS.Effective().Raft.Mode {
-	case config.RaftTLSOff:
-		if !cfg.Raft.AllowInsecure && !onLoopback(cfg.Raft.BindAddr) {
-			logger.Warn("Raft listens off loopback without TLS: nothing encrypts what it replicates, and nothing identifies a peer. "+
-				"From v0.9.0 the server refuses to start like this. Give the nodes certificates (docs/security/transport.md), "+
-				"or set raft.allowInsecure: true where something else protects the port",
-				"event", "codeq_raft_plaintext", "setting", "raft.allowInsecure", "bindAddr", cfg.Raft.BindAddr)
-		}
-	case config.RaftTLSPermissive:
+	if refusal := refusedSettings(cfg)[settingAllowInsecure]; refusal != nil {
+		return refusal
+	}
+	if cfg.TLS.Effective().Raft.Mode == config.RaftTLSPermissive {
 		logger.Warn("tls.raft.mode is permissive: this node still takes peers without a certificate. "+
 			"Set it to strict once every node runs with tls.raft.dialTLS: true",
 			"event", "codeq_raft_tls_permissive", "setting", "tls.raft.mode")
 	}
-}
-
-// onLoopback reports whether only this machine can reach a listener at addr.
-// A name other than localhost can resolve to anything, so it counts as
-// reachable.
-func onLoopback(addr string) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
-	if err != nil {
-		return false
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.IsLoopback() || strings.EqualFold(host, "localhost")
+	return nil
 }
 
 // CheckCertificates reads the certificates that the listeners of cfg would

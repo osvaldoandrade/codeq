@@ -89,6 +89,10 @@ There are four listeners: the HTTP API, the two streams and Raft
 show the same for Raft. In the job `helm-e2e`, `TestClusterWithTLS` installs a cluster
 with it, and `TestClusterMovesToTLS` moves one that runs.
 
+Raft does not start in plaintext on an address that other machines can reach, unless
+the configuration says that this is meant (`TestPlaintextRaftOffLoopbackStopsTheStart`),
+and the chart installs no such cluster (`TestTheChartRefusesAClusterInPlaintext`).
+
 The profiles stay plaintext. They are off, and on loopback, unless somebody
 [changes that](security/transport.md#what-stays-plaintext).
 

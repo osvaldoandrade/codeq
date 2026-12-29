@@ -94,7 +94,12 @@ version never goes down.
 1. Read [UPGRADING.md](../UPGRADING.md) from the release after yours up to the
    one you install, and check the configuration of each node with the new
    release: `codeq-server --validate` ([README](../README.md#configuration)). A
-   setting that is gone would stop the node in step 4.
+   setting that is gone would stop the node in step 4. So would, from v0.9.0 on,
+   a Raft port without TLS on an address that other machines can reach: the
+   check names `raft.allowInsecure`, and
+   [the two ways out](security/transport.md#what-stays-plaintext). The other
+   nodes go on while the first one does not start, and the old release still
+   starts on it.
 2. Check that every node names all of its peers in `raft.peerHTTPAddrs`
    (`RAFT_PEER_HTTP_ADDRS`), apart from those that `codeq cluster add` has added.
    Without the addresses the upgrade works, and the cluster version stays where it is.

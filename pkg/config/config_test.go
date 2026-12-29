@@ -332,7 +332,8 @@ func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {
 }
 
 func TestValidate_RaftSettings(t *testing.T) {
-	valid := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "10.0.0.1:7000", Peers: map[string]string{"a": "10.0.0.1:7000"}}
+	// Its port has no TLS, which is another matter (TestPlaintextRaftOffLoopbackStopsTheStart).
+	valid := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "10.0.0.1:7000", AllowInsecure: true, Peers: map[string]string{"a": "10.0.0.1:7000"}}
 	zero, below := 0, -1
 	for name, c := range map[string]struct {
 		change func(*RaftConfig)

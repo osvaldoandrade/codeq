@@ -97,6 +97,24 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- end -}}
 
 {{/*
+A cluster whose nodes would replicate in plaintext, on a port that every pod can
+reach, while nobody has said that this is meant. The server does not start like
+that since v0.9.0: no pod of a new release would get ready, and in a release that
+runs the first pod that is replaced would stay down. The mode permissive takes
+plaintext too, for as long as a cluster needs to get to TLS, and the server starts
+with it.
+*/}}
+{{- define "codeq.checkPlaintext" -}}
+{{- if include "codeq.clustered" . -}}
+{{- $mode := ((include "codeq.tlsConfig" . | fromYaml).raft | default dict).mode | default "off" | toString | trim | lower -}}
+{{- $meant := eq ((.Values.config.raft | default dict).allowInsecure | toString) "true" -}}
+{{- if and (eq $mode "off") (not $meant) -}}
+{{- fail (printf "replicaCount is %v, a Raft cluster, and its nodes have no TLS among themselves (tls.raft.mode): they would replicate in plaintext on a port that other pods can reach, and since v0.9.0 the server does not start like that. Give the nodes certificates with tls.raft.secretName and tls.raft.mode, strict in a new cluster and permissive first in one that runs; the README of the chart has both under \"TLS\". Or, if something else keeps everyone but the nodes from port %s, such as networkPolicy.enabled or a service mesh, say that plaintext is meant: config.raft.allowInsecure: true" .Values.replicaCount (include "codeq.raftPort" .)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 A change that a live release cannot make. Helm answers lookup only when it talks
 to Kubernetes: helm template finds nothing, and neither does this check.
 */}}

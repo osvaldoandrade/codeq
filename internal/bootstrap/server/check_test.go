@@ -193,6 +193,12 @@ func TestCheckConfigFindsWhatNewApplicationWouldRefuse(t *testing.T) {
 			nil,
 		},
 		// What follows is an error of Config.Validate and has none here.
+		"Raft in plaintext where other machines reach it": {
+			func(c *config.Config) {
+				c.Raft = config.RaftConfig{Enabled: true, SelfID: "a", BindAddr: ":0", MuxEnabled: true}
+			},
+			nil,
+		},
 		"an address without a port": {
 			func(c *config.Config) {
 				c.Raft = config.RaftConfig{Enabled: true, SelfID: "a", BindAddr: "7000"}

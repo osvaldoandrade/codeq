@@ -5,6 +5,8 @@ package charttest
 import (
 	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,6 +54,7 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 	loads := []*load{api.startLoad("upgrade"), api.connectingAgain().startLoad("upgrade-reconnecting")}
 	workers := []*worker{api.startWorker(), api.connectingAgain().startWorker()}
 	n.edit("my-values.yaml", imageValues(currentServer)) // nobody has published the server of this tree
+	n.sayThatPlaintextIsMeant("my-values.yaml")
 	n.readme(readmeBlocks(t, "## Upgrades")[0])
 	n.run("kubectl", "rollout", "status", "statefulset/codeq", "--timeout", readyTimeout.String())
 	var acknowledged []string
@@ -74,6 +77,25 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 	for _, server := range servers {
 		server.expectAll(t, waiting, "COMPLETED")
 	}
+}
+
+// sayThatPlaintextIsMeant does what the operator of a cluster without TLS does before
+// an upgrade to v0.9.0 or later: the values of v0.8.0 did not say how the port between
+// the nodes is protected. With those the chart refuses the upgrade, and replaces no pod,
+// because the first one would not start again. Values that say it already stay as they
+// are.
+func (n *namespace) sayThatPlaintextIsMeant(values string) {
+	n.t.Helper()
+	content, err := os.ReadFile(filepath.Join(n.dir, values))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if strings.Contains(string(content), "allowInsecure") {
+		return
+	}
+	n.refused("say that plaintext is meant: config.raft.allowInsecure: true", "upgrade", "codeq", shipped.Path("helm", "codeq"), "--values", values)
+	n.expectReady(nodes)
+	n.edit(values, plaintextValues)
 }
 
 // lastReleaseWithACluster returns the tag of the last release, which is the one that make

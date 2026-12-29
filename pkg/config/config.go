@@ -175,9 +175,10 @@ type RaftConfig struct {
 	// CAs of the system. Env RAFT_PEER_HTTP_CA_FILE.
 	PeerHTTPCAFile string `yaml:"peerHTTPCAFile"`
 	// AllowInsecure states that Raft is meant to listen in plaintext on an
-	// address other hosts can reach. The server warns about that when it
-	// starts, and v0.9.0 refuses to start, unless this is set.
-	// Env RAFT_ALLOW_INSECURE.
+	// address other hosts can reach, because something else protects the
+	// port. Without it the server refuses to start like that (Validate). An
+	// address on loopback does not need it, and neither does a cluster with
+	// tls.raft.mode. Env RAFT_ALLOW_INSECURE.
 	AllowInsecure bool `yaml:"allowInsecure"`
 	// KeepLeadersTogether has the node that leads the first shard lead the
 	// others too: a node that leads one of them hands it over some seconds

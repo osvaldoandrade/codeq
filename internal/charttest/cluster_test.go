@@ -35,6 +35,11 @@ secrets:
   workerAuthConfig: %s
 `, shards, operatorAuth, workerAuth)
 
+// plaintextValues say that the nodes are meant to replicate in plaintext, as
+// values-raft.yaml does: only the pods of the test reach the port in the cluster
+// of kind. The chart installs no cluster in plaintext whose values do not have it.
+const plaintextValues = "config: {raft: {allowInsecure: true}}\n"
+
 // clusterCommand returns the arguments of helm for a release with values-raft.yaml
 // and my-values.yaml.
 func clusterCommand(command string, args ...string) []string {

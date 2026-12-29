@@ -33,6 +33,7 @@ secrets:
 `, shards, operatorAuth, workerAuth) + imageValues(currentServer)
 	n.write("my-values.yaml", values)
 	n.write("my-cluster.yaml", fmt.Sprintf("replicaCount: %d\n", nodes)+values)
+	n.edit("my-cluster.yaml", plaintextValues)
 
 	n.run("helm", "install", "codeq", shipped.Path("helm", "codeq"), "--values", "my-values.yaml", "--wait", "--timeout", "5m")
 	single := newCodeQ(n.forward("service/codeq", 80))

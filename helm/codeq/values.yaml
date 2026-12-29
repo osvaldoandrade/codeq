@@ -117,6 +117,12 @@ config:
   #   # The web console at /console/. Set it once every pod runs v0.9.0; see
   #   # "Web console" in README.md.
   #   enabled: true
+  # raft:
+  #   # For a cluster without tls.raft.mode: its nodes replicate in plaintext, and
+  #   # this says that it is meant, because something else keeps everyone but the
+  #   # nodes from port 7000. Without it the chart refuses such a cluster, and the
+  #   # server does not start. See "TLS" in README.md.
+  #   allowInsecure: true
   identityServiceUrl: "http://api.codecompany.ai"
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"
@@ -184,7 +190,8 @@ tls:
   # Raft: what the nodes of a cluster replicate. They show each other a
   # certificate, and whoever has one of their CA can be a node. It is plaintext
   # until there is a mode: strict in a new cluster. A cluster that runs gets there
-  # in three upgrades; see "TLS in a cluster that runs" in README.md.
+  # in three upgrades; see "TLS in a cluster that runs" in README.md. A cluster
+  # that stays plaintext needs config.raft.allowInsecure: true.
   raft:
     secretName: ""
     # mode: strict

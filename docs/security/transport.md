@@ -125,7 +125,7 @@ That is all it takes to be a peer. Names are not compared.
 | `tls.raft.mode` | `TLS_RAFT_MODE` | `off` | See the next table |
 | `tls.raft.dialTLS` | `TLS_RAFT_DIAL_TLS` | `false` | Only for the mode `permissive`: open the connections to the peers with TLS |
 | `raft.peerHTTPCAFile` | `RAFT_PEER_HTTP_CA_FILE` | the CAs of the system | The CAs for the `https://` addresses in `raft.peerHTTPAddrs` |
-| `raft.allowInsecure` | `RAFT_ALLOW_INSECURE` | `false` | Plaintext Raft off loopback [is meant](#what-stays-plaintext) |
+| `raft.allowInsecure` | `RAFT_ALLOW_INSECURE` | `false` | Plaintext Raft off loopback [is meant](#what-stays-plaintext). Without it the server does not start with the mode `off` on such an address |
 
 | Mode | Takes | Opens |
 |---|---|---|
@@ -135,7 +135,8 @@ That is all it takes to be a peer. Names are not compared.
 
 `permissive` and `strict` need a certificate and a `clientCAFile`, in `tls.raft` or
 in `tls.default`. A certificate in `tls.default` alone does not turn TLS on for
-Raft. A new cluster starts with:
+Raft. With `off` the server starts only when `raft.bindAddr` is on loopback or
+[`raft.allowInsecure`](#what-stays-plaintext) is `true`. A new cluster starts with:
 
 ```yaml
 tls:
@@ -170,10 +171,11 @@ node. It counts from the start of the node, so it is not there after the second
 restart. A node that has it still opens plaintext.
 
 The port is closed only by `strict`. Until then a peer without a certificate gets
-in as before, and every start logs a warning that says so.
+in as before, and every start logs a warning that says so. A cluster that had
+`raft.allowInsecure: true` can take it out with the third restart.
 
 The way back is the same way: `permissive` with `dialTLS: true`, then without it,
-then `off`.
+then `off`, which needs `raft.allowInsecure: true` again on an address off loopback.
 
 ### The HTTP listeners of the nodes
 
@@ -240,7 +242,6 @@ attribute `event`:
 | `codeq_certificate_expired` | error | A certificate in use has expired. Again every six hours |
 | `codeq_raft_connection_refused` | warn | Something connected to the Raft port without TLS or without a valid certificate. At most once a minute for each host |
 | `codeq_raft_tls_permissive` | warn | At the start, while `tls.raft.mode` is `permissive` |
-| `codeq_raft_plaintext` | warn | At the start, when Raft [listens in plaintext](#what-stays-plaintext) off loopback |
 
 And these its metrics. `setting` is the one that names the file, such as
 `tls.http.certFile`. A listener that uses `tls.default` is reported under its own
@@ -334,13 +335,28 @@ every connection. A node with a machine of its own pays only for its end.
 
 - **Every listener without a certificate.** An upgrade to v0.8.0 changes nothing by
   itself.
-- **Raft, on an address that other machines can reach.** Nothing encrypts what it
-  replicates then, and nothing identifies a peer, so only the nodes may be able to
-  reach the port. The server logs a warning at every start, and **from v0.9.0 on it
-  refuses to start like this.** Give the nodes certificates before that. If something
-  else protects the port, such as a mesh or a network of its own, set
-  `raft.allowInsecure: true`: it accepts plaintext, and it already silences the
-  warning. An address on loopback needs neither.
+- **Raft on loopback, and anywhere else only when you say so.** In plaintext nothing
+  encrypts what Raft replicates, and nothing identifies a peer, so only the nodes may
+  be able to reach the port. **The server refuses to start with Raft in plaintext on
+  an address that other machines can reach**: a wildcard such as `:7000`, the address
+  of an interface, or a name other than `localhost`. It names the address and stops
+  before it opens anything:
+
+  ```
+  [ERROR] invalid configuration:
+  [ERROR] raft.allowInsecure is not true, and Raft would listen without TLS at raft.bindAddr ":7000", which is off loopback: nothing encrypts what it replicates there, and nothing identifies a peer. Give the nodes certificates (tls.raft, see docs/security/transport.md), or set raft.allowInsecure: true where something else protects the port
+  ```
+
+  `codeq-server --validate` reports the same line without starting, so run it with the
+  configuration of each node before an upgrade. There are two ways out:
+  [give the nodes certificates](#raft), in a cluster that runs with the
+  [three restarts](#move-a-running-cluster-to-tls). Or, if something else protects the
+  port, such as a mesh or a network of its own, set `raft.allowInsecure: true`
+  (`RAFT_ALLOW_INSECURE`), which says that plaintext is meant. An address on loopback
+  needs neither, and the mode `permissive` starts without it. v0.8.0 started in
+  every case and logged the warning `codeq_raft_plaintext`. The
+  [Helm chart](../../helm/codeq/README.md#tls) refuses to install or upgrade a
+  cluster that would not start.
 - **The profiles** at `CODEQ_PPROF_ADDR`, which are off unless `CODEQ_PPROF=1` and
   listen on loopback unless told otherwise.
 

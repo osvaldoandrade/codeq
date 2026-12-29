@@ -211,7 +211,9 @@ do. Four nodes tolerate no more than three, so grow by two.
 
    With [TLS between the nodes](security/transport.md#raft) the node needs a
    certificate of the same CA. When the addresses in `raft.join` begin with
-   `https://`, it needs `raft.peerHTTPCAFile` like the others.
+   `https://`, it needs `raft.peerHTTPCAFile` like the others. Without TLS it
+   needs `raft.allowInsecure: true` like the others, or it
+   [does not start](security/transport.md#what-stays-plaintext).
 2. Start it with an empty data directory. It asks the members whether its release
    can run in their cluster, and waits. `GET /livez` answers `200` and `GET
    /readyz` answers `503`. A rolling update stops in front of such a node until
