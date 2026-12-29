@@ -9,7 +9,6 @@ import (
 
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
-	"github.com/google/uuid"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -30,7 +29,7 @@ func (r *TaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payloa
 		}
 		return r.EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
 	}
-	return r.EnqueueWithID(ctx, uuid.NewString(), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
+	return r.EnqueueWithID(ctx, coretask.NewID(), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
 }
 
 // EnqueueNamed creates a task under an ID the client chose. If a task with
@@ -83,7 +82,7 @@ func (r *TaskRepository) namedTask(c *coretask.Create) (*domain.Task, error) {
 // EnqueueWithID is the variant whose caller picks the task ID. The sharded
 // repository picks one that hashes to the shard the task must live on, so
 // every later lookup by ID routes back to that shard. Other callers pass
-// uuid.NewString() and get the original semantics.
+// coretask.NewID().
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
 	c := coretask.Create{
 		Context: ctx, Command: cmd, Payload: payload, Priority: priority, Webhook: webhook, MaxAttempts: maxAttempts,

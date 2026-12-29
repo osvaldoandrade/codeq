@@ -8,6 +8,7 @@ on the disks.
 - [A cluster with and without the syncs](#a-cluster-with-and-without-the-syncs)
 - [A node that was away](#a-node-that-was-away)
 - [Several shards](#several-shards)
+- [IDs that begin with the time](#ids-that-begin-with-the-time)
 - [How to repeat it](#how-to-repeat-it)
 
 ## What the benchmarks do
@@ -173,6 +174,44 @@ throughput.
 Do not raise `GOMAXPROCS` for a node that does not sync every write. It has nothing to
 wait for, and more threads cost it up to 5%, or up to 23% with a CPU limit.
 
+## IDs that begin with the time
+
+The store keeps the tasks in the order of their IDs. The server and the Go clients give
+UUIDs of version 7, which begin with the time. So tasks that were created one after the
+other lie side by side. With a random ID, which the server gave before v0.9.0 and which a
+client may still choose, every task has a place of its own among all the others. One shard
+with four million tasks in its store:
+
+| | Random IDs | IDs that begin with the time |
+| --- | --- | --- |
+| Creates per second, 64 at once | 132,000 | 172,000 |
+| Tasks created, claimed and completed per second, 64 at once | 44,000 | 48,000 |
+| Processor time of one of these | 94 µs | 72 µs |
+| Tasks claimed and completed per second from a backlog on the disk, 64 at once | 10,800 | 22,400 |
+| Read from the disk for one of these | 12 kB | 1 kB |
+
+Each figure is the median of 20 to 36 turns of 1.5 or 2 seconds on 2026-12-29 on runners
+with 4 virtual processors (Intel Xeon 6975P-C, and 6973P-C for the backlog). Two stores took
+turns, and differed only in the IDs. The calls came from the same process, without a request
+over the network, and `fsyncOnCommit` was `true`.
+
+- **A long backlog gains the most.** When the waiting tasks do not fit into memory any more,
+  a claim reads its task from the disk. With random IDs that is a read for every task, and
+  with these about one for six. The backlog was 1.5 GB here, and the server had 600 MB for
+  everything. With most of it in memory, the workers were still a third faster on one
+  processor and three quarters on another.
+- **The store writes less.** New tasks go to the end of its files, where there is nothing to
+  merge them with. Beside its log it wrote a third as much for a whole task, and a fifth as
+  much for a create.
+- **Behind a network less of it shows**, because the requests take most of the time. Over
+  gRPC on one machine, 1 to 64 producers created 6% to 18% more tasks per second.
+- **A server that has little to do gains little.** At 3,000 tasks per second the creates,
+  the claims and the results took about as long as with random IDs.
+- **An ID shows when its task was created**, to everybody who sees it.
+
+What it means for the removal of finished tasks is
+[in the page about the metrics](observability.md#what-the-server-removes-by-itself).
+
 ## How to repeat it
 
 ```bash
@@ -211,6 +250,18 @@ TMPDIR=/mnt/slow go test -tags=bench -v -run='^TestRaftBench_GRPC$' -count=3 -ti
 not print how long a sync took. For the table above
 [bpftrace](https://github.com/bpftrace/bpftrace) measured the `fdatasync` calls of
 the process.
+
+Claims from a long backlog, for [the section above](#ids-that-begin-with-the-time), have a
+benchmark of their own with two million tasks:
+
+```bash
+go test -tags=bench -v -run='^TestBacklogBench$' -timeout=20m ./internal/storage/adapter/pebble
+```
+
+It says how many blocks a task needs that are not in the cache of the store. A machine with
+much memory finds most of them in its page cache, so there the difference in tasks per second
+is smaller than the one in the table. For the backlog in the table a process with 600 MB
+worked on stores that another process had filled, with four million tasks each.
 
 [loadtest/README.md](../loadtest/README.md) describes the other benchmarks and the
 load tests over HTTP.

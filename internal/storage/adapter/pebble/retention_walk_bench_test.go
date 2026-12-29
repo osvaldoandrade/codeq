@@ -55,8 +55,8 @@ func TestRetentionWalkBench(t *testing.T) {
 	}
 }
 
-// plantOverdue writes tasks that finished more than a day ago. Their IDs are random, as the
-// ones that the server gives, so nearly every task is a read of its own.
+// plantOverdue writes tasks that finished more than a day ago. Their IDs are random, as a
+// client may choose them, so nearly every task is a read of its own.
 func plantOverdue(t *testing.T, db *DB, count int) {
 	t.Helper()
 	payload := fmt.Sprintf(`{"text":%q}`, strings.Repeat("x", 200))

@@ -614,7 +614,13 @@ curl http://localhost:8080/v1/codeq/tasks/ws-1.export-42 -H 'Authorization: Bear
 ```
 
 IDs have 1–200 characters from `[A-Za-z0-9._:@+-]` and start with a letter or
-digit. `taskId` is also accepted per item in `POST /tasks/batch` and on the
+digit. If you make one up, let it begin with the time, as a UUID of version 7
+does: the server has
+[less to do](docs/performance.md#ids-that-begin-with-the-time) when tasks of the
+same time lie side by side. The IDs that it makes up itself begin with the time
+too.
+
+`taskId` is also accepted per item in `POST /tasks/batch` and on the
 producer stream. It cannot be combined with `idempotencyKey` or
 `deduplicationKey` (`400`). Together with a
 [`concurrencyKey`](#limit-and-order-the-tasks-of-a-key) it needs a server with a
