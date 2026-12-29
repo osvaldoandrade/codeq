@@ -414,7 +414,7 @@ func TestTheListenerOfAJoiningNode(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := &DB{cfg: Config{BindAddr: "127.0.0.1:0", Security: security, Waiting: true}}
-			trans, err := openHearing(d.cfg, &d.hearing)
+			trans, err := openHearing(d.cfg, &d.hearing, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -438,7 +438,7 @@ func TestTheListenerOfAJoiningNode(t *testing.T) {
 				t.Errorf("a request without a certificate was heard: %v", err)
 			}
 			for _, addr := range []string{string(trans.LocalAddr()), "0.0.0.0:0"} {
-				if _, err := openHearing(Config{BindAddr: addr, Security: security, Waiting: true}, &hearing{}); err == nil {
+				if _, err := openHearing(Config{BindAddr: addr, Security: security, Waiting: true}, &hearing{}, 0); err == nil {
 					t.Errorf("a group listens on %s", addr)
 				}
 			}

@@ -26,12 +26,12 @@ func heartbeat(from string, term uint64) *hraft.AppendEntriesRequest {
 	}
 }
 
-// A heartbeat of a newer term writes the term to the store. Here the disk holds
-// that write up while the node closes. The owner of the store closes it next, so
-// the node may be closed only when the write is done.
-func TestCloseWaitsForAHeartbeat(t *testing.T) {
-	var disk hold.Gate
-	defer disk.Open()
+// followerOnAHeldDisk starts a node that follows nobody yet, on a store whose syncs
+// of the write-ahead log wait while disk is closed, and a transport for the leader
+// that it is going to hear. Everything ends with the test, the disk opened first.
+func followerOnAHeldDisk(t *testing.T) (node *DB, leader *hraft.NetworkTransport, disk *hold.Gate, store *pebbledb.DB) {
+	t.Helper()
+	disk = new(hold.Gate)
 	store, err := pebbledb.Open("store", &pebbledb.Options{
 		FS: syncCountingFS{errorfs.Wrap(vfs.NewMem(), errorfs.InjectorFunc(func(op errorfs.Op, path string) error {
 			if op == errorfs.OpFileSync && strings.HasSuffix(path, ".log") {
@@ -43,18 +43,31 @@ func TestCloseWaitsForAHeartbeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 
 	network := &memoryNetwork{}
-	node, err := OpenWithPebble(context.Background(), Config{
+	node, err = OpenWithPebble(context.Background(), Config{
 		Path: t.TempDir(), SelfID: "follower", BindAddr: "follower", StreamLayer: network.join("follower"), FsyncOnCommit: true,
 	}, walsync.NewWriter(store, true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	leader := hraft.NewNetworkTransport(network.join("leader"), 1, time.Minute, io.Discard)
-	defer leader.Close()
+	leader = hraft.NewNetworkTransport(network.join("leader"), 1, time.Minute, io.Discard)
+	t.Cleanup(func() { _ = leader.Close() })
+	t.Cleanup(disk.Open)
+	return node, leader, disk, store
+}
 
+// A heartbeat that is handled beside the main loop of Raft can write the term to
+// the store. Here the disk holds that write up while the node closes. The owner of
+// the store closes it next, so the node may be closed only when the write is done.
+//
+// Only a heartbeat of a term that the main loop has heard of is handled there, and
+// it writes the term when it ends an election of the node in that term. The node
+// here stands in no election, so the test says that the term is known.
+func TestCloseWaitsForAHeartbeat(t *testing.T) {
+	node, leader, disk, store := followerOnAHeldDisk(t)
+	node.trans.(contactTransport).networkTransport.(*sieve).settled.Store(7)
 	disk.Close()
 	go func() {
 		// The answer is lost: the node closes meanwhile.
@@ -74,6 +87,35 @@ func TestCloseWaitsForAHeartbeat(t *testing.T) {
 			return false
 		}
 		return true
+	})
+	if len(closed) > 0 {
+		t.Error("the node is closed and a heartbeat still writes to its store")
+	}
+	disk.Open()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if term, err := newStableStore(walsync.NewWriter(store, true)).GetUint64([]byte("CurrentTerm")); err != nil || term != 7 {
+		t.Fatalf("stored term %d (%v), want 7", term, err)
+	}
+}
+
+// The first heartbeat of a term is handled by the main loop of Raft, which writes
+// the term. The node may be closed only when that write is done too, and nothing
+// that waits for the loop holds the close up after it.
+func TestCloseWaitsForAHeartbeatInTheMainLoop(t *testing.T) {
+	node, leader, disk, store := followerOnAHeldDisk(t)
+	disk.Close()
+	go func() {
+		// The answer is lost: the node closes meanwhile.
+		_ = leader.AppendEntries("follower", "follower", heartbeat("leader", 7), &hraft.AppendEntriesResponse{})
+	}()
+	wait.Until(t, wait.DefaultTimeout, "the write of the new term", func() bool { return disk.Waiting() == 1 })
+
+	closed := make(chan error, 1)
+	go func() { closed <- node.Close() }()
+	wait.Until(t, wait.DefaultTimeout, "the node to be closed or to wait for its main loop", func() bool {
+		return len(closed) > 0 || node.raft.State() == hraft.Shutdown
 	})
 	if len(closed) > 0 {
 		t.Error("the node is closed and a heartbeat still writes to its store")

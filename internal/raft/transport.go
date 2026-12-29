@@ -47,8 +47,9 @@ func openTransport(cfg Config) (networkTransport, error) {
 	return guarded(newElectionTransport(conf)), nil
 }
 
-// openHearing is openTransport for a node that hears what h lets through.
-func openHearing(cfg Config, h *hearing) (networkTransport, error) {
+// openHearing is openTransport for a node that hears what h lets through. term is
+// the one that its store holds: Raft starts in it, or in a later one.
+func openHearing(cfg Config, h *hearing, term uint64) (networkTransport, error) {
 	if cfg.Waiting {
 		layer, err := listen(cfg)
 		if err != nil {
@@ -60,7 +61,7 @@ func openHearing(cfg Config, h *hearing) (networkTransport, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSieve(t, h.hears), nil
+	return newSieve(t, h.hears, term), nil
 }
 
 // peerDialer is the hashicorp/raft ServerAddressProvider behind
