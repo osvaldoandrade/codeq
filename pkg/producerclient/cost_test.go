@@ -98,7 +98,8 @@ func (s *loop) client(t testing.TB) *Client {
 
 // A create costs the process of a producer what the client allocates for it, next to the
 // connection. These bounds have room for a quarter more than that is, and hold what was
-// won against the 23 objects that a create once took.
+// won against the 20 objects that a create once took, and the 6 of a create that went
+// with seven others.
 func TestWhatACreateCostsAProducer(t *testing.T) {
 	c := newLoop().client(t)
 	ctx := t.Context()
@@ -111,8 +112,8 @@ func TestWhatACreateCostsAProducer(t *testing.T) {
 	produce()
 	one := testing.AllocsPerRun(500, produce)
 	t.Logf("a create costs %.1f objects", one)
-	if one > 23 {
-		t.Errorf("a create costs %.1f objects, want 23 at most", one)
+	if one > 7 {
+		t.Errorf("a create costs %.1f objects, want 7 at most", one)
 	}
 
 	reqs := make([]CreateRequest, 8)
@@ -127,8 +128,8 @@ func TestWhatACreateCostsAProducer(t *testing.T) {
 	batch()
 	each := testing.AllocsPerRun(500, batch) / float64(len(reqs))
 	t.Logf("a create of 8 at once costs %.1f objects", each)
-	if each > 10 {
-		t.Errorf("a create of 8 at once costs %.1f objects, want 10 at most", each)
+	if each > 4 {
+		t.Errorf("a create of 8 at once costs %.1f objects, want 4 at most", each)
 	}
 }
 

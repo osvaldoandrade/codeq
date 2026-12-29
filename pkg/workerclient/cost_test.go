@@ -133,15 +133,15 @@ func (s *loop) work(t testing.TB, h Handler) {
 
 // The cost of a task for the process of a worker is, next to what its handler does, what
 // the client allocates for it. These bounds have room for a quarter more than it does, and
-// hold what was won against the 30 objects that a task once took, each in a goroutine of
-// its own.
+// hold what was won against the 54 objects that a task once took, and the 41 of a task
+// that was claimed with others.
 func TestWhatATaskCostsAWorker(t *testing.T) {
 	result := map[string]any{"ok": true}
 	handler := func(context.Context, Task) Result { return Completed(result) }
 	for _, c := range []struct {
 		tasks int     // of a claim
 		most  float64 // objects for each task
-	}{{1, 40}, {32, 30}} {
+	}{{1, 27}, {32, 16}} {
 		s := newLoop(c.tasks)
 		s.work(t, handler)
 		for range 20 {
