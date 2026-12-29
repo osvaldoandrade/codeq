@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"net"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -13,6 +12,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -105,14 +105,14 @@ func TestTheServerReadsAsFarAsTheWorkerReadsItsAnswers(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stream, _, ended := openReadyStream(t, boundedServer(&quickBackend{}))
 				synctest.Wait()
-				before := runtime.NumGoroutine()
+				before := goroutines.Count()
 				go func() {
 					stream.sendAll(tc.message, messages)
 					close(stream.in)
 				}()
 				synctest.Wait()
 				// The count is that of the whole process, so it has some room.
-				if more := runtime.NumGoroutine() - before; more > crew.PerStream+50 {
+				if more := goroutines.Count() - before; more > crew.PerStream+50 {
 					t.Fatalf("%d goroutines for a stream that nobody reads, want about %d", more, crew.PerStream)
 				}
 				for i := range messages {
