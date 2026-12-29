@@ -9,5 +9,6 @@
   `WithTaskTraceContext`, `RequestedConcurrency`, `RequestedMaxDeferrals`,
   `RequestedTaskExpiry`, `RequestedTaskMetadata` and `TaskTraceContext`. The constants
   `CmdGenerateMaster` and `CmdGenerateCreative` go too: write the name of the command in
-  their place. `jwks.Config` loses `ClockSkew`, which has no effect
+  their place. `config.Config` loses the fields of the two settings above, and
+  `jwks.Config` loses `ClockSkew`, which has no effect
   ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).

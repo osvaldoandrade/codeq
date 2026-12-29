@@ -33,8 +33,8 @@
 - The new metrics `codeq_topic_published_total{topic}` and
   `codeq_topic_fanout_tasks_total{topic}` count the messages and the tasks that they
   became ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
-- All of this needs
-  [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-  4. While a node of a cluster still runs a release before v0.9.0, these requests answer
-  `503 feature_unavailable`. They turn on by themselves after the last node is upgraded
+- All of this turns on at [cluster version
+  4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  which a cluster reaches by itself after its last node is upgraded. While a node still
+  runs a release before v0.9.0, these requests answer `503 feature_unavailable`
   ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
