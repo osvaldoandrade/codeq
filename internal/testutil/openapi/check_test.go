@@ -268,6 +268,8 @@ func TestCheckLooksAtEveryExchange(t *testing.T) {
 		"a path with a slash behind it":              {request: "GET /pets/7/", next: answer(301, "Location: /pets/7", "")},
 		"the same without a redirect":                {request: "GET /pets/7/", next: answer(200, asJSON, pet), wrong: `the answer is 200 with the Location "" instead of a redirect to /pets/7`},
 		"a redirect to another path":                 {request: "GET /pets/7/", next: answer(301, "Location: /pets", ""), wrong: `the answer is 301 with the Location "/pets" instead of a redirect to /pets/7`},
+		"a file":                                     {request: "GET /pets/7/photo", next: answer(200, "Content-Type: image/png", strings.Repeat("\x89PNG", 1000))},
+		"an empty file":                              {request: "GET /pets/7/photo", next: answer(200, "Content-Type: image/png", ""), wrong: "the answer 200 of getPhoto has no body, and the document has image/png"},
 		"a route that is excluded":                   {request: "GET /metrics", next: answer(200, "Content-Type: text/plain", "pets 7")},
 		"one with a parameter":                       {request: "POST /v1/codeq/admin/cluster/node/groups/3", next: answer(200, "Content-Type: text/plain", "pets 7")},
 		"its path with another method":               {request: "GET /v1/codeq/admin/cluster/node/groups/3", next: answer(200, asJSON, pet), wrong: "the document has no such operation"},
@@ -288,6 +290,25 @@ func TestCheckLooksAtEveryExchange(t *testing.T) {
 			err = errors.New(tb.errors[0])
 		}
 		expect(t, what, err, tc.wrong)
+	}
+}
+
+// The client gets all of a file, and the recorder keeps its start. Of an answer in JSON it
+// keeps everything, however long that is: the check reads it.
+func TestTheRecorderKeepsTheStartOfAFile(t *testing.T) {
+	part := []byte(strings.Repeat("7", fileKept*2/3))
+	for of, want := range map[string]int{"image/png": fileKept, "": fileKept, "application/json; charset=utf-8": 3 * len(part)} {
+		client := httptest.NewRecorder()
+		answer := &recorder{ResponseWriter: client}
+		answer.Header().Set("Content-Type", of)
+		for range 3 {
+			if n, err := answer.Write(part); n != len(part) || err != nil {
+				t.Fatalf("%q: a write of %d bytes returns %d, %v", of, len(part), n, err)
+			}
+		}
+		if got, sent := answer.body.Len(), client.Body.Len(); got != want || sent != 3*len(part) {
+			t.Errorf("%q: the recorder has %d bytes and the client %d, want %d and %d", of, got, sent, want, 3*len(part))
+		}
 	}
 }
 

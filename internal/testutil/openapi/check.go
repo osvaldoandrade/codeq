@@ -198,7 +198,13 @@ type readCloser struct {
 	io.Closer
 }
 
-// recorder keeps a copy of an answer.
+// fileKept is how much of a file a recorder keeps, enough for a message about it.
+const fileKept = 1 << 10
+
+// recorder keeps a copy of an answer. The document does not say what is in a file, so of
+// one it keeps the start only. A buffer that grows with a whole backup holds up the other
+// tests of the process: under the race detector it copies some ten megabytes in one go, for
+// some hundred milliseconds, and timers and the garbage collector wait for that.
 type recorder struct {
 	http.ResponseWriter
 	status  int
@@ -218,7 +224,11 @@ func (r *recorder) WriteHeader(status int) {
 func (r *recorder) Write(p []byte) (int, error) {
 	r.started = true
 	n, err := r.ResponseWriter.Write(p)
-	r.body.Write(p[:n])
+	kept := n
+	if is, _, _ := mime.ParseMediaType(r.Header().Get(contentType)); is != mediaType {
+		kept = min(n, max(0, fileKept-r.body.Len()))
+	}
+	r.body.Write(p[:kept])
 	r.broken = r.broken || err != nil
 	return n, err
 }
