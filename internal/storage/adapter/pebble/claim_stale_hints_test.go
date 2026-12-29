@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -18,7 +19,7 @@ func TestClaimSkipsExpiredHintsBeforeFreshTask(t *testing.T) {
 			base := time.Now().UTC()
 			clock.Store(base.UnixNano())
 			enqueue := func(id string, deadline time.Time) *domain.Task {
-				ctx := domain.WithTaskExpiry(context.Background(), deadline)
+				ctx := coretask.WithExpiry(context.Background(), deadline)
 				task, err := repo.Enqueue(ctx, absoluteTestTopic, `{"batch":1}`, 3, "", 100, "", "", id, time.Time{}, "tenant-a")
 				if err != nil {
 					t.Fatal(err)

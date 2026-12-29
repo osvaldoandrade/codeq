@@ -11,7 +11,7 @@ import (
 func TestTenantQueuesStaySeparate(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	if _, err := repo.Enqueue(ctx, cmd, payloadN1, 0, "", 5, "", "", "", time.Time{}, "tenant-a"); err != nil {
 		t.Fatalf("enqueue a: %v", err)

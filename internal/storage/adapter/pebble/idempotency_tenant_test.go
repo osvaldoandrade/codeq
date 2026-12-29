@@ -24,7 +24,7 @@ const (
 func assertTenantBoundIdempotency(t *testing.T, repo repository.TaskRepository) {
 	t.Helper()
 	ctx := context.Background()
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	first, err := repo.Enqueue(ctx, cmd, `{"secret":1}`, 5, "", 3, idemKey, "", "", time.Time{}, idemTenantA)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
@@ -58,7 +58,7 @@ func TestShardedIdempotencyIsTenantBound(t *testing.T) {
 func TestEnqueueWithIDIdempotencyIsTenantBound(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	if _, err := repo.EnqueueWithID(ctx, "id-a", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantA); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestConcurrentIdempotentCreateStoresOneTask(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			task, err := repo.Enqueue(ctx, domain.CmdGenerateMaster, `{}`, 0, "", 3, "same-key", "", "", time.Time{}, idemTenantA)
+			task, err := repo.Enqueue(ctx, "GENERATE_MASTER", `{}`, 0, "", 3, "same-key", "", "", time.Time{}, idemTenantA)
 			if err != nil {
 				t.Errorf("enqueue: %v", err)
 				return
@@ -101,7 +101,7 @@ func TestConcurrentIdempotentCreateStoresOneTask(t *testing.T) {
 func TestTTLKeepsPendingTaskBody(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	task, err := repo.Enqueue(ctx, domain.CmdGenerateMaster, `{"keep":true}`, 0, "", 3, "", "", "", time.Time{}, idemTenantA)
+	task, err := repo.Enqueue(ctx, "GENERATE_MASTER", `{"keep":true}`, 0, "", 3, "", "", "", time.Time{}, idemTenantA)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}

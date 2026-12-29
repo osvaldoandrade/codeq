@@ -421,7 +421,7 @@ func (w *keyWorld) create() {
 	for i := range tasks {
 		tasks[i] = w.aNewTask()
 		creates[i] = coretask.Create{
-			Context: domain.WithConcurrency(context.Background(), tasks[i].key, tasks[i].limit), Command: worldCmd, Payload: `{}`,
+			Context: coretask.WithConcurrency(context.Background(), tasks[i].key, tasks[i].limit), Command: worldCmd, Payload: `{}`,
 			Priority: tasks[i].priority, MaxAttempts: 5, TaskID: tasks[i].id, TenantID: countTenant,
 		}
 		if tasks[i].delay > 0 {

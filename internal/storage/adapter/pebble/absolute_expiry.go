@@ -145,7 +145,7 @@ var (
 // acceptTaskExpiry gives a new task the deadline its create asks for, by the
 // policy of its queue.
 func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task, policy queuePolicy) error {
-	requested := domain.RequestedTaskExpiry(ctx)
+	requested := coretask.RequestedExpiry(ctx)
 	if !policy.AbsoluteExpiry {
 		if !requested.IsZero() {
 			return errExpiryNeedsPolicy
@@ -181,10 +181,10 @@ func (d *DB) validateExpiryIntent(ctx context.Context, cmd domain.Command, tenan
 	if absolute && !d.DurableWrites() {
 		return false, errExpiryNotDurable
 	}
-	if absolute && domain.RequestedTaskExpiry(ctx).IsZero() {
+	if absolute && coretask.RequestedExpiry(ctx).IsZero() {
 		return false, errExpiryRequired
 	}
-	if !absolute && !domain.RequestedTaskExpiry(ctx).IsZero() {
+	if !absolute && !coretask.RequestedExpiry(ctx).IsZero() {
 		return false, errExpiryNeedsPolicy
 	}
 	return absolute, nil

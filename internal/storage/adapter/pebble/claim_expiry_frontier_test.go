@@ -11,6 +11,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -34,7 +35,7 @@ func (r *clockAdvancingReplicator) Replicate(repr []byte) error {
 
 func enqueueAbsoluteAt(t *testing.T, repo *TaskRepository, id string, deadline time.Time) {
 	t.Helper()
-	ctx := domain.WithTaskExpiry(context.Background(), deadline)
+	ctx := coretask.WithExpiry(context.Background(), deadline)
 	if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, time.Time{}, "tenant-a"); err != nil {
 		t.Fatal(err)
 	}

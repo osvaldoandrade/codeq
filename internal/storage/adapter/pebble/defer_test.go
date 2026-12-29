@@ -98,7 +98,7 @@ func TestDeferPastTheBoundCountsAsADelivery(t *testing.T) {
 			f := newCountFixture(t)
 			const cmd = domain.Command("defer-bound")
 			before := deferredTotal(t, cmd)
-			task, err := f.repo.Enqueue(domain.WithMaxDeferrals(context.Background(), tc.own), cmd, `{}`, 0, "", maxAttempts, "", "", "", time.Time{}, countTenant)
+			task, err := f.repo.Enqueue(coretask.WithMaxDeferrals(context.Background(), tc.own), cmd, `{}`, 0, "", maxAttempts, "", "", "", time.Time{}, countTenant)
 			if err != nil || task.MaxDeferrals != tc.own {
 				t.Fatalf("enqueue: %+v, %v; want maxDeferrals %d", task, err, tc.own)
 			}

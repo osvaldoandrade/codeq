@@ -29,7 +29,7 @@ func TestCreateHoldsCommandsToTheRule(t *testing.T) {
 			t.Errorf("batch create under %q: %d %s, %d creates reached the scheduler", command, batch.Code, batch.Body, created)
 		}
 	}
-	for _, command := range []string{string(domain.CmdGenerateMaster), "tenant.topic", "ws-1:job@7+x", strings.Repeat("a", 200)} {
+	for _, command := range []string{"GENERATE_MASTER", "tenant.topic", "ws-1:job@7+x", strings.Repeat("a", 200)} {
 		if single, batch, created := create(command); single.Code != http.StatusAccepted || strings.Contains(batch.Body.String(), `"error"`) || created != 2 {
 			t.Errorf("create under %q: %d %s and %s", command, single.Code, single.Body, batch.Body)
 		}

@@ -105,7 +105,7 @@ func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command,
 // several shards refuses one together with a concurrency key, which chooses the shard
 // too.
 func (s *ShardedTaskRepository) checkKeys(c *coretask.Create) error {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	concurrencyKey, _ := coretask.RequestedConcurrency(c.Context)
 	switch {
 	case c.IdempotencyKey != "" && c.DeduplicationKey != "":
 		return domain.ErrDeduplicationWithIdempotency
@@ -129,7 +129,7 @@ func (s *ShardedTaskRepository) checkKeys(c *coretask.Create) error {
 // the same lookup and lock. A concurrency key comes before them: the other two
 // count within it, and its shard finds a replay by itself.
 func (s *ShardedTaskRepository) newID(c *coretask.Create) string {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	concurrencyKey, _ := coretask.RequestedConcurrency(c.Context)
 	switch {
 	case concurrencyKey != "":
 		return s.idOnShard(s.shardOfKey(c.Command, c.TenantID, concurrencyKey))

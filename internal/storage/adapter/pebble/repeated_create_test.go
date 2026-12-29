@@ -26,7 +26,7 @@ var namings = map[string]naming{
 	"deduplication key": func(c *coretask.Create, n int) { c.DeduplicationKey = fmt.Sprint("key-", n) },
 	"key within a line": func(c *coretask.Create, n int) {
 		c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n))
-		c.Context = domain.WithConcurrency(c.Context, "line", 100)
+		c.Context = coretask.WithConcurrency(c.Context, "line", 100)
 	},
 }
 
@@ -57,7 +57,7 @@ func (w repeats) creates(from, to int) []coretask.Create {
 	creates := plainCreates(absoluteTestTopic, to-from)
 	for i := range creates {
 		creates[i].TenantID = gateTenant
-		creates[i].Context = domain.WithTaskExpiry(creates[i].Context, w.now().Add(time.Hour))
+		creates[i].Context = coretask.WithExpiry(creates[i].Context, w.now().Add(time.Hour))
 		w.name(&creates[i], from+i)
 	}
 	return creates
@@ -71,7 +71,7 @@ func TestARepeatedCreateHasToAskForTheSameTask(t *testing.T) {
 		mustCreateAll(t, w.tasks.EnqueueMany(w.creates(0, 1)))
 		other, without := w.creates(0, 1), w.creates(0, 1)
 		other[0].Payload = `{"other":true}`
-		without[0].Context = domain.WithTaskExpiry(without[0].Context, time.Time{})
+		without[0].Context = coretask.WithExpiry(without[0].Context, time.Time{})
 		for what, tc := range map[string]struct {
 			creates []coretask.Create
 			want    error

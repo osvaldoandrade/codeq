@@ -19,7 +19,7 @@ const (
 
 func createNamed(t *testing.T, repo repository.TaskRepository, id, tenant, payload string) (*domain.Task, error) {
 	t.Helper()
-	return repo.Enqueue(context.Background(), domain.CmdGenerateMaster, payload, 5, "", 3, "", "", id, time.Time{}, tenant)
+	return repo.Enqueue(context.Background(), "GENERATE_MASTER", payload, 5, "", 3, "", "", id, time.Time{}, tenant)
 }
 
 func assertNamedTaskLifecycle(t *testing.T, repo repository.TaskRepository) {
@@ -38,7 +38,7 @@ func assertNamedTaskLifecycle(t *testing.T, repo repository.TaskRepository) {
 	if err != nil || replay.ID != namedID || replay.Payload != payloadN1 {
 		t.Fatalf("same-tenant replay = %+v, %v; want the original task unchanged", replay, err)
 	}
-	if n := namedReadyCount(t, repo, domain.CmdGenerateMaster, namedTenant); n != 1 {
+	if n := namedReadyCount(t, repo, "GENERATE_MASTER", namedTenant); n != 1 {
 		t.Fatalf("ready = %d after a replay, want 1", n)
 	}
 
@@ -47,7 +47,7 @@ func assertNamedTaskLifecycle(t *testing.T, repo repository.TaskRepository) {
 		t.Fatalf("cross-tenant create = %+v, %v; want nil, ErrTaskIDConflict", other, err)
 	}
 
-	claimed, ok, err := repo.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, namedTenant)
+	claimed, ok, err := repo.Claim(ctx, "w", []domain.Command{"GENERATE_MASTER"}, 60, 50, 3, namedTenant)
 	if err != nil || !ok || claimed.ID != namedID {
 		t.Fatalf("claim = %+v, %v, %v; want the named task", claimed, ok, err)
 	}
@@ -121,7 +121,7 @@ func TestNamedTaskConcurrentCreatesWriteOneTask(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = repo.Enqueue(context.Background(), domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", namedID, time.Time{}, namedTenant)
+			_, errs[i] = repo.Enqueue(context.Background(), "GENERATE_MASTER", `{}`, 5, "", 3, "", "", namedID, time.Time{}, namedTenant)
 		}()
 	}
 	wg.Wait()
@@ -130,7 +130,7 @@ func TestNamedTaskConcurrentCreatesWriteOneTask(t *testing.T) {
 			t.Fatalf("create %d: %v", i, err)
 		}
 	}
-	if n := namedReadyCount(t, repo, domain.CmdGenerateMaster, namedTenant); n != 1 {
+	if n := namedReadyCount(t, repo, "GENERATE_MASTER", namedTenant); n != 1 {
 		t.Fatalf("64 concurrent creates of one id left %d ready tasks, want 1", n)
 	}
 }

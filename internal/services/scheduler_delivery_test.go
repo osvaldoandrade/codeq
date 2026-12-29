@@ -115,7 +115,7 @@ func TestDeferPastTheBoundSendsTheCallback(t *testing.T) {
 func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
 	ctx := context.Background()
 	f := newDeliveryFixture(t, WithMaxDeferralsDefault(1))
-	own := f.held(domain.WithMaxDeferrals(ctx, 2), t, 1)
+	own := f.held(coretask.WithMaxDeferrals(ctx, 2), t, 1)
 	if own.MaxDeferrals != 2 {
 		t.Fatalf("claimed task has maxDeferrals %d, want its own 2", own.MaxDeferrals)
 	}
@@ -133,7 +133,7 @@ func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
 	if task := f.held(ctx, t, 1); task.MaxDeferrals != 0 {
 		t.Fatalf("a task that sets no maxDeferrals shows %d", task.MaxDeferrals)
 	}
-	_, err := f.CreateTask(domain.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
+	_, err := f.CreateTask(coretask.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
 	if !errors.Is(err, coretask.ErrInvalidMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
 		t.Fatalf("a negative maxDeferrals: %v, want %v", err, coretask.ErrInvalidMaxDeferrals)
 	}
@@ -143,14 +143,14 @@ func TestCreateTaskStoresItsMetadata(t *testing.T) {
 	ctx := context.Background()
 	f := newDeliveryFixture(t)
 	metadata := map[string]string{"owner": "billing", "note": ""}
-	if task := f.held(domain.WithTaskMetadata(ctx, metadata), t, 1); !maps.Equal(task.Metadata, metadata) {
+	if task := f.held(coretask.WithMetadata(ctx, metadata), t, 1); !maps.Equal(task.Metadata, metadata) {
 		t.Fatalf("claimed task has metadata %v, want %v", task.Metadata, metadata)
 	}
 	for name, bad := range map[string]map[string]string{
 		"reserved key": {"codeq.owner": "x"},
 		"long value":   {"owner": strings.Repeat("x", 257)},
 	} {
-		task, err := f.CreateTask(domain.WithTaskMetadata(ctx, bad), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
+		task, err := f.CreateTask(coretask.WithMetadata(ctx, bad), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
 		if task != nil || !errors.Is(err, domain.ErrInvalidRequest) || !strings.Contains(err.Error(), "metadata") {
 			t.Errorf("%s: %+v, %v; want invalid_request about the metadata", name, task, err)
 		}

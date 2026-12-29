@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -120,7 +121,7 @@ func (r *keyRace) produce(key string, tasks int) {
 		if kind > 1 {
 			r.keys[key].created(id)
 		}
-		ctx := domain.WithConcurrency(context.Background(), key, 0)
+		ctx := coretask.WithConcurrency(context.Background(), key, 0)
 		err := r.insist(func() error {
 			_, err := r.repo.Enqueue(ctx, r.cmd, `{}`, 0, "", 1000, "", "", id, visibleAt, countTenant)
 			return err

@@ -296,7 +296,7 @@ func TestConcurrentClaimsRetireExpiredHeadsOnce(t *testing.T) {
 	db, repo, _, clock := absoluteFixture(t)
 	base := time.Unix(0, clock.Load()).UTC()
 	enqueue := func(id string, deadline time.Time) {
-		ctx := domain.WithTaskExpiry(context.Background(), deadline)
+		ctx := coretask.WithExpiry(context.Background(), deadline)
 		if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, time.Time{}, "tenant-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +360,7 @@ func TestClaimManyRetiresExpiredRowsInOneCommit(t *testing.T) {
 	db, repo, _, clock := absoluteFixture(t)
 	base := time.Unix(0, clock.Load()).UTC()
 	for i := range 3 {
-		ctx := domain.WithTaskExpiry(context.Background(), base.Add(10*time.Minute))
+		ctx := coretask.WithExpiry(context.Background(), base.Add(10*time.Minute))
 		if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", fmt.Sprintf("live-%d", i), time.Time{}, "tenant-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -442,7 +442,7 @@ func TestMoveDueDelayedRetiresExpiredRowsInOneCommit(t *testing.T) {
 	visible := base.Add(5 * time.Second)
 	const n = 25
 	for _, id := range expiredIDs(n) {
-		ctx := domain.WithTaskExpiry(context.Background(), base.Add(time.Minute))
+		ctx := coretask.WithExpiry(context.Background(), base.Add(time.Minute))
 		task, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, visible, "tenant-a")
 		if err != nil {
 			t.Fatal(err)
@@ -472,7 +472,7 @@ func TestReaperRetiresExpiredRowsInBatches(t *testing.T) {
 	base := time.Unix(0, clock.Load()).UTC()
 	const n = 40
 	for _, id := range expiredIDs(n) {
-		ctx := domain.WithTaskExpiry(context.Background(), base.Add(time.Minute))
+		ctx := coretask.WithExpiry(context.Background(), base.Add(time.Minute))
 		if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, time.Time{}, "tenant-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -742,7 +742,7 @@ func TestBatchedPurgeMatchesPerRowPath(t *testing.T) {
 	base := time.Unix(0, clock.Load()).UTC()
 	ctx := context.Background()
 	enqueue := func(id, idem, dedupe string, visible time.Time, deadline time.Time, maxAttempts int) *domain.Task {
-		task, err := repo.Enqueue(domain.WithTaskExpiry(ctx, deadline), absoluteTestTopic, `{"id":"`+id+`"}`, 3, "", maxAttempts, idem, dedupe, "", visible, "tenant-a")
+		task, err := repo.Enqueue(coretask.WithExpiry(ctx, deadline), absoluteTestTopic, `{"id":"`+id+`"}`, 3, "", maxAttempts, idem, dedupe, "", visible, "tenant-a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -822,7 +822,7 @@ func TestBatchedSweepMatchesPerIdentitySweep(t *testing.T) {
 			// Six rows retire now; their identities outlive the replay
 			// window. Four rows expire later and are retired by the sweep.
 			for i := range 6 {
-				ctx := domain.WithTaskExpiry(context.Background(), base.Add(time.Minute))
+				ctx := coretask.WithExpiry(context.Background(), base.Add(time.Minute))
 				if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", fmt.Sprintf("old-%d", i), time.Time{}, "tenant-a"); err != nil {
 					t.Fatal(err)
 				}

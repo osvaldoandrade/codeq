@@ -113,7 +113,7 @@ func TestDeferRefusesWhatNackRefuses(t *testing.T) {
 func TestCreatePassesMaxDeferrals(t *testing.T) {
 	var seen []int
 	svc := &mockSchedulerService{createFunc: func(ctx context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _, _, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
-		seen = append(seen, domain.RequestedMaxDeferrals(ctx))
+		seen = append(seen, coretask.RequestedMaxDeferrals(ctx))
 		return &domain.Task{ID: "t"}, nil
 	}}
 	c, rec := newTestContext(t, bytes.NewBufferString(`{"command":"render","payload":1,"maxDeferrals":7}`))

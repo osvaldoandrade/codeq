@@ -29,7 +29,7 @@ func BenchmarkClaimNoDelayed(b *testing.B) {
 	defer db.Close()
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.reconcile.interval = time.Hour // disable lease-expiry sweep noise
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	// Pre-fill enough pending tasks to outlast the bench.
 	for i := range b.N + 1 {
@@ -66,7 +66,7 @@ func BenchmarkFinishMany(b *testing.B) {
 	defer db.Close()
 	taskRepo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	resRepo := NewResultRepository(db, time.UTC)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	const batchSize = 10
 	taskRepo.reconcile.interval = time.Hour
@@ -147,7 +147,7 @@ func BenchmarkEnqueueParallel(b *testing.B) {
 	}
 	defer db.Close()
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -176,7 +176,7 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 	defer db.Close()
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.reconcile.interval = time.Hour
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	for i := range b.N + 1 {
 		if _, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, ""); err != nil {

@@ -23,11 +23,11 @@ const (
 func claimForProgress(t *testing.T, repo repository.TaskRepository, workerID string) *domain.Task {
 	t.Helper()
 	ctx := context.Background()
-	enq, err := repo.Enqueue(ctx, domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", "", time.Time{}, "")
+	enq, err := repo.Enqueue(ctx, "GENERATE_MASTER", `{}`, 5, "", 3, "", "", "", time.Time{}, "")
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	got, ok, err := repo.Claim(ctx, workerID, []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, "")
+	got, ok, err := repo.Claim(ctx, workerID, []domain.Command{"GENERATE_MASTER"}, 60, 50, 3, "")
 	if err != nil || !ok || got.ID != enq.ID {
 		t.Fatalf("claim: ok=%v err=%v got=%v want=%s", ok, err, got, enq.ID)
 	}
@@ -75,7 +75,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 		}
 	}
 
-	again, ok, err := repo.Claim(ctx, progressOther, []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, "")
+	again, ok, err := repo.Claim(ctx, progressOther, []domain.Command{"GENERATE_MASTER"}, 60, 50, 3, "")
 	if err != nil || !ok || again.ID != task.ID {
 		t.Fatalf("re-claim: ok=%v err=%v", ok, err)
 	}

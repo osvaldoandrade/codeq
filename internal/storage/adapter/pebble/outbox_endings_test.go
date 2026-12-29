@@ -104,10 +104,10 @@ func (f *endingFixture) noteCallers() {
 // topic absoluteTestTopic have an hour until their deadline.
 func (f *endingFixture) create(t *testing.T, cmd domain.Command, delay time.Duration, maxAttempts int) *domain.Task {
 	t.Helper()
-	ctx, visible := domain.WithConcurrency(context.Background(), f.key, 0), time.Time{}
-	ctx = domain.WithTaskMetadata(ctx, map[string]string{"note": endingNote})
+	ctx, visible := coretask.WithConcurrency(context.Background(), f.key, 0), time.Time{}
+	ctx = coretask.WithMetadata(ctx, map[string]string{"note": endingNote})
 	if cmd == absoluteTestTopic {
-		ctx = domain.WithTaskExpiry(ctx, f.repo.clock().Add(time.Hour))
+		ctx = coretask.WithExpiry(ctx, f.repo.clock().Add(time.Hour))
 	}
 	if delay > 0 {
 		visible = f.repo.clock().Add(delay)

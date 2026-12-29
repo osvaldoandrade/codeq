@@ -78,7 +78,7 @@ func TestWhoHoldsALease(t *testing.T) {
 		"foreign": {"w1", "tenant-b", now.Unix() + 60},
 		"over":    {"w2", "tenant-a", now.Unix() - 1},
 	} {
-		db.Leases.Set(task, lease.worker, domain.CmdGenerateMaster, lease.tenant, lease.until)
+		db.Leases.Set(task, lease.worker, "GENERATE_MASTER", lease.tenant, lease.until)
 	}
 	held := map[LeaseHolder]struct{}{{"w9", "tenant-a"}: {}} // another shard has this one
 	db.AddLeaseHolders(now, held)

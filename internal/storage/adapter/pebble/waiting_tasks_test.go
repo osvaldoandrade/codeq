@@ -543,7 +543,7 @@ var replicatedDeeds = []deed{
 		if r.IntN(2) == 0 {
 			visibleAt = w.soon(r)
 		}
-		ctx := domain.WithTaskExpiry(context.Background(), w.now().Add(time.Hour))
+		ctx := coretask.WithExpiry(context.Background(), w.now().Add(time.Hour))
 		id := fmt.Sprintf("deadline-%d", w.deadlines.Add(1))
 		_, err := w.tasks.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 3, "", "", id, visibleAt, "tenant-a")
 		return err
@@ -689,12 +689,12 @@ func TestTwoRemovalsOfAnEntryCountOnce(t *testing.T) {
 	for name, outcome := range map[string]error{"both commit": nil, "the first one fails": domain.ErrLeaderUnavailable.Withf("the queue of the log is full")} {
 		t.Run(name, func(t *testing.T) {
 			shard, clock := newLedStore(t)
-			ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
+			ctx := coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 			for _, id := range []string{"expired", "kept"} {
 				if _, err := shard.repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 3, "", "", id, time.Time{}, "tenant-a"); err != nil {
 					t.Fatal(err)
 				}
-				ctx = domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(90*time.Minute))
+				ctx = coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(90*time.Minute))
 			}
 
 			swept := make(chan error, 1)
@@ -734,7 +734,7 @@ func TestTwoRemovalsOfAnEntryCountOnce(t *testing.T) {
 // entry, so the claim removes nothing.
 func TestClaimDropsAnEntryTheSweepRemoved(t *testing.T) {
 	shard, clock := newLedStore(t)
-	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
+	ctx := coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 	task, err := shard.repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 3, "", "", "odd", time.Time{}, "tenant-a")
 	if err != nil {
 		t.Fatal(err)
@@ -849,7 +849,7 @@ func TestNoLeaseOfARetiredTask(t *testing.T) {
 			shard, clock := newLedStore(t)
 			lives := time.Hour
 			for _, id := range []string{"retired", "kept"} { // in this order, for the claim of one
-				deadline := domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(lives))
+				deadline := coretask.WithExpiry(ctx, time.Unix(0, clock.Load()).Add(lives))
 				if _, err := shard.repo.Enqueue(deadline, absoluteTestTopic, `{}`, 0, "", 3, "", "", id, time.Time{}, "tenant-a"); err != nil {
 					t.Fatal(err)
 				}
@@ -888,7 +888,7 @@ func TestNoLeaseOfARetiredTask(t *testing.T) {
 func TestALateTaskIsInProgressUntilItIsRetired(t *testing.T) {
 	ctx := context.Background()
 	shard, clock := newLedStore(t)
-	deadline := domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour))
+	deadline := coretask.WithExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour))
 	if _, err := shard.repo.Enqueue(deadline, absoluteTestTopic, `{}`, 0, "", 3, "", "", "late", time.Time{}, "tenant-a"); err != nil {
 		t.Fatal(err)
 	}

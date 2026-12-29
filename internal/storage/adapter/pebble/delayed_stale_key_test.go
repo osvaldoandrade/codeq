@@ -25,7 +25,7 @@ func newStaleDelayedFixture(t *testing.T) staleDelayedFixture {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	reaper := NewReaper(db, time.UTC, nil, ReaperOptions{MaxAttemptsDefault: 10, OnDelayed: repo.NoteDelayed})
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	task, err := repo.Enqueue(context.Background(), cmd, `{"k":1}`, 0, "", 10, "", "", "", time.Time{}, "")
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)

@@ -300,10 +300,10 @@ func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 
 // validateRequested checks what a create carries in its context.
 func (s *schedulerService) validateRequested(ctx context.Context) error {
-	if err := coretask.CheckRequested(domain.RequestedMaxDeferrals(ctx), domain.RequestedTaskMetadata(ctx)); err != nil {
+	if err := coretask.CheckRequested(coretask.RequestedMaxDeferrals(ctx), coretask.RequestedMetadata(ctx)); err != nil {
 		return err
 	}
-	key, limit := domain.RequestedConcurrency(ctx)
+	key, limit := coretask.RequestedConcurrency(ctx)
 	if err := domain.ValidateConcurrency(key, limit); err != nil {
 		return err
 	}
@@ -322,7 +322,7 @@ func keepTrace(ctx, request context.Context) context.Context {
 	if parent == "" {
 		parent, state = tracing.TraceContextStrings(ctx)
 	}
-	return domain.WithTaskTraceContext(ctx, parent, state)
+	return coretask.WithTraceContext(ctx, parent, state)
 }
 
 // ClaimTask claims one task, waiting up to waitSeconds for it.

@@ -14,8 +14,8 @@ func TestCommandMarshalBinary(t *testing.T) {
 		cmd  Command
 		want string
 	}{
-		{"generate master", CmdGenerateMaster, "GENERATE_MASTER"},
-		{"generate creative", CmdGenerateCreative, "GENERATE_CREATIVE"},
+		{"generate master", "GENERATE_MASTER", "GENERATE_MASTER"},
+		{"generate creative", "GENERATE_CREATIVE", "GENERATE_CREATIVE"},
 		{"custom command", Command("CUSTOM_CMD"), "CUSTOM_CMD"},
 	}
 
@@ -39,8 +39,8 @@ func TestCommandMarshalText(t *testing.T) {
 		cmd  Command
 		want string
 	}{
-		{"generate master", CmdGenerateMaster, "GENERATE_MASTER"},
-		{"generate creative", CmdGenerateCreative, "GENERATE_CREATIVE"},
+		{"generate master", "GENERATE_MASTER", "GENERATE_MASTER"},
+		{"generate creative", "GENERATE_CREATIVE", "GENERATE_CREATIVE"},
 		{"custom command", Command("CUSTOM_CMD"), "CUSTOM_CMD"},
 	}
 
@@ -127,7 +127,7 @@ func TestTaskWithoutACancelRequestKeepsItsJSON(t *testing.T) {
 func TestTaskFields(t *testing.T) {
 	task := Task{
 		ID:          "task-123",
-		Command:     CmdGenerateMaster,
+		Command:     "GENERATE_MASTER",
 		Payload:     `{"test":"data"}`,
 		Priority:    5,
 		Webhook:     "https://example.com/webhook",
@@ -143,8 +143,8 @@ func TestTaskFields(t *testing.T) {
 	if task.ID != "task-123" {
 		t.Errorf("Expected ID 'task-123', got %s", task.ID)
 	}
-	if task.Command != CmdGenerateMaster {
-		t.Errorf("Expected command %s, got %s", CmdGenerateMaster, task.Command)
+	if task.Command != "GENERATE_MASTER" {
+		t.Errorf("Expected command %s, got %s", "GENERATE_MASTER", task.Command)
 	}
 	if task.Priority != 5 {
 		t.Errorf("Expected priority 5, got %d", task.Priority)
@@ -179,15 +179,15 @@ func TestResultRecordFields(t *testing.T) {
 
 func TestQueueStatsFields(t *testing.T) {
 	stats := QueueStats{
-		Command:    CmdGenerateMaster,
+		Command:    "GENERATE_MASTER",
 		Ready:      10,
 		InProgress: 15,
 		Delayed:    3,
 		DLQ:        2,
 	}
 
-	if stats.Command != CmdGenerateMaster {
-		t.Errorf("Expected command %s, got %s", CmdGenerateMaster, stats.Command)
+	if stats.Command != "GENERATE_MASTER" {
+		t.Errorf("Expected command %s, got %s", "GENERATE_MASTER", stats.Command)
 	}
 	if stats.Ready != 10 {
 		t.Errorf("Expected 10 ready, got %d", stats.Ready)

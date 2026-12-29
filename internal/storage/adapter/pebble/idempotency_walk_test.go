@@ -120,7 +120,7 @@ func countKeys(tb testing.TB, db *DB) int {
 // client gets a task by the one from before v0.5.16 any more, but its record goes too.
 func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 	const cmd = domain.Command("third") // nobody set a topic for it, so a finished task is kept for a day
-	concurrency := domain.WithConcurrency(context.Background(), "customer-1", 0)
+	concurrency := coretask.WithConcurrency(context.Background(), "customer-1", 0)
 	for name, tc := range map[string]struct {
 		ctx context.Context
 		key string // as the store has it
@@ -215,7 +215,7 @@ func TestAKeyInUseAgainWhileItIsForgotten(t *testing.T) {
 			arrange := func(t *testing.T) (f *keyFixture, first string) {
 				t.Helper()
 				f = newKeyFixture(t)
-				first = f.mustCreate(domain.WithTaskExpiry(ctx, f.now().Add(time.Hour)), absoluteTestTopic, key)
+				first = f.mustCreate(coretask.WithExpiry(ctx, f.now().Add(time.Hour)), absoluteTestTopic, key)
 				if err := removal.free(f, first); err != nil {
 					t.Fatal(err)
 				}

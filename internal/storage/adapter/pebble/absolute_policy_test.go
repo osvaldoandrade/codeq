@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 )
 
 func TestAbsolutePolicyMonotonicFloor(t *testing.T) {
@@ -80,7 +80,7 @@ func TestAbsolutePolicyCustodyIncludesOtherShardsAndEventuallyRetires(t *testing
 	}
 	repo := NewTaskRepository(dbs[1], time.UTC, "fixed", 1, 5)
 	deadline := time.Now().Add(time.Hour)
-	task, err := repo.Enqueue(domain.WithTaskExpiry(context.Background(), deadline), "events", `{"private":"body"}`, 0, "", 3, "", "", "logs-other-shard", time.Time{}, "acme")
+	task, err := repo.Enqueue(coretask.WithExpiry(context.Background(), deadline), "events", `{"private":"body"}`, 0, "", 3, "", "", "logs-other-shard", time.Time{}, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}

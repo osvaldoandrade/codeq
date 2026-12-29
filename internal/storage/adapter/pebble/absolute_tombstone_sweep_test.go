@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -53,7 +54,7 @@ func TestAbsoluteSweepLeavesSettledTombstoneUnwritten(t *testing.T) {
 	}
 
 	// The replay guarantee is unchanged while the window is open.
-	ctx := domain.WithTaskExpiry(context.Background(), time.Now().Add(time.Hour))
+	ctx := coretask.WithExpiry(context.Background(), time.Now().Add(time.Hour))
 	if _, err = repo.Enqueue(ctx, absoluteTestTopic, `{"batch":"sensitive-payload"}`, 3, "", 3, "", "", id, time.Time{}, dedupeTenant); !errors.Is(err, domain.ErrTaskExpired) {
 		t.Fatalf("replay inside window = %v, want ErrTaskExpired", err)
 	}
@@ -159,7 +160,7 @@ func TestAnIDInUseAgainWhileItsTombstoneLeaves(t *testing.T) {
 					t.Fatalf("the sweep retired %d tasks, %v; want %d", n, err, want)
 				}
 			}
-			create(domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour)), absoluteTestTopic)
+			create(coretask.WithExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour)), absoluteTestTopic)
 			clock.Add(int64(time.Hour))
 			sweep(3)
 			clock.Add(int64(absoluteReplayWindow))

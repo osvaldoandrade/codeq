@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -21,7 +22,7 @@ type concurrency struct {
 type concurrencyRecorder struct{ seen []concurrency }
 
 func (r *concurrencyRecorder) CreateTask(ctx context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _, _, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
-	key, limit := domain.RequestedConcurrency(ctx)
+	key, limit := coretask.RequestedConcurrency(ctx)
 	r.seen = append(r.seen, concurrency{key, limit})
 	return &domain.Task{ID: "t"}, nil
 }

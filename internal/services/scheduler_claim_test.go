@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	awaitCommands = []domain.Command{domain.CmdGenerateMaster}
+	awaitCommands = []domain.Command{"GENERATE_MASTER"}
 	errClaimBroke = errors.New("claim broke")
 )
 
@@ -99,7 +99,7 @@ func newSpyService(t *testing.T, wrap func(*spyRepo) repository.TaskRepository, 
 
 func createAwaited(t *testing.T, svc SchedulerService) *domain.Task {
 	t.Helper()
-	task, err := svc.CreateTask(context.Background(), domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
+	task, err := svc.CreateTask(context.Background(), "GENERATE_MASTER", `{}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

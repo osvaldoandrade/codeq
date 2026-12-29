@@ -182,7 +182,7 @@ func (s *bindingSuite) eachNamelessClaim(ctx context.Context, t *testing.T, name
 // and leaves every task where it is.
 func TestAClaimWithoutCommands(t *testing.T) {
 	const listed = "listed"
-	commands := []string{listed, "unlisted", string(domain.CmdGenerateMaster), string(domain.CmdGenerateCreative)}
+	commands := []string{listed, "unlisted", "GENERATE_MASTER", "GENERATE_CREATIVE"}
 	s := newBindingSuite(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

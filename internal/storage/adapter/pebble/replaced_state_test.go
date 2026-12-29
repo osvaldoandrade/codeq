@@ -36,7 +36,7 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 	tasks, results := NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC)
 	schedules, members, cluster := NewScheduleStore(db), NewMemberStore(db), NewClusterStore(db, nil)
 	topics := NewTopicStore(db)
-	const tenant, cmd = "acme", domain.CmdGenerateMaster
+	const tenant, cmd = "acme", "GENERATE_MASTER"
 	task, err := tasks.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, tenant)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 // it are open, and the node opens its repositories meanwhile. That does not end the start,
 // whichever read it meets, and the node goes by the new state afterwards.
 func TestANodeOpensWhileItsStateIsReplaced(t *testing.T) {
-	const tenant, cmd, held = "acme", domain.CmdGenerateMaster, domain.Command("held")
+	const tenant, cmd, held = "acme", "GENERATE_MASTER", domain.Command("held")
 	for when, view := range map[string]func(look, n int64) (uint64, error){
 		"from a look on": func(look, n int64) (uint64, error) {
 			if look >= n {
@@ -223,7 +223,7 @@ func failLook(n int64, dbs ...*DB) (heal func() bool) {
 // A read that fails says nothing about a task. One that waits for its time is not
 // forgotten because of that, whatever read it is.
 func TestAReadThatFailsForgetsNoDelayedTask(t *testing.T) {
-	const cmd = domain.CmdGenerateMaster
+	const cmd = domain.Command("GENERATE_MASTER")
 	for n, failed := int64(1), true; failed; n++ {
 		f := newCountFixture(t)
 		task, err := f.repo.Enqueue(t.Context(), cmd, `{}`, 0, "", 5, "", "", "", time.Now().Add(time.Hour), countTenant)
@@ -248,7 +248,7 @@ func TestAReadThatFailsForgetsNoDelayedTask(t *testing.T) {
 // A create that is repeated with its idempotency key does not make a second task
 // because the first one could not be read.
 func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
-	const cmd = domain.CmdGenerateMaster
+	const cmd = domain.Command("GENERATE_MASTER")
 	for _, shards := range []int{1, 3} {
 		t.Run(fmt.Sprintf("shards=%d", shards), func(t *testing.T) {
 			for n, failed := int64(1), true; failed; n++ {

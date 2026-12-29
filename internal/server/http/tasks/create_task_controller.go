@@ -157,9 +157,9 @@ func newCreate(ctx context.Context, c *gin.Context, scope *authclaims.BindingSco
 	if err != nil {
 		return coretask.Create{}, err
 	}
-	ctx = domain.WithMaxDeferrals(ctx, req.MaxDeferrals)
-	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
-	ctx = domain.WithConcurrency(ctx, req.ConcurrencyKey, req.ConcurrencyLimit)
+	ctx = coretask.WithMaxDeferrals(ctx, req.MaxDeferrals)
+	ctx = coretask.WithMetadata(ctx, req.Metadata)
+	ctx = coretask.WithConcurrency(ctx, req.ConcurrencyKey, req.ConcurrencyLimit)
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 
 	tenantID := middleware.GetTenantID(c)

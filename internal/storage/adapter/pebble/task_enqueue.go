@@ -109,7 +109,7 @@ type createKeys struct {
 // one shard as well: how many shards a store has must not change what a create
 // answers.
 func keysOf(c *coretask.Create) createKeys {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	concurrencyKey, _ := coretask.RequestedConcurrency(c.Context)
 	keys := createKeys{idempotency: coretask.KeyedIdempotencyKey(c.Command, concurrencyKey, c.IdempotencyKey)}
 	if c.DeduplicationKey != "" {
 		keys.dedupe = KeyDedupeWithin(c.Command, c.TenantID, concurrencyKey, c.DeduplicationKey)
@@ -215,15 +215,15 @@ func (r *TaskRepository) arrive(id string, c *coretask.Create) (arrival, error) 
 	}
 
 	now := r.now()
-	traceParent, traceState := domain.TaskTraceContext(ctx)
-	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
+	traceParent, traceState := coretask.TraceContext(ctx)
+	concurrencyKey, concurrencyLimit := coretask.RequestedConcurrency(ctx)
 	task := &domain.Task{
 		ID:          id,
 		Command:     c.Command,
 		Payload:     c.Payload,
 		Priority:    coretask.NormalizePriority(c.Priority),
 		Webhook:     c.Webhook,
-		Metadata:    domain.RequestedTaskMetadata(ctx),
+		Metadata:    coretask.RequestedMetadata(ctx),
 		TraceParent: traceParent,
 		TraceState:  traceState,
 		MaxAttempts: maxAttempts,
@@ -232,7 +232,7 @@ func (r *TaskRepository) arrive(id string, c *coretask.Create) (arrival, error) 
 		CreatedAt:   now,
 		UpdatedAt:   now,
 
-		MaxDeferrals:     domain.RequestedMaxDeferrals(ctx),
+		MaxDeferrals:     coretask.RequestedMaxDeferrals(ctx),
 		DeduplicationKey: c.DeduplicationKey,
 		ConcurrencyKey:   concurrencyKey,
 		ConcurrencyLimit: concurrencyLimit,

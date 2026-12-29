@@ -47,7 +47,7 @@ func (c keyedCreate) in(repo dedupeRepo) (*domain.Task, error) {
 	if c.cmd == "" {
 		c.cmd = keyedCmd
 	}
-	ctx := domain.WithConcurrency(context.Background(), c.concurrencyKey, 0)
+	ctx := coretask.WithConcurrency(context.Background(), c.concurrencyKey, 0)
 	stored := coretask.TenantIdempotencyKey(c.tenant, c.idempotencyKey)
 	return repo.Enqueue(ctx, c.cmd, `{}`, 0, "", 5, stored, c.deduplicationKey, c.taskID, time.Time{}, c.tenant)
 }

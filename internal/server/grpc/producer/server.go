@@ -445,11 +445,11 @@ func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req
 		if req.ExpiresAt.CheckValid() != nil {
 			return coretask.Create{}, errInvalidExpiresAt
 		}
-		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
+		ctx = coretask.WithExpiry(ctx, req.ExpiresAt.AsTime())
 	}
-	ctx = domain.WithMaxDeferrals(ctx, int(req.MaxDeferrals))
-	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
-	ctx = domain.WithConcurrency(ctx, req.ConcurrencyKey, int(req.ConcurrencyLimit))
+	ctx = coretask.WithMaxDeferrals(ctx, int(req.MaxDeferrals))
+	ctx = coretask.WithMetadata(ctx, req.Metadata)
+	ctx = coretask.WithConcurrency(ctx, req.ConcurrencyKey, int(req.ConcurrencyLimit))
 	// A stream has no headers per create: these fields are the trace of the
 	// request that asked for this one.
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)

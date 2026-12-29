@@ -223,7 +223,7 @@ func signWorkerJWT(t *testing.T, key *rsa.PrivateKey, kid, iss, aud, sub string)
 		"iat":        now - 10,
 		"jti":        "jid-1",
 		"tenantId":   "test-tenant",
-		"eventTypes": []string{string(domain.CmdGenerateMaster)},
+		"eventTypes": []string{"GENERATE_MASTER"},
 		"scope":      "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result",
 	}
 	enc := func(v any) string {
@@ -307,7 +307,7 @@ func signAdminJWT(t *testing.T, key *rsa.PrivateKey, kid, iss, aud, sub string) 
 func createTask(t *testing.T, ctx context.Context, baseURL, token, webhook string) string {
 	t.Helper()
 	body := map[string]any{
-		keyCommand: string(domain.CmdGenerateMaster),
+		keyCommand: "GENERATE_MASTER",
 		keyPayload: map[string]any{"foo": "bar"},
 		"priority": 5,
 		"webhook":  webhook,
@@ -326,7 +326,7 @@ func createTask(t *testing.T, ctx context.Context, baseURL, token, webhook strin
 func claimTask(t *testing.T, ctx context.Context, baseURL, token, taskID string) {
 	t.Helper()
 	body := map[string]any{
-		"commands":     []string{string(domain.CmdGenerateMaster)},
+		"commands":     []string{"GENERATE_MASTER"},
 		"leaseSeconds": 60,
 		"waitSeconds":  1,
 	}

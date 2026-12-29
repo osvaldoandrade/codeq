@@ -19,7 +19,7 @@ import (
 func sampleTask(payloadSize int) domain.Task {
 	return domain.Task{
 		ID:          "bench-task-00000000-0000-0000-0000-000000000001",
-		Command:     domain.CmdGenerateMaster,
+		Command:     "GENERATE_MASTER",
 		Payload:     `{"data":"` + strings.Repeat("x", payloadSize) + `"}`,
 		Priority:    5,
 		Status:      domain.StatusPending,

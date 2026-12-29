@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -50,7 +51,7 @@ func TestAbsoluteExpiryRaftRestartKeepsRetirement(t *testing.T) {
 	db, owner, repo = open()
 	defer db.Close()
 	defer owner.Close()
-	replay, err := repo.Enqueue(domain.WithTaskExpiry(ctx, task.ExpiresAt.Add(time.Minute)), absoluteTestTopic, task.Payload, 3, "", 100, "", "", task.ID, time.Time{}, "tenant-a")
+	replay, err := repo.Enqueue(coretask.WithExpiry(ctx, task.ExpiresAt.Add(time.Minute)), absoluteTestTopic, task.Payload, 3, "", 100, "", "", task.ID, time.Time{}, "tenant-a")
 	if err != nil || replay == nil || !replay.CreatedAt.Equal(task.CreatedAt) || !replay.ExpiresAt.Equal(*task.ExpiresAt) {
 		t.Fatalf("Raft restart replay=%+v %v", replay, err)
 	}
@@ -59,7 +60,7 @@ func TestAbsoluteExpiryRaftRestartKeepsRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoPayloadIndexes(t, db, task.ID)
-	if _, err = repo.Enqueue(domain.WithTaskExpiry(ctx, db.expiryTime().Add(time.Hour)), absoluteTestTopic, task.Payload, 3, "", 100, "", "", task.ID, time.Time{}, "tenant-a"); !errors.Is(err, domain.ErrTaskExpired) {
+	if _, err = repo.Enqueue(coretask.WithExpiry(ctx, db.expiryTime().Add(time.Hour)), absoluteTestTopic, task.Payload, 3, "", 100, "", "", task.ID, time.Time{}, "tenant-a"); !errors.Is(err, domain.ErrTaskExpired) {
 		t.Fatalf("Raft retirement replay=%v", err)
 	}
 }
@@ -78,7 +79,7 @@ func TestAbsoluteExpiryShardedCleanupPreservesIsolation(t *testing.T) {
 		}
 		seen[shard] = true
 		deadline := time.Now().Add(time.Minute).UTC()
-		task, err := repo.Enqueue(domain.WithTaskExpiry(context.Background(), deadline), absoluteTestTopic, `{}`, 0, "", 100, "", "", id, time.Time{}, "tenant-a")
+		task, err := repo.Enqueue(coretask.WithExpiry(context.Background(), deadline), absoluteTestTopic, `{}`, 0, "", 100, "", "", id, time.Time{}, "tenant-a")
 		if err != nil {
 			t.Fatal(err)
 		}

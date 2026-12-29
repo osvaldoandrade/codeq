@@ -24,7 +24,7 @@ func taskIDRecorder(seen *[]string, err error) *mockSchedulerService {
 
 func TestCreateTaskPassesTaskID(t *testing.T) {
 	var seen []string
-	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: sampleTaskID}))
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: "GENERATE_MASTER", keyPayload: 1, keyTaskID: sampleTaskID}))
 	NewCreateTaskController(taskIDRecorder(&seen, nil)).Handle(ctx)
 	var task domain.Task
 	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &task) != nil || task.ID != sampleTaskID || len(seen) != 1 || seen[0] != sampleTaskID {
@@ -34,14 +34,14 @@ func TestCreateTaskPassesTaskID(t *testing.T) {
 
 func TestCreateTaskIDConflictIs409WithoutTask(t *testing.T) {
 	var seen []string
-	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: sampleTaskID}))
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: "GENERATE_MASTER", keyPayload: 1, keyTaskID: sampleTaskID}))
 	NewCreateTaskController(taskIDRecorder(&seen, domain.ErrTaskIDConflict)).Handle(ctx)
 	expectError(t, "an ID that is taken", rec, domain.ErrTaskIDConflict)
 }
 
 func TestCreateTaskInvalidTaskIDIs400(t *testing.T) {
 	var seen []string
-	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: "a/b"}))
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: "GENERATE_MASTER", keyPayload: 1, keyTaskID: "a/b"}))
 	NewCreateTaskController(taskIDRecorder(&seen, domain.ErrInvalidTaskID)).Handle(ctx)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
@@ -51,8 +51,8 @@ func TestCreateTaskInvalidTaskIDIs400(t *testing.T) {
 func TestBatchCreatePassesTaskIDPerItem(t *testing.T) {
 	var seen []string
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyTasks: []map[string]any{
-		{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: "a"},
-		{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 2},
+		{keyCommand: "GENERATE_MASTER", keyPayload: 1, keyTaskID: "a"},
+		{keyCommand: "GENERATE_MASTER", keyPayload: 2},
 	}}))
 	NewBatchCreateTaskController(taskIDRecorder(&seen, nil), testLimits).Handle(ctx)
 	if rec.Code != http.StatusOK || len(seen) != 2 || seen[0] != "a" || seen[1] != "" {

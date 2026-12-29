@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
@@ -21,7 +22,7 @@ type labelRecorder struct {
 
 func (r *labelRecorder) CreateTask(ctx context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _, _, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
 	parent, state := tracing.TraceContextStrings(ctx)
-	r.metadata, r.parents, r.states = append(r.metadata, domain.RequestedTaskMetadata(ctx)), append(r.parents, parent), append(r.states, state)
+	r.metadata, r.parents, r.states = append(r.metadata, coretask.RequestedMetadata(ctx)), append(r.parents, parent), append(r.states, state)
 	return &domain.Task{ID: "t"}, nil
 }
 
