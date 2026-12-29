@@ -76,7 +76,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		WorkerJwksURL:                   jwksSrv.URL,
 		WorkerAudience:                  "codeq-worker",
 		WorkerIssuer:                    "codeq-test",
-		AllowedClockSkewSeconds:         60,
 		WebhookHmacSecret:               "secret",
 		ResultWebhookMaxAttempts:        3,
 		ResultWebhookBaseBackoffSeconds: 1,
@@ -90,7 +89,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
@@ -98,7 +96,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 
@@ -453,7 +450,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		WorkerJwksURL:                   jwksSrv.URL,
 		WorkerAudience:                  "codeq-worker",
 		WorkerIssuer:                    "codeq-test",
-		AllowedClockSkewSeconds:         60,
 		WebhookHmacSecret:               "secret",
 		ResultWebhookMaxAttempts:        3,
 		ResultWebhookBaseBackoffSeconds: 1,
@@ -465,7 +461,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
@@ -473,7 +468,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 

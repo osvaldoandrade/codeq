@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -176,7 +177,7 @@ func newHarness(t *testing.T) *testHarness {
 	fixture := newJWKSFixture(t)
 	v, err := newValidator(Config{
 		JwksURL: fixture.srv.URL, Issuer: testIssuer, Audience: testAudience,
-		ClockSkew: time.Second, HTTPTimeout: 250 * time.Millisecond,
+		HTTPTimeout: 250 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("newValidator: %v", err)
@@ -493,13 +494,16 @@ func TestAuthoritativeEmptySetRevokesEveryKey(t *testing.T) {
 	requireInvalid(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
 }
 
-func TestExpHasZeroLeewayDespiteClockSkew(t *testing.T) {
+// TestExpHasZeroLeeway: also for a configuration from before v1.0.0, which can have a
+// clockSkew that never did anything.
+func TestExpHasZeroLeeway(t *testing.T) {
 	keys := testKeys(t)
 	h := newHarness(t)
 	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	v, err := newValidator(Config{JwksURL: h.jwks.srv.URL, Issuer: testIssuer, Audience: testAudience, ClockSkew: time.Hour})
+	v, err := NewValidatorFromJSON(fmt.Appendf(nil, `{"jwksUrl":%q,"issuer":%q,"audience":%q,"clockSkew":%d}`,
+		h.jwks.srv.URL, testIssuer, testAudience, time.Hour))
 	if err != nil {
-		t.Fatalf("newValidator: %v", err)
+		t.Fatalf("NewValidatorFromJSON: %v", err)
 	}
 	now := time.Now().Unix()
 	token := signToken(t, keys[0], "k1", map[string]any{claimIss: testIssuer, claimAud: testAudience, claimExp: now - 2})

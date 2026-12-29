@@ -233,7 +233,6 @@ brings a Secret.
 {{- $variables := dict -}}
 {{- range $setting, $variable := dict
       "webhookHmacSecret" "WEBHOOK_HMAC_SECRET"
-      "identityServiceApiKey" "IDENTITY_SERVICE_API_KEY"
       "producerAuthConfig" "PRODUCER_AUTH_CONFIG"
       "workerAuthConfig" "WORKER_AUTH_CONFIG" -}}
 {{- with index $.Values.secrets $setting -}}

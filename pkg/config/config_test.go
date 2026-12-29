@@ -160,7 +160,6 @@ logLevel: "info"
 func TestLoadConfigOptional_EnvOverridesEmptyFile(t *testing.T) {
 	// Set multiple environment variables
 	t.Setenv("PORT", "7070")
-	t.Setenv("IDENTITY_SERVICE_API_KEY", "test-api-key")
 	t.Setenv("PRODUCER_AUTH_PROVIDER", "static")
 
 	cfg, err := LoadConfigOptional("")
@@ -174,9 +173,6 @@ func TestLoadConfigOptional_EnvOverridesEmptyFile(t *testing.T) {
 	}
 	if cfg.PersistenceProvider != providerPebble {
 		t.Errorf("Expected PersistenceProvider=pebble, got %q", cfg.PersistenceProvider)
-	}
-	if cfg.IdentityServiceApiKey != "test-api-key" {
-		t.Errorf("Expected IdentityServiceApiKey='test-api-key' from env, got %q", cfg.IdentityServiceApiKey)
 	}
 	if cfg.ProducerAuthProvider != "static" {
 		t.Errorf("Expected ProducerAuthProvider='static' from env, got %q", cfg.ProducerAuthProvider)

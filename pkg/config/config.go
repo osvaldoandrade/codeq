@@ -37,16 +37,15 @@ type Config struct {
 	// IdentityIssuer and, with /v1/.well-known/jwks.json behind it, of
 	// IdentityJwksURL. A server starts only when it or IdentityJwksURL is set, or
 	// ProducerAuthProvider names a provider that needs neither.
-	IdentityServiceURL    string          `yaml:"identityServiceUrl"`
-	IdentityServiceApiKey string          `yaml:"identityServiceApiKey"`
-	IdentityJwksURL       string          `yaml:"identityJwksUrl"`
-	IdentityIssuer        string          `yaml:"identityIssuer"`
-	IdentityAudience      string          `yaml:"identityAudience"`
-	ProducerAuthProvider  string          `yaml:"producerAuthProvider"`
-	ProducerAuthConfig    json.RawMessage `yaml:"-"`
-	Timezone              string          `yaml:"timezone"`
-	LogLevel              string          `yaml:"logLevel"`
-	LogFormat             string          `yaml:"logFormat"`
+	IdentityServiceURL   string          `yaml:"identityServiceUrl"`
+	IdentityJwksURL      string          `yaml:"identityJwksUrl"`
+	IdentityIssuer       string          `yaml:"identityIssuer"`
+	IdentityAudience     string          `yaml:"identityAudience"`
+	ProducerAuthProvider string          `yaml:"producerAuthProvider"`
+	ProducerAuthConfig   json.RawMessage `yaml:"-"`
+	Timezone             string          `yaml:"timezone"`
+	LogLevel             string          `yaml:"logLevel"`
+	LogFormat            string          `yaml:"logFormat"`
 	// AccessLog writes a line for every HTTP request, whatever LogLevel says. It
 	// has no token and no payload in it (docs/observability.md). Env ACCESS_LOG.
 	AccessLog bool   `yaml:"accessLog"`
@@ -71,7 +70,6 @@ type Config struct {
 	WorkerIssuer                    string          `yaml:"workerIssuer"`
 	WorkerAuthProvider              string          `yaml:"workerAuthProvider"`
 	WorkerAuthConfig                json.RawMessage `yaml:"-"`
-	AllowedClockSkewSeconds         int             `yaml:"allowedClockSkewSeconds"`
 	WebhookHmacSecret               string          `yaml:"webhookHmacSecret"`
 	ResultWebhookMaxAttempts        int             `yaml:"resultWebhookMaxAttempts"`
 	ResultWebhookBaseBackoffSeconds int             `yaml:"resultWebhookBaseBackoffSeconds"`
@@ -111,9 +109,8 @@ type Config struct {
 	WorkerStreamAdvertiseAddr   string `yaml:"workerStreamAdvertiseAddr"`
 	ProducerStreamAdvertiseAddr string `yaml:"producerStreamAdvertiseAddr"`
 
-	// superfluous are the settings to delete that only the loader can see: the
-	// removed ones that it found and ignored, and the deprecated ones that go
-	// away whatever their value. Deprecations returns them.
+	// superfluous are the removed settings that the loader found and ignored,
+	// because they ask for what the server does anyway. Deprecations returns them.
 	superfluous []Deprecation `yaml:"-"`
 }
 
@@ -321,21 +318,20 @@ func applyAuthDefaults(c *Config) {
 // producerKeySet is the configuration of the jwks provider that the identity
 // settings stand for.
 func (c *Config) producerKeySet() json.RawMessage {
-	return c.keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
+	return keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
 }
 
 // workerKeySet is the configuration of the jwks provider that the worker
 // settings stand for.
 func (c *Config) workerKeySet() json.RawMessage {
-	return c.keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
+	return keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
 }
 
-func (c *Config) keySet(jwksURL, issuer, audience string) json.RawMessage {
+func keySet(jwksURL, issuer, audience string) json.RawMessage {
 	block, _ := json.Marshal(map[string]any{
 		"jwksUrl":     jwksURL,
 		"issuer":      issuer,
 		"audience":    audience,
-		"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	return block
@@ -421,7 +417,6 @@ func applyTracingEnv(env *environment, c *Config) {
 // applyIdentityEnv reads the identity and auth provider overrides.
 func applyIdentityEnv(env *environment, c *Config) {
 	env.text(&c.IdentityServiceURL, "IDENTITY_SERVICE_URL")
-	env.text(&c.IdentityServiceApiKey, "IDENTITY_SERVICE_API_KEY")
 	env.text(&c.IdentityJwksURL, "IDENTITY_JWKS_URL")
 	env.text(&c.IdentityIssuer, "IDENTITY_ISSUER")
 	env.text(&c.IdentityAudience, "IDENTITY_AUDIENCE")
@@ -445,7 +440,6 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.text(&c.WorkerJwksURL, "WORKER_JWKS_URL")
 	env.text(&c.WorkerAudience, "WORKER_AUDIENCE")
 	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
-	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
 	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
@@ -514,9 +508,6 @@ func applyDefaults(c *Config) {
 	}
 	if c.WorkerAudience == "" {
 		c.WorkerAudience = "codeq-worker"
-	}
-	if c.AllowedClockSkewSeconds <= 0 {
-		c.AllowedClockSkewSeconds = defaultClockSkewSeconds
 	}
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000

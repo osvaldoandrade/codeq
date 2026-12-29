@@ -429,11 +429,17 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"terminationGracePeriodSeconds=" + strconv.Itoa(config.DefaultGracePeriodSeconds+4), "to " + strconv.Itoa(config.DefaultGracePeriodSeconds+5) + " or more"},
 		{"config.shutdown.gracePeriodSeconds=56", "to 61 or more"},
 		{"terminationGracePeriodSeconds=null", "to 35 or more"}, // Kubernetes waits for 30 seconds then
-		// Every chart up to v0.9.0 had this value, so helm upgrade --reuse-values brings it.
-		{"config.localArtifactsDir=/tmp/codeq-artifacts", "config.localArtifactsDir was removed in v1.0.0"},
+		// Every chart up to v0.9.0 had the first two, so helm upgrade --reuse-values brings them.
+		{
+			"config.localArtifactsDir=/tmp/codeq-artifacts,config.allowedClockSkewSeconds=60",
+			"config.allowedClockSkewSeconds (it had no effect), config.localArtifactsDir (the server stores no files any more, and a worker sends the url of each one",
+		},
 		{"config.localArtifactsDir=/data", "because helm upgrade --reuse-values keeps the values of that one"},
+		{"config.identityServiceApiKey=x", "with them: config.identityServiceApiKey (it had no effect). Delete them."},
+		{"secrets.identityServiceApiKey=x", "with them: secrets.identityServiceApiKey (it had no effect). Delete them."},
+		{"config.raft.topicCatalogProtocol=v1", "config.raft.topicCatalogProtocol (the cluster version turns topics and schedules on"},
+		{"config.raft.scheduleCatalogProtocol=v1", "config.raft.scheduleCatalogProtocol (the cluster version turns topics and schedules on"},
 		{"config.webhookHmacSecret=x", "Set secrets.webhookHmacSecret"},
-		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
 		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},
 		{"config.persistenceConfig=x", "has to be a mapping"},
 		{"config.raft.bootstrap=false", "from replicaCount"},

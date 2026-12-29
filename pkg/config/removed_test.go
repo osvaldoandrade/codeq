@@ -281,6 +281,8 @@ func TestLoadRefusesTheSettingsThatV1Removed(t *testing.T) {
 		{"localArtifactsDir", "LOCAL_ARTIFACTS_DIR", "/tmp/codeq-artifacts", "localArtifactsDir: %s\n", []string{"stores no files", "url", "stays there"}},
 		{"raft.topicCatalogProtocol", "RAFT_TOPIC_CATALOG_PROTOCOL", "v1", "raft: {enabled: false, topicCatalogProtocol: %s}\n", []string{"clusterVersion 1"}},
 		{"raft.scheduleCatalogProtocol", "RAFT_SCHEDULE_CATALOG_PROTOCOL", "v1", "raft: {enabled: false, scheduleCatalogProtocol: %s}\n", []string{"clusterVersion 1"}},
+		{"allowedClockSkewSeconds", "ALLOWED_CLOCK_SKEW_SECONDS", "60", "allowedClockSkewSeconds: %s\n", []string{"no effect", "until its exp"}},
+		{"identityServiceApiKey", "IDENTITY_SERVICE_API_KEY", "hunter2", "identityServiceApiKey: %s\n", []string{"no effect"}},
 	} {
 		for name, tc := range map[string]struct {
 			file, env string
@@ -306,6 +308,9 @@ func TestLoadRefusesTheSettingsThatV1Removed(t *testing.T) {
 							t.Errorf("%s: removed = %+v, want a setting of v1.0.0 that no other replaces", loader, removed)
 						}
 						requireMessage(t, removed, append(setting.says, "delete this setting")...)
+					}
+					if err != nil && strings.Contains(err.Error(), "hunter2") {
+						t.Errorf("%s: the message has a secret in it: %v", loader, err)
 					}
 					if !slices.Equal(got, tc.want) || (err == nil) != (len(tc.want) == 0) {
 						t.Errorf("%s: refused for %q, want %q alone (%v)", loader, got, tc.want, err)

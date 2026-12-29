@@ -41,14 +41,13 @@ func setupEnv(t *testing.T) *testEnv {
 		})
 	}))
 	cfg := &config.Config{
-		Env:                     "test",
-		WorkerJwksURL:           jwksSrv.URL,
-		WorkerAudience:          "codeq-worker",
-		WorkerIssuer:            "codeq-test",
-		AllowedClockSkewSeconds: 60,
-		IdentityJwksURL:         jwksSrv.URL,
-		IdentityIssuer:          "codeq-test",
-		IdentityAudience:        "codeq-producer",
+		Env:              "test",
+		WorkerJwksURL:    jwksSrv.URL,
+		WorkerAudience:   "codeq-worker",
+		WorkerIssuer:     "codeq-test",
+		IdentityJwksURL:  jwksSrv.URL,
+		IdentityIssuer:   "codeq-test",
+		IdentityAudience: "codeq-producer",
 	}
 
 	// Setup auth providers config (normally done by LoadConfig)
@@ -57,7 +56,6 @@ func setupEnv(t *testing.T) *testEnv {
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
@@ -65,7 +63,6 @@ func setupEnv(t *testing.T) *testEnv {
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 

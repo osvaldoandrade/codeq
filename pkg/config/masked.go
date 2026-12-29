@@ -14,7 +14,7 @@ import (
 const maskedSecret = "***"
 
 // secretWords mark a setting as a secret when its name contains one of them,
-// in any case: webhookHmacSecret, identityServiceApiKey, producerAuthConfig.
+// in any case: webhookHmacSecret, producerAuthConfig.
 // A setting added under such a name is masked without a line here.
 var secretWords = []string{"token", "secret", "password", "key", "authconfig"}
 

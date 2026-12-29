@@ -117,29 +117,27 @@ workerAuthProvider: static
 workerAuthConfig: '"worker-SECRET"'
 `)
 	stdout, stderr, status := run(t, map[string]string{
-		"CODEQ_CONFIG_PATH":        file,
-		"PORT":                     strings.TrimPrefix(taken.Addr().String(), "127.0.0.1:"),
-		"PERSISTENCE_CONFIG":       string(persistence),
-		"IDENTITY_SERVICE_API_KEY": "variable-SECRET",
-		"CODEQ_ENV":                "prod",
+		"CODEQ_CONFIG_PATH":  file,
+		"PORT":               strings.TrimPrefix(taken.Addr().String(), "127.0.0.1:"),
+		"PERSISTENCE_CONFIG": string(persistence),
+		"WORKER_AUTH_CONFIG": `"variable-SECRET"`,
+		"CODEQ_ENV":          "prod",
 	}, "--validate")
-	// The one setting without an effect gets a warning.
-	if status != 0 || !strings.HasPrefix(stderr, `[WARN] configuration key "identityServiceApiKey" `) || strings.Count(stderr, "\n") != 1 {
-		t.Fatalf("exit status %d, standard error %q; want 0 and one warning about identityServiceApiKey", status, stderr)
+	if status != 0 || stderr != "" {
+		t.Fatalf("exit status %d, standard error %q; want 0 and nothing", status, stderr)
 	}
 	if strings.Contains(stdout+stderr, "SECRET") {
 		t.Errorf("the output holds a secret:\n%s%s", stdout, stderr)
 	}
 	got := settings(t, stdout)
 	for key, want := range map[string]any{
-		"port":                  taken.Addr().(*net.TCPAddr).Port, // the variable over the file
-		"env":                   "prod",                           // the variable
-		"defaultLeaseSeconds":   77,                               // the file
-		"requeueInspectLimit":   200,                              // the default
-		"webhookHmacSecret":     "***",
-		"identityServiceApiKey": "***",
-		"producerAuthConfig":    "***",
-		"workerAuthConfig":      "***",
+		"port":                taken.Addr().(*net.TCPAddr).Port, // the variable over the file
+		"env":                 "prod",                           // the variable
+		"defaultLeaseSeconds": 77,                               // the file
+		"requeueInspectLimit": 200,                              // the default
+		"webhookHmacSecret":   "***",
+		"producerAuthConfig":  "***",
+		"workerAuthConfig":    "***",
 	} {
 		if got[key] != want {
 			t.Errorf("%s = %v, want %v", key, got[key], want)

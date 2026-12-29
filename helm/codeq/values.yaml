@@ -144,7 +144,6 @@ config:
   workerJwksUrl: ""
   workerAudience: "codeq-worker"
   workerIssuer: ""
-  allowedClockSkewSeconds: 60
   # How long and how often the server sends a callback that its receiver does not
   # take (docs/callbacks.md). These are its defaults.
   # resultWebhookWindowSeconds: 86400
@@ -157,11 +156,10 @@ config:
 secrets:
   # The name of a Secret of yours, in place of the one that the chart makes of
   # the values below. Its keys are the variables of the server:
-  # WEBHOOK_HMAC_SECRET, IDENTITY_SERVICE_API_KEY, PRODUCER_AUTH_CONFIG and
-  # WORKER_AUTH_CONFIG, each of them optional. Restart the pods when it changes.
+  # WEBHOOK_HMAC_SECRET, PRODUCER_AUTH_CONFIG and WORKER_AUTH_CONFIG, each of them
+  # optional. Restart the pods when it changes.
   existingSecret: ""
   webhookHmacSecret: ""
-  identityServiceApiKey: ""
   # What config.producerAuthProvider and config.workerAuthProvider need, when it
   # has a token in it: a mapping, or a string with JSON.
   producerAuthConfig: null

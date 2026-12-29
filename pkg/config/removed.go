@@ -68,6 +68,8 @@ const (
 	keyLocalArtifactsDir           = "localArtifactsDir"
 	keyTopicCatalogProtocol        = "raft.topicCatalogProtocol"
 	keyScheduleCatalogProtocol     = "raft.scheduleCatalogProtocol"
+	keyAllowedClockSkew            = "allowedClockSkewSeconds"
+	keyIdentityServiceKey          = "identityServiceApiKey"
 )
 
 // The removed environment variables.
@@ -82,6 +84,8 @@ const (
 	envLocalArtifactsDir           = "LOCAL_ARTIFACTS_DIR"
 	envTopicCatalogProtocol        = "RAFT_TOPIC_CATALOG_PROTOCOL"
 	envScheduleCatalogProtocol     = "RAFT_SCHEDULE_CATALOG_PROTOCOL"
+	envAllowedClockSkew            = "ALLOWED_CLOCK_SKEW_SECONDS"
+	envIdentityServiceKey          = "IDENTITY_SERVICE_API_KEY"
 )
 
 // removedYAMLKeys are the keys of the configuration file that no longer
@@ -107,6 +111,8 @@ var removedYAMLKeys = map[string]removedSetting{
 	keyLocalArtifactsDir:           removedArtifactsSetting,
 	keyTopicCatalogProtocol:        removedCatalogSetting,
 	keyScheduleCatalogProtocol:     removedCatalogSetting,
+	keyAllowedClockSkew:            removedClockSkewSetting,
+	keyIdentityServiceKey:          removedIdentityKeySetting,
 }
 
 // removedRedisSetting is what the Redis connection keys report.
@@ -141,6 +147,20 @@ var removedCatalogSetting = removedSetting{
 		"delete this setting once GET /version shows clusterVersion 1 or above on every node",
 }
 
+// removedClockSkewSetting and removedIdentityKeySetting are what the two settings
+// without an effect report, as keys and as variables. Whoever has one believes that it
+// does something.
+var (
+	removedClockSkewSetting = removedSetting{
+		removedIn: releaseV100,
+		hint:      "it had no effect, because a token is valid until its exp and not longer; delete this setting",
+	}
+	removedIdentityKeySetting = removedSetting{
+		removedIn: releaseV100,
+		hint:      "it had no effect; delete this setting",
+	}
+)
+
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
@@ -158,6 +178,8 @@ var removedEnvVars = []struct {
 	{envLocalArtifactsDir, removedArtifactsSetting},
 	{envTopicCatalogProtocol, removedCatalogSetting},
 	{envScheduleCatalogProtocol, removedCatalogSetting},
+	{envAllowedClockSkew, removedClockSkewSetting},
+	{envIdentityServiceKey, removedIdentityKeySetting},
 }
 
 // removedClusterVariable is what every variable of the static ring reports.

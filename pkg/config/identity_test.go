@@ -151,11 +151,11 @@ func TestTheSettingsOfARoleConfigureANamedJWKSProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		if cfg.WorkerAuthProvider != "jwks" || !sameJSON(t, cfg.WorkerAuthConfig,
-			`{"jwksUrl":"https://id.example.com/jwks","issuer":"https://id.example.com","audience":"codeq-worker","clockSkew":60000000000,"httpTimeout":5000000000}`) {
+			`{"jwksUrl":"https://id.example.com/jwks","issuer":"https://id.example.com","audience":"codeq-worker","httpTimeout":5000000000}`) {
 			t.Errorf("named %q: worker = %s %s", named, cfg.WorkerAuthProvider, cfg.WorkerAuthConfig)
 		}
 		if cfg.ProducerAuthProvider != "jwks" || !sameJSON(t, cfg.ProducerAuthConfig,
-			`{"jwksUrl":"https://id.example.com/v1/.well-known/jwks.json","issuer":"https://id.example.com","audience":"codeq-producer","clockSkew":60000000000,"httpTimeout":5000000000}`) {
+			`{"jwksUrl":"https://id.example.com/v1/.well-known/jwks.json","issuer":"https://id.example.com","audience":"codeq-producer","httpTimeout":5000000000}`) {
 			t.Errorf("named %q: producer = %s %s", named, cfg.ProducerAuthProvider, cfg.ProducerAuthConfig)
 		}
 	}

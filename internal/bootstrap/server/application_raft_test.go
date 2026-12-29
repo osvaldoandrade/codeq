@@ -166,14 +166,13 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 func TestRaftConfig_Validation(t *testing.T) {
 	base := func() *config.Config {
 		return &config.Config{
-			Env:                     "dev",
-			MaxAttemptsDefault:      5,
-			BackoffPolicy:           "fixed",
-			BackoffBaseSeconds:      1,
-			BackoffMaxSeconds:       3,
-			WorkerAudience:          "codeq-worker",
-			AllowedClockSkewSeconds: 60,
-			PersistenceProvider:     "pebble",
+			Env:                 "dev",
+			MaxAttemptsDefault:  5,
+			BackoffPolicy:       "fixed",
+			BackoffBaseSeconds:  1,
+			BackoffMaxSeconds:   3,
+			WorkerAudience:      "codeq-worker",
+			PersistenceProvider: "pebble",
 			Raft: config.RaftConfig{
 				Enabled:  true,
 				SelfID:   "node-1",

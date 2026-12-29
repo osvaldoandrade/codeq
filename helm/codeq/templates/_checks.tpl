@@ -45,8 +45,27 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" $setting) -}}
 {{- end -}}
 {{- end -}}
-{{- if hasKey .Values.config "localArtifactsDir" -}}
-{{- fail "config.localArtifactsDir was removed in v1.0.0, and the server does not start with it. The server stores no files any more: a worker sends the url of each one with its result. Delete the value. If your values do not have it, it comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- /* What v1.0.0 removed. All of it at once, because the charts before had two of these
+values and an operator can have a copy of all. */ -}}
+{{- $removed := list -}}
+{{- range $setting, $why := dict
+      "localArtifactsDir" "the server stores no files any more, and a worker sends the url of each one with its result"
+      "allowedClockSkewSeconds" "it had no effect"
+      "identityServiceApiKey" "it had no effect" -}}
+{{- if hasKey $.Values.config $setting -}}
+{{- $removed = append $removed (printf "config.%s (%s)" $setting $why) -}}
+{{- end -}}
+{{- end -}}
+{{- range $setting := list "topicCatalogProtocol" "scheduleCatalogProtocol" -}}
+{{- if hasKey ($.Values.config.raft | default dict) $setting -}}
+{{- $removed = append $removed (printf "config.raft.%s (the cluster version turns topics and schedules on: see on GET /version that clusterVersion is 1 or above)" $setting) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.secrets.identityServiceApiKey -}}
+{{- $removed = append $removed "secrets.identityServiceApiKey (it had no effect)" -}}
+{{- end -}}
+{{- if $removed -}}
+{{- fail (printf "v1.0.0 removed some values, and the server does not start with them: %s. Delete them. One that your values do not have comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" (join ", " $removed)) -}}
 {{- end -}}
 {{- /* The server does not start without one of these. A variable has it too: extraEnv says
 which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
@@ -59,10 +78,8 @@ which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{- if not $identity -}}
 {{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
 {{- end -}}
-{{- range $setting := list "webhookHmacSecret" "identityServiceApiKey" -}}
-{{- if index $.Values.config $setting -}}
-{{- fail (printf "config.%s is a secret, and config ends up in a ConfigMap. Set secrets.%s" $setting $setting) -}}
-{{- end -}}
+{{- if .Values.config.webhookHmacSecret -}}
+{{- fail "config.webhookHmacSecret is a secret, and config ends up in a ConfigMap. Set secrets.webhookHmacSecret" -}}
 {{- end -}}
 {{- $persistence := .Values.config.persistenceConfig -}}
 {{- if and $persistence (not (kindIs "map" $persistence)) -}}

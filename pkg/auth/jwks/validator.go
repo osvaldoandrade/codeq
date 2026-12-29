@@ -79,15 +79,12 @@ var allowedAlgorithms = []string{"RS256", "RS384", "RS512"}
 
 // Config contains JWKS validator configuration.
 //
-// ClockSkew is accepted for configuration compatibility but does not extend
-// exp or nbf: they are enforced with zero leeway, as before, so an issued
-// token is usable for at most its own lifetime (ADR 0003, platform ADR-0022
-// C1.4 revocation bound).
+// There is no leeway for exp and nbf to set: an issued token is usable for at
+// most its own lifetime (ADR 0003, platform ADR-0022 C1.4 revocation bound).
 type Config struct {
 	JwksURL     string        `json:"jwksUrl"`
 	Issuer      string        `json:"issuer"`
 	Audience    string        `json:"audience"`
-	ClockSkew   time.Duration `json:"clockSkew"`
 	HTTPTimeout time.Duration `json:"httpTimeout"`
 }
 
