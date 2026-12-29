@@ -1039,3 +1039,144 @@ No incompatible changes.
   their place. `config.Config` loses the fields of the two settings above, and
   `jwks.Config` loses `ClockSkew`, which has no effect
   ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+
+## 1.0.0-rc.1
+
+### What breaks in this release
+
+- The event that the server posts to the `webhook` of a task (`taskEnded` in the OpenAPI
+  document) no longer has the fields `taskId`, `eventType`, `status` and `completedAt`.
+  This concerns you if a receiver of yours reads one of them at the top of the body, as
+  every receiver written for v0.8 or an older release does. Let it read `task.id`,
+  `task.command`, `task.status` and `occurredAt` instead, and do so before you upgrade:
+  v0.9.0 sends both. `result`, `error` and `artifacts` stay where they are
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- An event is made when its task ends, and every attempt sends it as it was made. So a
+  receiver gets events with the four old fields and without them during the upgrade, and
+  afterwards the old ones that were still on their way, for a day by default. One that was
+  given up on v0.9.0 has them too when an administrator has it sent again. A receiver that
+  reads the new fields understands all of them
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The names of the Go clients that v0.9.0 deprecated are gone, so a program that uses one
+  does not compile with this release. Build it with v0.9.0 before: tools such as
+  `staticcheck` name each place there. What to write instead
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)):
+  - For `Connect` and `Session` of `pkg/producerclient`, call `Produce` and `ProduceBatch`
+    on the `Client`, which connects by itself. Its `ProduceBatch` returns an error when one
+    of the creates has failed, where that of a session had it in the results alone.
+  - For `Abandon()` of `pkg/workerclient`, return `Defer(0, "")`.
+  - Delete what compares an error with `ErrDraining` of one of the clients: `Run` and the
+    `Client` go on at another node by themselves.
+  - Delete `Config.IdleBackoff` and what reads `Task.LeaseUntil` of `pkg/workerclient`: the
+    client chooses its pauses and renews the leases itself.
+- The gRPC streams are gone under the names that they had before v0.9.0,
+  `workerpb.WorkerStream` and `producerpb.ProducerStream`. A worker that opens a stream by
+  one of them gets the status `UNIMPLEMENTED` and no tasks, and a producer cannot create
+  any. Look for the warning `codeq_deprecated_stream` in the log of v0.9.0 before you
+  upgrade: it comes once per start for each tenant that has such a client. These have one
+  ([#796](https://github.com/osvaldoandrade/codeq/issues/796)):
+  - A program that was built with `pkg/workerclient` or `pkg/producerclient` of v0.8.0 or
+    older. Build it with v0.9.0 or later.
+  - A program that was built with those of v0.9.0 and calls `Connect` of
+    `pkg/producerclient`. Call `Produce` on the `Client` instead.
+  - A client that was generated from `workerpb.proto` or `producerpb.proto`. Generate it
+    from the files in
+    [`api/proto`](https://github.com/osvaldoandrade/codeq/tree/main/api/proto), and change
+    [what is different](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090).
+
+  The Go packages `pkg/api/workerpb` and `pkg/api/producerpb` are gone as well. Import
+  `pkg/api/codeq/worker/v1` and `pkg/api/codeq/producer/v1`.
+- `raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol`
+  (`RAFT_TOPIC_CATALOG_PROTOCOL`, `RAFT_SCHEDULE_CATALOG_PROTOCOL`) are gone, and the
+  server does not start with one of them. The cluster version turns topics and schedules on
+  by itself. Before you upgrade, look at `clusterVersion` on `GET /version` of your nodes.
+  At 1 or above, delete the settings. At 0, topics and schedules work only because of the
+  settings and answer `503 feature_unavailable` without them, so find out first [why the
+  version does not
+  rise](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-the-version-does-not-rise).
+  `codeq-server --validate` of the new release names the settings that you have. A node
+  without Raft never needed them
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- In Go, `config.RaftConfig` no longer has `TopicCatalogProtocol` and
+  `ScheduleCatalogProtocol`
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Go package `pkg/domain` has lost what only the server itself could use. A program that
+  names one of these does not compile with this release
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)):
+  - `WithConcurrency`, `WithMaxDeferrals`, `WithTaskExpiry`, `WithTaskMetadata`,
+    `WithTaskTraceContext`, `RequestedConcurrency`, `RequestedMaxDeferrals`,
+    `RequestedTaskExpiry`, `RequestedTaskMetadata` and `TaskTraceContext`. They had no
+    effect outside the server. Delete the call, and set the field of
+    `producerclient.CreateRequest` that has the same purpose.
+  - The constants `CmdGenerateMaster` and `CmdGenerateCreative`. Write `"GENERATE_MASTER"`
+    and `"GENERATE_CREATIVE"` in their place. The queues with these names are like any
+    other, and nothing changes for them.
+- The server has no identity service built in. Up to v0.9.0 a configuration that named none
+  took the keys for the tokens of producers from `http://api.codecompany.ai`, and so did
+  the Helm chart. Now the server does not start with such a configuration: it says
+  `identityServiceUrl is required` before it opens its store, and the chart refuses it
+  before Helm changes anything. This concerns you if v0.9.0 logs
+  `identityServiceUrl is the built-in default` when it starts and you have not named
+  another `producerAuthProvider`, such as `static`. Set `identityServiceUrl`, or
+  `identityJwksUrl` and `identityIssuer`, to your identity provider. With
+  `identityJwksUrl` alone the issuer still came from the built-in service, so set both. If
+  your tokens do come from `http://api.codecompany.ai`, name it, and nothing changes
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- In Go, the constant `config.DefaultIdentityServiceURL` is gone. A program that installs a
+  validator of its own with `server.WithProducerValidator` needs no identity settings, as
+  before
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- A result no longer takes the content of a file. An entry of `artifacts` with
+  `contentBase64` gets `400 invalid_request` from `POST /v1/codeq/tasks/{id}/result`, and
+  `POST /v1/codeq/tasks/batch/results` refuses that item and takes the others. The worker
+  keeps the task and can send the result again. This concerns you if one of your workers
+  sends that field. Before you upgrade, let it put the file into a storage of your own and
+  send the `url` of the file instead, which v0.9.0 takes too. An entry with a `url` and
+  its `name` works as before, and `contentType`, which the server never used, is ignored
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The server does not start with `localArtifactsDir` (`LOCAL_ARTIFACTS_DIR`), whatever its
+  value. You can have it without having chosen it: up to v0.9.0 the Compose files and what
+  `codeq install --target docker` writes had the variable. Delete it when you upgrade, not
+  before: v0.9.0 still stores files there. `codeq-server --validate` of v1.0.0 names the
+  place. The server deletes nothing in that directory. A result from before keeps its
+  `file://` URLs, and each file stays on the node that took the result
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Helm chart has no value `config.localArtifactsDir` and mounts no volume for
+  artifacts. It refuses values that have the first, which is what `helm upgrade
+  --reuse-values` makes of a release of an older chart: give your own values with `-f`. If
+  you have set `persistence.artifacts.enabled`, the claims stay and nothing uses them. In a
+  cluster, which `codeq install --size medium` and `large` made with it, leave it and its
+  size in your values, because Kubernetes lets no upgrade take a volume away from the nodes
+  ([how to get rid of it](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#volumes-for-artifacts),
+  [#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- In Go, `domain.ArtifactIn` has no `ContentBase64` and no `ContentType`, and
+  `config.Config` no `LocalArtifactsDir`. A program that names one of them does not
+  compile: delete what uses it
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The server no longer finds a task by an idempotency key that v0.5.15 or an older release
+  has stored: a create that repeats such a key makes a new task. This concerns you only if
+  tasks from before your upgrade to v0.6.0 are still in the store, which you see by their
+  `createdAt`, and a producer still repeats their creates. A key goes with its task, and a
+  finished task goes after 24 hours or the `retentionSeconds` of its topic. So these are
+  tasks that still wait, and dead letters. Let them finish or delete them before you
+  upgrade. Keys that v0.6.0 or a later release has stored work as before
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The server does not start with `allowedClockSkewSeconds` (`ALLOWED_CLOCK_SKEW_SECONDS`)
+  or `identityServiceApiKey` (`IDENTITY_SERVICE_API_KEY`), whatever their value. Neither had
+  an effect, so nothing changes without them: a token is valid until its `exp` and not
+  longer. Delete both before you upgrade; `codeq-server --validate` of v1.0.0 names the
+  places. Look into the Secret too that `secrets.existingSecret` of the Helm chart names, if
+  you have one. A `clockSkew` inside `producerAuthConfig` or `workerAuthConfig` is ignored,
+  as before, and does not stop the server
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Helm chart has no value `config.allowedClockSkewSeconds` and no
+  `secrets.identityServiceApiKey`. It refuses values that have one of them, or another value
+  that v1.0.0 has removed, and names all that are there. You can have the first one without
+  having chosen it: the charts up to v0.9.0 had it, so it is in a copy of their
+  `values.yaml`, and `helm upgrade --reuse-values` brings it back. Delete it from your
+  values, and give them with `-f`
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- In Go, `config.Config` has no `AllowedClockSkewSeconds` and no `IdentityServiceApiKey`,
+  and `jwks.Config` no `ClockSkew`. A program that names one of them does not compile:
+  delete what sets it
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).

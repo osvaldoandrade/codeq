@@ -6,7 +6,7 @@ them does, how it stands, and what is missing. The links to the runs, and what o
 have to confirm, go into
 [#803](https://github.com/osvaldoandrade/codeq/issues/803).
 
-This is the state of v0.9.0, on 29 December 2026. Go through the page with every
+This is the state of v1.0.0-rc.1, on 29 December 2026. Go through the page with every
 release candidate of 1.0.0 and bring it up to date.
 
 | | Criterion | State |
@@ -17,7 +17,7 @@ release candidate of 1.0.0 and bring it up to date.
 | [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met |
 | [5](#5-tls) | TLS is available on every listener | Met |
 | [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Open. Cannot be shown here |
-| [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of the candidate is missing |
+| [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of a candidate is the summary of its run of the long tests |
 | | [Two weeks on a candidate](#two-weeks-on-a-candidate) without a change to a contract | Open. Cannot be shown here |
 
 "Met" means that CI fails when it no longer holds. The jobs are those of
@@ -147,8 +147,11 @@ not know the tasks of deleted subscriptions
 A few faults are not tested, such as a slow disk and clocks that differ between the nodes.
 The list is in [Not covered](resilience.md#not-covered).
 
-Missing: the report of the candidate
-([#802](https://github.com/osvaldoandrade/codeq/issues/802)).
+The report of a candidate is the summary of the run of the long tests on its commit: a
+table with every scenario, its seed, what it did and how it ended.
+[#803](https://github.com/osvaldoandrade/codeq/issues/803) has the link for each
+candidate, and [the page about resilience](resilience.md#report-of-a-run) has such a
+report in full.
 
 ## Two weeks on a candidate
 
