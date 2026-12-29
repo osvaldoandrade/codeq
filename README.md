@@ -194,8 +194,6 @@ the wait:
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch` and `applyLoop` in `internal/raft/db.go`).
-  This coalescing recovered 30–50% of Raft throughput, measured with
-  `fsyncOnCommit: false`.
 
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
@@ -213,19 +211,17 @@ machine, so run them on yours: [docs/performance.md](docs/performance.md) says h
 what each of them does, and what other disks and more shards change. A task counts
 when it was created, claimed and completed. All modes have one shard:
 
-| Mode                     | `fsyncOnCommit`   | Runner, 4 processors | Linux box, 12 cores |
-|--------------------------|-------------------|----------------------|---------------------|
-| Single node, gRPC stream | `false` (default) | **16,200 tasks/s**   | **76,639 tasks/s**  |
-| 3-node Raft, gRPC stream | `true` (default)  | **6,100 tasks/s**    |                     |
-| 3-node Raft, gRPC stream | `false`           | **6,400 tasks/s**    | **~9–10k tasks/s**  |
-| 3-node Raft, HTTP REST   | `true` (default)  | **1,900 tasks/s**    |                     |
-| 3-node Raft, HTTP REST   | `false`           | **3,900 tasks/s**    | **~3.9k tasks/s**   |
+| Mode                     | `fsyncOnCommit`   | Tasks per second |
+|--------------------------|-------------------|------------------|
+| Single node, gRPC stream | `false` (default) | **16,200**       |
+| 3-node Raft, gRPC stream | `true` (default)  | **6,100**        |
+| 3-node Raft, gRPC stream | `false`           | **6,400**        |
+| 3-node Raft, HTTP REST   | `true` (default)  | **1,900**        |
+| 3-node Raft, HTTP REST   | `false`           | **3,900**        |
 
-The runner is one of GitHub's (`ubuntu-latest`, Intel Xeon Platinum 8573C, 16 GB of
-memory, a sync takes 0.5 to 1 ms), measured on 2026-12-25. The Linux box was measured
-in May 2026. Its two gRPC figures leave the completion out: the workers of those
-benchmarks sent completions without a result then, and the server refused them. The
-benchmarks complete their tasks now, so the two columns cannot be compared.
+Each figure is the median of three runs on 2026-12-25 on one of GitHub's runners
+(`ubuntu-latest`) with 4 virtual processors (Intel Xeon Platinum 8573C) and 16 GB of
+memory, where a sync takes 0.5 to 1 ms.
 
 Raft costs more than half of the throughput of a single node: every write goes to a
 majority over `:7000`, and each node writes it twice, to the replicated log and to
@@ -237,8 +233,8 @@ that drive, because their syncs wait for each other. On a slower disk more is lo
 where a sync took 1.2 to 1.5 ms, 71% of the throughput was left over gRPC and 30% over
 HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
 
-Pick Raft when you need fault tolerance (`f = 1` with `N = 3`); pick single-node,
-optionally sharded, when you need the most throughput on one box.
+Pick Raft when you need fault tolerance (`f = 1` with `N = 3`), and a single node when
+you need the most throughput on one machine.
 
 The [Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
 nodes and show what happens when the leader dies, and the
@@ -1355,14 +1351,9 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 | Task semantics (claim/lease/DLQ)    | Yes                            | Yes               | Yes               | Yes               | No (log only)            |
 | HA model                            | Raft consensus (f=1 with N=3)  | Redis repl        | Redis repl        | Broker-dep        | ISR + leader election    |
 | Client surface                      | Go (HTTP + gRPC, Go SDK)       | Go only           | Node only         | Python only       | Polyglot                 |
-| Single-node throughput (full cycle) | 76,639 tasks/s (gRPC)          | not measured here | not measured here | not measured here | n/a (no task semantics)  |
 
-Only the codeq number is from an in-tree benchmark
-(`internal/bench/profile_full_cycle_test.go`). It was measured with
-`fsyncOnCommit: false`, the default of a single node, on a Linux box with twelve
-cores, and it leaves the completion out
-([why](#deployment-modes-and-measured-throughput)). The other rows describe storage
-and topology, not throughput — measure each candidate on your own workload.
+The table describes storage and topology, not throughput. Measure each candidate on
+your own workload; [docs/performance.md](docs/performance.md) says how codeq is measured.
 
 ## Repo layout
 
