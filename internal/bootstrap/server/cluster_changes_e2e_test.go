@@ -554,6 +554,12 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 				c.giveLead(1, leads, c.nodes...)
 			}, func() (int, string) {
 				return rawJSON(l.client, tc.first, asked.server.URL+path, body)
+			}, func() {
+				if tc.first == add {
+					c.remove(asked, four.id)
+				} else {
+					c.add(asked, four)
+				}
 			})
 			decides.server.CloseClientConnections()
 			decides.stop()
@@ -589,8 +595,10 @@ type changeEnd struct {
 
 // stopBefore asks for a change until it gets to a late step. arrange brings the
 // leads to where they have to be, and is repeated when an election has moved one.
-// A change that was refused because a voter was too slow is asked for again too.
-func (c *memberCluster) stopBefore(late *lateStep, arrange func(), ask func() (status int, answer string)) (ended chan changeEnd) {
+// A change that was refused because a voter was too slow is asked for again too. If
+// the election came after arrange, another node got the step, and the change is made:
+// takeBack undoes it before the next try.
+func (c *memberCluster) stopBefore(late *lateStep, arrange func(), ask func() (status int, answer string), takeBack func()) (ended chan changeEnd) {
 	c.t.Helper()
 	ended = make(chan changeEnd, 1)
 	for deadline := time.Now().Add(2 * time.Minute); ; {
@@ -603,9 +611,13 @@ func (c *memberCluster) stopBefore(late *lateStep, arrange func(), ask func() (s
 		case <-late.arrived:
 			return ended
 		case last := <-ended:
-			again := last.status == http.StatusServiceUnavailable || tooSlow(last.status, last.answer)
+			made := last.status == http.StatusOK
+			again := made || last.status == http.StatusServiceUnavailable || tooSlow(last.status, last.answer)
 			if !again || time.Now().After(deadline) {
 				c.t.Fatalf("the change has ended with %d %s before the second group", last.status, last.answer)
+			}
+			if made {
+				takeBack()
 			}
 		case <-time.After(60 * time.Second):
 			c.t.Fatal("the change does not get to the second group")
