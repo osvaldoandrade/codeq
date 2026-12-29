@@ -111,7 +111,7 @@ func (a *app) installCmd() *cobra.Command {
 		Long: "Writes a stack for Docker Compose, or the values for the Helm chart, and prints the command that starts it.\n" +
 			"With --execute it runs that command as well.\n\n" +
 			"The size dev is for a machine of a developer: one node, and the token dev-token for everything. With --execute\n" +
-			"the profile is for that server then, unless it has a token of another one.",
+			"the profile is for that server then, unless it has the address or a token of another one.",
 		Example: "codeq install --target docker --size dev --execute --no-prompt",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -617,7 +617,11 @@ func runInstallCommand(cmd *cobra.Command, args []string) error {
 	// #nosec G204 -- args is an internally generated docker/helm command vector, never a shell string.
 	proc := exec.CommandContext(cmd.Context(), args[0], args[1:]...)
 	proc.Stdin, proc.Stdout, proc.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	return proc.Run()
+	err := proc.Run()
+	if _, ended := errors.AsType[*exec.ExitError](err); ended {
+		return fmt.Errorf("%s has failed: %w", args[0], err)
+	}
+	return err
 }
 
 func printInstallBundle(out io.Writer, bundle installBundle, ui *ui) {
@@ -637,8 +641,8 @@ func printInstallBundle(out io.Writer, bundle installBundle, ui *ui) {
 }
 
 // useDevServer keeps the address and the token of a server of the dev size in the active
-// profile, so that the commands after codeq install use it. A profile with the token of
-// another server stays as it is.
+// profile, so that the commands after codeq install use it. A profile with the address or
+// the token of another server stays as it is.
 func (a *app) useDevServer(out io.Writer, opts installOptions) error {
 	if opts.Target == "kubernetes" {
 		service := opts.Release // the chart gives it this name
@@ -653,12 +657,14 @@ func (a *app) useDevServer(out io.Writer, opts installOptions) error {
 		return err
 	}
 	prof := cfg.Profiles[a.profile]
+	other := prof.BaseURL != "" && prof.BaseURL != defaultBaseURL
 	for _, token := range []string{prof.Token, prof.ProducerToken, prof.WorkerToken} {
-		if token != "" && token != devToken {
-			_, err := fmt.Fprintf(out, "%s The profile '%s' has another token and stays as it is. For a profile of this server run:\n  %s\n", a.info("[INFO]"), a.profile,
-				shellJoin([]string{"codeq", "init", "--profile", "dev", "--no-prompt", "--producer-token", devToken, "--worker-token", devToken}))
-			return err
-		}
+		other = other || token != "" && token != devToken
+	}
+	if other {
+		_, err := fmt.Fprintf(out, "%s The profile '%s' is for another server and stays as it is. For a profile of this one run:\n  %s\n", a.info("[INFO]"), a.profile,
+			shellJoin([]string{program, "init", "--profile", "dev", "--no-prompt", "--producer-token", devToken, "--worker-token", devToken}))
+		return err
 	}
 	prof.BaseURL, prof.ProducerToken, prof.WorkerToken = defaultBaseURL, devToken, devToken
 	cfg.Profiles[a.profile], cfg.CurrentProfile = prof, a.profile

@@ -33,6 +33,8 @@ const (
 // in a bubble, where nobody waits for the clock.
 type shell struct {
 	node http.RoundTripper
+	// own says that a command uses the token of its profile, and not aToken.
+	own bool
 	// stdin has the lines of the standard input, and typed says that somebody types them
 	// at a terminal.
 	stdin string
@@ -52,6 +54,8 @@ func (s shell) run(t *testing.T, args []string) ended {
 	root, a := newRootCmd()
 	if s.node != nil {
 		a.open = func(*tlsSettings) (http.RoundTripper, error) { return s.node, nil }
+	}
+	if s.node != nil && !s.own {
 		args = append([]string{"--producer-token", aToken}, args...)
 	}
 	a.somebodyAnswers = func(*cobra.Command) bool { return s.typed }
