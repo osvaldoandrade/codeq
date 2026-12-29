@@ -34,8 +34,8 @@ type Deprecation struct {
 // server logs a warning for each one when it starts, and codeq-server
 // --validate prints it. The release that removes a setting refuses to start with
 // it when that would change what the server does, so the warning comes one
-// release ahead (ADR 0017). The settings of the two replicated catalogs will be
-// ignored: the cluster version does their work (ADR 0024).
+// release ahead (ADR 0017). The settings of the two replicated catalogs still work;
+// v1.0.0 removes them, because the cluster version does the same (ADR 0024).
 func (c *Config) Deprecations() []Deprecation {
 	deprecated := slices.Clone(c.superfluous)
 	for _, catalog := range []struct{ key, variable, value, feature string }{
@@ -47,7 +47,7 @@ func (c *Config) Deprecations() []Deprecation {
 		}
 		deprecated = append(deprecated, Deprecation{
 			Setting: catalog.key,
-			Message: fmt.Sprintf("configuration key %q (%s) is deprecated and v0.8.0 ignores it: the cluster version turns %s on by itself; "+
+			Message: fmt.Sprintf("configuration key %q (%s) is deprecated and v1.0.0 does not start with it: the cluster version turns %s on by itself; "+
 				"delete this setting once GET /version shows clusterVersion 1 or above on every node; "+
 				"see docs/upgrading.md (https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md)",
 				catalog.key, catalog.variable, catalog.feature),
