@@ -302,9 +302,6 @@ last release has, because the clients have generated code from it. For something
    streams do not have.
 3. Run `make proto-breaking`, which compares the files with those of the last release.
 
-`pkg/api/workerpb` and `pkg/api/producerpb` have the names from before v0.9.0. They get
-nothing new, and the release after v0.9.0 removes them.
-
 ### Changing the command line
 
 The commands of `codeq` are in `internal/cli`. For a new one, or a new flag:

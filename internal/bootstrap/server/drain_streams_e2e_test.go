@@ -213,7 +213,7 @@ func TestTheStreamsOfANodeThatStops(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	balancer := workerPort(ctx, t, leader.app.Config.WorkerStreamAddr, insecure.NewCredentials())
-	health := balancer.watch(balancer.v1)
+	health := balancer.watch(balancer.service)
 	balancer.told(health, serving)
 
 	stopped := make(chan struct{})

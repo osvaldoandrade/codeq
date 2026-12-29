@@ -38,7 +38,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
-	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -101,8 +100,6 @@ type Server struct {
 	// Leaders knows whether this node has tasks to hand out, and which one has when
 	// it does not. nil is for a node without Raft.
 	Leaders *leaders.Guide
-
-	oldName oldnames.Warning // about the clients that open the stream by it
 }
 
 // begin returns the context of one message that is not a Ready, in which the
@@ -142,14 +139,8 @@ func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator,
 	}
 }
 
-// Register serves the stream under its name and under the one it had before
-// v0.9.0.
-func (s *Server) Register(to grpc.ServiceRegistrar) {
-	workerv1.RegisterWorkerStreamServer(to, s)
-	to.RegisterService(oldnames.Worker(func(stream grpc.ServerStream) error {
-		return s.open(&grpc.GenericServerStream[workerv1.WorkerEvent, workerv1.ServerEvent]{ServerStream: stream}, true)
-	}), s)
-}
+// Register has a gRPC server serve the stream.
+func (s *Server) Register(to grpc.ServiceRegistrar) { workerv1.RegisterWorkerStreamServer(to, s) }
 
 // streamSession holds per-connection state. Sends are serialized via a
 // dedicated writer goroutine reading from sendCh rather than a mutex
@@ -251,19 +242,13 @@ func (s *streamSession) closeWriter() {
 // events fan out to the goroutines of two crews, so the read loop blocks
 // on Pebble or the scheduler only when a whole crew does.
 func (s *Server) Stream(stream workerv1.WorkerStream_StreamServer) error {
-	return s.open(stream, false)
+	return ending.Status(s.serve(stream), refusalOf)
 }
 
-// open serves a stream. old says that its client has opened it under the name from
-// before v0.9.0, and does not understand everything that this package can say.
-func (s *Server) open(stream workerv1.WorkerStream_StreamServer, old bool) error {
-	return ending.Status(s.serve(stream, old), refusalOf)
-}
-
-func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) error {
+func (s *Server) serve(stream workerv1.WorkerStream_StreamServer) error {
 	call, leave := s.Notice.Join()
 	defer leave()
-	sess, err := s.handleHello(stream, call, old)
+	sess, err := s.handleHello(stream, call)
 	if err != nil {
 		return err
 	}
@@ -272,14 +257,9 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) erro
 	// is still in flight.
 	defer sess.closeWriter()
 
-	guide := s.Leaders
-	if old {
-		s.oldName.Log(sess.ctx, s.Logger, streamRoute, sess.tenantID)
-		guide = nil // the stream stays, as it always has, and gets no tasks
-	}
-	over, serves := guide.Serves()
+	over, serves := s.Leaders.Serves()
 	if !serves {
-		return sess.notLeader(guide)
+		return sess.notLeader(s.Leaders)
 	}
 	if err := sess.send(&workerv1.ServerEvent{
 		Event: &workerv1.ServerEvent_HelloAck{
@@ -288,9 +268,9 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) erro
 	}); err != nil {
 		return err
 	}
-	err = s.work(sess, call, guide, over)
+	err = s.work(sess, call, over)
 	if errors.Is(err, domain.ErrNotLeader) {
-		return sess.notLeader(guide)
+		return sess.notLeader(s.Leaders)
 	}
 	return err
 }
@@ -298,7 +278,7 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) erro
 // work takes the messages of the worker until the stream has to end, and returns why:
 // domain.ErrNotLeader when over is done. Every message that it has taken is answered
 // then.
-func (s *Server) work(sess *streamSession, call *drain.Call, guide *leaders.Guide, over context.Context) error {
+func (s *Server) work(sess *streamSession, call *drain.Call, over context.Context) error {
 	ctx := sess.ctx
 	// From here on the worker hears of cancel requests for the tasks it holds.
 	s.Sessions.add(sess)
@@ -330,7 +310,7 @@ func (s *Server) work(sess *streamSession, call *drain.Call, guide *leaders.Guid
 	case <-call.Given():
 		endReadys()
 		_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{
-			GraceSeconds: call.GraceSeconds(), LeaderAddr: guide.Successor(ctx),
+			GraceSeconds: call.GraceSeconds(), LeaderAddr: s.Leaders.Successor(ctx),
 		}}})
 		why = call.Await(ended, sess.taken, func() bool { return s.Sessions.busy(sess) })
 	}
@@ -478,7 +458,7 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *w
 	return refusalOf(apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
 }
 
-func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *drain.Call, old bool) (*streamSession, error) {
+func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *drain.Call) (*streamSession, error) {
 	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
@@ -487,7 +467,7 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 	if !ok {
 		return nil, ending.Because(codes.FailedPrecondition, domain.ErrInvalidRequest.Withf("first event must be Hello"))
 	}
-	who, claims, err := s.identify(stream.Context(), hello.Hello, old)
+	who, claims, err := s.identify(stream.Context(), hello.Hello)
 	if err != nil {
 		return nil, err
 	}
@@ -503,15 +483,15 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 
 // identify returns the worker that Hello opens the stream for, with the claims
 // of its token. Its error ends the stream.
-func (s *Server) identify(ctx context.Context, hello *workerv1.Hello, old bool) (holder, *auth.Claims, error) {
+func (s *Server) identify(ctx context.Context, hello *workerv1.Hello) (holder, *auth.Claims, error) {
 	if s.Validator == nil {
 		return holder{}, nil, ending.Because(codes.Internal, domain.ErrInternal.Withf("no worker validator configured"))
 	}
 	claims, err := s.authenticate(ctx, hello.GetToken())
 	if err != nil {
-		return holder{}, nil, refusedToken(err, old)
+		return holder{}, nil, refusedToken(err)
 	}
-	workerID, err := nameOf(hello, claims.Subject, old)
+	workerID, err := nameOf(hello, claims.Subject)
 	if err != nil {
 		return holder{}, nil, err
 	}
@@ -523,40 +503,31 @@ func (s *Server) identify(ctx context.Context, hello *workerv1.Hello, old bool) 
 }
 
 // refusedToken returns the error that ends a stream for its token. A valid token that is
-// no worker's is forbidden in v1, as on the worker routes, and the client is told what it
-// lacks: another token of the same kind would not help. A client of before v0.9.0 is told
-// what it has always been told, that the token is not valid.
-func refusedToken(err error, old bool) error {
+// no worker's is forbidden, as on the worker routes, and the client is told what it
+// lacks: another token of the same kind would not help.
+func refusedToken(err error) error {
 	var lacks notAWorkerError
-	if !old && errors.As(err, &lacks) {
+	if errors.As(err, &lacks) {
 		return ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("%s", lacks))
 	}
 	return ending.Token(err, streamRoute)
 }
 
 // nameOf returns the name under which the worker holds its leases: the one in hello,
-// or else the subject of its token. The name in hello follows the rule for workers. A
-// client of before v0.9.0 did not know the rule, so it may keep any name.
-func nameOf(hello *workerv1.Hello, subject string, old bool) (string, error) {
+// or else the subject of its token. The name in hello follows the rule for workers.
+func nameOf(hello *workerv1.Hello, subject string) (string, error) {
 	name := hello.GetWorkerId()
-	if old {
-		name = strings.TrimSpace(name)
-	}
 	switch {
 	case name == "":
 		name = subject
-	case !old && !domain.ValidWorkerID(name):
+	case !domain.ValidWorkerID(name):
 		return "", ending.Because(codes.InvalidArgument, domain.ErrInvalidRequest.Withf(
 			"invalid worker_id (use 1 to %d printable ASCII characters, with no space at either end)", domain.MaxWorkerIDLength))
 	}
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
 	// session acts for a worker that has a name.
 	if strings.TrimSpace(name) == "" {
-		status, reason := codes.PermissionDenied, domain.ErrForbidden
-		if old {
-			status, reason = codes.Unauthenticated, domain.ErrUnauthorized
-		}
-		return "", ending.Because(status, reason.Withf("a worker token must name its subject, or Hello its worker_id"))
+		return "", ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("a worker token must name its subject, or Hello its worker_id"))
 	}
 	return name, nil
 }
@@ -593,8 +564,8 @@ func (s *Server) claim(ctx, wait context.Context, sess *streamSession, req *work
 }
 
 // withinRate holds a Ready until the rate of its tenant lets it claim. It reports
-// false when wait has ended first. The Ready is not refused: a worker built with v0.6
-// does not repeat one that was, and its slot gets no more tasks.
+// false when wait has ended first. The Ready is not refused: its worker has a free slot,
+// and could only send the same again.
 func (s *Server) withinRate(wait context.Context, sess *streamSession) bool {
 	return s.RateLimits.Wait(wait, ratelimit.Claim, sess.tenantID) == nil
 }

@@ -132,9 +132,6 @@ come, and a message that the server named cannot be repeated then. The
 [Go client](../README.md#publish-messages) chooses one when its caller has not, over HTTP
 too, and repeats a message until all of its tasks are stored.
 
-Only the stream `codeq.producer.v1` has a publish. The
-[name from before v0.9.0](streams.md#from-the-names-before-v090) does not know it.
-
 ### The tasks of a message
 
 What a publisher may ask for is in the policy of the topic: its `priorityTiers`.

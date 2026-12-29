@@ -23,8 +23,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
@@ -52,8 +50,7 @@ func (c client) open(ctx context.Context) grpc.ClientStream {
 	return stream
 }
 
-// withEachServer runs test against the worker and the producer stream, under the
-// names of v1 and under the old ones.
+// withEachServer runs test against the worker and the producer stream.
 func withEachServer(t *testing.T, test func(c client)) {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
@@ -65,17 +62,9 @@ func withEachServer(t *testing.T, test func(c client)) {
 			worker.New(nil, nil, anyToken{}, quiet, 60),
 			client{method: workerv1.WorkerStream_Stream_FullMethodName, hello: &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "t"}}}},
 		},
-		"worker, by its old name": {
-			worker.New(nil, nil, anyToken{}, quiet, 60),
-			client{method: workerpb.WorkerStream_Stream_FullMethodName, hello: &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "t"}}}},
-		},
 		"producer": {
 			producer.New(nil, anyToken{}, quiet),
 			client{method: producerv1.ProducerStream_Stream_FullMethodName, hello: &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "t"}}}},
-		},
-		"producer, by its old name": {
-			producer.New(nil, anyToken{}, quiet),
-			client{method: producerpb.ProducerStream_Stream_FullMethodName, hello: &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "t"}}}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

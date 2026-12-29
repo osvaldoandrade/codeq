@@ -225,7 +225,7 @@ func (s *stopping) endStreams() {
 		s.did(slog.LevelWarn, "streams", began, "the time was over before all workers had left, and a task whose result did not come runs again; "+
 			"a longer shutdown.gracePeriodSeconds gives them more time", append(about, "workersCut", workers, "producersCut", producers)...)
 	case producers > 0:
-		s.did(slog.LevelWarn, "streams", began, "the time was over before all producers had left; one with a client from before v0.8.0 goes on until then",
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all producers had left; one whose client does not know the event Drain goes on until then",
 			append(about, "producersCut", producers)...)
 	default:
 		s.did(slog.LevelInfo, "streams", began, "the streams have ended", about...)

@@ -25,8 +25,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -44,28 +42,28 @@ type streamPort struct {
 	t    *testing.T
 	ctx  context.Context
 	conn *grpc.ClientConn
-	// v1 and old are the names of its service.
-	v1, old string
+	// service is the name of its stream.
+	service string
 }
 
-func dialPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials, v1, old grpc.ServiceDesc) streamPort {
+func dialPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials, stream grpc.ServiceDesc) streamPort {
 	t.Helper()
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return streamPort{t, ctx, conn, v1.ServiceName, old.ServiceName}
+	return streamPort{t, ctx, conn, stream.ServiceName}
 }
 
 func workerPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials) streamPort {
 	t.Helper()
-	return dialPort(ctx, t, addr, creds, workerv1.WorkerStream_ServiceDesc, workerpb.WorkerStream_ServiceDesc)
+	return dialPort(ctx, t, addr, creds, workerv1.WorkerStream_ServiceDesc)
 }
 
 func producerPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials) streamPort {
 	t.Helper()
-	return dialPort(ctx, t, addr, creds, producerv1.ProducerStream_ServiceDesc, producerpb.ProducerStream_ServiceDesc)
+	return dialPort(ctx, t, addr, creds, producerv1.ProducerStream_ServiceDesc)
 }
 
 func (p streamPort) health(service string) (healthgrpc.HealthCheckResponse_ServingStatus, error) {
@@ -190,7 +188,7 @@ func TestTheStreamPortsAnswerAnybody(t *testing.T) {
 			var watches []healthgrpc.Health_WatchClient
 			for _, port := range ports {
 				port.answersAnybody()
-				for _, service := range []string{"", port.v1} {
+				for _, service := range []string{"", port.service} {
 					watches = append(watches, port.watch(service))
 					port.told(watches[len(watches)-1], serving)
 				}
@@ -205,22 +203,19 @@ func TestTheStreamPortsAnswerAnybody(t *testing.T) {
 
 func (p streamPort) answersAnybody() {
 	p.t.Helper()
-	for _, service := range []string{"", p.v1, p.old} {
+	for _, service := range []string{"", p.service} {
 		p.becomes(service, serving)
 	}
 	if _, err := p.health("codeq.v1.Nothing"); status.Code(err) != codes.NotFound {
 		p.t.Errorf("the health of a service that is not there: %v, want NOT_FOUND", err)
 	}
-	want := []string{p.v1, p.old, "grpc.health.v1.Health", "grpc.reflection.v1.ServerReflection", "grpc.reflection.v1alpha.ServerReflection"}
+	want := []string{p.service, "grpc.health.v1.Health", "grpc.reflection.v1.ServerReflection", "grpc.reflection.v1alpha.ServerReflection"}
 	slices.Sort(want)
 	if got := p.services(); !slices.Equal(got, want) {
 		p.t.Errorf("the port has the services %q, want %q", got, want)
 	}
-	for _, service := range []string{p.v1, p.old} {
-		stream := p.describe(service).Methods().ByName("Stream")
-		if stream == nil || stream.Input().Fields().ByName("hello") == nil {
-			p.t.Errorf("%s has no method Stream that takes a hello: %v", service, stream)
-		}
+	if stream := p.describe(p.service).Methods().ByName("Stream"); stream == nil || stream.Input().Fields().ByName("hello") == nil {
+		p.t.Errorf("%s has no method Stream that takes a hello: %v", p.service, stream)
 	}
 }
 
@@ -248,7 +243,7 @@ func TestAServerStopsWhileItsHealthIsWatched(t *testing.T) {
 			last = got
 		}
 		if status.Code(err) != codes.Unavailable || last.GetStatus() != notServing {
-			t.Errorf("the Watch of %s ends with %v after %v, want UNAVAILABLE after NOT_SERVING", port.v1, err, last)
+			t.Errorf("the Watch of %s ends with %v after %v, want UNAVAILABLE after NOT_SERVING", port.service, err, last)
 		}
 	}
 }
@@ -274,7 +269,7 @@ func TestAToolDoesNotHoldUpAStop(t *testing.T) {
 	}
 	for i, port := range ports {
 		if got, err := tools[i].Recv(); status.Code(err) != codes.Unavailable {
-			t.Errorf("the reflection of %s goes on with %v, %v", port.v1, got, err)
+			t.Errorf("the reflection of %s goes on with %v, %v", port.service, got, err)
 		}
 	}
 }
@@ -291,7 +286,7 @@ func TestANodeThatStopsSaysSoFirst(t *testing.T) {
 	ports := []streamPort{workerPort(ctx, t, s.workerAddr, insecure.NewCredentials()), producerPort(ctx, t, s.prodAddr, insecure.NewCredentials())}
 	watches := make([]healthgrpc.Health_WatchClient, len(ports))
 	for i, port := range ports {
-		watches[i] = port.watch(port.v1)
+		watches[i] = port.watch(port.service)
 		port.told(watches[i], serving)
 	}
 
@@ -300,7 +295,7 @@ func TestANodeThatStopsSaysSoFirst(t *testing.T) {
 		t.Errorf("/readyz answers %d", ready.status)
 	}
 	for i, port := range ports {
-		for _, service := range []string{"", port.v1, port.old} {
+		for _, service := range []string{"", port.service} {
 			if got, err := port.health(service); err != nil || got != notServing {
 				t.Errorf("the health of %q is %v, %v", service, got, err)
 			}
@@ -338,7 +333,7 @@ func TestANodeThatStopsSaysSoFirst(t *testing.T) {
 	<-ended
 	for i, stream := range watches {
 		if got, err := stream.Recv(); status.Code(err) != codes.Unavailable {
-			t.Errorf("the Watch of %s goes on with %v, %v", ports[i].v1, got, err)
+			t.Errorf("the Watch of %s goes on with %v, %v", ports[i].service, got, err)
 		}
 	}
 }
