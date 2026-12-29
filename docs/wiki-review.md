@@ -464,8 +464,8 @@ Sous itself was not checked.
   Replace.
   - L40, L97 to L103, L124: the rule and the alert compare with `failed` and never
     fire.
-  - L62, L127: `codeq_queue_depth` has only the ready tasks and is counted in memory,
-    so it is wrong after a restart. Use `GET /v1/codeq/admin/queues/{command}`.
+  - L62, L127: there is no `codeq_queue_depth` since v0.9.0. Use
+    `codeq_queue_tasks{state="ready"}`.
   - L46: a delivery counts once, after its last attempt.
   - L48: `operation` has values such as `create_task`, `claim` and `task_result`. There
     is no `tasks`.
