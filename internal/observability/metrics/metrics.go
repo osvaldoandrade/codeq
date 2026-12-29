@@ -152,11 +152,13 @@ var (
 		[]string{"command", "status"},
 	)
 
+	// LeaseExpiredTotal counts leases that ran out, whether the reaper has found
+	// them or a claim that came first.
 	LeaseExpiredTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "lease_expired_total",
-			Help:      "Total number of lease expirations detected during claim-time repair.",
+			Help:      "Total number of leases that ran out before the worker answered. The task goes back to its queue or becomes a dead letter.",
 		},
 		[]string{"command"},
 	)

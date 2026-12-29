@@ -33,9 +33,18 @@ type MuxAcceptor struct {
 	mu     sync.Mutex
 	groups map[uint32]*muxStreamLayer
 	closed bool
+	// done is closed by Close, and ends the accept loop when it pauses.
+	done chan struct{}
 
 	logger *slog.Logger
 }
+
+// After an error the accept loop waits this long before it tries again, twice as long
+// after the next one, and so on. net/http and hashicorp/raft wait as long.
+const (
+	minAcceptPause = 5 * time.Millisecond
+	maxAcceptPause = time.Second
+)
 
 // NewMuxAcceptor opens a TCP listener at bindAddr and starts the
 // accept loop. Each call to RegisterGroup returns a StreamLayer that
@@ -56,9 +65,6 @@ func NewMuxAcceptor(bindAddr string, logger *slog.Logger) (*MuxAcceptor, error) 
 // With a security the connections of all groups use TLS, and the group ID
 // travels inside it. A nil one is plaintext.
 func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, logger *slog.Logger) (*MuxAcceptor, error) {
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
 	var adv net.Addr
 	if advertise != "" {
 		if err := ValidateAdvertiseAddr(advertise); err != nil {
@@ -70,15 +76,25 @@ func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, l
 	if err != nil {
 		return nil, fmt.Errorf("mux listen %s: %w", bindAddr, err)
 	}
-	a := &MuxAcceptor{
-		listener:  l,
-		advertise: adv,
-		security:  security,
-		groups:    make(map[uint32]*muxStreamLayer),
-		logger:    logger,
-	}
+	a := newMuxAcceptor(l, adv, security, logger)
+	// goroutine: ends with Close.
 	go a.acceptLoop()
 	return a, nil
+}
+
+// newMuxAcceptor returns an acceptor whose accept loop does not run yet.
+func newMuxAcceptor(l net.Listener, advertise net.Addr, security *Security, logger *slog.Logger) *MuxAcceptor {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &MuxAcceptor{
+		listener:  l,
+		advertise: advertise,
+		security:  security,
+		groups:    make(map[uint32]*muxStreamLayer),
+		done:      make(chan struct{}),
+		logger:    logger,
+	}
 }
 
 // Addr returns the actual bind address of the underlying listener
@@ -104,6 +120,7 @@ func (a *MuxAcceptor) Close() error {
 		return nil
 	}
 	a.closed = true
+	close(a.done)
 	groups := a.groups
 	a.groups = nil
 	a.mu.Unlock()
@@ -140,20 +157,30 @@ func (a *MuxAcceptor) RegisterGroup(groupID uint32) (hraft.StreamLayer, error) {
 // reads the 4-byte BE group ID, looks up the StreamLayer, and pushes
 // the connection onto that layer's queue. Malformed or unknown
 // connections are closed.
+//
+// A process that has no file descriptor left cannot accept anything, and the connection
+// stays where it is, so the next try fails at once as well. That is why the loop pauses
+// after an error. It logs the first one of a row.
 func (a *MuxAcceptor) acceptLoop() {
+	var pause time.Duration
 	for {
 		conn, err := a.listener.Accept()
-		if err != nil {
-			a.mu.Lock()
-			closed := a.closed
-			a.mu.Unlock()
-			if closed {
-				return
-			}
-			a.logger.Warn("raft: accept a connection", "err", err)
+		switch {
+		case err == nil:
+			pause = 0
+			go a.routeConn(conn)
 			continue
+		case errors.Is(err, net.ErrClosed):
+			return
+		case pause == 0:
+			a.logger.Warn("raft: cannot accept a connection, trying again until it works", "err", err)
 		}
-		go a.routeConn(conn)
+		pause = min(max(2*pause, minAcceptPause), maxAcceptPause)
+		select {
+		case <-a.done:
+			return
+		case <-time.After(pause):
+		}
 	}
 }
 

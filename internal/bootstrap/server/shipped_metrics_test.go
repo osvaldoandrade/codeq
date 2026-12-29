@@ -171,6 +171,40 @@ func TestEveryShippedAlertIsDocumented(t *testing.T) {
 	}
 }
 
+// An operator who meets a metric in Prometheus looks for it on this page, and whoever
+// writes a query takes its labels from there.
+func TestEveryMetricIsDocumented(t *testing.T) {
+	node := openSingleNodeRaftApp(t)
+	defer node.cleanup()
+	known := metric.Described(prometheus.DefaultRegisterer.(*prometheus.Registry), node.app.Metrics)
+	page := string(shippedFile(t, "docs", "observability.md"))
+
+	// The page can have the labels in any order, and with a value: `codeq_x{kind="y",command}`.
+	written := func(name string, labels []string) string {
+		return name + "{" + strings.Join(slices.Sorted(slices.Values(labels)), ",") + "}"
+	}
+	value := regexp.MustCompile(`="[^"]*"`)
+	documented := make(map[string]bool)
+	for _, found := range regexp.MustCompile("`(codeq_\\w+)(?:\\{(.+?)\\})?`").FindAllStringSubmatch(page, -1) {
+		documented[written(found[1], strings.Split(value.ReplaceAllString(found[2], ""), ","))] = true
+	}
+	for name, labels := range known {
+		// The library of Prometheus documents the ones that it adds.
+		if strings.HasPrefix(name, "codeq_") && !documented[written(name, labels)] {
+			t.Errorf("docs/observability.md does not explain %s", written(name, labels))
+		}
+	}
+
+	row := regexp.MustCompile("(?m)^\\| `(\\w+)")
+	for _, table := range regexp.MustCompile(`(?m)^\| Metric \|.*\n(?:\|.*\n)+`).FindAllString(page, -1) {
+		for _, found := range row.FindAllStringSubmatch(table, -1) {
+			if _, exists := known[found[1]]; !exists {
+				t.Errorf("docs/observability.md explains %s, which the server does not have", found[1])
+			}
+		}
+	}
+}
+
 // "make test-alerts" runs the tests of the alerts. It does not say that an alert has
 // none.
 func TestEveryShippedAlertIsTested(t *testing.T) {

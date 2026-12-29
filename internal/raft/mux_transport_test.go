@@ -4,12 +4,19 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
+	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/scripted"
 )
 
 // TestMux_TwoGroupsRouteIndependently is the core mux property:
@@ -228,4 +235,109 @@ func writeAndExpect(w net.Conn, r net.Conn, payload []byte) error {
 		return errors.New("payload mismatch: got " + string(got))
 	}
 	return nil
+}
+
+// crampedPort is a port of a process that has too many files open now and then. Before it
+// takes a connection it fails as often as fails says. tries has the time of every try.
+type crampedPort struct {
+	*scripted.Listener
+	mu    sync.Mutex
+	fails []int
+	tries []time.Time
+}
+
+func (p *crampedPort) Accept() (net.Conn, error) {
+	if p.isCramped() {
+		return nil, &net.OpError{Op: "accept", Err: syscall.EMFILE}
+	}
+	return p.Listener.Accept()
+}
+
+func (p *crampedPort) isCramped() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tries = append(p.tries, time.Now())
+	if len(p.fails) == 0 {
+		return false
+	}
+	if p.fails[0] == 0 {
+		p.fails = p.fails[1:]
+		return false
+	}
+	p.fails[0]--
+	return true
+}
+
+// pauses returns the time between each try and the next one.
+func (p *crampedPort) pauses() []time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pauses := make([]time.Duration, len(p.tries)-1)
+	for i := range pauses {
+		pauses[i] = p.tries[i+1].Sub(p.tries[i])
+	}
+	return pauses
+}
+
+func TestAPortThatCannotAcceptPauses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		port := &crampedPort{Listener: scripted.Listen(), fails: []int{10, 2}}
+		var out logged
+		acceptor := newMuxAcceptor(port, nil, nil, out.logger(slog.LevelInfo))
+		group, err := acceptor.RegisterGroup(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go acceptor.acceptLoop()
+		defer acceptor.Close()
+
+		for range 2 {
+			conn, err := port.DialContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte{0, 0, 0, 3}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := group.Accept(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+
+		const ms = time.Millisecond
+		want := []time.Duration{
+			5 * ms, 10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 320 * ms, 640 * ms, time.Second, time.Second,
+			0, // The first connection has arrived, and the pauses begin anew.
+			5 * ms, 10 * ms,
+			0, // So has the second.
+		}
+		if got := port.pauses(); !slices.Equal(got, want) {
+			t.Errorf("the pauses are\n%v, want\n%v", got, want)
+		}
+		line := `{"level":"WARN","msg":"raft: cannot accept a connection, trying again until it works","shard":3,"err":"accept: too many open files"}`
+		if got := out.all(); !slices.Equal(got, []string{line, line}) {
+			t.Errorf("the log has\n%s\nwant one line for each row of errors:\n%s", strings.Join(got, "\n"), line)
+		}
+	})
+}
+
+func TestAPauseEndsWithThePort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		port := &crampedPort{Listener: scripted.Listen(), fails: []int{1000}}
+		acceptor := newMuxAcceptor(port, nil, nil, nil)
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			acceptor.acceptLoop()
+		}()
+		time.Sleep(10 * time.Second) // The pauses are as long as they get.
+		closed := time.Now()
+		_ = acceptor.Close()
+		<-ended
+		if late := time.Since(closed); late != 0 {
+			t.Errorf("the loop ended %s after the port was closed", late)
+		}
+	})
 }
