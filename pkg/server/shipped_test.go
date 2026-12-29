@@ -461,7 +461,9 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	block, _ := got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": values.Persistence.Pebble.Path})
 
-	// A value that differs from every default can only come from the chart.
+	// A value that differs from every default can only come from the chart. The server
+	// warns about another allowedClockSkewSeconds, because that setting does nothing.
+	delete(values.Config, "allowedClockSkewSeconds")
 	args := []string{"--set", "persistence.pebble.path=/data/pebble"}
 	want := map[string]any{}
 	for key, value := range values.Config {

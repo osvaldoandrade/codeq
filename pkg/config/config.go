@@ -533,7 +533,7 @@ func applyDefaults(c *Config) {
 		c.WorkerAudience = "codeq-worker"
 	}
 	if c.AllowedClockSkewSeconds <= 0 {
-		c.AllowedClockSkewSeconds = 60
+		c.AllowedClockSkewSeconds = defaultClockSkewSeconds
 	}
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000

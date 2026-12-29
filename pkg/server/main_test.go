@@ -121,11 +121,12 @@ workerAuthConfig: '"worker-SECRET"'
 		"IDENTITY_SERVICE_API_KEY": "variable-SECRET",
 		"CODEQ_ENV":                "prod",
 	}, "--validate")
-	if status != 0 || stderr != "" {
-		t.Fatalf("exit status %d, standard error %q; want 0 and nothing", status, stderr)
+	// The one setting without an effect gets a warning.
+	if status != 0 || !strings.HasPrefix(stderr, `[WARN] configuration key "identityServiceApiKey" `) || strings.Count(stderr, "\n") != 1 {
+		t.Fatalf("exit status %d, standard error %q; want 0 and one warning about identityServiceApiKey", status, stderr)
 	}
-	if strings.Contains(stdout, "SECRET") {
-		t.Errorf("the output holds a secret:\n%s", stdout)
+	if strings.Contains(stdout+stderr, "SECRET") {
+		t.Errorf("the output holds a secret:\n%s%s", stdout, stderr)
 	}
 	got := settings(t, stdout)
 	for key, want := range map[string]any{

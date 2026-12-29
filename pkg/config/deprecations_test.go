@@ -197,3 +197,43 @@ func TestTheCatalogSettingsAreDeprecated(t *testing.T) {
 		t.Errorf("deprecated settings %+v without either catalog, want the one that is gone", got)
 	}
 }
+
+// Two settings do nothing, and whoever sets one expects something of it. The
+// default of allowedClockSkewSeconds gets no notice, because the Helm chart writes
+// it for everybody. No notice has the key in it, which is a secret.
+func TestTheSettingsWithoutEffectAreDeprecated(t *testing.T) {
+	const (
+		apiKey = `configuration key "identityServiceApiKey" (IDENTITY_SERVICE_API_KEY) is deprecated and v1.0.0 does not start with it: it has no effect; delete this setting`
+		skew   = `configuration key "allowedClockSkewSeconds" (ALLOWED_CLOCK_SKEW_SECONDS) is deprecated and v1.0.0 does not start with it: ` +
+			`it has no effect, because a token is valid until its exp and not longer; delete this setting`
+	)
+	for name, tc := range map[string]struct {
+		file, apiKey, skew string
+		want               []Deprecation
+	}{
+		"both in the file": {
+			file: "identityServiceApiKey: hunter2\nallowedClockSkewSeconds: 300\n",
+			want: []Deprecation{{"identityServiceApiKey", apiKey}, {"allowedClockSkewSeconds", skew}},
+		},
+		"both in the environment": {
+			apiKey: "hunter2", skew: "30",
+			want: []Deprecation{{"identityServiceApiKey", apiKey}, {"allowedClockSkewSeconds", skew}},
+		},
+		"the default":   {file: "identityServiceApiKey: \"\"\nallowedClockSkewSeconds: 60\n"},
+		"no skew":       {file: "allowedClockSkewSeconds: 0\n"},
+		"empty entries": {file: "identityServiceApiKey:\nallowedClockSkewSeconds:\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnvironment(t)
+			t.Setenv("IDENTITY_SERVICE_API_KEY", tc.apiKey)
+			t.Setenv("ALLOWED_CLOCK_SKEW_SECONDS", tc.skew)
+			cfg, err := LoadConfig(writeConfig(t, "port: 8181\n"+tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Deprecations(); !slices.Equal(got, tc.want) {
+				t.Errorf("deprecated settings %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
