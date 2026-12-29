@@ -361,16 +361,5 @@ keeps the guard disabled.
 
 ## Metrics
 
-`codeq_storage_data_dir_{total,free}_bytes`, `codeq_storage_data_dir_used_ratio`,
-`codeq_storage_admission_threshold_ratio` (configured),
-`codeq_storage_admission_effective_threshold_ratio` (applied, after snapshot headroom),
-`codeq_storage_snapshot_estimate_bytes`, `codeq_storage_snapshot_disk_bytes`,
-`codeq_raft_snapshot_retain`, `codeq_storage_admission_blocked`,
-`codeq_storage_admission_refused_total`, `codeq_storage_stat_errors_total`,
-`codeq_storage_reserve_bytes`, `codeq_storage_reserve_released_total`,
-`codeq_storage_sync_total{outcome}`, `codeq_storage_sync_duration_seconds`,
-`codeq_pebble_l0_files{shard}`, `codeq_pebble_l0_sublevels{shard}`,
-`codeq_pebble_compaction_debt_bytes{shard}`, `codeq_pebble_disk_usage_bytes{shard}`,
-`codeq_pebble_cache_capacity_bytes{shard}`, `codeq_pebble_memtable_bytes{shard}`,
-`codeq_memory_container_limit_bytes`, `codeq_memory_go_limit_bytes`,
-`codeq_memory_pebble_sizing_floored`, `codeq_memory_pebble_min_safe_limit_bytes`.
+[Disk](observability.md#disk) and [Memory](observability.md#memory) have the metrics about
+what is on this page.

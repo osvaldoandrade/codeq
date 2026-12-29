@@ -29,6 +29,13 @@ sum by (command) (rate(codeq_task_created_total[5m]))
 
 The counters start at 0 when a node starts. `rate` and `increase` take care of that.
 
+`codeq_build_info{version,commit,go_version}` is always 1, and its labels say which build a
+node runs. So this tells how far an upgrade has come:
+
+```
+count by (version) (codeq_build_info)
+```
+
 ## Queues
 
 | Metric | What it tells |
@@ -56,9 +63,6 @@ max by (command) (codeq_queue_oldest_ready_age_seconds)
   although its state is `delayed` until a worker asks for it. For a task that comes
   back from a worker the age begins again.
 - A paused queue has the age 0, because its tasks do not wait for a worker.
-- `codeq_dispatch_parked{command}` counts the ready tasks that wait for another task
-  with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
-  most ready tasks are parked, more workers do not help.
 
 ## How many tasks come and go
 
@@ -68,6 +72,9 @@ max by (command) (codeq_queue_oldest_ready_age_seconds)
 | `codeq_task_claimed_total{command}` | The deliveries to a worker. A task that is delivered three times counts three times |
 | `codeq_task_completed_total{command,status,reason}` | The tasks that ended, by the status they have now: `COMPLETED`, `FAILED` or `CANCELLED`. The `reason` says [why one failed](#codeqhighfailurerate) |
 | `codeq_task_cancelled_total{command,phase}` | The [cancelled](../README.md#cancel-a-task) ones among them, by where the cancel found the task: `waiting`, or `in_progress` at a worker |
+| `codeq_lease_expired_total{command}` | The deliveries whose worker did not answer before the lease ran out. The task goes back to its queue or becomes a dead letter |
+| `codeq_task_deferred_total{command}` | The deliveries that were [given back unused](../README.md#deliveries-and-giving-a-task-back), by the worker or because the task did not reach it. They do not count as an attempt |
+| `codeq_dead_letter_routes_total{command,outcome}` | The dead letters of a queue that has a [dead-letter topic](../README.md#dead-letter-topics): `copied` to its queue, or not, because of `no_topic`, `circle` or `absolute_expiry` |
 | `codeq_claim_attempts_total{outcome}` | How often a claim looked for a task: `claimed` when it got one or more, `empty` when there was none for it, `error` when the look failed |
 
 While more tasks are created than end, the queue grows. Many looks that find nothing are
@@ -98,6 +105,20 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
 - A delivery without an answer is not in the run, because nobody knows when the
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
+
+## Dispatch limits
+
+[Limits](dispatch-limits.md) can keep a task waiting that is ready while workers are free:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_queue_inflight{command}` | How many tasks workers hold at this moment, on the node that leads them. The caps bound this number |
+| `codeq_dispatch_throttled_total{command}` | How often the rate of a queue turned a claim away, or left it with fewer tasks than it asked for. A claim that waits counts each time it looks |
+| `codeq_dispatch_parked{command}` | How many ready tasks wait for another task with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key) |
+
+When most ready tasks are parked, more workers do not help.
+[What the statistics say](dispatch-limits.md#what-the-statistics-say) tells how to find
+the key they wait for.
 
 ## Published messages
 
@@ -134,6 +155,26 @@ Only the node that leads a shard reports the first two. It counts the callbacks 
   somebody can [have sent again](callbacks.md#callbacks-that-did-not-arrive).
 - Below [cluster version](upgrading.md#the-cluster-version) 4 the callbacks are kept in
   memory, and only the last of these metrics has them.
+
+## Recurring schedules
+
+| Metric | What it tells |
+|---|---|
+| `codeq_schedule_fires_total{outcome}` | What became of the slots of the [schedules](schedules.md): `enqueued` when there is a task for it, or [why there is none](schedules.md#metrics). `manual` counts the runs that somebody [asked for](schedules.md#run-now) |
+| `codeq_schedule_fire_delay_seconds` | How long after its slot a task was created. A histogram |
+
+## What the server refuses
+
+The client gets a [code](errors.md#codes) with each of these refusals:
+
+| Metric | What was refused |
+|---|---|
+| `codeq_quota_refused_total{quota}` | What is over a [quota](limits.md#quotas). The label is the name of its setting, `maxQueuedPerQueue` for example |
+| `codeq_rate_limit_hits_total{scope,operation}` | The requests over a [rate limit](limits.md#rate-limits). A `Ready` on a worker stream counts too, although it only has to wait |
+| `codeq_storage_admission_refused_total` | New tasks while the [data volume](#disk) is over its threshold |
+| `codeq_absolute_identity_refused_total{shard}` | New tasks with a deadline while a shard has [as many as it can](#tasks-with-a-deadline) |
+| `codeq_idempotency_conflict_total{route,kind}` | Creates with the [idempotency key](../README.md#repeat-a-create-safely) of a task that the caller may not see, because it is in another tenant or topic. The `kind` is `binding` for a [binding-scoped token](security/scopes.md#binding-scoped-tokens) and `token` for any other |
+| `codeq_binding_scope_denied_total{reason,route}` | Requests for something that a binding-scoped token does not allow |
 
 ## What the server removes by itself
 
@@ -174,6 +215,18 @@ long the oldest finished task should have been gone. Up to a minute is normal, b
 the shard looks for them twice a minute. It is 0 when there is no such task, and on a
 node that does not lead the shard. When more tasks finish than the shard can remove, the
 gauge grows until CodeqRetentionBehind fires.
+
+## Tasks with a deadline
+
+A shard has room for a limited number of tasks with a [deadline](absolute-expiry.md). One
+that has expired takes its room for 48 hours more, because the shard remembers its ID.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_absolute_identity_usage{shard}` | How many a shard has or remembers. Only the node that leads the shard keeps this up to date |
+| `codeq_absolute_identity_capacity{shard}` | How many there can be: `absoluteExpiryMaxIdentitiesPerShard` |
+| `codeq_absolute_expired_purged_total` | The tasks that were removed because their deadline had passed |
+| `codeq_absolute_completed_purged_total` | The tasks that were removed because they were completed or cancelled |
 
 ## Raft
 
@@ -230,6 +283,119 @@ the `reason` `shutdown`. Its log has a line with the `event` `codeq_drain` for e
 of the stop. Look there rather than at the metric, which can end with the node before
 Prometheus has read it.
 
+A node that does not lead passes on to the leader what only the leader can do:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_leader_forward_total{route,result}` | The requests that were to be passed on. `ok`: the client got the answer of the leader, and it was no `503`. Any other `result` says what went wrong, and the log has a line about it with the `event` `codeq_leader_forward` |
+
+While a shard has no leader, some requests fail: the client gets `503 leader_unavailable`
+and can [send them again](errors.md#which-requests-to-send-again). After a `timeout` and
+after `interrupted` nobody knows whether the leader did what was asked.
+
+## Disk
+
+A node looks at the volume with its data directory every five seconds
+(`storage.checkIntervalSeconds`). When the volume fills up, the node
+[refuses new tasks](storage-safety.md#data-volume-admission-storage_capacity). Everything
+that makes room goes on.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_storage_data_dir_total_bytes` | The size of the volume |
+| `codeq_storage_data_dir_free_bytes` | How much of it the server can still use |
+| `codeq_storage_data_dir_used_ratio` | The part that is in use, from 0 to 1 |
+| `codeq_storage_admission_threshold_ratio` | The part in use at which new tasks are refused, as it is configured |
+| `codeq_storage_admission_effective_threshold_ratio` | The same as it applies now. It is lower when the next Raft snapshot [needs the room](storage-safety.md#raft-snapshot-headroom) |
+| `codeq_storage_admission_blocked` | 1 while the node refuses new tasks, 0 otherwise |
+| `codeq_storage_stat_errors_total` | How often the node could not see how full the volume is, or how large its snapshots are. As long as it cannot see the volume, it does not refuse tasks because of it |
+
+This is what takes the room. A store grows with the tasks that wait and with the finished
+ones, which stay until their [retention](#what-the-server-removes-by-itself) is over.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_pebble_disk_usage_bytes{shard}` | The size of the store of a shard, with its log |
+| `codeq_storage_snapshot_disk_bytes` | The size of the Raft snapshots of all shards, with one that is being written |
+| `codeq_storage_snapshot_estimate_bytes` | How much the next snapshot of every shard will take, together |
+| `codeq_raft_snapshot_retain` | How many snapshots of a shard the node [keeps](storage-safety.md#raft-retention) |
+| `codeq_storage_reserve_bytes` | The size of the [reserve](storage-safety.md#emergency-reserve), a file that the node deletes when the volume is nearly full |
+| `codeq_storage_reserve_released_total` | How often the node deleted the reserve for that reason |
+
+And these tell whether the disk is fast enough:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_storage_sync_duration_seconds` | How long the disk took for each sync in the background. A histogram. It is empty with [`fsyncOnCommit: true`](storage-safety.md#with-fsynconcommit-true), because every write waits for the disk itself |
+| `codeq_storage_sync_total{outcome}` | These syncs, `ok` or `error`. The server stops [after an error](storage-safety.md#when-a-sync-fails) |
+| `codeq_pebble_l0_files{shard}` | How many files the store has written and not merged with the older ones yet |
+| `codeq_pebble_l0_sublevels{shard}` | In how many of these files, one after the other, a read may have to look. At `memory.pebbleL0StopWritesThreshold`, 64 by default, writes wait until there are fewer |
+| `codeq_pebble_compaction_debt_bytes{shard}` | About how much the store has to write until all of its files are merged |
+
+The last three rise and fall while the server works. When they only rise, the disk does not
+keep up with the writes.
+
+## Memory
+
+[Memory sizing](storage-safety.md#memory-sizing) explains how the server divides what it has.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_memory_container_limit_bytes` | The limit of the container. 0 when there is none, or the server cannot see it |
+| `codeq_memory_go_limit_bytes` | The limit that the server tries to keep to, 70% of the other one by default. 0 when there is none |
+| `codeq_memory_go_live_heap_bytes` | How much is really in use, as the last garbage collection found it |
+| `codeq_memory_gc_cpu_fraction` | The part of the processors that the garbage collection takes, from 0 to 1 |
+| `codeq_memory_pressure_warnings_total` | The warnings in the log that more than 90% of the limit is in use, or that the garbage collection takes a quarter of the processors or more. There is one in five minutes at most |
+| `codeq_pebble_cache_capacity_bytes{shard}` | How much of what it has read from the disk a shard can keep |
+| `codeq_pebble_memtable_bytes{shard}` | How much a shard collects before it writes a file of its store |
+| `codeq_memory_pebble_sizing_floored` | 1 when the limit of the container is too small for the number of shards, 0 otherwise |
+| `codeq_memory_pebble_min_safe_limit_bytes` | The smallest limit that is enough for them |
+
+The node that leads a shard also has in memory which of its tasks are ready and which are
+with a worker:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_dispatch_hints{shard}` | How many ready tasks it knows. It keeps their IDs and not what is in them |
+| `codeq_dispatch_hint_queues{shard}` | How many lists they are in. There is one for each command, tenant and priority with ready tasks |
+| `codeq_dispatch_overflowed_queues{shard}` | How many of the lists are full. One holds 100,000 tasks, and the node reads the others from the disk when their turn comes |
+| `codeq_dispatch_inflight{shard}` | How many tasks the claims are taking out of the lists at this moment |
+| `codeq_lease_entries{shard}` | How many tasks are with a worker |
+
+What another node says here is left over from before, until it leads the shard again.
+
+## Certificates
+
+A server with [TLS](security/transport.md) has these:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_tls_certificate_expiry_timestamp_seconds{setting}` | When a certificate expires, as a Unix time. The label is the setting that names its file |
+| `codeq_tls_reloads_total{setting,outcome}` | How often the node found a [changed file](security/transport.md#new-certificates-without-a-restart). `ok`: it uses the new certificate. `failed`: it cannot, and goes on with the old one. This goes up until the file is repaired |
+| `codeq_raft_connections_total{direction,outcome}` | The connections between the nodes, `accepted` and `dialed`: with `tls`, in `plaintext`, or `failed`. They count while `tls.raft.mode` is `permissive` or `strict` |
+
+## Keys of the token issuer
+
+The provider `jwks` fetches the public keys of the token issuer. It keeps them, and asks for
+them again when a token comes in and they are five minutes old.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_jwks_refresh_total{outcome}` | How often it asked: `success`, or what went wrong, `fetch_timeout` or `http_status` for example |
+| `codeq_jwks_refresh_skipped_total{trigger}` | How often it did not ask, because it had done so less than 30 seconds before. `unknown_kid`: a token named a key that is not among them. `refresh_ahead`: they were only getting old |
+| `codeq_jwks_key_set_decisions_total{state}` | How often it looked for the key of a token, by the state of its keys |
+| `codeq_jwks_key_set_age_seconds` | How old the keys were that a token was checked with. A histogram |
+
+- `fresh`: the keys are less than five minutes old.
+- `stale`: they are older. Some of these are normal, because new keys are fetched in the
+  background. When the issuer does not answer, the server goes on with the old ones until
+  they are 15 minutes old.
+- `unavailable`: the issuer does not answer, and the server has no keys, only older ones, or
+  not the one of the token. The client gets `503 auth_unavailable`, and with the next two as
+  well.
+- `kid_not_yet_known`: the token is newer than the keys, and its own is not among them.
+- `canceled`: the client left before the keys were there.
+
 ## What to alert on
 
 Every alert in `alerting-rules.yml` links to its section here. The thresholds are a
@@ -249,7 +415,7 @@ The heap of a node stays close to its limit, or the garbage collection takes muc
 the processor. A container is killed soon after. Give it
 [more memory](storage-safety.md#memory-sizing). The line `codeq_memory_pressure` in
 the log of the node says what is in memory. On the node that leads, most of it belongs
-to tasks that are ready or in progress.
+to tasks that are ready or in progress. [Memory](#memory) has the metrics.
 
 ### CodeqCertificateExpiring
 
@@ -263,9 +429,10 @@ Lower the threshold when your certificates are valid for less than two weeks.
 
 The [audit trail](audit.md#how-far-you-can-rely-on-it) lacks the record of a bulk
 action, of a run of a schedule, of a change of the cluster or of a refusal, because the
-store did not take it. The log of the node has the whole record in a line with the level
-`ERROR`. Look at why the store refuses writes. When you have told a node to go on without
-lost nodes, it is because the cluster has no quorum, and you need not do anything.
+store did not take it. `codeq_audit_write_failures_total` counts them, and the log of the
+node has the whole record in a line with the level `ERROR`. Look at why the store refuses
+writes. When you have told a node to go on without lost nodes, it is because the cluster has
+no quorum, and you need not do anything.
 
 ### CodeqShardWithoutLeader
 
@@ -314,7 +481,8 @@ The data volume of a node is over its threshold. The node refuses every create w
 `storage_capacity`. Claims and results go on, so workers make room. Enlarge the
 volume, or [delete tasks](../README.md#pause-resume-and-purge-a-queue) that nobody
 needs. [Data-volume admission](storage-safety.md#data-volume-admission-storage_capacity)
-explains the threshold.
+explains the threshold, and [Disk](#disk) has the metrics that say how much room
+there is and what takes it.
 
 ### CodeqVolumeFilling
 
