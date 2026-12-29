@@ -24,6 +24,9 @@ var iterators = map[string]struct {
 	"Topics": {"/v1/codeq/admin/topics", "topics", "topicName", func(ctx context.Context, c *Client, cursor string) iter.Seq2[string, error] {
 		return ids(c.Topics(ctx, TopicQuery{Limit: 2, Cursor: cursor}), func(t *Topic) string { return t.Name })
 	}},
+	"Subscriptions": {"/v1/codeq/admin/topics/orders/subscriptions", "subscriptions", "name", func(ctx context.Context, c *Client, cursor string) iter.Seq2[string, error] {
+		return ids(c.Subscriptions(ctx, "orders", SubscriptionQuery{Limit: 2, Cursor: cursor}), func(s *Subscription) string { return s.Name })
+	}},
 	"Schedules": {"/v1/codeq/admin/schedules", "schedules", "name", func(ctx context.Context, c *Client, cursor string) iter.Seq2[string, error] {
 		return ids(c.Schedules(ctx, ScheduleQuery{Limit: 2, Cursor: cursor}), func(s *Schedule) string { return s.Name })
 	}},

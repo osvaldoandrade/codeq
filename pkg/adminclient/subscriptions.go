@@ -2,6 +2,8 @@ package adminclient
 
 import (
 	"context"
+	"errors"
+	"iter"
 	"net/http"
 	"time"
 
@@ -11,8 +13,6 @@ import (
 const (
 	subscriptionsPath = topicPath + "/subscriptions"
 	subscriptionPath  = subscriptionsPath + "/{name}"
-	// inUse is the code of domain.ErrSubscriptionInUse.
-	inUse = "subscription_in_use"
 )
 
 // SubscriptionSpec is the policy of the queue of a subscription, and which messages
@@ -46,8 +46,20 @@ type Subscription struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// SubscriptionQuery selects a page of the subscriptions of a topic.
+type SubscriptionQuery struct {
+	Limit  int
+	Cursor string
+}
+
+// SubscriptionPage is one page of subscriptions. NextCursor is empty on the last one.
+type SubscriptionPage struct {
+	Subscriptions []*Subscription `json:"subscriptions"`
+	NextCursor    string          `json:"nextCursor,omitempty"`
+}
+
 // PutSubscription creates a subscription of a topic or replaces its policy and its
-// filter.
+// filter. It gets the messages that are published from then on.
 func (c *Client) PutSubscription(ctx context.Context, topic, name string, spec SubscriptionSpec) (*Subscription, error) {
 	return fetch[Subscription](ctx, c, request(http.MethodPut, subscriptionPath, topic, name).with(spec))
 }
@@ -57,13 +69,23 @@ func (c *Client) GetSubscription(ctx context.Context, topic, name string) (*Subs
 	return fetch[Subscription](ctx, c, request(http.MethodGet, subscriptionPath, topic, name))
 }
 
-// ListSubscriptions returns every subscription of a topic, in the order of their names.
-func (c *Client) ListSubscriptions(ctx context.Context, topic string) ([]*Subscription, error) {
-	var all struct {
-		Subscriptions []*Subscription `json:"subscriptions"`
-	}
-	err := c.do(ctx, request(http.MethodGet, subscriptionsPath, topic), &all)
-	return all.Subscriptions, err
+// ListSubscriptions returns one page of the subscriptions of a topic, in the order of their
+// names.
+func (c *Client) ListSubscriptions(ctx context.Context, topic string, q SubscriptionQuery) (*SubscriptionPage, error) {
+	return fetch[SubscriptionPage](ctx, c, request(http.MethodGet, subscriptionsPath, topic).page(q.Limit, q.Cursor))
+}
+
+// Subscriptions walks over all subscriptions of a topic, in the order of their names.
+func (c *Client) Subscriptions(ctx context.Context, topic string, q SubscriptionQuery) iter.Seq2[*Subscription, error] {
+	return walk(q.Cursor, func(cursor string) ([]*Subscription, string, error) {
+		at := q
+		at.Cursor = cursor
+		page, err := c.ListSubscriptions(ctx, topic, at)
+		if err != nil {
+			return nil, "", err
+		}
+		return page.Subscriptions, page.NextCursor, nil
+	})
 }
 
 // DeleteSubscription removes a subscription that has no tasks. While tasks wait in
@@ -78,7 +100,7 @@ func (c *Client) DeleteSubscription(ctx context.Context, topic, name string) err
 // context ends. It needs the scope codeq:queues:manage too.
 func (c *Client) PurgeSubscription(ctx context.Context, topic, name string) error {
 	r := deletion(topic, name).where("purge", "true")
-	r.waits = func(refusal error) bool { return domain.CodeOf(refusal) == inUse }
+	r.waits = func(refusal error) bool { return errors.Is(refusal, domain.ErrSubscriptionInUse) }
 	return c.do(ctx, r, nil)
 }
 

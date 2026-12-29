@@ -97,12 +97,12 @@ var routes = map[string]route{
 	},
 	"ListSubscriptions": {
 		operation: "listTopicSubscriptions",
-		call:      func(ctx context.Context, c *Client) (any, error) { return c.ListSubscriptions(ctx, "orders") },
-		request:   `GET /v1/codeq/admin/topics/orders/subscriptions`,
+		call: func(ctx context.Context, c *Client) (any, error) {
+			return c.ListSubscriptions(ctx, "orders", SubscriptionQuery{Limit: 1, Cursor: "a"})
+		},
+		request: `GET /v1/codeq/admin/topics/orders/subscriptions?cursor=a&limit=1`,
 		answer: `{"subscriptions":[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing",
-			"policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}]}`,
-		result: `[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing",
-			"policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}]`,
+			"policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}],"nextCursor":"b"}`,
 	},
 	"DeleteSubscription": {
 		operation: "deleteTopicSubscription",
@@ -464,7 +464,7 @@ func TestTypesHaveTheFieldsOfTheDocument(t *testing.T) {
 	}
 	types := map[string]any{
 		"Topic": Topic{}, "Topic.policy": TopicPolicy{}, "Retry": RetryPolicy{}, "TopicPage": TopicPage{},
-		"TopicSubscription": Subscription{}, "SubscriptionFilter": SubscriptionFilter{},
+		"TopicSubscription": Subscription{}, "SubscriptionFilter": SubscriptionFilter{}, "SubscriptionPage": SubscriptionPage{},
 		"ScheduleSpec": ScheduleSpec{}, "CatchUp": CatchUp{}, "Schedule": Schedule{}, "ScheduleRun": ScheduleRun{}, "Schedules": SchedulePage{},
 		"QueuePage": QueuePage{}, "AuditPage": AuditPage{}, "AuditRecord": AuditRecord{}, "CallbackPage": CallbackPage{}, "Callback": Callback{},
 		"Member": Member{}, "Members": Cluster{}, "MembersOfGroup": Shard{}, "MemberOfGroup": ShardMember{}, "ChangedMember": MemberChange{}, "PlannedRecovery": Recovery{}, "ShardLeader": ShardLeader{},

@@ -127,6 +127,65 @@ func TestTopics(t *testing.T) {
 	}
 }
 
+func TestSubscriptions(t *testing.T) {
+	s, c := startServer(t)
+	ctx := t.Context()
+	policy := adminclient.TopicPolicy{PriorityTiers: []int{0}, MaxAttempts: 3}
+	must(c.PutTopic(ctx, "orders", policy))(t)
+	spec := adminclient.SubscriptionSpec{
+		TopicPolicy: adminclient.TopicPolicy{PriorityTiers: []int{0, 5}, MaxAttempts: 5, DeadLetterTopicRef: "orders", MaxConsumers: 2, MaxDispatchPerSecond: 2.5, DispatchBurst: 5},
+		Filter:      &adminclient.SubscriptionFilter{Metadata: map[string]string{"region": "eu"}},
+	}
+	eu := must(c.PutSubscription(ctx, "orders", "eu", spec))(t)
+	if eu.Topic != "orders" || eu.Name != "eu" || eu.Command != "orders:eu" || eu.TenantID != "dev-tenant" || eu.Version != 1 ||
+		!reflect.DeepEqual(eu.Policy, spec.TopicPolicy) || !reflect.DeepEqual(eu.Filter, spec.Filter) || time.Since(eu.CreatedAt) > time.Minute {
+		t.Errorf("the subscription is %+v", eu)
+	}
+	if again := must(c.GetSubscription(ctx, "orders", "eu"))(t); !reflect.DeepEqual(again, eu) {
+		t.Errorf("the subscription is %+v, and was %+v", again, eu)
+	}
+	for _, name := range []string{"search", "billing"} {
+		if got := must(c.PutSubscription(ctx, "orders", name, adminclient.SubscriptionSpec{TopicPolicy: policy}))(t); got.Filter != nil {
+			t.Errorf("the subscription is %+v", got)
+		}
+	}
+	if page := must(c.ListSubscriptions(ctx, "orders", adminclient.SubscriptionQuery{Limit: 2}))(t); len(page.Subscriptions) != 2 || page.NextCursor == "" || !reflect.DeepEqual(page.Subscriptions[1], eu) {
+		t.Errorf("a page of 2 subscriptions is %+v", page)
+	}
+	expectNames(t, c.Subscriptions(ctx, "orders", adminclient.SubscriptionQuery{Limit: 2}), func(sub *adminclient.Subscription) string { return sub.Name }, "billing", "eu", "search")
+
+	_, unknown := c.GetSubscription(ctx, "orders", "audit")
+	_, ofNone := c.ListSubscriptions(ctx, "returns", adminclient.SubscriptionQuery{})
+	_, wrong := c.PutSubscription(ctx, "orders", "audit", adminclient.SubscriptionSpec{TopicPolicy: adminclient.TopicPolicy{PriorityTiers: []int{0}, MaxAttempts: 1, AbsoluteExpiry: true}})
+	for what, tc := range map[string]struct{ got, want error }{
+		"a subscription that is not there": {unknown, domain.ErrNotFound},
+		"the list of no topic":             {ofNone, domain.ErrNotFound},
+		"a policy that no one can have":    {wrong, domain.ErrValidationFailed},
+		"a topic with subscriptions":       {c.DeleteTopic(ctx, "orders"), domain.ErrTopicInUse},
+	} {
+		if !errors.Is(tc.got, tc.want) {
+			t.Errorf("%s: %v, want %v", what, tc.got, tc.want)
+		}
+	}
+
+	// A subscription whose tasks nobody has claimed goes only together with them.
+	if status := s.Call(http.MethodPost, "/topics/orders/publish", `{"payload":{"total":12}}`, nil); status != http.StatusAccepted {
+		t.Fatalf("publish: %d", status)
+	}
+	if err := c.DeleteSubscription(ctx, "orders", "billing"); !errors.Is(err, domain.ErrSubscriptionInUse) {
+		t.Errorf("a subscription with a task: %v", err)
+	}
+	for range 2 { // the second time there is nothing left to do
+		if err := errors.Join(c.PurgeSubscription(ctx, "orders", "billing"), c.DeleteSubscription(ctx, "orders", "eu")); err != nil {
+			t.Error(err)
+		}
+	}
+	expectNames(t, c.Subscriptions(ctx, "orders", adminclient.SubscriptionQuery{}), func(sub *adminclient.Subscription) string { return sub.Name }, "search")
+	if queue := must(c.QueueStats(ctx, "orders:search"))(t); queue.Ready != 1 {
+		t.Errorf("the queue of another subscription is %+v", queue)
+	}
+}
+
 func TestSchedules(t *testing.T) {
 	s, c := startServer(t)
 	ctx := t.Context()
