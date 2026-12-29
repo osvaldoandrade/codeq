@@ -1,6 +1,6 @@
 # ADR 0006: Recurring schedules
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.4
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -140,3 +140,29 @@ changed while firing).
 - 950ecbe for serialized idempotent creates.
 - Kubernetes CronJob schedule syntax:
   https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#schedule-syntax
+
+## Since then
+
+The code has what this record decides since v0.5.4. Later releases changed these parts,
+and [Recurring schedules](../schedules.md) describes what there is now:
+
+- **Who may call.** `RequireAdmin` gave way to the scope `codeq:schedules:manage`, which
+  an administrator has too (v0.6.0, [ADR 0018](0018-tenant-isolation-and-scopes.md)).
+- **More to ask for** (v0.7.0). `POST /v1/codeq/admin/schedules/{name}/run` runs a
+  schedule now. A spec also has `jitterSeconds`, `catchUp` and `overlap`, and a schedule
+  shows its last runs. `limits.minScheduleIntervalSeconds` and
+  `limits.maxSchedulesPerTenant` bound what a tenant may have. The list comes in pages
+  since v0.9.0.
+- **Missed slots** (v0.7.0). One run after an outage and no burst is what the default
+  `catchUp.policy` does, `one`. With `none` nothing fires, and with `all` up to
+  `catchUp.max` slots do.
+- **Outcomes.** The history of a schedule also has `skipped_overlap`, `missed`, `manual`
+  and, since v0.8.0, `refused`. A slot that finds its queue full is `missed` and is not
+  tried again.
+- **The switch.** The cluster version turns schedules on since v0.7.0
+  ([ADR 0024](0024-upgrade-contract.md)), and v1.0.0 does not start with
+  `raft.scheduleCatalogProtocol`. A cluster below that version answers
+  `503 feature_unavailable`.
+- **The cluster mode** of the static ring went away with v0.6.0.
+- The index of next runs has not come. The runner still reads the whole catalog, at each
+  full second.

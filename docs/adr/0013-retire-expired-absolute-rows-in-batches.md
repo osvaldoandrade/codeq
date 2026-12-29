@@ -1,6 +1,6 @@
 # ADR 0013: Retire expired absolute rows in batches (CFP-070)
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.13
 - **Date**: 2026-11-06
 - **Deciders**: Osvaldo Andrade (CFP-070 coordinator request)
 - **Amends**: ADR 0010 (retirement mechanics only; no contract change)
@@ -170,3 +170,20 @@ was slow and the per-row pattern turned a backlog into an outage.
 - Installation notes: `code-cloud-deployment`
   `docs/code-logs-platform-sources.md` (2026-10-21, v0.5.7) already recorded
   serialized absolute-expiry commit latency.
+
+## Since then
+
+The code has what this record decides since v0.5.13. Later releases changed these parts:
+
+- **Where the code is.** `Claim`, `ClaimMany` and `retireHeld` are in `task_claim.go`,
+  `moveDueDelayedForTenant` in `task_delayed.go` and `dropExpiredBodies` in
+  `task_introspection.go` (v0.5.15).
+- **`task_expired`** is a `410`, and only a create gets it. To every other request an
+  expired task is `404 task_not_found` (v0.6.0).
+- **A retirement writes more than before.** For a task with a `webhook` its batch also
+  has the callback `task.expired` (v0.9.0), so the keys after it are no longer the ones
+  of a retirement row by row.
+- **`discardPendingHint`** is gone (v0.6.0). A claim deletes a stale entry itself.
+- **The follow-ups are open.** A claim still waits for the retirement before it returns.
+  The retirement compares the leadership epoch alone. `requeueExpired` commits once for
+  each row, and the comment in `internal/raft/db.go` still says 32.

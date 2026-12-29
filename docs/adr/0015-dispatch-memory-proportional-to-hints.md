@@ -1,6 +1,6 @@
 # ADR 0015: Leader dispatch memory proportional to queued hints (CFP-070)
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.14
 - **Date**: 2026-11-09
 - **Deciders**: Osvaldo Andrade (CFP-070 coordinator request)
 - **Amends**: nothing on the wire; process-local dispatch index, reaper
@@ -271,3 +271,22 @@ priority). Otherwise drain the deep queue first, or roll forward.
   `internal/memlimit/pressure_test.go`
   (`TestGCBusyMetricsExcludeIdleMarkAndExist`).
 - ADR 0010, ADR 0012, ADR 0013; `internal/memlimit` (soft limit derivation).
+
+## Since then
+
+The code has what this record decides since v0.5.14, the release after v0.5.13. Later
+releases changed these parts:
+
+- **Probing.** A claim asks once which priorities have hints, and looks only there
+  (v0.6.0).
+- **The cap** of 100,000 hints for a queue also counts the hints that wait in the lines
+  of its concurrency keys, up to half of it (v0.7.0,
+  [ADR 0021](0021-concurrency-limits-and-keys.md)). `codeq_dispatch_hints` counts them
+  too.
+- **An overflowed queue** remembers from which task on it took no hints, and still takes
+  the ones before it. A refill reads on from there, at most 1,024 entries while it has
+  the lock, and a claim does at most 64 such reads. It no longer fills the queue up to
+  the cap in one scan (v0.7.0).
+- **Sweeps.** The gate before `lease` and `ttl` also holds `retention` (v0.7.0), and
+  `idempotency` and `audit` (v0.8.0).
+- The counter of the warnings is `codeq_memory_pressure_warnings_total`.

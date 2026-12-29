@@ -1,6 +1,6 @@
 # ADR 0014: Cache the JWKS key set, bound its staleness and answer 503 when it is unusable (CFP-070)
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.14
 - **Date**: 2026-11-08
 - **Deciders**: Osvaldo Andrade (CFP-070 coordinator request after the
   2026-11-08 access-security review of the Logs runtime)
@@ -325,3 +325,26 @@ it to its children.
   residual, error disclosure rows).
 - Tikti `internal/workloadidentity/jwks_verifier.go` (same 1 MiB, 2048-bit and
   30 s unknown-`kid` limits for its own workload-identity verifier).
+
+## Since then
+
+The code has what this record decides since v0.5.14, the release after v0.5.13. Later
+releases changed these parts:
+
+- **`clockSkew`.** From v1.0.0 `jwks.Config` has no `ClockSkew`, and the server does not
+  start with `allowedClockSkewSeconds`. A `clockSkew` inside `producerAuthConfig` or
+  `workerAuthConfig` is still read and ignored. A token is valid until its `exp` and not
+  longer, as decided.
+- **Redirects.** A refresh ends at its third request, so it follows two redirects and
+  not three. The code has done so since v0.5.14.
+- **Bodies** (v0.6.0, [ADR 0017](0017-v1-contract.md)). The `401` is
+  `{"error": "unauthorized", "message": "invalid token"}`, with `WWW-Authenticate` since
+  v0.8.0. The `503` is `{"error": "auth_unavailable", "message": "..."}`. On the streams
+  of v1 (v0.9.0) the status also has a `Refusal` next to the `RetryInfo`. The four
+  refusals that keep a text of their own have other words now.
+- **Producer promotion.** `allowProducerAsWorker` was removed in v0.7.0. The worker
+  routes always ask the producer validator second, and such a token works by its scopes
+  and `eventTypes`.
+- **Packages.** `internal/authstatus` is `internal/server/grpc/ending` since v0.9.0, and
+  `internal/middleware` is `internal/server/middleware`. The tests named under
+  "References" moved with them.

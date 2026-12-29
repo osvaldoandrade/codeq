@@ -1,6 +1,6 @@
 # ADR 0007: Task progress
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.4
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -130,3 +130,23 @@ the repository. The HTTP layer validates it.
 - BullMQ `Job.updateProgress`: https://docs.bullmq.io/
 - Celery custom states (`update_state`):
   https://docs.celeryq.dev/en/stable/userguide/tasks.html#custom-states
+
+## Since then
+
+The code has what this record decides since v0.5.4. Later releases changed these parts:
+
+- **Refusals** (v0.6.0, [ADR 0017](0017-v1-contract.md)). A value that is too large gets
+  `413 payload_too_large`. The others are `404 task_not_found`, `409 task_not_in_progress`
+  and `403 not_lease_owner`, from the one check that heartbeat, nack, defer, abandon and
+  result share: a task that nobody holds answers `409` to every worker, and `403` comes
+  only while another worker holds it.
+- **Cancellation** (v0.7.0, [ADR 0019](0019-task-cancellation.md)). The answer also has
+  `cancelRequested: true` once somebody has asked to cancel the task.
+- **The worker** is the name in `X-Worker-Id`, or else the subject of the token (v0.8.0).
+- **Locks** (v0.6.0, [ADR 0028](0028-one-change-of-a-task-at-a-time.md)). A report takes
+  the lock of its task, as every change by the holder of a lease does.
+- **One transition clears the progress**, and always did: the requeue of a dead letter.
+- **The cluster mode**, with `cluster.TaskRouter` and `clusterpb`, went away with v0.6.0.
+- **Two of the follow-ups are done** (v0.9.0): the worker stream of v1 has `Progress` and
+  `ProgressAck`, and `pkg/workerclient` has `Task.ReportProgress`. A callback still has
+  no progress.

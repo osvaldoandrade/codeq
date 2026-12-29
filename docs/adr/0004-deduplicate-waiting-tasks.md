@@ -1,6 +1,6 @@
 # ADR 0004: Deduplicate creates while a task waits
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.3
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -95,3 +95,26 @@ on the node that owns that key (`Ring.GenerateOwnedID`), carrying the key in
 - BullMQ deduplication: https://docs.bullmq.io/guide/jobs/deduplication
 - ADR 0003 (binding-scoped tokens) for the tenant/command scoping that
   binding tokens already enforce on create.
+
+## Since then
+
+The code has what this record decides since v0.5.3. Later releases changed these parts:
+
+- **What releases the key.** Besides a claim, the cancel of a waiting task and a purge
+  release it (v0.7.0). The delete of a waiting task by an administrator does so only
+  since v0.5.15; the releases before it left the mapping behind.
+- **Next to a `concurrencyKey`** the key counts within that key only, and the
+  concurrency key chooses the shard first (v0.7.0,
+  [ADR 0021](0021-concurrency-limits-and-keys.md)).
+- **In a topic with an absolute deadline** a create that joins with another payload gets
+  `409 task_id_conflict` instead of the task (v0.5.6,
+  [ADR 0010](0010-absolute-task-expiry.md)).
+- **In a cluster** the answer to a create that joins waits until a majority has confirmed
+  the leader (v0.8.0, [ADR 0028](0028-one-change-of-a-task-at-a-time.md)). A batch holds
+  the locks of all its items until its last commit.
+- **Both keys in one create** are refused with the code `invalid_request` (v0.6.0,
+  [ADR 0017](0017-v1-contract.md)).
+- **No mapping is left behind by retention.** It removes finished tasks only, so the case
+  of a waiting task whose body is gone does not come up.
+- **The cluster router**, with `Ring.GenerateOwnedID` and `clusterpb`, went away with
+  v0.6.0. On the stream the field is in the package `codeq.producer.v1` since v0.9.0.
