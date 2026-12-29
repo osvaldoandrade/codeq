@@ -160,6 +160,19 @@ only for the shards it leads, and answers `503` if it leads none.
 soon after, unless `config.raft.keepLeadersTogether` is `false`. With that setting,
 let an HTTP worker ask every node too.
 
+### Web console
+
+`config.console.enabled: true` serves the [web console](../../docs/console.md) at
+`/console/`, on the port of the API. A server before v0.9.0 does not start with this
+setting: set it once every pod runs v0.9.0, and take it out before a pod goes back.
+
+The ingress forwards only the paths in `ingress.hosts`. Add `/console` there to reach
+the console from outside Kubernetes, or go around the ingress:
+
+```bash
+kubectl port-forward service/codeq 8080:80
+```
+
 ### TLS
 
 Everything is plaintext until a listener has a certificate:

@@ -8,7 +8,8 @@ same for the [subscriptions](subscriptions.md) of a topic at
 `/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
 tenant selector. It grants no task, result, worker, publish, aggregate queue
 listing or cleanup access, and it opens neither the producer stream nor the worker
-stream. Mixed scope tokens carrying this scope are rejected.
+stream. `GET /v1/codeq/whoami` answers it as it answers every valid token, with what
+the token says. Mixed scope tokens carrying this scope are rejected.
 
 The scope deletes no tasks. `DELETE` of a subscription with `purge=true` also needs
 `codeq:queues:manage` and is refused with 403, and without the parameter a

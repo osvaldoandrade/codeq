@@ -1,0 +1,1112 @@
+/* The console is read by somebody who wants to know one thing soon. It has one
+   type face, four sizes, one accent color and three colors for states, and every
+   state also has a word and a sign. There is no other decoration. */
+
+:root {
+  color-scheme: light dark;
+
+  --ground: #ffffff;
+  --raised: #f5f7f9;
+  --text: #1c2127;
+  --muted: #5b6470;
+  --line: #dde1e6;
+  --edge: #8b939e;
+  --accent: #0a58a8;
+  --good: #1f6b3b;
+  --warn: #8a4b00;
+  --bad: #b42318;
+  --on-color: #ffffff;
+
+  --small: 0.8125rem;
+  --normal: 0.875rem;
+  --large: 1.125rem;
+  --huge: 1.5rem;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #14171a;
+    --raised: #1c2024;
+    --text: #e3e6e9;
+    --muted: #9aa4ae;
+    --line: #2e343a;
+    --edge: #6b747e;
+    --accent: #7ab7ff;
+    --good: #6fcf8e;
+    --warn: #f2b84b;
+    --bad: #ff8a80;
+    --on-color: #14171a;
+  }
+}
+
+/* ---------------------------------------------------------------- the page */
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+  background: var(--ground);
+  color: var(--text);
+  font: var(--normal) / 1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+p,
+ul,
+dl,
+dd,
+pre,
+fieldset,
+legend {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+h1 {
+  font-size: var(--huge);
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  margin-bottom: 0.25rem;
+  font-size: var(--normal);
+  font-weight: 600;
+}
+
+a {
+  color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+code,
+pre,
+.name {
+  font-family: var(--mono);
+  font-size: var(--small);
+}
+
+h1 code {
+  font-size: var(--large);
+}
+
+code {
+  overflow-wrap: anywhere;
+}
+
+svg {
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  vertical-align: -0.125em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* A script puts the focus there. Nothing can be pressed. */
+main:focus,
+h1:focus {
+  outline: none;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip {
+  position: absolute;
+  top: 0.25rem;
+  left: -100rem;
+  z-index: 2;
+  padding: 0.25rem 0.5rem;
+  background: var(--ground);
+}
+
+.skip:focus {
+  left: 1rem;
+}
+
+.hint,
+.none,
+.zero,
+footer {
+  color: var(--muted);
+}
+
+.hint {
+  font-size: var(--small);
+}
+
+.facts + .hint {
+  margin-top: 0.5rem;
+}
+
+:is(.sentence, .hint, .empty) {
+  text-wrap: pretty;
+}
+
+footer {
+  margin: 3rem 0 1rem;
+  font-size: var(--small);
+}
+
+/* -------------------------------------------------------------- the header */
+
+#top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1.5rem;
+  min-height: 2.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 600;
+}
+
+#views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25rem;
+}
+
+#views a {
+  margin-bottom: -1px;
+  padding: 0.625rem 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text);
+  text-decoration: none;
+}
+
+#views a:hover {
+  border-color: var(--edge);
+}
+
+#views a[aria-current] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+#who {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-left: auto;
+}
+
+#who > button {
+  border-color: transparent;
+}
+
+.ends {
+  color: var(--warn);
+}
+
+.ends .exact {
+  display: none;
+}
+
+/* Below its button, which is at the right edge of the page and not of the window. */
+.menu {
+  inset: 2.75rem max(1rem, 50vw - 39rem) auto auto;
+  width: 24rem;
+  max-width: calc(100vw - 2rem);
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--ground);
+  color: inherit;
+}
+
+.menu .facts {
+  margin-bottom: 1rem;
+}
+
+.menu .facts > div {
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 0 0.5rem;
+}
+
+/* ---------------------------------------------------------------- a screen */
+
+.screen {
+  display: grid;
+  gap: 1rem;
+  padding-top: 1rem;
+}
+
+.screen > *,
+.body > *,
+.columns > * {
+  min-width: 0;
+}
+
+.top,
+.title,
+.above,
+.refreshing,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.top {
+  min-height: 1.875rem;
+}
+
+.actions {
+  gap: 0.5rem;
+}
+
+.condition {
+  font-size: var(--large);
+}
+
+/* Nothing takes no room, and no gap next to it. */
+:is(.condition, .actions, .above > div, form > .hint, form > div):empty,
+.above:not(:has(> :not(:empty))) {
+  display: none;
+}
+
+:is(.title, .above) .actions,
+.refreshing {
+  margin-left: auto;
+}
+
+.refreshing,
+.trail {
+  font-size: var(--small);
+}
+
+.refreshing label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.updated {
+  color: var(--muted);
+}
+
+.updated.old {
+  color: var(--bad);
+}
+
+.body {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.sentence {
+  max-width: 48rem;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1.5rem 3rem;
+}
+
+.columns.even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.columns > * {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1.25rem;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+}
+
+.empty {
+  max-width: 40rem;
+  padding: 1rem 0;
+  color: var(--muted);
+}
+
+.empty p + p {
+  margin-top: 0.5rem;
+}
+
+/* ------------------------------------------------------------------ states */
+
+.state {
+  white-space: nowrap;
+}
+
+.state svg {
+  margin-right: 0.375em;
+  font-size: 0.8125em;
+}
+
+.good {
+  color: var(--good);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.bad {
+  color: var(--bad);
+}
+
+.quiet {
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------------ figures */
+
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 3rem;
+}
+
+.figures a {
+  display: grid;
+  color: inherit;
+  text-decoration: none;
+}
+
+.figures .label {
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.figures a:hover .label {
+  text-decoration: underline;
+}
+
+.figures .value {
+  font-size: var(--huge);
+  line-height: 1.25;
+}
+
+/* ------------------------------------------------------------------- tables */
+
+/* A table that is wider than the window scrolls, and the page around it does not. The
+   padding is room for the outline of what has the focus. */
+.table {
+  margin: -0.25rem;
+  padding: 0.25rem;
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.3125rem 1.5rem 0.3125rem 0;
+  border-bottom: 1px solid var(--line);
+  font-weight: inherit;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+:is(th, td):last-child {
+  padding-right: 0;
+}
+
+thead th {
+  color: var(--muted);
+  font-size: var(--small);
+  vertical-align: bottom;
+}
+
+thead a {
+  color: inherit;
+}
+
+thead .breaks {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[aria-sort] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+[aria-sort="ascending"] a::after {
+  content: " ↑" / "";
+}
+
+[aria-sort="descending"] a::after {
+  content: " ↓" / "";
+}
+
+tbody tr:hover {
+  background: var(--raised);
+}
+
+.number {
+  text-align: right;
+}
+
+/* A long name breaks before it pushes the rest of its row out of the window. */
+:is(th, td):has(.lengthy) {
+  min-width: 20rem;
+  white-space: normal;
+}
+
+.long {
+  width: 25%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.most {
+  width: 50%;
+}
+
+.action {
+  text-align: right;
+}
+
+td.action {
+  padding-block: 0;
+  vertical-align: middle;
+}
+
+/* -------------------------------------------------------------------- times */
+
+time {
+  position: relative;
+}
+
+/* It takes a line for itself before it breaks, and breaks between the two times. */
+.exact {
+  display: inline-block;
+  color: var(--muted);
+}
+
+.exact > * {
+  white-space: nowrap;
+}
+
+table .exact {
+  display: none;
+}
+
+table time:hover .exact {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 1;
+  display: block;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--ground);
+  color: var(--text);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+/* For the keyboard. The row may grow, because no pointer is on what moves. */
+tr:has(:focus-visible) time:not(:hover) .exact {
+  display: block;
+  font-size: var(--small);
+}
+
+tr:has(:focus-visible) time:not(:hover) .exact > * {
+  display: block;
+}
+
+/* -------------------------------------------------------------------- facts */
+
+.facts {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 0 1rem;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  overflow-wrap: anywhere;
+}
+
+.facts .exact {
+  font-size: var(--small);
+}
+
+.aside .facts > div {
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+}
+
+/* -------------------------------------------------------------------- texts */
+
+.block {
+  position: relative;
+}
+
+.block pre {
+  max-height: 32rem;
+  overflow: auto;
+  padding: 0.5rem 2.5rem 0.5rem 0.75rem;
+  border-radius: 4px;
+  background: var(--raised);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.block > .copy {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
+}
+
+/* ----------------------------------------------------------------- controls */
+
+button,
+.button {
+  display: inline-block;
+  min-height: 1.875rem;
+  padding: 0.1875rem 0.75rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* A link that looks like a button has its text in the middle too. */
+.button {
+  display: inline-flex;
+  align-items: center;
+}
+
+:is(button, .button):hover {
+  background: var(--raised);
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-color);
+}
+
+button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+dialog button.danger {
+  background: var(--bad);
+  color: var(--on-color);
+}
+
+button:is(:disabled, [aria-disabled]) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+td.action button {
+  min-height: 0;
+  padding-block: 0;
+}
+
+.copy,
+.close {
+  min-height: 0;
+  padding: 0.125rem 0.25rem;
+  border-color: transparent;
+  color: var(--muted);
+  line-height: 1;
+}
+
+.copy {
+  margin-left: 0.25rem;
+  font-size: var(--small);
+}
+
+:is(.copy, .close):hover {
+  color: var(--text);
+}
+
+.chip {
+  padding-inline: 0.5rem;
+}
+
+input,
+select,
+textarea {
+  min-width: 0;
+  min-height: 1.875rem;
+  padding: 0.1875rem 0.5rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--ground);
+  color: inherit;
+  font: inherit;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Its parts have a height of their own, which would make it taller than the others. */
+input[type="datetime-local"] {
+  padding-block: 0;
+}
+
+input.name,
+textarea {
+  font-family: var(--mono);
+  font-size: var(--small);
+  line-height: 1.615;
+}
+
+textarea {
+  resize: vertical;
+}
+
+[aria-invalid] {
+  border-color: var(--bad);
+}
+
+.field {
+  display: grid;
+  align-content: start;
+  gap: 0.125rem;
+}
+
+.field > label {
+  font-size: var(--small);
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.tools .field {
+  width: 13rem;
+}
+
+.tools .field:has(> .name) {
+  width: 24rem;
+}
+
+.tools .field:has(> select) {
+  width: auto;
+}
+
+/* It has no label above it, and stands in the middle of its line. */
+.tools .field:has(> input[type="checkbox"]) {
+  flex: none;
+  align-content: center;
+  width: auto;
+  min-height: 1.875rem;
+}
+
+/* -------------------------------------------------------------------- forms */
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+.editor {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.editor legend {
+  margin-bottom: 0.5rem;
+  font-size: var(--large);
+  font-weight: 600;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
+  gap: 1rem 2rem;
+}
+
+.grid .field:has(> textarea) {
+  grid-column: 1 / -1;
+}
+
+.field:has(> input[type="checkbox"]) {
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 0.125rem 0.5rem;
+}
+
+.field:has(> input[type="checkbox"]) > label {
+  grid-area: 1 / 2;
+}
+
+.field:has(> input[type="checkbox"]) > :is(.hint, .error) {
+  grid-column: 2;
+}
+
+.error {
+  color: var(--bad);
+  font-size: var(--small);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.sign-in {
+  display: grid;
+  gap: 1rem;
+  max-width: 28rem;
+  padding-top: 4rem;
+}
+
+/* ------------------------------------------------- tabs, pages and messages */
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25rem;
+}
+
+.tabs a {
+  padding: 0.125rem 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  border-color: var(--edge);
+}
+
+.tabs a[aria-current] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.paging {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.problem {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+  max-width: 48rem;
+  padding: 0.5rem 0 0.5rem 0.75rem;
+  border-left: 3px solid var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.problem .title {
+  font-weight: 600;
+}
+
+.problem button:not(.copy) {
+  margin-top: 0.25rem;
+}
+
+#messages {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  z-index: 3;
+  display: grid;
+  justify-items: end;
+  pointer-events: none;
+}
+
+.message {
+  display: flex;
+  align-items: start;
+  gap: 1rem;
+  max-width: 34rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--ground);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------ dialogs */
+
+dialog {
+  width: 32rem;
+  max-width: calc(100vw - 2rem);
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--ground);
+  color: inherit;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+dialog form {
+  display: grid;
+  gap: 0.875rem;
+}
+
+dialog h2 {
+  margin: 0;
+  font-size: var(--large);
+  overflow-wrap: anywhere;
+}
+
+dialog legend {
+  font-size: var(--small);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* ----------------------------------------------------------- narrow screens */
+
+@media (max-width: 60rem) {
+  .columns,
+  .columns.even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 48rem) {
+  #views {
+    order: 1;
+    width: 100%;
+  }
+
+  #top {
+    padding-top: 0.25rem;
+  }
+
+  .figures {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  /* At 390 pixels this leaves the line that an exact time needs. */
+  .facts > div,
+  .aside .facts > div {
+    grid-template-columns: 7.25rem minmax(0, 1fr);
+    gap: 0 0.5rem;
+  }
+
+  .tools .field {
+    flex: 1 1 8rem;
+  }
+
+  .tools .field:has(> .name) {
+    flex-basis: 100%;
+  }
+
+  /* What a browser needs to show all of a date. */
+  .tools .field:has(> input[type="datetime-local"]) {
+    flex-basis: 10.875rem;
+  }
+
+  /* A row becomes a block, and each cell says what it is. */
+  thead {
+    display: none;
+  }
+
+  table,
+  tbody {
+    display: block;
+  }
+
+  tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.125rem 1.5rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  tbody :is(th, td) {
+    display: flex;
+    gap: 0 0.5rem;
+    width: auto;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+
+  :is(th, td):has(.lengthy) {
+    min-width: 0;
+  }
+
+  tbody :is(td, .number)::before {
+    content: attr(data-label);
+    flex: none;
+    margin-right: auto;
+    color: var(--muted);
+  }
+
+  tbody td {
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  /* A number has one line. What says which it is can have two. */
+  tbody .number {
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  tbody .number::before {
+    flex: 0 1 auto;
+    text-align: left;
+    white-space: normal;
+  }
+
+  /* Half of the line is too short for the exact time. */
+  tr:has(:focus-visible) .number:has(time) {
+    grid-column: 1 / -1;
+  }
+
+  tbody :is(th, .long, .wide, .action) {
+    grid-column: 1 / -1;
+  }
+
+  tbody th::before {
+    margin-right: 0;
+  }
+
+  tbody tr:has(> .how) th {
+    grid-column: 1;
+  }
+
+  tbody .how {
+    grid-area: 1 / 2;
+  }
+
+  tbody :is(.how, .action) {
+    justify-content: end;
+  }
+
+  tbody :is(.how, .action)::before {
+    content: none;
+  }
+
+  tbody .how .state {
+    white-space: normal;
+  }
+
+  tbody .long {
+    display: block;
+    width: auto;
+    max-width: none;
+    text-align: left;
+  }
+
+  tbody .long::before {
+    margin-right: 0.75rem;
+  }
+}
+
+/* As much as is left of an ordinary window at 400 percent. */
+@media (max-width: 24rem) {
+  tbody .number {
+    grid-column: 1 / -1;
+  }
+
+  :is(main, .aside) .facts > div {
+    grid-template-columns: 6rem minmax(0, 1fr);
+  }
+}
+
+/* Room for a finger. */
+@media (pointer: coarse) {
+  button,
+  .button,
+  input,
+  select {
+    min-height: 2.25rem;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-height: 0;
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+
+  .copy,
+  .close {
+    min-width: 2.25rem;
+  }
+}

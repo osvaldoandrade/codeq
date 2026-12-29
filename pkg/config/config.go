@@ -88,6 +88,7 @@ type Config struct {
 	Metrics                         MetricsConfig   `yaml:"metrics"`
 	Storage                         StorageConfig   `yaml:"storage"`
 	Memory                          MemoryConfig    `yaml:"memory"`
+	Console                         ConsoleConfig   `yaml:"console"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
 	// non-empty (e.g. ":9091"). Use this to escape the HTTP middleware
 	// tax on the claim+result hot path — one stream per worker carries
@@ -365,6 +366,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	applyRateLimitEnv(env, c)
 	applyAuditEnv(env, c)
 	applyShutdownEnv(env, c)
+	applyConsoleEnv(env, c)
 	return env.errs
 }
 

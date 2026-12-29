@@ -20,11 +20,13 @@ import (
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
+	whoamihttp "github.com/osvaldoandrade/codeq/internal/server/http/whoami"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
-// SetupMappings registers every route of the HTTP API.
+// SetupMappings registers every route of the HTTP API, and the web console when
+// it is turned on.
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
 	registerHealth(app)
@@ -86,6 +88,11 @@ func SetupMappings(app *Application) {
 		// can poll without an admin token. The payload reveals no
 		// task data, only routing metadata (peer IDs + bind addrs).
 		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
+
+		// What the token of the request says, for every valid token. The web
+		// console asks this first, and an operator can need it on a node that
+		// waits for its cluster.
+		unattached.GET("/whoami", middleware.AnyTokenMiddleware(app.ProducerValidator, app.WorkerValidator), whoamihttp.Handle)
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
@@ -193,6 +200,7 @@ func SetupMappings(app *Application) {
 		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
 		node.POST("/transferred", audited, control, clusterHandler.Transferred)
 	}
+	registerConsole(app)
 }
 
 // metricsHandler serves the metrics of the process together with those of one

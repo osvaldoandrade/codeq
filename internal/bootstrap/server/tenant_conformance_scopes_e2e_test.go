@@ -31,10 +31,16 @@ const (
 	// withPurge ends the row of a request that needs one more scope than its
 	// route does otherwise.
 	withPurge = "?purge=true"
+
+	// whoAmIRow is the one route that answers every valid token, the one of a
+	// topic controller included.
+	whoAmIRow  = "GET " + pathWhoAmI
+	pathWhoAmI = "/v1/codeq/whoami"
 )
 
 var routeScopes = map[string][]string{
-	// Creating, reading and canceling tasks asks for a valid token and no scope.
+	// Creating, reading and canceling tasks, and what is not about a task at all,
+	// asks for a valid token and no scope.
 	"POST /v1/codeq/tasks":                     nil,
 	"POST /v1/codeq/tasks/batch":               nil,
 	"POST /v1/codeq/topics/:topicName/publish": nil,
@@ -42,6 +48,7 @@ var routeScopes = map[string][]string{
 	"GET /v1/codeq/tasks/:id":                  nil,
 	"GET /v1/codeq/tasks/:id/result":           nil,
 	"GET /v1/codeq/raft/status":                nil,
+	whoAmIRow:                                  nil,
 
 	"POST /v1/codeq/tasks/claim":         {auth.ScopeClaim},
 	"POST /v1/codeq/tasks/claim/batch":   {auth.ScopeClaim},
@@ -197,9 +204,9 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 		single[scope] = s.scopedToken(isoTenantA, []string{scope}, everyCommand)
 	}
 	all, none := s.scopedToken(isoTenantA, scopes, everyCommand), s.scopedToken(isoTenantA, nil, everyCommand)
-	// The topic controller is refused everywhere here, because this server
-	// has no authority to confirm its requests. The tests of the middleware
-	// give it one.
+	// The topic controller is refused everywhere here but where it asks what
+	// its token says, because this server has no authority to confirm its
+	// requests. The tests of the middleware give it one.
 	controllers := map[string]string{
 		"a topic controller":                          s.scopedToken(isoTenantA, []string{auth.ScopeTopicsManage}, nil),
 		"a topic controller that carries more scopes": s.scopedToken(isoTenantA, append(slices.Clone(scopes), auth.ScopeTopicsManage, auth.ScopeAdmin), everyCommand),
@@ -217,6 +224,10 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 				return r
 			}
 			for name, token := range controllers {
+				if row == whoAmIRow {
+					s.expect(s.request(row, token), http.StatusOK, "", name)
+					continue
+				}
 				forbidden(token, name)
 			}
 

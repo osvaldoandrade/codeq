@@ -80,7 +80,8 @@ func needsRaft(o *openapi.Operation) bool {
 
 func TestOpenAPIDescribesEveryRoute(t *testing.T) {
 	d := openapi.API(t)
-	missing, stale := undescribedRoutes(newBindingSuite(t).engine.Routes(), d)
+	everything := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Console.Enabled = true })
+	missing, stale := undescribedRoutes(everything.engine.Routes(), d)
 	for _, route := range missing {
 		t.Errorf("api/openapi/codeq.v1.yaml does not describe %s: add the operation, or the route and a reason to openapi.Excluded", route)
 	}

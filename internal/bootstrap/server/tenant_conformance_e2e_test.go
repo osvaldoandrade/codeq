@@ -147,6 +147,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	t.Helper()
 	w := &isolationWorld{root: t, tasks: map[string]string{}, callbacks: map[string]string{}, opened: time.Now()}
 	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
+		cfg.Console.Enabled = true
 		w.pastRetention = seedTaskFinishedLongAgo(t, cfg, confOld, isoTenantA, domain.StatusCompleted)
 		cfg.ResultWebhookMaxAttempts = 1
 	})
@@ -487,7 +488,25 @@ func isolationCases() map[string]isolationCase {
 			}
 		}}
 	}
+	// The console is one page with its files, the same for everybody, also for somebody
+	// without a token. What it shows comes through the API.
+	console := func(method string, paths ...string) isolationCase {
+		return isolationCase{run: func(w *isolationWorld) {
+			for _, path := range paths {
+				theirs, nobodys := w.call(method, path, w.adminB, nil), w.call(method, path, "", nil)
+				if theirs.status != http.StatusOK || nobodys.status != http.StatusOK || theirs.raw != nobodys.raw {
+					w.t.Errorf("%s %s = %d for tenant B and %d without a token, want the same answer", method, path, theirs.status, nobodys.status)
+				}
+				w.expectNothingOfA(method+" "+path, theirs.raw)
+			}
+		}}
+	}
 	return map[string]isolationCase{
+		"GET /console":        console(http.MethodGet, "/console"),
+		"HEAD /console":       console(http.MethodHead, "/console"),
+		"GET /console/*path":  console(http.MethodGet, "/console/", "/console/queues?name="+confReady, "/console/static/x/console.js"),
+		"HEAD /console/*path": console(http.MethodHead, "/console/", "/console/static/x/console.js"),
+
 		"GET /metrics":              {exempt: "metrics for the operator's scraper: totals across tenants and no task data. Only an operator who sets metrics.tenantLabel gets the tenants by name"},
 		"GET /livez":                {exempt: "liveness probe: says that the process serves HTTP and nothing else"},
 		"GET /readyz":               {exempt: "readiness probe: the storage and Raft checks of this node, no tenant data"},
@@ -495,6 +514,7 @@ func isolationCases() map[string]isolationCase {
 		"GET /readyz/raft":          {exempt: "quorum check of this node: no tenant data"},
 		"GET /version":              {exempt: "build of the running binary: no tenant data"},
 		"GET /v1/codeq/raft/status": {exempt: "Raft leadership of this node per shard: no tenant data"},
+		"GET /v1/codeq/whoami":      {run: (*isolationWorld).whoAmICase},
 
 		"POST /v1/codeq/tasks":                     {run: (*isolationWorld).createCase},
 		"POST /v1/codeq/tasks/batch":               {run: (*isolationWorld).batchCreateCase},
@@ -659,14 +679,17 @@ func TestConformanceTablesRejectWhatHasNoCase(t *testing.T) {
 // requires that its answer names nothing of tenant A: not the tenant, not a
 // task and not a payload.
 func (w *isolationWorld) exemptCase(path string) {
-	r := w.call(http.MethodGet, path, w.adminB, nil)
+	w.expectNothingOfA("GET "+path, w.call(http.MethodGet, path, w.adminB, nil).raw)
+}
+
+func (w *isolationWorld) expectNothingOfA(request, answer string) {
 	owned := []string{isoTenantA, confSecret, w.pastRetention}
 	for _, id := range w.tasks {
 		owned = append(owned, id)
 	}
 	for _, mark := range owned {
-		if strings.Contains(r.raw, mark) {
-			w.t.Errorf("GET %s is listed as exempt and its answer names %q of tenant A", path, mark)
+		if strings.Contains(answer, mark) {
+			w.t.Errorf("%s should tell nothing about a tenant, and its answer names %q of tenant A", request, mark)
 		}
 	}
 }
@@ -860,6 +883,18 @@ func (w *isolationWorld) taskIDs() (ids, names []string) {
 }
 
 // ------------------------------------------------------------------ reads
+
+// whoAmICase: each token of tenant B names tenant B, also the one of the worker
+// that has the name of tenant A's worker, and the answer is all about the token.
+func (w *isolationWorld) whoAmICase() {
+	for name, token := range map[string]string{"producer": w.producerB, "worker": w.workerB, "administrator": w.adminB} {
+		got := w.call(http.MethodGet, pathWhoAmI, token, nil)
+		w.expect(got, http.StatusOK, "", name)
+		if got.body[keyTenantID] != isoTenantB || strings.Contains(got.raw, isoTenantA) {
+			w.t.Errorf("the %s of tenant B is told %s", name, got.raw)
+		}
+	}
+}
 
 func (w *isolationWorld) readTaskCase() {
 	for _, token := range []string{w.producerB, w.workerB, w.adminB} {

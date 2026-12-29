@@ -185,6 +185,7 @@ make fmt
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
 | `make test-alerts` | `promtool` over the [alert rules](deploy/observability/alerting-rules.yml): when each alert fires and when it does not. Needs Docker. |
+| `make test-browser` | The [web console](docs/console.md) in a headless browser, which has a new profile each time and never uses yours. Needs Chrome or Chromium. `CODEQ_PICTURES=<directory>` also writes a picture of every view, in light and dark, wide and narrow. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -214,6 +215,10 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   there, such as those under "Upgrades" and "Moving from the chart of v0.7.0", so
   change the two together. The cluster of the last release is installed with the
   commands under "Install" in the README of that release.
+- **What takes a browser to see carries `//go:build browser`** and is in the files
+  `console_*_test.go` of `internal/bootstrap/server`. They drive the browser by
+  themselves, so the module needs no library for it. A new view of the web console
+  also goes into `TestConsoleFitsTheScreen`, which looks at it at five widths.
 - **A change to what a node writes into the replicated state is behind the
   cluster version**, because the other nodes may still run the previous release:
   see [For contributors](docs/upgrading.md#for-contributors) and run
@@ -451,6 +456,8 @@ and on every commit of both:
   `make ci`, with the end-to-end tests of `make test-integration`, `make proto-check`
   and `make proto-breaking`;
 - **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
+- **browser** is `make test-browser`, and has the pictures of the web console as an
+  artifact;
 - **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
   `make test-npm`;
 - **release-build** builds one binary of each kind and the image, the way a

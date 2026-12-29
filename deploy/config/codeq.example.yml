@@ -228,6 +228,14 @@ metrics:
   # METRICS_SAMPLE_INTERVAL_SECONDS.
   sampleIntervalSeconds: 15
 
+# === Web console ===
+# The console at /console/, on the port of the API. Off unless set. It asks for a
+# token and can do what the API lets that token do. A server before v0.9.0 does
+# not start with this group: set it once every node runs v0.9.0, and delete it
+# before a node goes back. See docs/console.md. Env: CONSOLE_ENABLED.
+# console:
+#   enabled: true
+
 # === Storage ===
 localArtifactsDir: /tmp/codeq-artifacts
 
