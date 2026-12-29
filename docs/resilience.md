@@ -596,3 +596,119 @@ only invariants with an open issue, and does not make its job red.
 - One cluster that runs for hours or days ([the soak](#the-soak)).
 - The gRPC streams (and with them the `TaskCancel` event) and absolute-expiry
   topics: the clients of the harness speak HTTP.
+
+## Report of a run
+
+The workflow `Chaos (nightly)`, started on 2026-12-29 with seed 6
+([run 52438704379](https://github.com/osvaldoandrade/codeq/actions/runs/52438704379)),
+on runners `ubuntu-latest` of GitHub with four CPUs. It ran on commit `fbd4f0f1d`:
+this change as it was before the report and before
+`TestChaos_KillInTheFirstMilliseconds`, on `06c8a3de8` of `main`, which is v0.8.0
+and the first changes of v0.9.0. The tables and figures below are copied from
+that run. A later run has its own in its summary.
+
+| Job | Result | Minutes |
+|---|---|---|
+| `chaos (long)` | success | 126 |
+| `chaos (soak)` | failure | 129 |
+| `chaos (clock)` | success | 3 |
+| `fuzz` | success | 12 |
+
+**The soak is red, and that is a finding.** Round 7 has one violation, I8: a node
+answered a read of a schedule with the state of fifteen seconds before. The node
+had been killed 28 ms after one of its starts. The start after that took its
+store for one that had been opened without Raft, built the state again from the
+log, and answered reads from what was rebuilt so far (#992). It is a defect of
+the server, repaired in the same release as this report, and
+`TestChaos_KillInTheFirstMilliseconds` repeats those early kills in every run
+of the short set since. The report shows the run as it was. A release needs a
+green run of this workflow on its own commit (#803).
+
+### The long set
+
+18 scenarios, 737,474 operations, 160,938 tasks and 1,927 faults; the nodes installed 6 snapshots of a leader and refused entries 203 times. Each row was checked against every invariant of [the list above](#invariants), and a scenario that passed then damaged a copy of its own record and required the checker to notice.
+
+| Scenario | Seed | Faults for | Operations | Tasks | Faults | A write was acknowledged again after (median, longest) | Snapshots installed | Entries refused | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| `TestChaos_FullDisk` | 6 | 5m0s | 47605 | 6895 | 150 | 557ms, 1.065s | 0 | 2 | passed |
+| `TestChaos_LeadersTogether` | 6 | 5m0s | 58852 | 13152 | 55 | 25ms, 4.016s | 0 | 23 | passed |
+| `TestChaos_MembersAcrossACut` | 6 | 5m0s | 42366 | 9902 | 124 | 26ms, 43ms | 0 | 18 | passed |
+| `TestChaos_MembersAcrossACutShards` | 6 | 5m0s | 44024 | 10123 | 91 | 21ms, 50ms | 1 | 49 | passed |
+| `TestChaos_KillLeader` | 6 | 5m0s | 51481 | 9457 | 181 | 39ms, 1.36s | 0 | 3 | passed |
+| `TestChaos_PartitionLeader` | 6 | 5m0s | 24073 | 5204 | 175 | 21ms, 39ms | 0 | 2 | passed |
+| `TestChaos_OneWayPartition` | 6 | 5m0s | 33533 | 7728 | 187 | 26ms, 59ms | 0 | 2 | passed |
+| `TestChaos_PauseFollower` | 6 | 5m0s | 30286 | 7173 | 187 | 26ms, 45ms | 0 | 2 | passed |
+| `TestChaos_PauseLeader` | 6 | 5m0s | 14727 | 3223 | 129 | 35ms, 2.143s | 0 | 2 | passed |
+| `TestChaos_RestartLoop` | 6 | 5m0s | 48036 | 11311 | 49 | 27ms, 39ms | 0 | 2 | passed |
+| `TestChaos_KillBeforeReady` | 6 | 5m0s | 45993 | 10692 | 108 | 28ms, 830ms | 0 | 2 | passed |
+| `TestChaos_FollowerCatchUp` | 6 | 5m0s | 45732 | 10827 | 31 | 30ms, 41ms | 0 | 2 | passed |
+| `TestChaos_RestoreBackup` | 6 | 5m0s | 40098 | 8372 | 123 | 29ms, 2.14s | 2 | 4 | passed |
+| `TestChaos_ReplaceMember` | 6 | 5m0s | 41848 | 9826 | 121 | 25ms, 92ms | 0 | 21 | passed |
+| `TestChaos_LoseDisk` | 6 | 5m0s | 44568 | 8735 | 137 | 26ms, 61ms | 0 | 51 | passed |
+| `TestChaos_AttemptWithoutPortsIsVoid` | 6 | 5m0s | 425 | 77 | 1 | 40ms, 40ms | 0 | 2 | passed |
+| `TestChaos_Shards` | 6 | 5m0s | 42467 | 9795 | 72 | 28ms, 2.131s | 0 | 10 | passed |
+| `TestChaos_KillWhileASnapshotLoads` | 6 | 5m0s | 81360 | 18446 | 6 | 24ms, 38ms | 3 | 6 | passed |
+
+### The soak
+
+9 rounds, 803,331 operations, 181,923 tasks and 1,045 faults; the nodes installed 21 snapshots of a leader and refused entries 83 times.
+
+| Scenario | Seed | Faults for | Operations | Tasks | Faults | A write was acknowledged again after (median, longest) | Snapshots installed | Entries refused | Result |
+|---|---|---|---|---|---|---|---|---|---|
+| `TestChaos_Soak/round-1` | 7 | 10m0s | 87302 | 20057 | 118 | 26ms, 2.131s | 0 | 6 | passed |
+| `TestChaos_Soak/round-2` | 8 | 10m0s | 90857 | 20555 | 69 | 27ms, 2.127s | 3 | 11 | passed |
+| `TestChaos_Soak/round-3` | 9 | 10m0s | 83715 | 18821 | 184 | 23ms, 2.136s | 1 | 11 | passed |
+| `TestChaos_Soak/round-4` | 10 | 10m0s | 90881 | 20817 | 80 | 21ms, 2.141s | 3 | 11 | passed |
+| `TestChaos_Soak/round-5` | 11 | 10m0s | 81656 | 18329 | 171 | 25ms, 2.141s | 1 | 7 | passed |
+| `TestChaos_Soak/round-6` | 12 | 10m0s | 91042 | 20617 | 68 | 23ms, 2.131s | 3 | 13 | passed |
+| `TestChaos_Soak/round-7` | 13 | 10m0s | 89411 | 20581 | 125 | 24ms, 2.133s | 2 | 7 | **failed**: 1 violations, 0 problems |
+| `TestChaos_Soak/round-8` | 14 | 10m0s | 101913 | 23237 | 78 | 24ms, 2.129s | 6 | 11 | passed |
+| `TestChaos_Soak/round-9` | 15 | 10m0s | 86554 | 18909 | 152 | 26ms, 2.134s | 2 | 6 | passed |
+
+### The clock
+
+```
+03:41:03.503  the clock of the machine is moved by 30m0s, 30m0s in all
+after step 1, by 30m0s: the lease of 300 s was ended by the step: true
+after step 1, by 30m0s: the schedule with the defaults made 3 tasks, the one that catches up 104
+03:11:26.138  the clock of the machine is moved by -30m0s, 0s in all
+after step 2, by -30m0s: the lease of 300 s was ended by the step: false
+after step 2, by -30m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+01:11:57.080  the clock of the machine is moved by -2h0m0s, -2h0m0s in all
+after step 3, by -2h0m0s: the lease of 300 s was ended by the step: false
+after step 3, by -2h0m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+03:12:27.919  the clock of the machine is moved by 2h0m0s, 0s in all
+after step 4, by 2h0m0s: the lease of 300 s was ended by the step: true
+after step 4, by 2h0m0s: the schedule with the defaults made 0 tasks, the one that catches up 0
+05:12:39.277  the clock of the machine is moved by 2h0m0s, 2h0m0s in all
+after step 5, by 2h0m0s: the lease of 300 s was ended by the step: true
+after step 5, by 2h0m0s: the schedule with the defaults made 1 tasks, the one that catches up 102
+03:12:47.203  the clock of the machine is moved by -2h0m0s, 0s in all
+--- PASS: TestChaos_ClockSteps (131.77s)
+```
+
+### Fuzzing
+
+| Target | Package | Inputs run | Result |
+|---|---|---|---|
+| `FuzzParseCron` | `internal/application/schedules` | 401,501 | passed |
+| `FuzzResolveTenantID` | `internal/authclaims` | 3,341,565 | passed |
+| `FuzzIdempotencyKeyForms` | `internal/core/task` | 86,239 | passed |
+| `FuzzClaimWaitSeconds` | `internal/leaderforward` | 280,740 | passed |
+| `FuzzForwardTarget` | `internal/leaderforward` | 307,112 | passed |
+| `FuzzCanonicalPayload` | `internal/server/http/tasks` | 135,129 | passed |
+| `FuzzCreateExpiryContext` | `internal/server/http/tasks` | 137,537 | passed |
+| `FuzzStorageIdempotencyKey` | `internal/server/http/tasks` | 51,676 | passed |
+| `FuzzRead` | `internal/storage/queuekey` | 699,884 | passed |
+
+### What ran where
+
+- Everything above ran on runners of GitHub, the four jobs side by side and each
+  on a machine of its own: three server processes, the workload, the proxies
+  between the nodes and the checker together. The volumes of the scenarios that
+  fill one were tmpfs of 384 MiB.
+- These are the figures of one run with one seed. The workflow repeats it with
+  another seed every night, and puts its tables into the summary of each run.
+- Nothing here ran on machines of their own, on real disks or over a real
+  network. What that leaves out is under [Not covered](#not-covered).
+
