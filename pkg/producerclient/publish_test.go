@@ -154,10 +154,7 @@ func TestAMessageOnAStream(t *testing.T) {
 		s.stored(again(s), 0, domain.ErrPublishIncomplete)
 		s.stored(again(s), 0, domain.ErrInternal)
 		s.stored(again(s), 0, domain.ErrLeaderUnavailable)
-		other := st.open()
-		if other.Node == s.Node {
-			t.Error("the message went to the same node")
-		}
+		other := st.elsewhere(s)
 		other.stored(again(other), 3, nil)
 		if got := <-over; got.err != nil || got.Published != (Published{MessageID: first.MessageId, Tasks: 3}) {
 			t.Errorf("Publish returned %+v", got)

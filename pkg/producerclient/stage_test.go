@@ -75,6 +75,18 @@ func (st *stage) openAt(i int) side {
 	return welcomed(st.Node(i).Next())
 }
 
+// elsewhere does the same after the client has got a refusal on s, for which it goes to
+// another node at once. A node that is only silent is left as well, but later.
+func (st *stage) elsewhere(s side) side {
+	st.t.Helper()
+	began := time.Now()
+	next := st.open()
+	if took := time.Since(began); next.Node == s.Node || took > 100*time.Millisecond {
+		st.t.Errorf("after %v the client has gone from %s to %s", took, s.Node.Address, next.Node.Address)
+	}
+	return next
+}
+
 // streams returns the streams that the client opens until its test is over.
 func (st *stage) streams() iter.Seq[side] {
 	return func(yield func(side) bool) {
