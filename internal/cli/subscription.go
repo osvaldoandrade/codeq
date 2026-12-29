@@ -108,7 +108,7 @@ func (a *app) subscriptionDeleteCmd() *cobra.Command {
 		Use:   "delete <topic> <subscription>",
 		Short: "Delete a subscription",
 		Long: "Deletes a subscription. While tasks wait in its queue the server refuses that, unless --purge deletes them as\n" +
-			"well. It is no error when there is no such subscription.",
+			"well. The tasks that workers hold stay, and can be finished. It is no error when there is no such subscription.",
 		Example: "codeq topic subscription delete orders billing",
 		Args:    cobra.ExactArgs(2),
 		RunE: a.online(func(c *conn, args []string) error {
@@ -122,13 +122,17 @@ func (a *app) subscriptionDeleteCmd() *cobra.Command {
 			} else {
 				err = c.api.DeleteSubscription(c.within(answerIn), topic, name)
 			}
-			if err != nil {
+			switch {
+			case !purge && domain.CodeOf(err) == "subscription_in_use":
+				return c.about(nil, err, "codeq queue stats "+shellQuote(topic+":"+name)+" counts them, and --purge deletes them as well.")
+			case err != nil:
 				return err
+			default:
+				return c.say("The subscription %s of the topic %s is gone", name, topic)
 			}
-			return c.say("The subscription %s of the topic %s is gone", name, topic)
 		}),
 	}
-	cmd.Flags().BoolVar(&purge, "purge", false, "Delete the tasks in its queue as well. Needs the scope codeq:queues:manage too")
+	cmd.Flags().BoolVar(&purge, "purge", false, "Delete the tasks that wait in its queue as well. Needs the scope codeq:queues:manage too")
 	return a.asksFirst(cmd)
 }
 
@@ -145,10 +149,10 @@ func (c *conn) toUnsubscribe(topic, name string, purge bool) (string, error) {
 	q, err := c.api.QueueStats(c.within(answerIn), s.Command)
 	switch {
 	case errors.Is(err, domain.ErrForbidden): // that is another scope
-		return what + ", with every task in its queue.", nil
+		return what + ", with every task that waits in its queue.", nil
 	case err != nil:
 		return "", err
 	default:
-		return fmt.Sprintf("%s, with the tasks in its queue (%d).", what, q.Ready+q.Delayed+q.InProgress+q.DLQ), nil
+		return fmt.Sprintf("%s, with the tasks that wait in its queue (%d).", what, q.Ready+q.Delayed+q.DLQ), nil
 	}
 }
