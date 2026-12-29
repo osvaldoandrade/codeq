@@ -380,15 +380,31 @@ func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir 
 		// takes the newest one, which can have other values.
 		command = append(command, "--version", version)
 	}
-	return installBundle{
+	bundle := installBundle{
 		OutputDir: outDir,
 		Files:     []string{valuesPath},
 		Command: append(command,
 			"--namespace", opts.Namespace,
 			"--create-namespace",
 			"-f", valuesPath),
-	}, nil
+	}
+	if profile.Replicas > 1 {
+		bundle.Warnings = append(bundle.Warnings, "The nodes of the cluster replicate in plaintext, and values.yaml says that this is meant (config.raft.allowInsecure). "+
+			"Keep everyone but the nodes from port 7000, or give the nodes certificates: \"TLS\" in the README of the chart says how.")
+	}
+	return bundle, nil
 }
+
+// plaintextRaft is what the values of a cluster say about the port between its
+// nodes. codeq install has no certificates to give them, and neither the chart
+// nor the server goes on with plaintext there that nobody has said is meant.
+const plaintextRaft = `  # The nodes replicate the tasks on port 7000 in plaintext, and this says that
+  # it is meant. Something else has to keep everyone but the nodes from that port,
+  # such as networkPolicy.enabled or a service mesh. Better, give the nodes
+  # certificates and delete this: "TLS" in the README of the chart says how.
+  raft:
+    allowInsecure: true
+`
 
 func renderDockerInstallCompose() string {
 	return `name: codeq
@@ -525,6 +541,9 @@ func renderHelmInstallValues(opts installOptions, profile installProfile) string
     denyPrivateNetworks: false
 `
 		secrets += fmt.Sprintf("  producerAuthConfig: '%s'\n  workerAuthConfig: '%s'\n", devProducerAuthConfig, devWorkerAuthConfig)
+	}
+	if profile.Replicas > 1 {
+		auth += plaintextRaft
 	}
 	ingressBlock := "ingress:\n  enabled: false\n"
 	if strings.TrimSpace(opts.Domain) != "" {
