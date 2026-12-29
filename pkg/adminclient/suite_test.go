@@ -278,7 +278,6 @@ func TestQueues(t *testing.T) {
 
 func TestAllQueues(t *testing.T) {
 	s, c := startServer(t)
-	s.Allow("format") // only a server of v0.8.0 needs it
 	ctx := t.Context()
 	s.Create("a", "")
 	must(c.PauseQueue(ctx, "MAIL", "no paper"))(t)

@@ -25,9 +25,6 @@ type route struct {
 	operation string
 	call      func(ctx context.Context, c *Client) (any, error)
 	request   string
-	// former is a parameter of the request that only the servers of an earlier release
-	// need. The document does not have it any more.
-	former string
 	// answer is that of the server, unless the document has an example of one.
 	answer string
 	// result is what the call returns, unless it is the answer.
@@ -144,8 +141,7 @@ var routes = map[string]route{
 		call: func(ctx context.Context, c *Client) (any, error) {
 			return c.ListQueues(ctx, QueueQuery{AllTenants: true, Limit: 2, Cursor: "next"})
 		},
-		request: `GET /v1/codeq/admin/queues?allTenants=true&cursor=next&format=list&limit=2`,
-		former:  "format",
+		request: `GET /v1/codeq/admin/queues?allTenants=true&cursor=next&limit=2`,
 	},
 	"QueueStats": {
 		operation: "getQueue",
@@ -365,10 +361,6 @@ func fits(document *openapi.Document, r route) error {
 	if err != nil {
 		return err
 	}
-	if r.former != "" && !query.Has(r.former) {
-		return fmt.Errorf("the request has no %s", r.former)
-	}
-	query.Del(r.former)
 	return want.CheckRequest(query, []byte(body))
 }
 

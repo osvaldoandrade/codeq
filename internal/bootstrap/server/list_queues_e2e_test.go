@@ -137,7 +137,7 @@ func TestListQueuesE2E(t *testing.T) {
 }
 
 // TestListQueuesTakesTheFormatOfOldClientsE2E: v0.8.0 answers with the list only to
-// format=list. A client that still sends that gets the list, and no other value of the
+// format=list, so the clients of v0.9.0 send it. They get the list, and no other value of the
 // parameter gets it anything else.
 func TestListQueuesTakesTheFormatOfOldClientsE2E(t *testing.T) {
 	s := newBindingSuite(t)
