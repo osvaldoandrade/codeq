@@ -99,13 +99,21 @@ func TestEndingsOnTheStream(t *testing.T) {
 // has come.
 func TestATaskArrivesWhole(t *testing.T) {
 	at := time.Date(2026, 12, 25, 10, 0, 0, 5, time.UTC)
-	onStream := taskOnStream(&workerv1.Task{
+	sent := &workerv1.Task{
 		Id: "t-1", Command: "render", Payload: []byte(`{"page":1}`), Priority: 3, Webhook: "https://example.com/hook",
 		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantId: "tenant", LeaseUntil: timestamppb.New(time.Date(2026, 12, 25, 10, 1, 0, 0, time.UTC)),
 		CreatedAt: timestamppb.New(at), ExpiresAt: timestamppb.New(at.Add(time.Hour)), Metadata: map[string]string{"owner": "billing"},
 		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2, MessageId: "order-1", Subscription: "print",
 		DeadLetter: &workerv1.DeadLetter{SourceCommand: "draw", TaskId: "t-0", Attempts: 5, Error: "no disk", FailedAt: timestamppb.New(at), Path: []string{"order", "print"}},
-	})
+	}
+	// The second of two tasks has the text of its lease from the first.
+	r := &run{handling: t.Context()}
+	taken := r.takeOff([]*workerv1.Task{{LeaseUntil: sent.LeaseUntil}, sent})
+	onStream := taken[1].task
+	onStream.held = nil
+	for _, h := range taken {
+		h.release()
+	}
 	deadline := at.Add(time.Hour)
 	overHTTP := taskOf(&domain.Task{
 		ID: "t-1", Command: "render", Payload: `{"page":1}`, Priority: 3, Webhook: "https://example.com/hook",

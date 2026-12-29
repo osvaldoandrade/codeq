@@ -23,35 +23,36 @@ type Message[Out, In any, K comparable, A any] struct {
 	Body *Out
 	// Key says which answers are for the message.
 	Key K
+	// On is the link on which the message went out, the last one if there were several.
+	On *Link[Out, In, K, A]
 	// Again lets the message go out once more when a link ends without its answer. The
 	// server has to bear that it gets it twice.
 	Again bool
 	// Sound says that the caller has made sure that the body can be encoded: every text in
 	// it is UTF-8. Then nobody encodes it only to find that out.
 	Sound bool
-
 	// InBatch is for Protocol.Together, to say that the message went out with others.
 	InBatch bool
-	// On is the link on which the message went out, the last one if there were several.
-	On *Link[Out, In, K, A]
 	// Unclear says that a link has ended without the answer, so that the message may
 	// have been applied before the one that was answered.
 	Unclear bool
 
+	sent bool // on the link that it is on
+	gone bool // nobody waits for the answer any more
+	// awaited says that somebody waits for the answer, which a message gets once at most:
+	// the caller of Call at answered, or the one of Wait for the batch that it is in. has
+	// says that got is the answer.
+	awaited bool
+	has     bool
+
 	number uint64 // the order in which the calls began
 	size   int
 	at     time.Time // when it went out
-	sent   bool      // on the link that it is on
-	gone   bool      // nobody waits for the answer any more
 	// next is the message with the same key that went out after this one.
-	next *Message[Out, In, K, A]
-	// awaited says that somebody waits for the answer, which a message gets once at most:
-	// the caller of Call at answered, or the one of Wait for the batch that it is in.
-	awaited  bool
+	next     *Message[Out, In, K, A]
 	answered chan reply[A]
 	in       *Batch[Out, In, K, A]
 	got      reply[A]
-	has      bool
 }
 
 type reply[A any] struct {
@@ -247,10 +248,12 @@ func (l *Link[Out, In, K, A]) Over() <-chan struct{} { return l.over }
 // Post sends a message that has no answer of its own (locked). The body can be one that
 // was posted before, if nobody changes it.
 func (l *Link[Out, In, K, A]) Post(body *Out) {
-	m := &Message[Out, In, K, A]{}
+	var m *Message[Out, In, K, A]
 	if n := len(l.posted); n > 0 {
 		m, l.posted[n-1] = l.posted[n-1], nil
 		l.posted = l.posted[:n-1]
+	} else {
+		m = &Message[Out, In, K, A]{}
 	}
 	m.Body = body
 	l.push(m)

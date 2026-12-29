@@ -90,11 +90,19 @@ func (hs *holdings) takeOff(r *run, tasks []*workerv1.Task) []*holding {
 	}
 	now := time.Now()
 	all, taken := make([]holding, len(tasks)), make([]*holding, len(tasks))
+	// The leases of tasks that were claimed together mostly end together, and the text
+	// of that time is written once.
+	var until time.Time
+	var text string
 	for i, p := range tasks {
 		h := &all[i]
 		h.task = taskOnStream(p)
+		if end := timeOf(p.GetLeaseUntil()); end != until || i == 0 {
+			until, text = end, leaseText(p)
+		}
+		h.task.LeaseUntil = text
 		claimed := claimedOnStream(p)
-		h.begin(r, leaseFrom(claimed, timeOf(p.GetLeaseUntil())), clock{there: claimed, here: now})
+		h.begin(r, leaseFrom(claimed, until), clock{there: claimed, here: now})
 		taken[i] = h
 	}
 	hs.keep(taken)

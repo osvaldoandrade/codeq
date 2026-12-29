@@ -135,16 +135,17 @@ type several struct {
 // joined returns what goes out for the n results among these messages: the one itself, or
 // a message with all of them.
 func joined(messages []*message, n int) *workerv1.WorkerEvent {
-	out := &several{}
-	if n > 1 {
-		out.batch.Results = make([]*workerv1.Result, 0, n)
+	if n == 1 {
+		for _, m := range messages {
+			if m.Body.GetResult() != nil {
+				return m.Body
+			}
+		}
 	}
+	out := &several{}
+	out.batch.Results = make([]*workerv1.Result, 0, n)
 	for _, m := range messages {
-		switch result := m.Body.GetResult(); {
-		case result == nil:
-		case n == 1:
-			return m.Body
-		default:
+		if result := m.Body.GetResult(); result != nil {
 			out.batch.Results, m.InBatch = append(out.batch.Results, result), true
 		}
 	}

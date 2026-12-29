@@ -515,7 +515,7 @@ func timeOf(t *timestamppb.Timestamp) time.Time {
 	return t.AsTime()
 }
 
-// taskOnStream returns the task that the stream has assigned.
+// taskOnStream returns the task that the stream has assigned, but for its LeaseUntil.
 func taskOnStream(p *workerv1.Task) Task {
 	task := Task{
 		ID:               p.GetId(),
@@ -528,7 +528,6 @@ func taskOnStream(p *workerv1.Task) Task {
 		MaxDeferrals:     int(p.GetMaxDeferrals()),
 		TenantID:         p.GetTenantId(),
 		Webhook:          p.GetWebhook(),
-		LeaseUntil:       leaseText(p),
 		CreatedAt:        timeOf(p.GetCreatedAt()),
 		Metadata:         p.GetMetadata(),
 		TraceParent:      p.GetTraceParent(),
