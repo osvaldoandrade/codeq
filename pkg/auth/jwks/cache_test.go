@@ -300,8 +300,9 @@ func TestStallKeepsLastGoodSetWithinBoundThen503(t *testing.T) {
 	// Past the refresh interval: the token is accepted from the cached set
 	// without waiting for the stalled identity provider.
 	h.clock.Advance(h.v.refreshInterval + time.Second)
+	token := h.token(t, keys[0], "k1") // signed before any timing
 	started := time.Now()
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+	if _, err := h.v.Validate(token); err != nil {
 		t.Fatalf("cached valid token rejected during stall: %v", err)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
