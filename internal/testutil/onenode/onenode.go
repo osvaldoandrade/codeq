@@ -45,8 +45,9 @@ type Server struct {
 	// Net is what clients can connect through.
 	Net Network
 
-	t    *testing.T
-	http *httptest.Server
+	t       *testing.T
+	http    *httptest.Server
+	checked *openapi.Checked
 }
 
 // New starts a server and stops it at the end of the test. The changes are made to its
@@ -107,12 +108,16 @@ func (s *Server) Start() {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.App = app
-	s.http = &httptest.Server{Listener: listener, Config: &http.Server{Handler: openapi.Check(s.t, app.Engine), ReadHeaderTimeout: time.Minute}}
+	s.App, s.checked = app, openapi.Check(s.t, app.Engine)
+	s.http = &httptest.Server{Listener: listener, Config: &http.Server{Handler: s.checked, ReadHeaderTimeout: time.Minute}}
 	s.http.Start()
 	wait.Listening(s.t, s.Config.WorkerStreamAddr)
 	wait.Listening(s.t, s.Config.ProducerStreamAddr)
 }
+
+// Allow lets the requests have parameters and fields with these names, which the document
+// does not mention. It holds until the server stops.
+func (s *Server) Allow(names ...string) { s.checked.Allow(names...) }
 
 // Stop ends the server and its connections.
 func (s *Server) Stop() {

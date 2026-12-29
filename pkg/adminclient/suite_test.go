@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/onenode"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/adminclient"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -23,9 +27,9 @@ import (
 
 const command = onenode.Command
 
-func startServer(t *testing.T) (*onenode.Server, *adminclient.Client) {
+func startServer(t *testing.T, change ...func(*config.Config)) (*onenode.Server, *adminclient.Client) {
 	t.Helper()
-	s := onenode.New(t)
+	s := onenode.New(t, change...)
 	c, err := adminclient.New(adminclient.Config{HTTPBaseURL: "http://" + s.Address, Token: onenode.Token, Insecure: true, HTTPTransport: s.Net.HTTP()})
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +60,18 @@ func all[T any](t *testing.T, items iter.Seq2[T, error]) []T {
 		found = append(found, item)
 	}
 	return found
+}
+
+// expectNames fails the test unless the items of a list have these names, in this order.
+func expectNames[T any](t *testing.T, items iter.Seq2[T, error], name func(T) string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, item := range all(t, items) {
+		got = append(got, name(item))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the list has %q, want %q", got, want)
+	}
 }
 
 // fail has a worker fail a task for good.
@@ -94,6 +110,13 @@ func TestTopics(t *testing.T) {
 	if _, err := c.PutTopic(ctx, "orders", adminclient.TopicPolicy{MaxAttempts: 1}); domain.CodeOf(err) != domain.ErrValidationFailed.Code {
 		t.Errorf("a topic without priorities: %v", err)
 	}
+	for _, name := range []string{"returns", "invoices"} {
+		must(c.PutTopic(ctx, name, policy))(t)
+	}
+	if page := must(c.ListTopics(ctx, adminclient.TopicQuery{Limit: 2}))(t); len(page.Topics) != 2 || page.NextCursor == "" || !reflect.DeepEqual(page.Topics[0].Policy, policy) {
+		t.Errorf("a page of 2 topics is %+v", page)
+	}
+	expectNames(t, c.Topics(ctx, adminclient.TopicQuery{Limit: 2}), func(topic *adminclient.Topic) string { return topic.Name }, "invoices", "orders", "returns")
 	for range 2 {
 		if err := c.DeleteTopic(ctx, "orders"); err != nil {
 			t.Error(err)
@@ -118,12 +141,11 @@ func TestSchedules(t *testing.T) {
 	for _, name := range []string{"weekly", "daily"} {
 		must(c.PutSchedule(ctx, name, adminclient.ScheduleSpec{Cron: "@hourly", Command: "SYNC"}))(t)
 	}
-	var names []string
-	for _, schedule := range all(t, c.Schedules(ctx, adminclient.ScheduleQuery{})) {
-		names = append(names, schedule.Name)
+	if page := must(c.ListSchedules(ctx, adminclient.ScheduleQuery{Limit: 2}))(t); len(page.Schedules) != 2 || page.NextCursor == "" {
+		t.Errorf("a page of 2 schedules is %+v", page)
 	}
-	if want := []string{"daily", "nightly", "weekly"}; !slices.Equal(names, want) {
-		t.Errorf("the schedules are %q, want %q", names, want)
+	for _, q := range []adminclient.ScheduleQuery{{}, {Limit: 2}} {
+		expectNames(t, c.Schedules(ctx, q), func(schedule *adminclient.Schedule) string { return schedule.Name }, "daily", "nightly", "weekly")
 	}
 
 	task := must(c.RunSchedule(ctx, "nightly"))(t)
@@ -195,6 +217,29 @@ func TestQueues(t *testing.T) {
 	}
 }
 
+func TestAllQueues(t *testing.T) {
+	s, c := startServer(t)
+	s.Allow("format") // only a server of v0.8.0 needs it
+	ctx := t.Context()
+	s.Create("a", "")
+	must(c.PauseQueue(ctx, "MAIL", "no paper"))(t)
+	must(c.PauseQueue(ctx, "PRINT", ""))(t)
+	page := must(c.ListQueues(ctx, adminclient.QueueQuery{Limit: 2}))(t)
+	if len(page.Queues) != 2 || page.NextCursor == "" {
+		t.Fatalf("a page of 2 queues is %+v", page)
+	}
+	if queue := page.Queues[0]; queue.Ready != 1 || queue.Paused || queue.TenantID != "" {
+		t.Errorf("the queue with the task is %+v", queue)
+	}
+	if queue := page.Queues[1]; queue.Ready != 0 || !queue.Paused || queue.PauseReason != "no paper" {
+		t.Errorf("the paused queue is %+v", queue)
+	}
+	expectNames(t, c.Queues(ctx, adminclient.QueueQuery{Limit: 2}), func(queue *domain.QueueStats) string { return string(queue.Command) }, "generate_master", "mail", "print")
+	if _, err := c.ListQueues(ctx, adminclient.QueueQuery{AllTenants: true}); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("the queues of every tenant without the scope: %v", err)
+	}
+}
+
 func TestTasks(t *testing.T) {
 	s, c := startServer(t)
 	ctx := t.Context()
@@ -261,6 +306,52 @@ func TestCleanup(t *testing.T) {
 			t.Fatalf("%d tasks were deleted, and the only one is there: %v", deleted, err)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestCallbacks(t *testing.T) {
+	var up atomic.Bool
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(receiver.Close)
+	s, c := startServer(t, func(cfg *config.Config) {
+		cfg.ResultWebhookMaxAttempts = 1
+		cfg.Webhooks.AllowedHosts = []string{"127.0.0.1"}
+	})
+	ctx := t.Context()
+	for _, id := range []string{"a", "b", "c"} {
+		s.Create(id, fmt.Sprintf(`,"webhook":%q`, receiver.URL))
+		must(c.CancelTask(ctx, id, ""))(t)
+	}
+	var failed []*adminclient.Callback
+	wait.Until(t, wait.DefaultTimeout, "the server to give the callbacks up", func() bool {
+		failed = all(t, c.Callbacks(ctx, adminclient.CallbackQuery{State: "failed", Limit: 2}))
+		return len(failed) == 3
+	})
+	for _, callback := range failed {
+		if callback.Type != "task.cancelled" || callback.State != "failed" || callback.Command != command || callback.Webhook != receiver.URL ||
+			callback.Attempts != 1 || callback.LastError == "" || callback.LastAttemptAt == nil || callback.NextAttemptAt != nil || time.Since(callback.OccurredAt) > time.Minute {
+			t.Errorf("the callback is %+v", callback)
+		}
+	}
+	if page := must(c.ListCallbacks(ctx, adminclient.CallbackQuery{State: "failed", Limit: 2}))(t); len(page.Callbacks) != 2 || page.NextCursor == "" {
+		t.Errorf("a page of 2 callbacks is %+v", page)
+	}
+
+	up.Store(true)
+	if err := c.RedeliverCallback(ctx, failed[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	wait.Until(t, wait.DefaultTimeout, "the callback to arrive", func() bool {
+		return errors.Is(c.RedeliverCallback(ctx, failed[0].ID), domain.ErrNotFound)
+	})
+	expectNames(t, c.Callbacks(ctx, adminclient.CallbackQuery{State: "failed"}), func(callback *adminclient.Callback) string { return callback.TaskID }, failed[1].TaskID, failed[2].TaskID)
+	expectNames(t, c.Callbacks(ctx, adminclient.CallbackQuery{State: "pending"}), func(callback *adminclient.Callback) string { return callback.TaskID })
+	if _, err := c.ListCallbacks(ctx, adminclient.CallbackQuery{}); !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("a list without a state: %v", err)
 	}
 }
 

@@ -44,6 +44,7 @@ type TaskQuery struct {
 // lower case. A queue is there while it has a task that waits, runs or is
 // dead-lettered, and while it is paused.
 func (c *Client) ListQueues(ctx context.Context, q QueueQuery) (*QueuePage, error) {
+	// A server of v0.8.0 lists its queues only in this format. Later ones do not look at it.
 	r := request(http.MethodGet, queuesPath).where("format", "list").where("allTenants", flag(q.AllTenants)).page(q.Limit, q.Cursor)
 	r.Wait = bulkTime
 	page, err := fetch[QueuePage](ctx, c, r)
