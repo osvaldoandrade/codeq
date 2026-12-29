@@ -661,14 +661,20 @@ func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b,
 
 // commitCounted is the one way a write leaves this DB, and the numbers of
 // waiting tasks follow it. For known and places see shardCount.begin.
+//
+// The HTTP server survives a handler that panics. When it did so in the middle of
+// a write, nobody knows whether the write was made, and the numbers do not follow
+// it. The next recount puts them right, and it must not wait for this write.
 func (d *DB) commitCounted(b *pebbledb.Batch, known bool, places []*place) error {
 	d.noteWrite()
 	counted, err := d.waiting.begin(b, known, places)
 	if err != nil {
 		return err
 	}
+	written := false
+	defer func() { counted.end(written) }()
 	err = d.write(b)
-	counted.end(err == nil)
+	written = err == nil
 	return err
 }
 

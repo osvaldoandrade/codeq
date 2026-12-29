@@ -94,6 +94,13 @@ func (r *TaskRepository) release(taskID string) {
 	r.noteFootprintLocked()
 }
 
+// releaseAll gives back what reserveFree has returned.
+func (r *TaskRepository) releaseAll(held map[string]struct{}) {
+	for id := range held {
+		r.release(id)
+	}
+}
+
 // lockDelayed takes the delayed tasks of (cmd, tenant), waiting while the
 // delayed sweep has them, so the sweep cannot move a task out of that bucket
 // until the returned unlock runs.
@@ -118,11 +125,7 @@ func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*do
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, err
 	}
-	if err := r.reserve(ctx, taskID); err != nil {
-		return nil, err
-	}
 	task, seq, err := r.requeueReserved(ctx, taskID)
-	r.release(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +135,10 @@ func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*do
 }
 
 func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*domain.Task, uint64, error) {
+	if err := r.reserve(ctx, taskID); err != nil {
+		return nil, 0, err
+	}
+	defer r.release(taskID)
 	stripe := r.db.lockTask(taskID)
 	defer stripe.Unlock()
 	task, err := r.Get(ctx, taskID)
@@ -245,18 +252,7 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 	if err != nil || len(keys) == 0 {
 		return 0, nil, err
 	}
-	held := r.reserveFree(keys)
-	stripes := r.db.lockTasks(slices.Collect(maps.Keys(held)))
-	b := r.db.Batch()
-	defer b.Close()
-	staged, err := r.stageDLQEntries(b, cmd, tenantID, keys, held)
-	if err == nil {
-		err = r.db.CommitBatch(b)
-	}
-	stripes.Unlock()
-	for id := range held {
-		r.release(id)
-	}
+	staged, err := r.requeueEntries(cmd, tenantID, keys)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -264,6 +260,22 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 		r.publish(s.task, s.seq)
 	}
 	return len(staged), keys[len(keys)-1], nil
+}
+
+// requeueEntries moves the dead letters of keys back in one commit, all but those that
+// somebody else has in hand. It returns them for the caller to publish.
+func (r *TaskRepository) requeueEntries(cmd domain.Command, tenantID string, keys [][]byte) ([]readyTask, error) {
+	held := r.reserveFree(keys)
+	defer r.releaseAll(held)
+	stripes := r.db.lockTasks(slices.Collect(maps.Keys(held)))
+	defer stripes.Unlock()
+	b := r.db.Batch()
+	defer b.Close()
+	staged, err := r.stageDLQEntries(b, cmd, tenantID, keys, held)
+	if err != nil {
+		return nil, err
+	}
+	return staged, r.db.CommitBatch(b)
 }
 
 // dlqKeysAfter returns up to want dead-letter keys of (cmd, tenant) that
