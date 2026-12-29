@@ -92,7 +92,7 @@ func (c *memberCluster) awaitServing() {
 func (c *memberCluster) stopWithFormat(n *versionNode, want int) {
 	c.t.Helper()
 	n.stop()
-	stores, err := openPebbleShards(pebbleConfig{Path: n.dir, NumShards: c.shards}, testSizing(), openedDirectory(c.t, n.dir, c.shards))
+	stores, err := openPebbleShards(pebbleConfig{Path: n.dir, NumShards: c.shards}, testSizing(), openedDirectory(c.t, n.dir, c.shards), true)
 	if err != nil {
 		c.t.Fatal(err)
 	}

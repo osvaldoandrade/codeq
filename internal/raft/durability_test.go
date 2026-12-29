@@ -67,7 +67,7 @@ func TestDurableRaftStorageLayersSyncActualWAL(t *testing.T) {
 	defer db.Close()
 	w := walsync.NewWriter(db, true)
 	logs, stable, fsm := newLogStore(w), newStableStore(w), newFSM(w)
-	fsm.snapshots = &memSnapshots{}
+	fsm.log, fsm.snapshots = logs, &memSnapshots{}
 	assertSync := func(name string, run func() error) {
 		t.Helper()
 		before := syncs.Load()

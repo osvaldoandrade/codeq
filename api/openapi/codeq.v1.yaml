@@ -2579,10 +2579,10 @@ paths:
         the node has caught up with the leaders since it started. So a node that
         waits to be added is not ready, nor is an empty one that still asks the
         others whether it was a member before, nor one that still applies what it
-        has missed or that loads a snapshot of a shard. It answers `503`
-        otherwise, and while the server shuts down. The answer takes a second at
-        most. Use it for readiness probes, and not for liveness probes: a restart
-        does not bring back a leader.
+        has missed, applies its log again, or loads a snapshot of a shard. It
+        answers `503` otherwise, and while the server shuts down. The answer takes
+        a second at most. Use it for readiness probes, and not for liveness probes:
+        a restart does not bring back a leader.
       security: []
       responses:
         '200':
@@ -3610,8 +3610,9 @@ components:
     ReadUnavailable:
       description: |
         - `leader_unavailable`: the node that got the request is no member of its
-          Raft cluster, or is loading a snapshot of the tasks. Send the request to
-          another node.
+          Raft cluster, or does not have the tasks yet, because it is loading a
+          snapshot of them or applying its log again. Send the request to another
+          node.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
       headers:
@@ -3696,8 +3697,9 @@ components:
     FeatureReadUnavailable:
       description: |
         - `leader_unavailable`: the node that got the request is no member of its
-          Raft cluster, does not reach the leader, or is loading a snapshot of the
-          tasks. Send the request to another node.
+          Raft cluster, does not reach the leader, or does not have the tasks yet,
+          because it is loading a snapshot of them or applying its log again. Send
+          the request to another node.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message

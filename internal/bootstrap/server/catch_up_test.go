@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
@@ -29,11 +31,12 @@ func (r fakeReplica) Behind() (uint64, error) { return r.entries, r.err }
 func TestWhatANodeLacks(t *testing.T) {
 	t.Parallel()
 	var (
-		whole   = fakeReplica{}
-		near    = fakeReplica{entries: membership.MaxLag}
-		far     = fakeReplica{entries: membership.MaxLag + 1}
-		silent  = fakeReplica{err: raftpkg.ErrLeaderSilent}
-		loading = fakeReplica{err: &raftpkg.SnapshotLoadingError{}}
+		whole     = fakeReplica{}
+		near      = fakeReplica{entries: membership.MaxLag}
+		far       = fakeReplica{entries: membership.MaxLag + 1}
+		silent    = fakeReplica{err: raftpkg.ErrLeaderSilent}
+		loading   = fakeReplica{err: &raftpkg.UnfinishedError{}}
+		replaying = fakeReplica{err: &raftpkg.UnfinishedError{Replaying: true}}
 	)
 	const unheard = "the leader has not said yet how far the log is"
 	c := &catchUp{}
@@ -45,11 +48,13 @@ func TestWhatANodeLacks(t *testing.T) {
 		{[]replica{silent, silent}, "shard 0: " + unheard + ", shard 1: " + unheard},
 		{[]replica{far, silent}, "shard 0: 1001 entries behind, shard 1: " + unheard},
 		{[]replica{whole, loading}, "shard 1: loading a snapshot"},
+		{[]replica{replaying, whole}, "shard 0: applying its log again"},
 		{[]replica{whole, far}, "shard 1: 1001 entries behind"},
 		{[]replica{far, whole}, "shard 0: 1001 entries behind"}, // all of them, at one look
 		{[]replica{near, whole}, ""},
 		{[]replica{far, silent}, ""}, // it was there once
 		{[]replica{far, loading}, "shard 1: loading a snapshot"},
+		{[]replica{far, replaying}, "shard 1: applying its log again"},
 		{[]replica{far, silent}, ""},
 	} {
 		c.replicas = look.shards
@@ -214,17 +219,88 @@ func TestNobodyReadsAStoreThatASnapshotFills(t *testing.T) {
 	s.apply[node.id].Open()
 	wait.Until(t, 30*time.Second, "a snapshot on its way into the store", func() bool { return load.Waiting() == 1 })
 
-	for _, path := range reads {
-		if got := s.call(node, http.MethodGet, path, ""); got.err != nil || got.status != http.StatusServiceUnavailable || !strings.Contains(got.body, `"error":"leader_unavailable"`) {
-			t.Errorf("GET %s = %d %s (%v), want 503 leader_unavailable", path, got.status, got.body, got.err)
-		}
-	}
+	s.unavailable(t, node, reads)
 	if status, body := healthGet(t, node.server.URL, "/readyz"); status != http.StatusServiceUnavailable || body != bodyLacks("shard 0: loading a snapshot") {
 		t.Errorf("GET /readyz = %d %s", status, body)
 	}
 
 	load.Open()
 	node.awaitReport(t, http.StatusOK, ready)
+	for _, path := range reads {
+		s.must(t, node, http.StatusOK, http.MethodGet, path, "")
+	}
+}
+
+// unavailable fails unless a node answers every read with 503 leader_unavailable.
+func (s *newLeaderSuite) unavailable(t *testing.T, node *raftTestNode, reads []string) {
+	t.Helper()
+	for _, path := range reads {
+		if got := s.call(node, http.MethodGet, path, ""); got.err != nil || got.status != http.StatusServiceUnavailable || !strings.Contains(got.body, `"error":"leader_unavailable"`) {
+			t.Errorf("GET %s = %d %s (%v), want 503 leader_unavailable", path, got.status, got.body, got.err)
+		}
+	}
+}
+
+// A node that applies its log again begins with the state of its newest snapshot, or with
+// a mix of two. It has answered from a newer one before. It serves meanwhile, and nobody
+// may read there that a task is gone that this node has shown.
+func TestNobodyReadsAStateThatTheNodeHadLeftBehind(t *testing.T) {
+	s := startNewLeaderSuite(t)
+	leader, others := s.leader(t)
+	node := others[0]
+	dir := filepath.Join(s.dir, node.id)
+	reads := []string{"/tasks/early", "/tasks/late", "/admin/queues/SYNC", "/admin/queues/SYNC/tasks?state=ready"}
+	create := func(id string) {
+		t.Helper()
+		s.must(t, leader, http.StatusAccepted, http.MethodPost, "/tasks", fmt.Sprintf(`{"command":"SYNC","payload":{},"taskId":%q}`, id))
+		wait.Until(t, wait.DefaultTimeout, node.id+" to have the task", func() bool { return s.call(node, http.MethodGet, "/tasks/"+id, "").status == http.StatusOK })
+	}
+	create("early")
+	if err := node.group().Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	create("late")
+
+	again := func(between func()) *raftTestNode {
+		t.Helper()
+		if err := node.shutdown(); err != nil {
+			t.Fatal(err)
+		}
+		between()
+		back := s.start(t, node.id)
+		s.nodes = append(s.nodes, back)
+		return back
+	}
+	s.apply[node.id].Close()
+	node = again(func() { editRaw(t, dir, func(*pebbledb.DB) error { return nil }) }) // as another release would
+	if at := node.group().StartPoint(); at.Replay == "" || at.Snapshot == 0 {
+		t.Fatalf("started at %+v, want a snapshot and the log after it", at)
+	}
+	s.unavailable(t, node, reads)
+	wait.Until(t, wait.DefaultTimeout, "the leader to say how much of the log is committed", func() bool { return s.apply[node.id].Waiting() == 1 })
+	s.unavailable(t, node, reads)
+	if status, body := healthGet(t, node.server.URL, "/readyz"); status != http.StatusServiceUnavailable || body != bodyLacks("shard 0: applying its log again") {
+		t.Errorf("GET /readyz = %d %s", status, body)
+	}
+	s.apply[node.id].Open()
+	node.awaitReport(t, http.StatusOK, ready)
+	for _, path := range reads {
+		s.must(t, node, http.StatusOK, http.MethodGet, path, "")
+	}
+
+	// Starts that end before the group opens leave everything as it was.
+	node = again(func() {
+		for range 2 {
+			stores, err := openPebbleShards(pebbleConfig{Path: dir, NumShards: 1}, testSizing(), openedDirectory(t, dir, 1), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closePebbleDBs(stores)
+		}
+	})
+	if at := node.group().StartPoint(); at.Replay != "" || at.Resumed == 0 {
+		t.Errorf("started at %+v, want that it goes on from its store", at)
+	}
 	for _, path := range reads {
 		s.must(t, node, http.StatusOK, http.MethodGet, path, "")
 	}

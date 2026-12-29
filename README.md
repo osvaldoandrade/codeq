@@ -747,7 +747,8 @@ from each other. The listing of a follower can therefore miss a topic that was j
 created, still have one that was deleted, and show the policy before a change. When
 that matters, ask the leader of the first shard: `GET /v1/codeq/raft/status` names it
 under `shardIdx` 0. A node that has to load a snapshot first, because it was away for
-long, answers `503` `leader_unavailable` until it has the whole catalog.
+long, or to [apply its log again](docs/storage-safety.md#restart-of-a-raft-voter)
+answers `503` `leader_unavailable` until it has the whole catalog.
 
 ### Publish to several consumers
 

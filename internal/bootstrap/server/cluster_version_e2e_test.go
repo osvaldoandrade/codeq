@@ -469,7 +469,7 @@ func TestEveryShardIsMarkedWithTheCluster(t *testing.T) {
 	id := c.waitVersion(clusterversion.Build().Max)
 	for _, n := range c.nodes {
 		n.stop()
-		stores, err := openPebbleShards(pebbleConfig{Path: n.dir, NumShards: 3}, testSizing(), openedDirectory(t, n.dir, 3))
+		stores, err := openPebbleShards(pebbleConfig{Path: n.dir, NumShards: 3}, testSizing(), openedDirectory(t, n.dir, 3), true)
 		if err != nil {
 			t.Fatal(err)
 		}
