@@ -20,18 +20,16 @@ type SubmitResultRequest struct {
 	Artifacts []ArtifactIn   `json:"artifacts,omitempty"`
 }
 
-// ArtifactIn is a file a worker attaches to a result, either inline
-// (ContentBase64) or by reference (URL).
+// ArtifactIn names a file that belongs to a result, by the URL where the worker
+// has stored it. The server keeps the two and never reads the file.
 type ArtifactIn struct {
-	// Name of an inline artifact is a path that stays with the result, such as
-	// log.txt or logs/out.txt.
-	Name          string `json:"name" binding:"required"`
-	URL           string `json:"url,omitempty"`
-	ContentBase64 string `json:"contentBase64,omitempty"`
-	ContentType   string `json:"contentType,omitempty"`
+	Name string `json:"name" binding:"required"`
+	URL  string `json:"url,omitempty"`
 }
 
-// ArtifactOut is a stored artifact as returned to the producer.
+// ArtifactOut is an artifact as returned to the producer. A result from before
+// v1.0.0 can have one with a file:// URL: the server stored files then, each on
+// the disk of the node that took the result.
 type ArtifactOut struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`

@@ -116,8 +116,8 @@ Increasing it never authorizes additional infrastructure automatically.
 
 For an isolated process test, build `go build -o <test-binary> ./cmd/server`.
 Start a test-owned JWKS HTTP server with a disposable RSA key (publish only its
-public JWK with `kid`, `n`, `e`). Set `PORT`, `LOCAL_ARTIFACTS_DIR`,
-`PERSISTENCE_PROVIDER=pebble`, the JSON `PERSISTENCE_CONFIG` above,
+public JWK with `kid`, `n`, `e`). Set `PORT`, `PERSISTENCE_PROVIDER=pebble`, the JSON
+`PERSISTENCE_CONFIG` above,
 `IDENTITY_JWKS_URL`, `WORKER_JWKS_URL`, `IDENTITY_ISSUER`, `WORKER_ISSUER` and
 `WORKER_AUDIENCE=codeq-worker` for the test fixture. Explicit auth provider JSON:
 

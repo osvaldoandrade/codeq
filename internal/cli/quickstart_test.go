@@ -155,7 +155,6 @@ func serveStack(t *testing.T, client *http.Client, env map[string]string) (url s
 		t.Setenv(name, value)
 	}
 	t.Setenv("PERSISTENCE_CONFIG", `{"path":`+strconv.Quote(filepath.Join(t.TempDir(), "pebble"))+`}`)
-	t.Setenv("LOCAL_ARTIFACTS_DIR", t.TempDir())
 	t.Setenv("STORAGE_RESERVE_BYTES", "0")
 	t.Setenv("STORAGE_ADMISSION_MAX_USED_FRACTION", "1")
 	t.Setenv("TRACING_ENABLED", "false")

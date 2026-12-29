@@ -33,7 +33,6 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 		Env:                             "dev",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

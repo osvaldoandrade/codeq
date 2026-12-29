@@ -18,7 +18,7 @@ check who built it.
 - [Upgrades](#upgrades), and [moving from the chart of v0.7.0](#moving-from-the-chart-of-v070)
 - [From a single node to a cluster](#from-a-single-node-to-a-cluster)
 - [Volumes](#volumes): [a lost volume](#a-lost-volume), [more disk](#more-disk),
-  uninstalling
+  [volumes for artifacts](#volumes-for-artifacts), uninstalling
 - [Metrics and network policy](#metrics-and-network-policy)
 
 ## Install
@@ -390,7 +390,8 @@ many entries it is behind. Under load that can take minutes, or not come to an e
   the cluster goes on. Add one of the two to your values, as [TLS](#tls) says,
   and upgrade again.
 - Give your values with `-f`. `--reuse-values` goes on with the defaults of the
-  chart that you had, and a new chart can need values it did not have.
+  chart that you had. A new chart can need values it did not have, and refuse
+  one that is gone.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.
   Whoever runs Helm has to be allowed to list Deployments, StatefulSets, Pods and
   volume claims in the namespace. The role `edit` of Kubernetes is enough. A tool that
@@ -525,10 +526,8 @@ your choice then, and the new release gets it with
 
 ## Volumes
 
-A single node has the claims `codeq-pebble`, with the tasks, and `codeq-artifacts`
-if `persistence.artifacts.enabled` is set. Each node of a cluster has its own:
-`pebble-codeq-0`, `pebble-codeq-1` and so on. Artifacts, the files a worker sends
-with a result, are only on the node that took the result.
+A single node has the claim `codeq-pebble` with the tasks. Each node of a cluster has
+its own: `pebble-codeq-0`, `pebble-codeq-1` and so on.
 
 **In a cluster a task is on the disks of most nodes before its producer has the
 answer.** So a crash of all nodes loses none, and the disks decide how long a write
@@ -581,6 +580,26 @@ for node in 0 1 2; do
 done
 kubectl delete statefulset codeq --cascade=orphan
 helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
+```
+
+### Volumes for artifacts
+
+Up to v0.9.0 the server could store files that workers sent with a result. With
+`persistence.artifacts.enabled` the chart made a volume for them: the claim
+`codeq-artifacts` of a single node, or `artifacts-codeq-0` and so on in a cluster. The
+server uses neither since v1.0.0. No upgrade deletes them, so delete the claims when you
+need none of the files any more.
+
+In a cluster, first leave `persistence.artifacts.enabled` and `persistence.artifacts.size`
+as they are: Kubernetes lets no upgrade take a volume away from the nodes. To be rid of it,
+delete the two values, the StatefulSet but not its pods, and upgrade again. When every
+node has been replaced, the claims go too:
+
+```bash
+kubectl delete statefulset codeq --cascade=orphan
+helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
+kubectl rollout status statefulset/codeq
+kubectl delete pvc artifacts-codeq-0 artifacts-codeq-1 artifacts-codeq-2
 ```
 
 ## Metrics and network policy

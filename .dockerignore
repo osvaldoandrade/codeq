@@ -3,7 +3,6 @@
 .idea
 .vscode
 .claude
-.artifacts
 node_modules
 dist
 build

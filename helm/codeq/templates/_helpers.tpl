@@ -128,16 +128,16 @@ the search list of every pod completes it. Called with a dict: root, pod.
 {{- end -}}
 
 {{/*
-The claim that a single node uses for a volume: one of the operator, or the one
-of the release. Nothing for a volume that is not kept, and in a cluster, where
-each pod has a claim of its own. Called with a dict: root, volume.
+The claim with the tasks of a single node: one of the operator, or the one of the
+release. Nothing when the tasks are not kept, and in a cluster, where each pod has
+a claim of its own.
 */}}
 {{- define "codeq.claimName" -}}
-{{- $settings := index .root.Values.persistence .volume -}}
-{{- if $settings.existingClaim -}}
-{{ $settings.existingClaim }}
-{{- else if and $settings.enabled (not (include "codeq.clustered" .root)) -}}
-{{ include "codeq.fullname" .root }}-{{ .volume }}
+{{- $pebble := .Values.persistence.pebble -}}
+{{- if $pebble.existingClaim -}}
+{{ $pebble.existingClaim }}
+{{- else if and $pebble.enabled (not (include "codeq.clustered" .)) -}}
+{{ include "codeq.fullname" . }}-pebble
 {{- end -}}
 {{- end -}}
 

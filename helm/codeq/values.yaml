@@ -133,7 +133,6 @@ config:
   env: "dev"
   defaultLeaseSeconds: 300
   requeueInspectLimit: 200
-  localArtifactsDir: "/tmp/codeq-artifacts"
   maxAttemptsDefault: 5
   maxDeferralsDefault: 1000
   backoffPolicy: "exp_full_jitter"
@@ -229,11 +228,11 @@ persistence:
     # write waits for these disks, so choose fast ones.
     storageClass: ""
     path: /var/lib/codeq/pebble
-  # The files that workers send with a result. Each one is on the node that took
-  # the result, and only there.
+  # Only for a cluster that an older chart installed with enabled: true. The server
+  # stores no files any more and does not use this volume, but Kubernetes lets no
+  # upgrade take it away; see "Volumes for artifacts" in README.md.
   artifacts:
     enabled: false
-    existingClaim: ""
     size: 1Gi
     storageClass: ""
 

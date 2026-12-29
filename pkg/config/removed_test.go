@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -265,6 +266,51 @@ func TestLoadRefusesTheSettingsOfWorkerSubscriptions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadRefusesTheSettingsThatV1Removed whatever their value, as v0.9.0 announced:
+// in the file, also without a value, in the environment and in both. An empty variable
+// sets nothing.
+func TestLoadRefusesTheSettingsThatV1Removed(t *testing.T) {
+	for _, setting := range []struct {
+		key, variable, value string
+		file                 string // with a verb for the value
+		says                 []string
+	}{
+		{"localArtifactsDir", "LOCAL_ARTIFACTS_DIR", "/tmp/codeq-artifacts", "localArtifactsDir: %s\n", []string{"stores no files", "url", "stays there"}},
+	} {
+		for name, tc := range map[string]struct {
+			file, env string
+			want      []string
+		}{
+			"nowhere":         {},
+			"in the file":     {file: fmt.Sprintf(setting.file, setting.value), want: []string{setting.key}},
+			"without a value": {file: fmt.Sprintf(setting.file, ""), want: []string{setting.key}},
+			"of another type": {file: fmt.Sprintf(setting.file, "[1]"), want: []string{setting.key}},
+			"in a variable":   {env: setting.value, want: []string{setting.variable}},
+			"in both places":  {file: fmt.Sprintf(setting.file, setting.value), env: setting.value, want: []string{setting.key, setting.variable}},
+		} {
+			t.Run(setting.key+"/"+name, func(t *testing.T) {
+				cleanEnvironment(t)
+				t.Setenv(setting.variable, tc.env)
+				path := writeConfig(t, tc.file)
+				for loader, load := range loaders {
+					_, err := load(path)
+					var got []string
+					for _, removed := range removedKeys(err) {
+						got = append(got, removed.Key)
+						if removed.Env != (removed.Key == setting.variable) || removed.RemovedIn != "v1.0.0" || removed.Replacement != "" {
+							t.Errorf("%s: removed = %+v, want a setting of v1.0.0 that no other replaces", loader, removed)
+						}
+						requireMessage(t, removed, append(setting.says, "delete this setting")...)
+					}
+					if !slices.Equal(got, tc.want) || (err == nil) != (len(tc.want) == 0) {
+						t.Errorf("%s: refused for %q, want %q alone (%v)", loader, got, tc.want, err)
+					}
+				}
+			})
+		}
 	}
 }
 

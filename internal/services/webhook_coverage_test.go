@@ -49,7 +49,7 @@ func TestBatchSubmitFiresCallbackPerItem(t *testing.T) {
 
 	resultRepo := stores.results
 	cb := &captureCallback{}
-	svc := NewResultsService(resultRepo, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(resultRepo, cb, slog.Default(), time.Now, time.UTC)
 
 	items := []domain.BatchSubmitItem{
 		{TaskID: t1.ID, SubmitResultRequest: domain.SubmitResultRequest{WorkerID: "w1", Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}},

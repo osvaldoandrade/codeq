@@ -26,7 +26,6 @@ services:
       WEBHOOKS_ALLOWED_HOSTS: ${WEBHOOKS_ALLOWED_HOSTS:-}
       WEBHOOKS_DENY_PRIVATE_NETWORKS: ${WEBHOOKS_DENY_PRIVATE_NETWORKS:-true}
       CONSOLE_ENABLED: ${CONSOLE_ENABLED:-false}
-      LOCAL_ARTIFACTS_DIR: /var/lib/codeq/artifacts
       DEFAULT_LEASE_SECONDS: ${DEFAULT_LEASE_SECONDS:-300}
       REQUEUE_INSPECT_LIMIT: ${REQUEUE_INSPECT_LIMIT:-200}
       MAX_ATTEMPTS_DEFAULT: ${MAX_ATTEMPTS_DEFAULT:-5}
@@ -39,7 +38,6 @@ services:
       TRACING_OTLP_INSECURE: ${TRACING_OTLP_INSECURE:-false}
       TRACING_SAMPLE_RATIO: ${TRACING_SAMPLE_RATIO:-1.0}
     volumes:
-      - codeq-artifacts:/var/lib/codeq/artifacts
       - codeq-pebble:/var/lib/codeq/pebble
     restart: unless-stopped
     # Longer than the server takes to stop (shutdown.gracePeriodSeconds, 30 unless you
@@ -49,7 +47,6 @@ services:
       - codeq
 
 volumes:
-  codeq-artifacts:
   codeq-pebble:
 
 networks:

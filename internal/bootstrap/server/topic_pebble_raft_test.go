@@ -175,7 +175,6 @@ func newTopicPebbleConfig(t *testing.T, path string) *config.Config {
 		Env:                             topicTestEnvironment,
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   topicTestBackoffPolicy,
 		BackoffBaseSeconds:              1,

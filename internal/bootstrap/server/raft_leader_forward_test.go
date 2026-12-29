@@ -100,7 +100,7 @@ func staticForwardConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		Timezone: topicTestTimezone, LogLevel: topicTestLogLevel, LogFormat: topicTestLogFormat, Env: topicTestEnvironment,
-		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, LocalArtifactsDir: t.TempDir(), MaxAttemptsDefault: 5,
+		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, MaxAttemptsDefault: 5,
 		// The maximum also limits the delay that a worker asks for when it gives a task back.
 		BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: notInThisTest,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience,

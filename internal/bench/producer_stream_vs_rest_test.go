@@ -69,7 +69,6 @@ func newPebbleAppForProducerWithWorker(tb testing.TB, producerStreamAddr, worker
 		LogFormat:                       "json",
 		DefaultLeaseSeconds:             300,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               tb.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

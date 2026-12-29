@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -buildvcs=false \
       -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.builtAt=${BUILT_AT}" \
       -o /out/codeq-server ./cmd/server && \
-    mkdir -p /out/data/pebble /out/data/artifacts
+    mkdir -p /out/data/pebble
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
@@ -39,8 +39,8 @@ LABEL org.opencontainers.image.source="https://github.com/osvaldoandrade/codeq" 
 WORKDIR /app
 COPY --from=build /out/codeq-server /app/codeq-server
 
-# Pre-create writable data dirs owned by nonroot. Distroless has no shell, so
-# the empty directories come from the build stage; docker preserves their
+# Pre-create a writable data dir owned by nonroot. Distroless has no shell, so
+# the empty directory comes from the build stage; docker preserves its
 # ownership for any volume mounted on top.
 COPY --from=build --chown=nonroot:nonroot /out/data /var/lib/codeq
 

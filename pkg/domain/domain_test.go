@@ -199,10 +199,8 @@ func TestQueueStatsFields(t *testing.T) {
 
 func TestArtifactInFields(t *testing.T) {
 	artifact := ArtifactIn{
-		Name:          "test.txt",
-		URL:           "https://example.com/test.txt",
-		ContentBase64: "dGVzdA==",
-		ContentType:   "text/plain",
+		Name: "test.txt",
+		URL:  "https://example.com/test.txt",
 	}
 
 	if artifact.Name != "test.txt" {
@@ -235,7 +233,7 @@ func TestSubmitResultRequestFields(t *testing.T) {
 		Result:   result,
 		Error:    "",
 		Artifacts: []ArtifactIn{
-			{Name: "file.txt", ContentBase64: "data"},
+			{Name: "file.txt", URL: "https://example.com/file.txt"},
 		},
 	}
 

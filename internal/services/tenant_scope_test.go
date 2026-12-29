@@ -30,7 +30,7 @@ func scopeServices(t *testing.T, clock func() time.Time) (SchedulerService, Resu
 	t.Helper()
 	stores := openPebbleStores(t)
 	scheduler := NewSchedulerService(stores.tasks, nil, time.UTC, clock, 60, 50, 3, "fixed", 1, 900)
-	results := NewResultsService(stores.results, &mockResultsUploader{}, nil, slog.Default(), time.Now, time.UTC)
+	results := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
 	return scheduler, results
 }
 
@@ -84,7 +84,7 @@ func leasedServices(t *testing.T) (SchedulerService, ResultsService, *captureCal
 	stores := openPebbleStores(t)
 	cb := &captureCallback{}
 	scheduler := NewSchedulerService(stores.tasks, cb, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
-	results := NewResultsService(stores.results, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
+	results := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
 	ctx := context.Background()
 	if _, err := scheduler.CreateTask(ctx, "lease-scope", `{"secret":true}`, 0, "https://hook.example/a", 1, "", "", "", time.Time{}, 0, scopeTenantA); err != nil {
 		t.Fatalf("create: %v", err)

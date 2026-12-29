@@ -43,7 +43,6 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		Env:                             "dev",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              1, // first Nack lands the task in DLQ
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

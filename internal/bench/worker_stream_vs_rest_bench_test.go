@@ -86,7 +86,6 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 		LogFormat:                       "json",
 		DefaultLeaseSeconds:             300,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               tb.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

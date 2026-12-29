@@ -122,7 +122,6 @@ func passesATask(t *testing.T, cfg *config.Config) {
 			*addr = "127.0.0.1:0"
 		}
 	}
-	cfg.LocalArtifactsDir = t.TempDir()
 	cfg.PersistenceConfig = testConfig(t).PersistenceConfig
 	cfg.Storage = config.StorageConfig{}
 	r := start(t, WithConfig(cfg))

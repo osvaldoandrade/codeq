@@ -52,7 +52,6 @@ func exampleConfig(t *testing.T, port int) *config.Config {
 		Env:                             "prod",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

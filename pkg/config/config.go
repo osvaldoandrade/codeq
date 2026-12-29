@@ -60,7 +60,6 @@ type Config struct {
 	DevAllowRoleHeader              bool            `yaml:"devAllowRoleHeader"`
 	DefaultLeaseSeconds             int             `yaml:"defaultLeaseSeconds"`
 	RequeueInspectLimit             int             `yaml:"requeueInspectLimit"`
-	LocalArtifactsDir               string          `yaml:"localArtifactsDir"`
 	MaxAttemptsDefault              int             `yaml:"maxAttemptsDefault"`
 	MaxDeferralsDefault             int             `yaml:"maxDeferralsDefault"`
 	AbsoluteIdentityBudget          int             `yaml:"absoluteExpiryMaxIdentitiesPerShard"`
@@ -429,7 +428,7 @@ func applyTracingEnv(env *environment, c *Config) {
 	env.number(&c.TracingSampleRatio, "TRACING_SAMPLE_RATIO")
 }
 
-// applyIdentityEnv reads the identity, auth provider and artifact overrides.
+// applyIdentityEnv reads the identity and auth provider overrides.
 func applyIdentityEnv(env *environment, c *Config) {
 	env.text(&c.IdentityServiceURL, "IDENTITY_SERVICE_URL")
 	env.text(&c.IdentityServiceApiKey, "IDENTITY_SERVICE_API_KEY")
@@ -441,7 +440,6 @@ func applyIdentityEnv(env *environment, c *Config) {
 	env.block(&c.ProducerAuthConfig, "PRODUCER_AUTH_CONFIG")
 	env.text(&c.WorkerAuthProvider, "WORKER_AUTH_PROVIDER")
 	env.block(&c.WorkerAuthConfig, "WORKER_AUTH_CONFIG")
-	env.text(&c.LocalArtifactsDir, "LOCAL_ARTIFACTS_DIR")
 }
 
 // applyTaskPolicyEnv reads the retry, lease and webhook overrides.
@@ -505,9 +503,6 @@ func applyDefaults(c *Config) {
 	}
 	if c.RequeueInspectLimit <= 0 {
 		c.RequeueInspectLimit = 200
-	}
-	if c.LocalArtifactsDir == "" {
-		c.LocalArtifactsDir = "/tmp/codeq-artifacts"
 	}
 	if c.MaxAttemptsDefault <= 0 {
 		c.MaxAttemptsDefault = 5

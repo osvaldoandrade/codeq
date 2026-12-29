@@ -288,25 +288,22 @@ func TestTheVolumesOfTheChart(t *testing.T) {
 		ofTheRelease, ofEachPod map[string]any
 		// The claims that the only pod names, by volume.
 		named map[string]any
+		// The volumes of a pod that the server does not use.
+		unused []string
 	}{
-		{nil, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}},
-		{
-			[]string{"--set", "persistence.artifacts.enabled=true"},
-			map[string]any{"codeq-pebble": "4Gi", "codeq-artifacts": "1Gi"},
-			nil,
-			map[string]any{"pebble": "codeq-pebble", "artifacts": "codeq-artifacts"},
-		},
-		{
-			[]string{"--set", "persistence.pebble.existingClaim=mine", "--set", "persistence.artifacts.existingClaim=mine-too"},
-			nil, nil,
-			map[string]any{"pebble": "mine", "artifacts": "mine-too"},
-		},
-		{[]string{"--set", "persistence.pebble.enabled=false"}, nil, nil, nil},
+		{nil, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}, nil},
+		{[]string{"--set", "persistence.pebble.existingClaim=mine"}, nil, nil, map[string]any{"pebble": "mine"}, nil},
+		{[]string{"--set", "persistence.pebble.enabled=false"}, nil, nil, nil, nil},
+		{[]string{"-f", shipped.Path("helm", "codeq", raftValues)}, nil, map[string]any{"pebble": "20Gi"}, nil, nil},
+		// The volume for artifacts, which the chart made up to v0.9.0. A single node does
+		// without it. Kubernetes lets no upgrade take it away from a cluster.
+		{[]string{"--set", "persistence.artifacts.enabled=true"}, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}, nil},
 		{
 			[]string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "persistence.artifacts.enabled=true"},
 			nil,
 			map[string]any{"pebble": "20Gi", "artifacts": "1Gi"},
 			nil,
+			[]string{"artifacts"},
 		},
 	} {
 		all := chartObjects(t, manifestsOf(t, "codeq", c.args...))
@@ -340,10 +337,11 @@ func TestTheVolumesOfTheChart(t *testing.T) {
 		for _, mount := range list(list(set, "spec", "template", "spec", "containers")[0], "volumeMounts") {
 			mounts = append(mounts, fmt.Sprint(at(mount, "name")))
 		}
+		used := slices.Concat(mounts, c.unused)
 		slices.Sort(volumes)
-		slices.Sort(mounts)
-		if !slices.Equal(volumes, mounts) {
-			t.Errorf("%v: the server mounts %v and the pod has %v", c.args, mounts, volumes)
+		slices.Sort(used)
+		if !slices.Equal(volumes, used) {
+			t.Errorf("%v: the server mounts %v and the pod has %v; want all but %v", c.args, mounts, volumes, c.unused)
 		}
 	}
 }
@@ -425,11 +423,13 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
 		{"autoscaling.enabled=true", "set replicaCount"},
 		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
-		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},
 		{"replicaCount=3,persistence.pebble.enabled=false", "needs persistence.pebble.enabled"},
 		{"terminationGracePeriodSeconds=" + strconv.Itoa(config.DefaultGracePeriodSeconds+4), "to " + strconv.Itoa(config.DefaultGracePeriodSeconds+5) + " or more"},
 		{"config.shutdown.gracePeriodSeconds=56", "to 61 or more"},
 		{"terminationGracePeriodSeconds=null", "to 35 or more"}, // Kubernetes waits for 30 seconds then
+		// Every chart up to v0.9.0 had this value, so helm upgrade --reuse-values brings it.
+		{"config.localArtifactsDir=/tmp/codeq-artifacts", "config.localArtifactsDir was removed in v1.0.0"},
+		{"config.localArtifactsDir=/data", "because helm upgrade --reuse-values keeps the values of that one"},
 		{"config.webhookHmacSecret=x", "Set secrets.webhookHmacSecret"},
 		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
 		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},

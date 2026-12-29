@@ -43,7 +43,6 @@ func newBenchApp(b *testing.B) *server.Application {
 		PersistenceConfig:   pcfg,
 		DefaultLeaseSeconds: 60,
 		RequeueInspectLimit: 50,
-		LocalArtifactsDir:   b.TempDir(),
 		MaxAttemptsDefault:  5,
 		BackoffPolicy:       "fixed",
 		BackoffBaseSeconds:  1,

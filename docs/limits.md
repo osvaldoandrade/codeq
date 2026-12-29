@@ -210,7 +210,6 @@ refused like any other create.
 | The `metadata` of a task | 16 entries, with keys of 64 characters and values of 256 bytes ([the rule](../README.md#put-metadata-on-a-task)) | `400 invalid_request` |
 | The `concurrencyKey` of a task | 128 characters from those of a task ID ([the rules](dispatch-limits.md#tasks-that-share-a-key)) | `400 invalid_request` |
 | `concurrencyLimit` of a task | 1 to 10000. As `maxInFlightPerKey` of a topic, 0 to 10000 | `400 invalid_request`, `422 validation_failed` |
-| The `name` of an inline artifact (`contentBase64`) of a result | A path that stays with its result, such as `logs/out.txt`. It has up to 3072 bytes, and each part of it up to 255. `../log.txt` and an empty name are refused, and so is a name that is the directory of another inline artifact of the result, such as `logs` next to `logs/out.txt`. Two with the same name are one file, with the content of the last one. The `name` of a linked one (`url`) is free | `400 invalid_request` |
 | `reason` of a cancel | 1024 bytes | `400 invalid_request` |
 | How long the server remembers an `idempotencyKey` | [As long as it keeps the task](../README.md#repeat-a-create-safely). After that a create with the key makes a new task. The key itself [leaves the store later](observability.md#what-the-server-removes-by-itself), after some minutes in a small store | none |
 | The header `X-Worker-Id` | 255 printable ASCII characters, with no space at either end | `400 invalid_request` |

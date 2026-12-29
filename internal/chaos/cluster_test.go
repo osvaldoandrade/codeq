@@ -364,7 +364,6 @@ func (c *Cluster) environment(id string, shards int) []string {
 		"GOTRACEBACK=all",
 		"GORACE=halt_on_error=1",
 		"PORT=" + strconv.Itoa(n.httpPort),
-		"LOCAL_ARTIFACTS_DIR=" + filepath.Join(n.dir, "artifacts"),
 		"PERSISTENCE_PROVIDER=pebble",
 		"PERSISTENCE_CONFIG=" + mustJSON(store),
 		"PRODUCER_AUTH_PROVIDER=static",

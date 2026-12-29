@@ -51,6 +51,7 @@ const (
 	releaseV060     = "v0.6.0"
 	releaseV070     = "v0.7.0"
 	releaseV090     = "v0.9.0"
+	releaseV100     = "v1.0.0"
 	replacementRaft = "raft"
 )
 
@@ -63,6 +64,7 @@ const (
 	keyAllowProducerAsWorker       = "allowProducerAsWorker"
 	keySubscriptionMinInterval     = "subscriptionMinIntervalSeconds"
 	keySubscriptionCleanupInterval = "subscriptionCleanupIntervalSeconds"
+	keyLocalArtifactsDir           = "localArtifactsDir"
 )
 
 // The removed environment variables.
@@ -74,6 +76,7 @@ const (
 	envAllowProducerAsWorker       = "ALLOW_PRODUCER_AS_WORKER"
 	envSubscriptionMinInterval     = "SUBSCRIPTION_MIN_INTERVAL_SECONDS"
 	envSubscriptionCleanupInterval = "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
+	envLocalArtifactsDir           = "LOCAL_ARTIFACTS_DIR"
 )
 
 // removedYAMLKeys are the top-level keys of the configuration file that no
@@ -96,6 +99,7 @@ var removedYAMLKeys = map[string]removedSetting{
 	keyRedisPassword:               removedRedisSetting,
 	keySubscriptionMinInterval:     removedSubscriptionSetting,
 	keySubscriptionCleanupInterval: removedSubscriptionSetting,
+	keyLocalArtifactsDir:           removedArtifactsSetting,
 }
 
 // removedRedisSetting is what the Redis connection keys report.
@@ -112,6 +116,15 @@ var removedSubscriptionSetting = removedSetting{
 	hint:      "the queue-ready worker subscriptions, which it belonged to, no longer exist; delete this setting",
 }
 
+// removedArtifactsSetting is what the directory of the files of results reports, as
+// a key and as a variable. Whoever has it may have files there, so it says what comes
+// of them.
+var removedArtifactsSetting = removedSetting{
+	removedIn: releaseV100,
+	hint: "the server stores no files any more, a worker sends the url of each one with its result; " +
+		"what is in the directory stays there; delete this setting",
+}
+
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
@@ -126,6 +139,7 @@ var removedEnvVars = []struct {
 	{envClusterNodes, removedClusterVariable},
 	{envSubscriptionMinInterval, removedSubscriptionSetting},
 	{envSubscriptionCleanupInterval, removedSubscriptionSetting},
+	{envLocalArtifactsDir, removedArtifactsSetting},
 }
 
 // removedClusterVariable is what every variable of the static ring reports.
@@ -173,11 +187,11 @@ var (
 // off has to go together with the variable.
 //
 // Every other removed setting is refused whatever its value, "cluster:
-// {enabled: false}" included. The difference is deliberate: up to the release
-// before the removal the Helm chart and codeq install wrote this setting
-// whether or not anybody asked for it, and refusing their false would stop
-// operators who never chose it. No installer ever wrote a cluster key, and the
-// chart left out those of the worker subscriptions a release before they went.
+// {enabled: false}" included. The difference is deliberate: the Helm chart and
+// codeq install wrote this one whether or not anybody asked for it, and its false is
+// what the server does anyway, so refusing it would stop operators who have nothing
+// to decide. They wrote localArtifactsDir too, but every value of that one names a
+// directory in which files can be.
 func (c *Config) dropProducerAsWorker(inFile *bool) []error {
 	env := &environment{get: os.Getenv}
 	var inEnvironment *bool

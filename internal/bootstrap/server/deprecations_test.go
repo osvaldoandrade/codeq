@@ -87,14 +87,13 @@ func startWithProducerAsWorker(t *testing.T, value string) {
 	path := filepath.Join(dir, "codeq.yml")
 	file := fmt.Sprintf(`
 logLevel: %s
-localArtifactsDir: %s
 persistenceConfig: {path: %s}
 producerAuthProvider: static
 producerAuthConfig: {token: producer}
 workerAuthProvider: static
 workerAuthConfig: {token: worker}
 allowProducerAsWorker: %s
-`, levelOfWarnings, dir, filepath.Join(dir, "pebble"), value)
+`, levelOfWarnings, filepath.Join(dir, "pebble"), value)
 	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}

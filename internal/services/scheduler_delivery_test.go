@@ -204,7 +204,7 @@ func TestFailedResultCanBeRequeued(t *testing.T) {
 	stores := openPebbleStores(t)
 	cb := &captureCallback{}
 	scheduler := NewSchedulerService(stores.tasks, cb, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
-	results := NewResultsService(stores.results, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
+	results := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
 	f := &deliveryFixture{SchedulerService: scheduler, callbacks: cb}
 	task := f.held(ctx, t, 5)
 
@@ -302,7 +302,7 @@ func TestARunEndsWithTheResultOrTheNack(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
 	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
-	results := NewResultsService(stores.results, nil, nil, slog.Default(), time.Now, time.UTC)
+	results := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
 	done := domain.SubmitResultRequest{WorkerID: deliveryWorker, TenantID: deliveryTenant, Status: domain.StatusCompleted}
 	runs := func() float64 {
 		return metric.Process(t).Total("codeq_task_run_seconds_count", map[string]string{"command": string(deliveryCommand)})

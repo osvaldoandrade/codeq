@@ -15,33 +15,12 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// mockUploader for testing
-type mockResultsUploader struct {
-	shouldFail bool
-}
-
-func (m *mockResultsUploader) UploadBytes(ctx context.Context, objPath string, contentType string, data []byte) (string, error) {
-	if m.shouldFail {
-		return "", &mockResultsError{"upload failed"}
-	}
-	return "https://example.com/" + objPath, nil
-}
-
-type mockResultsError struct {
-	msg string
-}
-
-func (e *mockResultsError) Error() string {
-	return e.msg
-}
-
 func TestNewResultsService(t *testing.T) {
 	repo := openPebbleStores(t).results
-	uploader := &mockResultsUploader{}
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, nil, logger, now, time.UTC)
 	if svc == nil {
 		t.Fatal("Expected service to be non-nil")
 	}
@@ -49,11 +28,10 @@ func TestNewResultsService(t *testing.T) {
 
 func TestResultsServiceGetTaskNotFound(t *testing.T) {
 	repo := openPebbleStores(t).results
-	uploader := &mockResultsUploader{}
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, nil, logger, now, time.UTC)
 
 	_, _, err := svc.Get(context.Background(), "nonexistent-task")
 	if !errors.Is(err, domain.ErrTaskNotFound) {
@@ -67,11 +45,10 @@ func TestResultsServiceGetResultNotFound(t *testing.T) {
 	task, _ := taskRepo.Enqueue(context.Background(), domain.CmdGenerateMaster, `{"test":"data"}`, 0, "", 5, "", "", "", time.Time{}, "")
 
 	repo := stores.results
-	uploader := &mockResultsUploader{}
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, nil, logger, now, time.UTC)
 
 	_, got, err := svc.Get(context.Background(), task.ID)
 	if !errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrTaskNotFound) {
@@ -108,7 +85,7 @@ func TestATaskThatEndedWithoutAResultSaysHow(t *testing.T) {
 		{domain.StatusCompleted, "codeq:results", false},
 	} {
 		task := domain.Task{ID: "t", Status: tc.status, Error: "why", FinishedAt: &ended, ResultKey: tc.resultKey}
-		svc := NewResultsService(withoutResult{task: task}, nil, nil, slog.Default(), time.Now, time.UTC)
+		svc := NewResultsService(withoutResult{task: task}, nil, slog.Default(), time.Now, time.UTC)
 		result, got, err := svc.Get(context.Background(), task.ID)
 		if got == nil || got.ID != task.ID {
 			t.Errorf("%s: the task is %v", tc.status, got)
@@ -141,11 +118,10 @@ func TestResultsServiceBatchSubmit(t *testing.T) {
 	_, _, _ = taskRepo.Claim(context.Background(), "worker1", cmds, 30, 1, 5, "")
 
 	resultRepo := stores.results
-	uploader := &mockResultsUploader{}
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(resultRepo, uploader, nil, logger, now, time.UTC)
+	svc := NewResultsService(resultRepo, nil, logger, now, time.UTC)
 
 	// Prepare batch submit items
 	items := []domain.BatchSubmitItem{
@@ -218,7 +194,7 @@ func TestResultsServiceSubmit(t *testing.T) {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
 
-	svc := NewResultsService(stores.results, &mockResultsUploader{}, nil, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
 
 	if _, err := svc.Submit(ctx, "missing", domain.SubmitResultRequest{Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("missing task: %v", err)
@@ -248,14 +224,13 @@ func TestResultsServiceSubmit(t *testing.T) {
 		Result:   map[string]any{"ok": true},
 		Artifacts: []domain.ArtifactIn{
 			{Name: "link", URL: "https://example.com/link"},
-			{Name: "blob", ContentBase64: "aGVsbG8=", ContentType: "text/plain"},
 			{Name: "skip"},
 		},
 	})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if rec.Status != domain.StatusCompleted || len(rec.Artifacts) != 2 {
+	if rec.Status != domain.StatusCompleted || len(rec.Artifacts) != 1 {
 		t.Fatalf("record status=%s artifacts=%d", rec.Status, len(rec.Artifacts))
 	}
 	got, taskAfter, err := svc.Get(ctx, claimed.ID)
@@ -273,8 +248,7 @@ func TestEveryResultIsCounted(t *testing.T) {
 	outcomes := []domain.SubmitResultRequest{
 		{WorkerID: worker, Status: domain.StatusCompleted},
 		{WorkerID: worker, Status: domain.StatusFailed, Error: "it broke"},
-		// A batch submits this one alone, because its artifact has to be stored first.
-		{WorkerID: worker, Status: domain.StatusFailed, Error: "see the log", Artifacts: []domain.ArtifactIn{inlineArtifact("log.txt")}},
+		{WorkerID: worker, Status: domain.StatusFailed, Error: "see the log", Artifacts: []domain.ArtifactIn{{Name: "log.txt", URL: "https://files.example/log.txt"}}},
 	}
 	for name, submit := range map[string]func(svc ResultsService, ids []string) error{
 		"alone": func(svc ResultsService, ids []string) error {
@@ -315,7 +289,7 @@ func TestEveryResultIsCounted(t *testing.T) {
 				}
 				ids = append(ids, task.ID)
 			}
-			svc := NewResultsService(stores.results, &mockResultsUploader{}, nil, slog.Default(), time.Now, time.UTC)
+			svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
 			if err := submit(svc, ids); err != nil {
 				t.Fatal(err)
 			}

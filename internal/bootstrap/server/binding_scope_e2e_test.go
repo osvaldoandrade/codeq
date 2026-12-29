@@ -261,7 +261,7 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 	worker := json.RawMessage(fmt.Sprintf(providerTemplate, staticWorker, jwksURL, bindingIssuer, topicTestWorkerAudience))
 	return &config.Config{
 		Timezone: topicTestTimezone, LogLevel: topicTestLogLevel, LogFormat: topicTestLogFormat, Env: bindingEnv,
-		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, LocalArtifactsDir: s.t.TempDir(),
+		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50,
 		MaxAttemptsDefault: 5, BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: 3,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience, AllowedClockSkewSeconds: 60,
 		ResultWebhookMaxAttempts: 3, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,

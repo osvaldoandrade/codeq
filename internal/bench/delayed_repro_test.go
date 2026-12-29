@@ -59,7 +59,6 @@ func TestReproDelayedResultFailures(t *testing.T) {
 		LogFormat:                       "json",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             200,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

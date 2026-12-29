@@ -31,7 +31,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/peerversion"
-	"github.com/osvaldoandrade/codeq/internal/providers"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -678,9 +677,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		services.WithClaimsUntil(rt.claims),
 	)
-	results := services.NewResultsService(
-		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
-	)
+	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
 		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
