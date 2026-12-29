@@ -117,7 +117,7 @@ func (s *bindingSuite) expectNoPayload(way, id string, callback map[string]any) 
 	if payload, named := record[keyResult]; named || record[keyStatus] != statusCompleted || task[keyStatus] != statusCompleted {
 		s.t.Errorf("%s: the stored result is %v with the payload %v; want COMPLETED and no payload", way, r.raw, payload)
 	}
-	if payload, named := callback[keyResult]; !named || payload != nil || callback[keyStatus] != statusCompleted {
+	if payload, named := callback[keyResult]; !named || payload != nil || taskTold(callback)[keyStatus] != statusCompleted {
 		s.t.Errorf("%s: the callback is %v; want COMPLETED and null as the result", way, callback)
 	}
 }

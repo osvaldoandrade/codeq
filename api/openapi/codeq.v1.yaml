@@ -2675,9 +2675,9 @@ webhooks:
 
         This needs
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4. Below it, the body has only `result`, `error`, `artifacts` and the fields
-        that are deprecated here, `artifacts` can be `null`, and the headers have
-        neither the ID nor the number of the attempt.
+        4. Below it, the body is
+        [the one from before v0.9.0](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md#receivers-of-the-older-body),
+        and the headers have neither the ID nor the number of the attempt.
       security:
         - {}
         - webhookUser: []
@@ -2745,10 +2745,6 @@ webhooks:
                   error: ''
                   artifacts:
                     - {name: master.csv, url: 'https://files.example.com/master.csv'}
-                  taskId: ws-1.export-42
-                  eventType: GENERATE_MASTER
-                  status: COMPLETED
-                  completedAt: '2026-12-25T10:00:21.4Z'
               expired:
                 summary: The absolute deadline of the task has passed first
                 value:
@@ -2767,10 +2763,6 @@ webhooks:
                   error: ''
                   artifacts: []
                   contentExpired: true
-                  taskId: ws-1.export-43
-                  eventType: GENERATE_MASTER
-                  status: EXPIRED
-                  completedAt: '2026-12-25T11:00:00Z'
       responses:
         2XX:
           description: |
@@ -5761,8 +5753,9 @@ components:
       enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
     TaskEvent:
       description: |
-        The end of a task. From v1.0.0 on the server does not send the fields that are
-        deprecated here.
+        The end of a task. An event that v0.9.0 has stored also has the fields
+        `taskId`, `eventType`, `status` and `completedAt`, whichever release sends it.
+        Read what is described here instead.
       type: object
       required: [id, type, occurredAt, tenantId, task, result, error, artifacts]
       properties:
@@ -5825,24 +5818,6 @@ components:
             `artifacts` and `metadata` are empty, because the server keeps nothing of
             what was in a task past its deadline.
           type: boolean
-        taskId:
-          description: Read `task.id`.
-          type: string
-          deprecated: true
-        eventType:
-          description: The command of the task. Read `task.command`.
-          type: string
-          deprecated: true
-        status:
-          description: Read `task.status`.
-          type: string
-          enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
-          deprecated: true
-        completedAt:
-          description: Read `occurredAt`.
-          type: string
-          format: date-time
-          deprecated: true
 
     # ----------------------------------------------------------------- audit
 

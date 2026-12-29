@@ -63,11 +63,20 @@ func (r *eventReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	call := arrival{header: req.Header, raw: string(raw), answer: int(r.status.Load())}
 	_ = json.Unmarshal(raw, &call.body)
-	id, _ := call.body[fwdTaskID].(string)
+	id, _ := taskTold(call.body)[keyID].(string)
+	if id == "" {
+		id, _ = call.body[fwdTaskID].(string) // below the version of the events
+	}
 	r.mu.Lock()
 	r.got[id] = append(r.got[id], call)
 	r.mu.Unlock()
 	w.WriteHeader(call.answer)
+}
+
+// taskTold returns the task of the event in the body of a callback.
+func taskTold(body map[string]any) map[string]any {
+	task, _ := body[keyTask].(map[string]any)
+	return task
 }
 
 // answer sets the status of the answers from now on.
@@ -147,8 +156,7 @@ func (s *wakeupServer) nextDelivery(t *testing.T, command string) func() bool {
 }
 
 // TestACallbackIsAnEventE2E: the receiver refuses the callback of a completed task
-// and gets it again, byte for byte and under the same ID. It holds the event and,
-// for a receiver written before there were events, the fields that it reads.
+// and gets it again, byte for byte and under the same ID.
 func TestACallbackIsAnEventE2E(t *testing.T) {
 	const command = "event-of-a-task"
 	s := startWakeupServerAt(t, t.TempDir(), 2, tellsReceivers(noLimit))
@@ -173,9 +181,8 @@ func TestACallbackIsAnEventE2E(t *testing.T) {
 	}
 	expectFields(t, "the event", first.body, map[string]any{
 		keyID: first.eventID(), "type": string(callback.TaskCompleted), "tenantId": "dev-tenant", keyError: "",
-		fwdTaskID: id, "eventType": command, keyStatus: statusCompleted,
 	})
-	task, _ := first.body["task"].(map[string]any)
+	task := taskTold(first.body)
 	expectFields(t, "the task of the event", task, map[string]any{
 		keyID: id, keyCommand: command, keyStatus: statusCompleted, keyAttempts: 1, keyDeferrals: 0,
 	})
@@ -362,9 +369,11 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 	if after.eventID() == "" || after.body[keyID] != after.eventID() {
 		t.Errorf("at the version the callback %q is\n%s", after.eventID(), after.raw)
 	}
+	// These stay where they were. What the older body says besides is in the task.
+	kept := []string{"artifacts", keyError, keyResult}
 	for _, field := range fields {
-		if _, has := after.body[field]; !has {
-			t.Errorf("the event lacks %s, which the callback had before: %s", field, after.raw)
+		if _, has := after.body[field]; has != slices.Contains(kept, field) {
+			t.Errorf("the event has %s: %v; of the older body it has %v: %s", field, has, kept, after.raw)
 		}
 	}
 }
@@ -417,8 +426,9 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 	}
 	late.expectSigned(t)
 	expectFields(t, "the event after the deadline", late.body, map[string]any{
-		keyID: whole.eventID(), "type": string(callback.TaskCompleted), fwdTaskID: id, keyStatus: statusCompleted, "occurredAt": whole.body["occurredAt"],
+		keyID: whole.eventID(), "type": string(callback.TaskCompleted), "occurredAt": whole.body["occurredAt"],
 	})
+	expectFields(t, "the task of the event after the deadline", taskTold(late.body), map[string]any{keyID: id, keyStatus: statusCompleted})
 	wait.Until(t, wakeupTimeout, "the callback to be delivered", delivered)
 }
 
@@ -528,10 +538,9 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			}
 			told := hook.wait(t, id, 1)[0]
 			expectFields(t, "the event", told.body, map[string]any{
-				keyID: told.eventID(), "type": string(tc.event), keyStatus: tc.status, keyError: tc.error,
+				keyID: told.eventID(), "type": string(tc.event), keyError: tc.error,
 			})
-			subject, _ := told.body["task"].(map[string]any)
-			expectFields(t, "the task of the event", subject, map[string]any{keyID: id, keyStatus: tc.status})
+			expectFields(t, "the task of the event", taskTold(told.body), map[string]any{keyID: id, keyStatus: tc.status})
 			// It is a list for a result that came alone too, which the store has none of.
 			if artifacts, isList := told.body["artifacts"].([]any); !isList || len(artifacts) != 0 {
 				t.Errorf("the artifacts of the event are %v, want an empty list", told.body["artifacts"])

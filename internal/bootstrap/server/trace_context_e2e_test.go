@@ -176,9 +176,12 @@ func newCallbackReceiver(t *testing.T) *callbackReceiver {
 	c := &callbackReceiver{seen: make(chan receivedCallback, 16)}
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var body struct{ TaskID, Status, Error string }
-		_ = json.Unmarshal(raw, &body)
-		c.seen <- receivedCallback{body.TaskID, body.Status, body.Error, r.Header.Get(headerTraceParent), r.Header.Get(headerTraceState)}
+		var event struct {
+			Task  struct{ ID, Status string }
+			Error string
+		}
+		_ = json.Unmarshal(raw, &event)
+		c.seen <- receivedCallback{event.Task.ID, event.Task.Status, event.Error, r.Header.Get(headerTraceParent), r.Header.Get(headerTraceState)}
 	}))
 	t.Cleanup(server.Close)
 	c.url = server.URL

@@ -44,22 +44,38 @@ func (s *bindingSuite) withdraw(id, reason string) apiResult {
 }
 
 // expectEnd holds what the task id, its result and its callback say to status
-// and to the error text. The result and the callback name the same time.
+// and to the error text. The callback names the time of the result, or the moment
+// after it at which the store took the result.
 func (s *bindingSuite) expectEnd(hooks *captureSink, id, status, text string) {
 	s.t.Helper()
 	result := s.call(http.MethodGet, pathTasks+"/"+id+"/result", staticProducerTok, nil)
 	s.expect(result, http.StatusOK, "", "read the result")
 	record, _ := result.body[keyResult].(map[string]any)
-	told := hooks.wait(s.t, id, wait.DefaultTimeout)
-	for what, got := range map[string]map[string]any{"task": s.read(id), "result": record, "callback": told} {
-		if said, _ := got[keyError].(string); got[keyStatus] != status || said != text {
+	task, told := s.read(id), hooks.wait(s.t, id, wait.DefaultTimeout)
+	for what, got := range map[string]struct{ status, text any }{
+		"task":     {task[keyStatus], task[keyError]},
+		"result":   {record[keyStatus], record[keyError]},
+		"callback": {taskTold(told)[keyStatus], told[keyError]},
+	} {
+		if said, _ := got.text.(string); got.status != status || said != text {
 			s.t.Errorf("the %s says %v, want %s with the error %q", what, got, status, text)
 		}
 	}
-	const completedAt = "completedAt"
-	if record[completedAt] == nil || record[completedAt] != told[completedAt] {
-		s.t.Errorf("the task ended at %v by its result, and at %v by its callback", record[completedAt], told[completedAt])
+	completed, occurred := timeIn(s.t, record["completedAt"]), timeIn(s.t, told["occurredAt"])
+	if occurred.Before(completed) || occurred.After(time.Now()) {
+		s.t.Errorf("the task ended at %v by its result, and at %v by its callback", completed, occurred)
 	}
+}
+
+// timeIn reads a time of an answer.
+func timeIn(t *testing.T, value any) time.Time {
+	t.Helper()
+	text, _ := value.(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		t.Fatalf("%v is no time: %v", value, err)
+	}
+	return at
 }
 
 // expectNothingWaits requires that command has no task that a worker could get,
@@ -613,7 +629,7 @@ func TestACancelledTaskWithADeadlineLeavesNothing(t *testing.T) {
 		if end != nil {
 			end()
 		}
-		if got := hooks.wait(t, id, wait.DefaultTimeout); got[keyStatus] != statusCancelled || got[keyError] != withdrawn {
+		if got := hooks.wait(t, id, wait.DefaultTimeout); taskTold(got)[keyStatus] != statusCancelled || got[keyError] != withdrawn {
 			t.Errorf("%s: the callback says %v", name, got)
 		}
 		s.expect(s.call(http.MethodGet, pathTasks+"/"+id, producer, nil), http.StatusNotFound, domain.ErrTaskNotFound.Code, name+", read")

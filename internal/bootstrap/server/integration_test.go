@@ -130,11 +130,8 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 
 	select {
 	case payload := <-callbackCh:
-		if payload["taskId"] != taskID {
-			t.Fatalf("callback taskId mismatch: %v", payload["taskId"])
-		}
-		if payload["status"] != string(domain.StatusCompleted) {
-			t.Fatalf("callback status mismatch: %v", payload["status"])
+		if task := taskTold(payload); task[keyID] != taskID || task[keyStatus] != string(domain.StatusCompleted) {
+			t.Fatalf("the callback is %v, want one of %s that says COMPLETED", payload, taskID)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected webhook callback")
