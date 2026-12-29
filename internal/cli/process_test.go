@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fatih/color"
 )
 
 // asProcess is the variable that makes this test binary the command line itself.
@@ -21,6 +23,7 @@ func TestMain(m *testing.M) {
 		Execute()
 		os.Exit(0)
 	}
+	color.NoColor = true // also when somebody runs the tests at a terminal
 	// The first use of os/signal starts a goroutine that never ends. In a bubble of a test
 	// it would keep that from ending.
 	first := make(chan os.Signal, 1)

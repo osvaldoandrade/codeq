@@ -1,0 +1,1660 @@
+# What the commands send, and what they print. TestEveryCommand runs each of them against a server
+# in memory that gives the answers of the block, and compares. A block has the command, and maybe
+#   <  a line of the standard input
+#   ?  the same, typed at a terminal
+#   ~  a text of the output after which the command is interrupted
+# Then come its requests, each with what becomes of it, which replies in shell_test.go describes:
+#   >  a request
+#   +  the answer to it
+# and after them what the command did:
+#   1  a line of the standard output
+#   2  a line of the standard error
+#   =  the exit status
+# An {id} is one that the command has made. Write a new block with the command, the input and the
+# answers, let this complete it, and read what it says:
+#   go test ./internal/cli -run TestEveryCommand -update
+
+# ------------------------------------------------------------------------------------------------
+# Tasks
+
+$ codeq task create --event render_video --priority 5 --payload '{"jobId":500}'
+> POST /v1/codeq/tasks {"command":"render_video","payload":{"jobId":500},"priority":5,"taskId":"{id}"}
++ 202 {"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{\"jobId\":500}","priority":5,"status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61
+= 0
+
+# Every field that the API takes for a task has a flag. The numbers of the payload keep their digits.
+$ codeq task create --command render_video --payload '[1.10, 12345678901234567890]' --run-at 2030-01-31T08:00:00+01:00 --webhook https://app.example.com/results --max-attempts 3 --max-deferrals 100 --metadata kind=invoice --metadata owner=a=b --task-id order-7 --trace-parent 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 --trace-state congo=t61rcWkgMzE
+> POST /v1/codeq/tasks {"command":"render_video","payload":[1.10,12345678901234567890],"webhook":"https://app.example.com/results","maxAttempts":3,"maxDeferrals":100,"runAt":"2030-01-31T07:00:00Z","taskId":"order-7","metadata":{"kind":"invoice","owner":"a=b"},"traceParent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","traceState":"congo=t61rcWkgMzE"}
++ 202 {"id":"order-7","command":"render_video","payload":"[1.10, 12345678901234567890]","webhook":"https://app.example.com/results","status":"PENDING","lastKnownLocation":"DELAYED_ZSET","maxAttempts":3,"maxDeferrals":100,"metadata":{"kind":"invoice","owner":"a=b"},"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: order-7
+= 0
+
+$ codeq task create --event render_video --payload '"text"' --delay 1m30.5s --concurrency-key customer-7 --concurrency-limit 2 --idempotency-key k-1
+> POST /v1/codeq/tasks {"command":"render_video","payload":"text","delaySeconds":91,"idempotencyKey":"k-1","concurrencyKey":"customer-7","concurrencyLimit":2}
++ 202 {"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"\"text\"","status":"PENDING","lastKnownLocation":"DELAYED_ZSET","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61
+= 0
+
+$ codeq task create --event render_video --payload '{}' --dedup-key video-9 --expires-at 2030-01-31T08:00:00Z --delay-seconds 30
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"delaySeconds":30,"expiresAt":"2030-01-31T08:00:00Z","deduplicationKey":"video-9"}
++ 202 {"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"PENDING","lastKnownLocation":"DELAYED_ZSET","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61
+= 0
+
+$ codeq task create --event render_video --command render_video --payload '{}'
+2 [ERROR] --event and --command mean the same: use one of them
+= 1
+
+$ codeq task create --event render_video --payload '{}' --delay 1m --delay-seconds 60
+2 [ERROR] --delay and --delay-seconds mean the same: use one of them
+= 1
+
+$ codeq task create --event render_video --payload '{}' --metadata owner
+2 [ERROR] --metadata takes key=value, and not "owner"
+= 1
+
+$ codeq task create --event render_video --payload '{}' --metadata owner=a --metadata owner=b
+2 [ERROR] --metadata has "owner" twice
+= 1
+
+$ codeq task create --event render_video --payload '{}' --run-at tomorrow
+2 [ERROR] invalid argument "tomorrow" for "--run-at" flag: use a time of RFC 3339, such as 2030-01-31T08:00:00Z
+2 Run 'codeq task create --help' for usage.
+= 1
+
+$ codeq task create --event render_video --payload '{}' --priority high
+2 [ERROR] invalid argument "high" for "--priority" flag: strconv.ParseInt: parsing "high": invalid syntax
+2 Run 'codeq task create --help' for usage.
+= 1
+
+# The create is sent again while no node leads the cluster. It has an ID, so that makes no second task.
+$ codeq task create --event render_video --payload '{}'
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
++ 503 {"error":"leader_unavailable","message":"no leader can take the request now; repeat it shortly"}
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
++ 202 {"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61
+2 waiting: leader_unavailable: no leader can take the request now; repeat it shortly
+= 0
+
+$ codeq task create --event render_video --payload '{}'
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
++ 503 {"error":"leader_unavailable","message":"no leader can take the request now; repeat it shortly"}
+> the same, again and again
+2 waiting: leader_unavailable: no leader can take the request now; repeat it shortly
+2 [ERROR] not finished within 30s; the last try: leader_unavailable: no leader can take the request now; repeat it shortly (HTTP 503, request r-1)
+2 The server has not done it. Run the command again when it is well.
+= 1
+
+$ codeq task create --event render_video --payload '{}'
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
++ cut
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. codeq task get {id} shows the task if there is one. With --task-id {id} you can run the command again, and make no second one.
+= 1
+
+# No later refusal says that the first request was not applied.
+$ codeq task create --event render_video --payload '{}' --task-id order-7
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"order-7"}
++ cut
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"order-7"}
++ 503 {"error":"leader_unavailable","message":"no leader can take the request now; repeat it shortly"}
+> the same, again and again
+2 waiting: leader_unavailable: no leader can take the request now; repeat it shortly
+2 [ERROR] outcome_unknown: not finished within 30s; the last try: leader_unavailable: no leader can take the request now; repeat it shortly (HTTP 503, request r-1)
+2 Nobody knows whether the server has done it. codeq task get order-7 shows the task if there is one. With --task-id order-7 you can run the command again, and make no second one.
+= 1
+
+$ codeq task create --event render_video --payload '{}' --idempotency-key k-1
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"idempotencyKey":"k-1"}
++ cut
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"idempotencyKey":"k-1"}
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. Run the command again: with the same idempotency key it makes no second task.
+= 1
+
+$ codeq task create --event render_video --payload '{}' --task-id order-7
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"order-7"}
++ 409 {"error":"task_id_conflict","message":"the task ID is taken"}
+2 [ERROR] task_id_conflict: the task ID is taken (HTTP 409, request r-1)
+= 1
+
+$ codeq task create --event render_video --payload '{}'
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"{id}"}
++ 429 {"error":"queue_full","message":"the queue render_video has 100000 tasks, which is its limit"}
+2 [ERROR] queue_full: the queue render_video has 100000 tasks, which is its limit (HTTP 429, request r-1)
+2 The server has not done it. The same command can succeed in 5s.
+= 1
+
+$ codeq task get order-7
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{\"n\":12345678901234567890}","priority":5,"metadata":{"owner":"billing"},"progress":{"processed":3,"total":9007199254740993},"status":"IN_PROGRESS","workerId":"worker-3","leaseUntil":"2026-12-25T10:07:01Z","attempts":2,"attemptLog":[{"n":1,"workerId":"worker-7","claimedAt":"2026-12-25T10:00:00.2Z","endedAt":"2026-12-25T10:00:03.7Z","outcome":"nack","error":"no disk"}],"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:09.1Z"}
+1 {"id":"order-7","command":"render_video","payload":"{\"n\":12345678901234567890}","priority":5,"metadata":{"owner":"billing"},"progress":{"processed":3,"total":9007199254740993},"status":"IN_PROGRESS","workerId":"worker-3","leaseUntil":"2026-12-25T10:07:01Z","attempts":2,"attemptLog":[{"n":1,"workerId":"worker-7","claimedAt":"2026-12-25T10:00:00.2Z","endedAt":"2026-12-25T10:00:03.7Z","outcome":"nack","error":"no disk"}],"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:09.1Z"}
+= 0
+
+$ codeq task get order-7 -o table
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{\"n\":12345678901234567890}","priority":5,"metadata":{"owner":"billing"},"progress":{"processed":3,"total":9007199254740993},"status":"IN_PROGRESS","workerId":"worker-3","leaseUntil":"2026-12-25T10:07:01Z","attempts":2,"attemptLog":[{"n":1,"workerId":"worker-7","claimedAt":"2026-12-25T10:00:00.2Z","endedAt":"2026-12-25T10:00:03.7Z","outcome":"nack","error":"no disk"}],"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:09.1Z"}
+1 FIELD               VALUE
+1 id                  order-7
+1 command             render_video
+1 payload             {"n":12345678901234567890}
+1 priority            5
+1 metadata.owner      billing
+1 progress.processed  3
+1 progress.total      9007199254740993
+1 status              IN_PROGRESS
+1 workerId            worker-3
+1 leaseUntil          2026-12-25T10:07:01Z
+1 attempts            2
+1 maxAttempts         5
+1 tenantId            acme
+1 createdAt           2026-12-25T09:59:58.1Z
+1 updatedAt           2026-12-25T10:00:09.1Z
+1
+1 ATTEMPT  OUTCOME  ENDED                 WORKER    ERROR
+1 1        nack     2026-12-25T10:00:03Z  worker-7  no disk
+= 0
+
+$ codeq task get order-7 -o yaml
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{\"n\":12345678901234567890}","priority":5,"metadata":{"answer":"yes","number":"007"},"progress":{"processed":3,"total":9007199254740993},"status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:09.1Z"}
+1 id: order-7
+1 command: render_video
+1 payload: '{"n":12345678901234567890}'
+1 priority: 5
+1 metadata:
+1   answer: "yes"
+1   number: "007"
+1 progress:
+1   processed: 3
+1   total: 9007199254740993
+1 status: PENDING
+1 lastKnownLocation: PENDING_LIST
+1 maxAttempts: 5
+1 tenantId: acme
+1 createdAt: "2026-12-25T09:59:58.1Z"
+1 updatedAt: "2026-12-25T10:00:09.1Z"
+= 0
+
+$ codeq task get order-8
+> GET /v1/codeq/tasks/order-8
++ 404 {"error":"task_not_found","message":"no such task"}
+2 [ERROR] task_not_found: no such task (HTTP 404, request r-1)
+= 1
+
+$ codeq task get
+2 [ERROR] accepts 1 arg(s), received 0
+2 Run 'codeq task get --help' for usage.
+= 1
+
+$ codeq task result order-7
+> GET /v1/codeq/tasks/order-7/result
++ 200 {"result":{"taskId":"order-7","status":"COMPLETED","result":{"price":1.10,"id":12345678901234567890},"completedAt":"2026-12-25T10:00:21.4Z"},"task":{"id":"order-7","command":"render_video","payload":"{}","status":"COMPLETED","lastKnownLocation":"NONE","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:21.4Z","finishedAt":"2026-12-25T10:00:21.4Z"}}
+1 {"result":{"taskId":"order-7","status":"COMPLETED","result":{"price":1.10,"id":12345678901234567890},"completedAt":"2026-12-25T10:00:21.4Z"},"task":{"id":"order-7","command":"render_video","payload":"{}","status":"COMPLETED","lastKnownLocation":"NONE","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:21.4Z","finishedAt":"2026-12-25T10:00:21.4Z"}}
+= 0
+
+# A task that has failed has a result as well.
+$ codeq task result order-7 -o table
+> GET /v1/codeq/tasks/order-7/result
++ 200 {"result":{"taskId":"order-7","status":"FAILED","error":"no such file","completedAt":"2026-12-25T10:00:21.4Z"},"task":{"id":"order-7","command":"render_video","payload":"{}","status":"FAILED","lastKnownLocation":"NONE","error":"no such file","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:21.4Z","finishedAt":"2026-12-25T10:00:21.4Z"}}
+1 FIELD                   VALUE
+1 result.taskId           order-7
+1 result.status           FAILED
+1 result.error            no such file
+1 result.completedAt      2026-12-25T10:00:21.4Z
+1 task.id                 order-7
+1 task.command            render_video
+1 task.payload            {}
+1 task.status             FAILED
+1 task.lastKnownLocation  NONE
+1 task.error              no such file
+1 task.maxAttempts        5
+1 task.tenantId           acme
+1 task.createdAt          2026-12-25T09:59:58.1Z
+1 task.updatedAt          2026-12-25T10:00:21.4Z
+1 task.finishedAt         2026-12-25T10:00:21.4Z
+= 0
+
+$ codeq task result order-7
+> GET /v1/codeq/tasks/order-7/result
++ 404 {"error":"not_found","message":"this task has no result yet"}
+2 [ERROR] not_found: this task has no result yet (HTTP 404, request r-1)
+= 1
+
+$ codeq task list render_video --state ready
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=ready
++ 200 {"tasks":[{"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","priority":5,"status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00.4Z","updatedAt":"2026-12-25T10:00:00.4Z"},{"id":"order-7","command":"render_video","payload":"{}","status":"PENDING","lastKnownLocation":"PENDING_LIST","attempts":1,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:00:00.4Z","updatedAt":"2026-12-25T10:00:00.4Z"}]}
+1 ID                                    ATTEMPTS  PRIORITY  CREATED
+1 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  0         5         2026-12-25T10:00:00Z
+1 order-7                               1         0         2026-12-25T09:00:00Z
+= 0
+
+$ codeq task list render_video --state inProgress --metadata kind=invoice --metadata owner=billing --limit 1
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=1&metadata.kind=invoice&metadata.owner=billing&state=inProgress
++ 200 {"tasks":[{"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"IN_PROGRESS","lastKnownLocation":"INPROG_SET","workerId":"renderer-7f9c4d5b6-x2x9k","leaseUntil":"2026-12-25T10:07:01Z","attempts":1,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00.4Z","updatedAt":"2026-12-25T10:00:00.4Z"}],"nextCursor":"Y29kZXE+/x=="}
+1 ID                                    ATTEMPTS  LEASE UNTIL           WORKER
+1 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  1         2026-12-25T10:07:01Z  renderer-7f9c4d5b6-x2x9k
+2 There is more. Go on with --cursor Y29kZXE+/x==
+= 0
+
+$ codeq task list render_video --state failed --limit 1 --cursor 'Y29kZXE+/x=='
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=Y29kZXE%2B%2Fx%3D%3D&limit=1&state=failed
++ 200 {"tasks":[{"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"FAILED","lastKnownLocation":"NONE","error":"the input file\nhas no rows","attempts":5,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00.4Z","updatedAt":"2026-12-25T10:00:00.4Z","finishedAt":"2026-12-25T10:00:21.4Z"}]}
+1 ID                                    ATTEMPTS  FINISHED              ERROR
+1 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  5         2026-12-25T10:00:21Z  the input file\nhas no rows
+= 0
+
+$ codeq task list render_video --state ready
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=ready
++ 200 {"tasks":[]}
+1 ID  ATTEMPTS  PRIORITY  CREATED
+= 0
+
+# A list goes on to its end, page by page.
+# The columns stay as wide as they are on the page before.
+$ codeq task list render_video --state completed
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=completed
++ 200 {"tasks":[{"id":"order-with-a-long-id","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z","finishedAt":"2026-12-25T10:00:21Z"}],"nextCursor":"p2"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
++ 200 {"tasks":[],"nextCursor":"p3"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p3&limit=500&state=completed
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z","finishedAt":"2026-12-25T10:00:22Z"}]}
+1 ID                    ATTEMPTS  FINISHED              ERROR
+1 order-with-a-long-id  0         2026-12-25T10:00:21Z  -
+1 order-1               0         2026-12-25T10:00:22Z  -
+= 0
+
+# For a program the pages are one answer.
+$ codeq task list render_video --state completed -o json
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=completed
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{\"n\":1.10}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}],"nextCursor":"p2"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
++ 200 {"tasks":[{"id":"order-2","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}]}
+1 {"tasks":[{"id":"order-1","command":"render_video","payload":"{\"n\":1.10}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"},{"id":"order-2","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}]}
+= 0
+
+$ codeq task list render_video --state completed -o yaml --limit 2
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=2&state=completed
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}],"nextCursor":"p2"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=1&state=completed
++ 200 {"tasks":[{"id":"order-2","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}],"nextCursor":"p3"}
+1 tasks:
+1   - id: order-1
+1     command: render_video
+1     payload: '{}'
+1     status: COMPLETED
+1     maxAttempts: 5
+1     tenantId: acme
+1     createdAt: "2026-12-25T10:00:00Z"
+1     updatedAt: "2026-12-25T10:00:00Z"
+1   - id: order-2
+1     command: render_video
+1     payload: '{}'
+1     status: COMPLETED
+1     maxAttempts: 5
+1     tenantId: acme
+1     createdAt: "2026-12-25T10:00:00Z"
+1     updatedAt: "2026-12-25T10:00:00Z"
+1 nextCursor: p3
+= 0
+
+# When a later page fails, a table has the ones before it. Half of a JSON is of no use.
+$ codeq task list render_video --state completed
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=completed
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z","finishedAt":"2026-12-25T10:00:21Z"}],"nextCursor":"p2"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
++ 500 {"error":"internal","message":"the server has failed"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
+1 ID       ATTEMPTS  FINISHED              ERROR
+1 order-1  0         2026-12-25T10:00:21Z  -
+2 waiting: internal: the server has failed
+2 [ERROR] internal: the server has failed (HTTP 500, request r-1)
+= 1
+
+$ codeq task list render_video --state completed -o json
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=completed
++ 200 {"tasks":[{"id":"order-1","command":"render_video","payload":"{}","status":"COMPLETED","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z","finishedAt":"2026-12-25T10:00:21Z"}],"nextCursor":"p2"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
++ 500 {"error":"internal","message":"the server has failed"}
+> GET /v1/codeq/admin/queues/render_video/tasks?cursor=p2&limit=500&state=completed
+2 waiting: internal: the server has failed
+2 [ERROR] internal: the server has failed (HTTP 500, request r-1)
+= 1
+
+$ codeq task list render_video
+2 [ERROR] required flag(s) "state" not set
+2 Run 'codeq task list --help' for usage.
+= 1
+
+$ codeq task list render_video --state ready --limit -1
+2 [ERROR] --limit is the number of entries to print, 1 or more
+= 1
+
+$ codeq task list render_video --state sleeping
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&state=sleeping
++ 400 {"error":"invalid_request","message":"invalid 'state' (use ready, delayed, inProgress, dlq, completed, failed or cancelled)"}
+2 [ERROR] invalid_request: invalid 'state' (use ready, delayed, inProgress, dlq, completed, failed or cancelled) (HTTP 400, request r-1)
+= 1
+
+$ codeq task cancel order-7 --reason 'the order was withdrawn'
+> POST /v1/codeq/tasks/order-7/cancel {"reason":"the order was withdrawn"}
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"CANCELLED","lastKnownLocation":"NONE","error":"the order was withdrawn","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z","finishedAt":"2026-12-25T10:00:21Z"}
+1 [OK] Task cancelled: order-7
+= 0
+
+$ codeq task cancel order-7
+> POST /v1/codeq/tasks/order-7/cancel {}
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"IN_PROGRESS","lastKnownLocation":"INPROG_SET","workerId":"worker-7","leaseUntil":"2026-12-25T10:05:01Z","cancelRequestedAt":"2026-12-25T10:00:21Z","attempts":1,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z"}
+1 [OK] The worker of the task is told to stop, and decides how it ends: order-7
+= 0
+
+$ codeq task cancel order-7
+> POST /v1/codeq/tasks/order-7/cancel {}
++ 409 {"error":"task_already_finished","message":"this task has already finished"}
+2 [ERROR] task_already_finished: this task has already finished (HTTP 409, request r-1)
+= 1
+
+$ codeq task cancel order-7
+> POST /v1/codeq/tasks/order-7/cancel {}
++ cut
+> POST /v1/codeq/tasks/order-7/cancel {}
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+$ codeq task requeue order-7
+> POST /v1/codeq/admin/tasks/order-7/requeue
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z"}
+1 [OK] Task requeued: order-7
+= 0
+
+$ codeq task requeue order-7
+> POST /v1/codeq/admin/tasks/order-7/requeue
++ 409 {"error":"task_not_in_dlq","message":"this task is not in the dead-letter queue"}
+2 [ERROR] task_not_in_dlq: this task is not in the dead-letter queue (HTTP 409, request r-1)
+= 1
+
+$ codeq task requeue order-7
+> POST /v1/codeq/admin/tasks/order-7/requeue
++ cut
+> POST /v1/codeq/admin/tasks/order-7/requeue
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. codeq task get order-7 shows whether the task is PENDING again.
+= 1
+
+$ codeq task delete order-7 --yes
+> DELETE /v1/codeq/admin/tasks/order-7
++ 204
+1 [OK] Task deleted: order-7
+= 0
+
+# Somebody at a terminal is asked first, and sees what will be gone.
+$ codeq task delete order-7
+? y
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"COMPLETED","lastKnownLocation":"NONE","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z"}
+> DELETE /v1/codeq/admin/tasks/order-7
++ 204
+1 [OK] Task deleted: order-7
+2 This deletes the task order-7 of the queue render_video, which is COMPLETED, with its result. Go on? (y/N) \ without an end
+= 0
+
+$ codeq task delete order-7
+? n
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"COMPLETED","lastKnownLocation":"NONE","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z"}
+2 This deletes the task order-7 of the queue render_video, which is COMPLETED, with its result. Go on? (y/N) [ERROR] nothing was changed
+= 1
+
+$ codeq task delete order-7
+?
+> GET /v1/codeq/tasks/order-7
++ 200 {"id":"order-7","command":"render_video","payload":"{}","status":"COMPLETED","lastKnownLocation":"NONE","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:21Z"}
+2 This deletes the task order-7 of the queue render_video, which is COMPLETED, with its result. Go on? (y/N) [ERROR] nothing was changed
+= 1
+
+$ codeq task delete order-7
+? y
+> GET /v1/codeq/tasks/order-7
++ 404 {"error":"task_not_found","message":"no such task"}
+2 [ERROR] task_not_found: no such task (HTTP 404, request r-1)
+= 1
+
+# Where nobody can answer, it has to say --yes. An answer on the standard input is none.
+$ codeq task delete order-7
+< y
+2 [ERROR] this deletes something, and there is nobody to ask
+2 Add --yes to do it without a question.
+= 1
+
+$ codeq task delete order-7 --yes
+> DELETE /v1/codeq/admin/tasks/order-7
++ 409 {"error":"task_in_progress","message":"a worker holds this task; cancel it, or wait for the worker"}
+2 [ERROR] task_in_progress: a worker holds this task; cancel it, or wait for the worker (HTTP 409, request r-1)
+= 1
+
+$ codeq task delete order-7 -y
+> DELETE /v1/codeq/admin/tasks/order-7
++ cut
+> DELETE /v1/codeq/admin/tasks/order-7
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. codeq task get order-7 shows whether the task is still there.
+= 1
+
+$ codeq task cleanup --yes
+> POST /v1/codeq/admin/tasks/cleanup {"limit":1000}
++ 200 {"deleted":12,"before":"2026-12-25T10:00:00Z","limit":1000}
+1 [OK] Tasks deleted: 12
+= 0
+
+$ codeq task cleanup --before 2026-12-25T00:00:00Z
+? yes
+> POST /v1/codeq/admin/tasks/cleanup {"before":"2026-12-25T00:00:00Z","limit":1000}
++ 200 {"deleted":12,"before":"2026-12-25T00:00:00Z","limit":1000}
+1 [OK] Tasks deleted: 12
+2 This deletes the finished tasks of all queues whose retention ended before 2026-12-25T00:00:00Z, with their results. Go on? (y/N) \ without an end
+= 0
+
+$ codeq task cleanup
+? no
+2 This deletes the finished tasks of all queues whose retention has ended, with their results. Go on? (y/N) [ERROR] nothing was changed
+= 1
+
+$ codeq task cleanup --yes --limit 1500
+> POST /v1/codeq/admin/tasks/cleanup {"limit":1000}
++ 200 {"deleted":1000,"before":"2026-12-25T10:00:00Z","limit":1000}
+> POST /v1/codeq/admin/tasks/cleanup {"limit":500}
++ 200 {"deleted":500,"before":"2026-12-25T10:00:00Z","limit":500}
+1 [OK] Tasks deleted: 1500, and there can be more
+= 0
+
+$ codeq task cleanup --yes -o json
+> POST /v1/codeq/admin/tasks/cleanup {"limit":1000}
++ 200 {"deleted":1000,"before":"2026-12-25T10:00:00Z","limit":1000}
+> POST /v1/codeq/admin/tasks/cleanup {"limit":1000}
++ 200 {"deleted":7,"before":"2026-12-25T10:00:01Z","limit":1000}
+1 {"deleted":1007}
+= 0
+
+# ------------------------------------------------------------------------------------------------
+# Queues
+
+$ codeq queue list
+> GET /v1/codeq/admin/queues?format=list&limit=500
++ 200 {"queues":[{"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20},{"command":"send_mail","ready":0,"delayed":0,"inProgress":0,"dlq":0,"paused":true,"pausedAt":"2026-12-25T10:00:00.4Z","pausedBy":"ops@acme.example","inFlight":0}]}
+1 QUEUE         READY  DELAYED  IN PROGRESS  DLQ  PAUSED
+1 render_video  112    3        20           1    -
+1 send_mail     0      0        0            0    2026-12-25T10:00:00Z
+= 0
+
+$ codeq queue list --cursor q2
+> GET /v1/codeq/admin/queues?cursor=q2&format=list&limit=500
++ 200 {"queues":[{"command":"thumbnails","ready":1,"delayed":0,"inProgress":0,"dlq":0,"paused":false,"inFlight":0}]}
+1 QUEUE       READY  DELAYED  IN PROGRESS  DLQ  PAUSED
+1 thumbnails  1      0        0            0    -
+= 0
+
+$ codeq queue list --all-tenants --limit 2
+> GET /v1/codeq/admin/queues?allTenants=true&format=list&limit=2
++ 200 {"queues":[{"command":"render_video","tenantId":"acme","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20},{"command":"render_video","tenantId":"umbrella","ready":0,"delayed":0,"inProgress":0,"dlq":4,"paused":false,"inFlight":0}],"nextCursor":"q2"}
+1 TENANT    QUEUE         READY  DELAYED  IN PROGRESS  DLQ  PAUSED
+1 acme      render_video  112    3        20           1    -
+1 umbrella  render_video  0      0        0            4    -
+2 There is more. Go on with --cursor q2
+= 0
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"readyByPriority":[{"priority":9,"count":2},{"priority":3,"count":110}],"paused":true,"pausedAt":"2026-12-25T10:00:00.4Z","pausedBy":"ops@acme.example","pauseReason":"the GPU nodes are down","inFlight":20,"maxInFlight":20}
+1 FIELD        VALUE
+1 command      render_video
+1 ready        112
+1 delayed      3
+1 inProgress   20
+1 dlq          1
+1 paused       true
+1 pausedAt     2026-12-25T10:00:00.4Z
+1 pausedBy     ops@acme.example
+1 pauseReason  the GPU nodes are down
+1 inFlight     20
+1 maxInFlight  20
+1
+1 PRIORITY  READY
+1 9         2
+1 3         110
+= 0
+
+$ codeq queue stats idle
+> GET /v1/codeq/admin/queues/idle
++ 200 {"command":"idle","ready":0,"delayed":0,"inProgress":0,"dlq":0,"paused":false,"inFlight":0}
+1 FIELD       VALUE
+1 command     idle
+1 ready       0
+1 delayed     0
+1 inProgress  0
+1 dlq         0
+1 paused      false
+1 inFlight    0
+= 0
+
+$ codeq queue inspect render_video
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20}
+1 READY: 112 | DELAYED: 3 | IN_PROGRESS: 20 | DLQ: 1
+= 0
+
+$ codeq queue pause render_video --reason 'the GPU nodes are down'
+> POST /v1/codeq/admin/queues/render_video/pause {"reason":"the GPU nodes are down"}
++ 200 {"command":"render_video","paused":true,"pausedAt":"2026-12-25T10:00:00.4Z","pausedBy":"ops@acme.example","pauseReason":"the GPU nodes are down"}
+1 [OK] Queue paused: render_video, since 2026-12-25T10:00:00Z by ops@acme.example, because the GPU nodes are down
+= 0
+
+$ codeq queue pause render_video -o table
+> POST /v1/codeq/admin/queues/render_video/pause {}
++ 200 {"command":"render_video","paused":true,"pausedAt":"2026-12-25T10:00:00.4Z"}
+1 FIELD     VALUE
+1 command   render_video
+1 paused    true
+1 pausedAt  2026-12-25T10:00:00.4Z
+= 0
+
+$ codeq queue pause render_video
+> POST /v1/codeq/admin/queues/render_video/pause {}
++ cut
+> POST /v1/codeq/admin/queues/render_video/pause {}
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+$ codeq queue resume render_video
+> POST /v1/codeq/admin/queues/render_video/resume {}
++ 200 {"command":"render_video","paused":false}
+1 [OK] Queue resumed: render_video
+= 0
+
+$ codeq queue resume render_video
+> POST /v1/codeq/admin/queues/render_video/resume {}
++ 503 {"error":"leader_unavailable","message":"no leader can take the request now; repeat it shortly"}
+> POST /v1/codeq/admin/queues/render_video/resume {}
++ 200 {"command":"render_video","paused":false}
+1 [OK] Queue resumed: render_video
+2 waiting: leader_unavailable: no leader can take the request now; repeat it shortly
+= 0
+
+$ codeq queue purge render_video --state dlq
+? y
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=dlq
++ 200 {"purged":1,"remaining":false}
+1 [OK] Tasks deleted: 1
+2 This deletes the dlq tasks of the queue render_video (1), with their results. Go on? (y/N) \ without an end
+= 0
+
+$ codeq queue purge render_video --state ready --limit 5
+? y
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=5&state=ready
++ 200 {"purged":5,"remaining":true}
+1 [OK] Tasks deleted: 5, and there are more
+2 This deletes 5 of the 112 ready tasks of the queue render_video, with their results. Go on? (y/N) \ without an end
+= 0
+
+# The question needs another scope than the purge. Without that it has no number.
+$ codeq queue purge render_video --state delayed
+? y
+> GET /v1/codeq/admin/queues/render_video
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:queues:read"}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=delayed
++ 200 {"purged":3,"remaining":false}
+1 [OK] Tasks deleted: 3
+2 This deletes the delayed tasks of the queue render_video, with their results. Go on? (y/N) \ without an end
+= 0
+
+$ codeq queue purge render_video --state ready --yes
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":112,"remaining":false}
+1 [OK] Tasks deleted: 2112
+= 0
+
+$ codeq queue purge render_video --state ready --yes --limit 1100 -o json
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=100&state=ready
++ 200 {"purged":100,"remaining":true}
+1 {"purged":1100,"remaining":true}
+= 0
+
+$ codeq queue purge render_video --state ready --yes
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 500 {"error":"internal","message":"the server has failed"}
+2 [ERROR] outcome_unknown: internal: the server has failed (HTTP 500, request r-1)
+2 Tasks deleted before that: 1000. Nobody knows whether the server has done it. codeq queue stats render_video shows how many tasks are left.
+= 1
+
+$ codeq queue purge render_video --state ready --yes
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ 200 {"purged":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/purge?limit=1000&state=ready
++ cut
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Tasks deleted before that: 1000. Nobody knows whether the server has done it. codeq queue stats render_video shows how many tasks are left.
+= 1
+
+$ codeq queue purge render_video --state ready
+2 [ERROR] this deletes something, and there is nobody to ask
+2 Add --yes to do it without a question.
+= 1
+
+$ codeq queue purge render_video --state inProgress --yes
+2 [ERROR] --state is ready, delayed or dlq
+= 1
+
+$ codeq queue purge render_video --yes
+2 [ERROR] required flag(s) "state" not set
+2 Run 'codeq queue purge --help' for usage.
+= 1
+
+$ codeq queue purge render_video --state ready --yes --limit -5
+2 [ERROR] --limit is a number of tasks, 1 or more
+= 1
+
+$ codeq dlq list render_video --metadata owner=billing
+> GET /v1/codeq/admin/queues/render_video/tasks?limit=500&metadata.owner=billing&state=dlq
++ 200 {"tasks":[{"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"FAILED","lastKnownLocation":"DLQ_SET","error":"the disk is full","attempts":5,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00.4Z","updatedAt":"2026-12-25T10:00:21.4Z","finishedAt":"2026-12-25T10:00:21.4Z"}]}
+1 ID                                    ATTEMPTS  FINISHED              ERROR
+1 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  5         2026-12-25T10:00:21Z  the disk is full
+= 0
+
+# It asks first how many there are: a task that fails again meanwhile does not keep it going.
+$ codeq dlq requeue render_video
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":0,"delayed":0,"inProgress":0,"dlq":1200,"paused":false,"inFlight":0}
+> POST /v1/codeq/admin/queues/render_video/dlq/requeue?limit=1000
++ 200 {"requeued":1000,"remaining":true}
+> POST /v1/codeq/admin/queues/render_video/dlq/requeue?limit=200
++ 200 {"requeued":200,"remaining":true}
+1 [OK] Tasks requeued: 1200, and there are more
+= 0
+
+$ codeq dlq requeue render_video --limit 10
+> POST /v1/codeq/admin/queues/render_video/dlq/requeue?limit=10
++ 200 {"requeued":10,"remaining":true}
+1 [OK] Tasks requeued: 10, and there are more
+= 0
+
+$ codeq dlq requeue render_video
+> GET /v1/codeq/admin/queues/render_video
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:queues:read"}
+> POST /v1/codeq/admin/queues/render_video/dlq/requeue?limit=1000
++ 200 {"requeued":3,"remaining":false}
+1 [OK] Tasks requeued: 3
+= 0
+
+$ codeq dlq requeue render_video --limit 10
+> POST /v1/codeq/admin/queues/render_video/dlq/requeue?limit=10
++ cut
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. codeq queue stats render_video shows how many tasks are left.
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# Callbacks
+
+$ codeq callback list
+> GET /v1/codeq/admin/callbacks?limit=500&state=failed
++ 200 {"callbacks":[{"id":"evt-9f2c51d07a3be846-4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","type":"task.completed","state":"failed","taskId":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","webhook":"https://app.example.com/results","occurredAt":"2026-12-25T10:00:21.4Z","attempts":75,"lastAttemptAt":"2026-12-26T09:41:07.3Z","lastError":"answered 503"},{"id":"evt-1d07a3be8469f2c5-order-7","type":"task.failed","state":"failed","taskId":"order-7","command":"render_video","webhook":"https://other.example.com/results","occurredAt":"2026-12-25T10:00:21.4Z","attempts":0,"lastError":"the receiver did not answer in time"}]}
+1 CALLBACK                                                   LAST ATTEMPT
+1 evt-9f2c51d07a3be846-4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  2026-12-26T09:41:07Z answered 503
+1 evt-1d07a3be8469f2c5-order-7                               the receiver did not answer in time
+= 0
+
+$ codeq callback list --state pending
+> GET /v1/codeq/admin/callbacks?limit=500&state=pending
++ 200 {"callbacks":[{"id":"evt-9f2c51d07a3be846-4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","type":"task.completed","state":"pending","taskId":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","webhook":"https://app.example.com/results","occurredAt":"2026-12-25T10:00:21.4Z","attempts":2,"lastAttemptAt":"2026-12-25T10:01:07.3Z","lastError":"answered 503","nextAttemptAt":"2026-12-25T10:02:07.3Z"},{"id":"evt-1d07a3be8469f2c5-order-7","type":"task.failed","state":"pending","taskId":"order-7","command":"render_video","webhook":"https://other.example.com/results","occurredAt":"2026-12-25T10:01:09.4Z","attempts":0,"nextAttemptAt":"2026-12-25T10:01:09.4Z"}]}
+1 CALLBACK                                                   NEXT ATTEMPT
+1 evt-9f2c51d07a3be846-4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  2026-12-25T10:02:07Z (last: answered 503)
+1 evt-1d07a3be8469f2c5-order-7                               2026-12-25T10:01:09Z
+= 0
+
+$ codeq callback list --limit 1 --cursor eyJwIjoiMCJ9
+> GET /v1/codeq/admin/callbacks?cursor=eyJwIjoiMCJ9&limit=1&state=failed
++ 200 {"callbacks":[{"id":"evt-1d07a3be8469f2c5-order-7","type":"task.failed","state":"failed","taskId":"order-7","command":"render_video","webhook":"https://other.example.com/results","occurredAt":"2026-12-25T10:00:21.4Z","attempts":1,"lastAttemptAt":"2026-12-25T10:00:21.6Z","lastError":"destination not allowed: 10.0.0.7 is a private address"}],"nextCursor":"eyJwIjoiMSJ9"}
+1 CALLBACK                      LAST ATTEMPT
+1 evt-1d07a3be8469f2c5-order-7  2026-12-25T10:00:21Z destination not allowed: 10.0.0.7 is a private address
+2 There is more. Go on with --cursor eyJwIjoiMSJ9
+= 0
+
+$ codeq callback redeliver evt-1d07a3be8469f2c5-order-7
+> POST /v1/codeq/admin/callbacks/evt-1d07a3be8469f2c5-order-7/redeliver
++ 202 {"id":"evt-1d07a3be8469f2c5-order-7","state":"pending"}
+1 [OK] The callback is sent again: evt-1d07a3be8469f2c5-order-7
+= 0
+
+$ codeq callback redeliver evt-1d07a3be8469f2c5-order-7
+> POST /v1/codeq/admin/callbacks/evt-1d07a3be8469f2c5-order-7/redeliver
++ 404 {"error":"not_found","message":"no such callback"}
+2 [ERROR] not_found: no such callback (HTTP 404, request r-1)
+= 1
+
+$ codeq callback list
+> GET /v1/codeq/admin/callbacks?limit=500&state=failed
++ 404 {"error":"not_found","message":"no such route"}
+2 [ERROR] not_found: no such route (HTTP 404, request r-1)
+2 The server is older than this command. codeq version --server shows its release.
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# Topics and their subscriptions
+
+$ codeq topic list
+> GET /v1/codeq/admin/topics?limit=500
++ 200 {"topics":[{"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[1,3,5],"maxAttempts":5,"deadLetterTopicRef":""},"version":4,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"},{"topicId":"acme.orders","tenantId":"acme","topicName":"orders","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}]}
+1 TOPIC         VERSION  ATTEMPTS  PRIORITIES  UPDATED
+1 render_video  4        5         1,3,5       2026-12-25T11:00:00Z
+1 orders        1        3         0           2026-12-25T10:00:00Z
+= 0
+
+$ codeq topic list --limit 1 --cursor Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUub3JkZXJz
+> GET /v1/codeq/admin/topics?cursor=Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUub3JkZXJz&limit=1
++ 200 {"topics":[{"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[1,3,5],"maxAttempts":5,"deadLetterTopicRef":""},"version":4,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}],"nextCursor":"Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUucmVuZGVyX3ZpZGVv"}
+1 TOPIC         VERSION  ATTEMPTS  PRIORITIES  UPDATED
+1 render_video  4        5         1,3,5       2026-12-25T11:00:00Z
+2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUucmVuZGVyX3ZpZGVv
+= 0
+
+$ codeq topic get render_video
+> GET /v1/codeq/admin/topics/render_video
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[1,3,5],"maxAttempts":5,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":""},"version":4,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}
+1 FIELD                      VALUE
+1 topicId                    acme.render_video
+1 tenantId                   acme
+1 topicName                  render_video
+1 policy.priorityTiers       1, 3, 5
+1 policy.maxAttempts         5
+1 policy.retry.policy        exponential
+1 policy.retry.baseSeconds   10
+1 policy.retry.maxSeconds    600
+1 policy.deadLetterTopicRef  -
+1 version                    4
+1 createdAt                  2026-12-25T10:00:00Z
+1 updatedAt                  2026-12-25T11:00:00Z
+= 0
+
+$ codeq topic get none
+> GET /v1/codeq/admin/topics/none
++ 404 {"error":"not_found","message":"queue topic \"acme.none\" not found"}
+2 [ERROR] not_found: queue topic "acme.none" not found (HTTP 404, request r-1)
+= 1
+
+$ codeq topic apply render_video -f -
+< priorityTiers: [0, 5]
+< maxAttempts: 3
+< retry: {policy: exponential, baseSeconds: 10, maxSeconds: 600}
+> GET /v1/codeq/admin/topics/render_video
++ 404 {"error":"not_found","message":"queue topic \"acme.render_video\" not found"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0,5],"maxAttempts":3,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":""}
++ 201 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0,5],"maxAttempts":3,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Topic render_video created, version 1
+= 0
+
+# Everything that a policy can have. No topic can have all of it.
+$ codeq topic apply cf-logs -f -
+< priorityTiers: [0]
+< maxAttempts: 100
+< retry: {policy: exponential, baseSeconds: 10, maxSeconds: 600}
+< deadLetterTopicRef: cf-logs-dlq
+< retentionSeconds: 86400
+< dlqRetentionSeconds: 604800
+< maxConsumers: 50
+< maxDispatchPerSecond: 0.5
+< dispatchBurst: 20
+< maxInFlightPerKey: 1
+< ordered: true
+< absoluteExpiry: true
+< visibilityFloor: 2026-12-24T00:00:00Z
+> GET /v1/codeq/admin/topics/cf-logs
++ 404 {"error":"not_found","message":"queue topic \"acme.cf-logs\" not found"}
+> PUT /v1/codeq/admin/topics/cf-logs {"priorityTiers":[0],"maxAttempts":100,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":"cf-logs-dlq","retentionSeconds":86400,"dlqRetentionSeconds":604800,"maxConsumers":50,"maxDispatchPerSecond":0.5,"dispatchBurst":20,"maxInFlightPerKey":1,"ordered":true,"absoluteExpiry":true,"visibilityFloor":"2026-12-24T00:00:00Z"}
++ 422 {"error":"validation_failed","message":"invalid dlqRetentionSeconds: does not apply with absoluteExpiry, where a task is kept until its deadline","field":"dlqRetentionSeconds"}
+2 [ERROR] validation_failed: invalid dlqRetentionSeconds: does not apply with absoluteExpiry, where a task is kept until its deadline (HTTP 422, request r-1)
+= 1
+
+$ codeq topic apply render_video -f -
+< {"priorityTiers": [0], "maxAttempts": 3}
+> GET /v1/codeq/admin/topics/render_video
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0,5],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}
+1 [OK] Topic render_video changed, version 2
+= 0
+
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3}
+> GET /v1/codeq/admin/topics/render_video
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
+1 [OK] Topic render_video unchanged, version 2
+= 0
+
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3}
+< ---
+< {priorityTiers: [0], maxAttempts: 4}
+2 [ERROR] the standard input has 2 documents, and this takes one
+= 1
+
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3, colour: red}
+2 [ERROR] the standard input: spec: unknown field "colour"
+= 1
+
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0]}
+2 [ERROR] the standard input: spec: maxAttempts is missing
+= 1
+
+$ codeq topic apply render_video -f none.yaml
+2 [ERROR] open none.yaml: no such file or directory
+= 1
+
+$ codeq topic apply render_video
+2 [ERROR] required flag(s) "file" not set
+2 Run 'codeq topic apply --help' for usage.
+= 1
+
+$ codeq topic delete render_video
+? y
+> GET /v1/codeq/admin/topics/render_video
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}
+> DELETE /v1/codeq/admin/topics/render_video?deletionPolicy=Delete
++ 204
+1 [OK] The topic render_video is gone
+2 This deletes the topic render_video with its policy, version 2. The tasks stay. Go on? (y/N) \ without an end
+= 0
+
+$ codeq topic delete render_video --yes
+> DELETE /v1/codeq/admin/topics/render_video?deletionPolicy=Delete
++ 409 {"error":"topic_in_use","message":"the topic has tasks that depend on it"}
+2 [ERROR] topic_in_use: the topic has tasks that depend on it (HTTP 409, request r-1)
+= 1
+
+$ codeq topic subscription list orders
+> GET /v1/codeq/admin/topics/orders/subscriptions?limit=500
++ 200 {"subscriptions":[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"filter":{"metadata":{"region":"eu","kind":"invoice"}},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"},{"tenantId":"acme","topicName":"orders","name":"mail","command":"orders:mail","policy":{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}]}
+1 SUBSCRIPTION  QUEUE           VERSION  ATTEMPTS  FILTER
+1 billing       orders:billing  2        3         kind=invoice, region=eu
+1 mail          orders:mail     1        5         -
+= 0
+
+$ codeq topic subscription list orders --limit 1 --cursor Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczphdWRpdA
+> GET /v1/codeq/admin/topics/orders/subscriptions?cursor=Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczphdWRpdA&limit=1
++ 200 {"subscriptions":[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}],"nextCursor":"Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczpiaWxsaW5n"}
+1 SUBSCRIPTION  QUEUE           VERSION  ATTEMPTS  FILTER
+1 billing       orders:billing  2        3         -
+2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczpiaWxsaW5n
+= 0
+
+$ codeq topic subscription get orders billing
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"filter":{"metadata":{"region":"eu"}},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+1 FIELD                      VALUE
+1 tenantId                   acme
+1 topicName                  orders
+1 name                       billing
+1 command                    orders:billing
+1 policy.priorityTiers       0
+1 policy.maxAttempts         3
+1 policy.deadLetterTopicRef  -
+1 filter.metadata.region     eu
+1 version                    2
+1 createdAt                  2026-12-25T12:00:00Z
+1 updatedAt                  2026-12-25T12:00:01Z
+= 0
+
+$ codeq topic subscription apply orders billing -f -
+< {priorityTiers: [0], maxAttempts: 3, filter: {metadata: {region: eu}}}
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 404 {"error":"not_found","message":"queue topic \"acme.orders\" has no subscription \"billing\""}
+> PUT /v1/codeq/admin/topics/orders/subscriptions/billing {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":"","filter":{"metadata":{"region":"eu"}}}
++ 201 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"filter":{"metadata":{"region":"eu"}},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+1 [OK] Subscription billing of the topic orders created, version 1
+= 0
+
+# Every setting that a subscription can have
+$ codeq topic subscription apply orders mail -f -
+< priorityTiers: [0]
+< maxAttempts: 100
+< retry: {policy: exponential, baseSeconds: 10, maxSeconds: 600}
+< deadLetterTopicRef: orders
+< retentionSeconds: 86400
+< dlqRetentionSeconds: 604800
+< maxConsumers: 50
+< maxDispatchPerSecond: 0.5
+< dispatchBurst: 20
+< maxInFlightPerKey: 1
+< ordered: true
+< filter: {metadata: {region: eu, kind: invoice}}
+> GET /v1/codeq/admin/topics/orders/subscriptions/mail
++ 200 {"tenantId":"acme","topicName":"orders","name":"mail","command":"orders:mail","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":6,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> PUT /v1/codeq/admin/topics/orders/subscriptions/mail {"priorityTiers":[0],"maxAttempts":100,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":"orders","retentionSeconds":86400,"dlqRetentionSeconds":604800,"maxConsumers":50,"maxDispatchPerSecond":0.5,"dispatchBurst":20,"maxInFlightPerKey":1,"ordered":true,"filter":{"metadata":{"kind":"invoice","region":"eu"}}}
++ 200 {"tenantId":"acme","topicName":"orders","name":"mail","command":"orders:mail","policy":{"priorityTiers":[0],"maxAttempts":100,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":"orders","retentionSeconds":86400,"dlqRetentionSeconds":604800,"maxConsumers":50,"maxDispatchPerSecond":0.5,"dispatchBurst":20,"maxInFlightPerKey":1,"ordered":true},"filter":{"metadata":{"kind":"invoice","region":"eu"}},"version":7,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:02Z"}
+1 [OK] Subscription mail of the topic orders changed, version 7
+= 0
+
+$ codeq topic subscription apply orders billing -f -
+< {priorityTiers: [0], maxAttempts: 3}
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 404 {"error":"not_found","message":"queue topic \"acme.orders\" not found"}
+> PUT /v1/codeq/admin/topics/orders/subscriptions/billing {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 404 {"error":"not_found","message":"queue topic \"acme.orders\" not found"}
+2 [ERROR] not_found: queue topic "acme.orders" not found (HTTP 404, request r-1)
+= 1
+
+$ codeq topic subscription delete orders billing
+? y
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete
++ 204
+1 [OK] The subscription billing of the topic orders is gone
+2 This deletes the subscription billing of the topic orders. No new message gets there. Go on? (y/N) \ without an end
+= 0
+
+$ codeq topic subscription delete orders billing --purge
+? y
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> GET /v1/codeq/admin/queues/orders:billing
++ 200 {"command":"orders:billing","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20}
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete&purge=true
++ 204
+1 [OK] The subscription billing of the topic orders is gone
+2 This deletes the subscription billing of the topic orders, with the tasks that wait in its queue (116). Go on? (y/N) \ without an end
+= 0
+
+# The server deletes for some seconds. The command goes on until nothing waits.
+$ codeq topic subscription delete orders billing --purge --yes
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete&purge=true
++ 409 {"error":"subscription_in_use","message":"tasks still wait in the subscription \"billing\" of queue topic \"acme.orders\"; a part of them is deleted; send the request again to go on"}
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete&purge=true
++ 204
+1 [OK] The subscription billing of the topic orders is gone
+2 waiting: subscription_in_use: tasks still wait in the subscription "billing" of queue topic "acme.orders"; a part of them is deleted; send the request again to go on
+= 0
+
+$ codeq topic subscription delete orders billing --yes
+> DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete
++ 409 {"error":"subscription_in_use","message":"tasks still wait in the subscription \"billing\" of queue topic \"acme.orders\"; 'purge=true' deletes them"}
+2 [ERROR] subscription_in_use: tasks still wait in the subscription "billing" of queue topic "acme.orders"; 'purge=true' deletes them (HTTP 409, request r-1)
+2 codeq queue stats orders:billing counts them, and --purge deletes them as well.
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# Schedules
+
+$ codeq schedule list
+> GET /v1/codeq/admin/schedules?limit=500
++ 200 {"schedules":[{"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC"},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"},{"scheduleId":"acme.inbox","tenantId":"acme","name":"inbox","spec":{"cron":"@every 30s","command":"POLL_INBOX","paused":true},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z"}]}
+1 SCHEDULE  QUEUE       NEXT RUN              CRON
+1 nightly   SYNC        2026-12-26T06:00:00Z  0 3 * * *
+1 inbox     POLL_INBOX  paused                @every 30s
+= 0
+
+$ codeq schedule list --limit 1 --cursor Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUuaW5ib3g
+> GET /v1/codeq/admin/schedules?cursor=Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUuaW5ib3g&limit=1
++ 200 {"schedules":[{"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC"},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}],"nextCursor":"Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUubmlnaHRseQ"}
+1 SCHEDULE  QUEUE  NEXT RUN              CRON
+1 nightly   SYNC   2026-12-26T06:00:00Z  0 3 * * *
+2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUubmlnaHRseQ
+= 0
+
+$ codeq schedule get nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC","payload":{"full":true}},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z","lastRunAt":"2026-12-25T06:00:00Z","lastTaskId":"6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02","recentRuns":[{"firedAt":"2026-12-25T10:12:40.5Z","outcome":"manual","taskId":"1d9d6f0c-58a5-4b1e-8a35-2f1f0a3f9a77"},{"slot":"2026-12-25T06:00:00Z","firedAt":"2026-12-25T06:00:00.4Z","outcome":"fired","taskId":"6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02"},{"slot":"2026-12-24T06:00:00Z","firedAt":"2026-12-24T06:00:00.4Z","outcome":"refused","error":"the queue SYNC is full"}]}
+1 FIELD              VALUE
+1 scheduleId         acme.nightly
+1 tenantId           acme
+1 name               nightly
+1 spec.cron          0 3 * * *
+1 spec.timezone      America/Sao_Paulo
+1 spec.command       SYNC
+1 spec.payload.full  true
+1 version            1
+1 createdAt          2026-12-01T12:00:00Z
+1 updatedAt          2026-12-01T12:00:00Z
+1 nextRunAt          2026-12-26T06:00:00Z
+1 lastRunAt          2026-12-25T06:00:00Z
+1 lastTaskId         6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02
+1
+1 RUN                   OUTCOME  TASK                                  ERROR
+1 2026-12-25T10:12:40Z  manual   1d9d6f0c-58a5-4b1e-8a35-2f1f0a3f9a77  -
+1 2026-12-25T06:00:00Z  fired    6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02  -
+1 2026-12-24T06:00:00Z  refused  -                                     the queue SYNC is full
+= 0
+
+$ codeq schedule apply nightly -f -
+< cron: 0 3 * * *
+< timezone: America/Sao_Paulo
+< command: SYNC
+< payload: {full: true, id: 12345678901234567890}
+> GET /v1/codeq/admin/schedules/nightly
++ 404 {"error":"not_found","message":"no such schedule"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC","payload":{"full":true,"id":12345678901234567890}}
++ 201 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC","payload":{"full":true,"id":12345678901234567890}},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+1 [OK] Schedule nightly created, version 1
+= 0
+
+# Everything that a schedule can have.
+$ codeq schedule apply nightly -f -
+< cron: 0 3 * * *
+< timezone: America/Sao_Paulo
+< command: SYNC
+< payload: {full: true}
+< priority: 5
+< maxAttempts: 3
+< webhook: https://app.example.com/codeq/results
+< paused: true
+< jitterSeconds: 60
+< catchUp: {policy: all, max: 24}
+< overlap: skip
+> GET /v1/codeq/admin/schedules/nightly
++ 404 {"error":"not_found","message":"no such schedule"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC","payload":{"full":true},"priority":5,"maxAttempts":3,"webhook":"https://app.example.com/codeq/results","paused":true,"jitterSeconds":60,"catchUp":{"policy":"all","max":24},"overlap":"skip"}
++ 201 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC","payload":{"full":true},"priority":5,"maxAttempts":3,"webhook":"https://app.example.com/codeq/results","paused":true,"jitterSeconds":60,"catchUp":{"policy":"all","max":24},"overlap":"skip"},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z"}
+1 [OK] Schedule nightly created, version 1
+= 0
+
+$ codeq schedule apply nightly -f -
+< {cron: at night, command: SYNC}
+> GET /v1/codeq/admin/schedules/nightly
++ 404 {"error":"not_found","message":"no such schedule"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"at night","command":"SYNC"}
++ 422 {"error":"validation_failed","message":"invalid cron: expected 5 fields","field":"cron"}
+2 [ERROR] validation_failed: invalid cron: expected 5 fields (HTTP 422, request r-1)
+= 1
+
+$ codeq schedule delete nightly
+? y
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC"},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+> DELETE /v1/codeq/admin/schedules/nightly
++ 204
+1 [OK] The schedule nightly is gone
+2 This deletes the schedule nightly, which creates tasks in the queue SYNC at "0 3 * * *". Go on? (y/N) \ without an end
+= 0
+
+$ codeq schedule delete nightly --yes
+> DELETE /v1/codeq/admin/schedules/nightly
++ 204
+1 [OK] The schedule nightly is gone
+= 0
+
+# The API has no request for a pause. The rest of the schedule goes back as it came.
+$ codeq schedule pause nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","payload":{"id":12345678901234567890}},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","command":"SYNC","payload":{"id":12345678901234567890},"paused":true}
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","payload":{"id":12345678901234567890},"paused":true},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+1 [OK] Schedule paused: nightly
+= 0
+
+$ codeq schedule pause nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","paused":true},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+1 [OK] Schedule paused: nightly
+= 0
+
+$ codeq schedule pause nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","moonPhase":"full"},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+2 [ERROR] unknown field "moonPhase"
+2 Use a codeq of the release of the server: this one would remove that setting from the schedule.
+= 1
+
+$ codeq schedule resume nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","paused":true},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","command":"SYNC"}
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC"},"version":3,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T13:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+1 [OK] Schedule resumed: nightly
+= 0
+
+$ codeq schedule run nightly
+> POST /v1/codeq/admin/schedules/nightly/run
++ 202 {"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"SYNC","payload":"{}","status":"PENDING","lastKnownLocation":"PENDING_LIST","maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Task created: 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61
+= 0
+
+$ codeq schedule run nightly
+> POST /v1/codeq/admin/schedules/nightly/run
++ cut
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. codeq schedule get nightly shows the last runs. Look there before you run it again: each time makes a task.
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# Several resources in one file
+
+$ codeq apply -f -
+< # The topic comes first: a subscription needs it.
+< kind: Topic
+< name: orders
+< spec: {priorityTiers: [0, 5], maxAttempts: 3}
+< ---
+< kind: Subscription
+< topic: orders
+< name: billing
+< spec: {priorityTiers: [0], maxAttempts: 3, filter: {metadata: {region: eu}}}
+< ---
+< kind: Schedule
+< name: nightly
+< spec: {cron: 0 3 * * *, command: SYNC}
+> GET /v1/codeq/admin/topics/orders
++ 404 {"error":"not_found","message":"queue topic \"acme.orders\" not found"}
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC"},"version":7,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T13:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+> PUT /v1/codeq/admin/topics/orders {"priorityTiers":[0,5],"maxAttempts":3,"deadLetterTopicRef":""}
++ 201 {"topicId":"acme.orders","tenantId":"acme","topicName":"orders","policy":{"priorityTiers":[0,5],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+> PUT /v1/codeq/admin/topics/orders/subscriptions/billing {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":"","filter":{"metadata":{"region":"eu"}}}
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"filter":{"metadata":{"region":"eu"}},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","command":"SYNC"}
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC"},"version":7,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T13:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+1 [OK] Topic orders created, version 1
+1 [OK] Subscription billing of the topic orders changed, version 2
+1 [OK] Schedule nightly unchanged, version 7
+= 0
+
+# The first that the server refuses ends it.
+$ codeq apply -f -
+< {"kind": "Topic", "name": "a", "spec": {"priorityTiers": [0], "maxAttempts": 3}}
+< {"kind": "Topic", "name": "b", "spec": {"priorityTiers": [0], "maxAttempts": 300}}
+< {"kind": "Topic", "name": "c", "spec": {"priorityTiers": [0], "maxAttempts": 3}}
+< {"kind": "Schedule", "name": "d", "spec": {"cron": "@every 30s", "command": "a"}}
+> GET /v1/codeq/admin/topics/a
++ 404 {"error":"not_found","message":"queue topic \"acme.a\" not found"}
+> GET /v1/codeq/admin/topics/b
++ 404 {"error":"not_found","message":"queue topic \"acme.b\" not found"}
+> GET /v1/codeq/admin/topics/c
++ 404 {"error":"not_found","message":"queue topic \"acme.c\" not found"}
+> GET /v1/codeq/admin/schedules/d
++ 404 {"error":"not_found","message":"no such schedule"}
+> PUT /v1/codeq/admin/topics/a {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 201 {"topicId":"acme.a","tenantId":"acme","topicName":"a","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+> PUT /v1/codeq/admin/topics/b {"priorityTiers":[0],"maxAttempts":300,"deadLetterTopicRef":""}
++ 422 {"error":"validation_failed","message":"invalid maxAttempts: must be between 1 and 100","field":"maxAttempts"}
+1 [OK] Topic a created, version 1
+2 [ERROR] Topic b: validation_failed: invalid maxAttempts: must be between 1 and 100 (HTTP 422, request r-1)
+2 Done before it: Topic a. Not begun: Topic c, Schedule d.
+= 1
+
+$ codeq apply -f - -o json
+< {"kind": "Topic", "name": "a", "spec": {"priorityTiers": [0], "maxAttempts": 3}}
+< {"kind": "Topic", "name": "b", "spec": {"priorityTiers": [0], "maxAttempts": 3}}
+> GET /v1/codeq/admin/topics/a
++ 404 {"error":"not_found","message":"queue topic \"acme.a\" not found"}
+> GET /v1/codeq/admin/topics/b
++ 404 {"error":"not_found","message":"queue topic \"acme.b\" not found"}
+> PUT /v1/codeq/admin/topics/a {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 201 {"topicId":"acme.a","tenantId":"acme","topicName":"a","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+> PUT /v1/codeq/admin/topics/b {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ cut
+> PUT /v1/codeq/admin/topics/b {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
+1 {"changes":[{"kind":"Topic","name":"a","result":"created","version":1}]}
+2 [ERROR] Topic b: outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Done before it: Topic a. Not begun: nothing. Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+$ codeq apply -f - -o table
+< {"kind": "Subscription", "topic": "orders", "name": "billing", "spec": {"priorityTiers": [0], "maxAttempts": 3}}
+> GET /v1/codeq/admin/topics/orders/subscriptions/billing
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+> PUT /v1/codeq/admin/topics/orders/subscriptions/billing {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 200 {"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}
+1 KIND          NAME            RESULT   VERSION
+1 Subscription  orders:billing  changed  2
+= 0
+
+# Nothing is sent before all of the documents are right, and every mistake is named.
+$ codeq apply -f -
+< kind: Topic
+< name: orders
+< spec: {priorityTiers: [0], maxAttempts: 3, retries: 5}
+< ---
+< kind: Topic
+< name: orders
+< spec: {priorityTiers: [0], maxAttempts: 3}
+< ---
+< kind: Topic
+< name: orders
+< spec: {priorityTiers: [0], maxAttempts: 4}
+< ---
+< kind: Subscription
+< name: billing
+< spec: {priorityTiers: [0], maxAttempts: 3}
+< ---
+< kind: Queue
+< name: orders
+< spec: {}
+< ---
+< {kind: Schedule, spec: {cron: 0 3 * * *, command: SYNC}}
+< ---
+< [kind, name]
+2 [ERROR] the standard input, document 1: Topic orders: spec: unknown field "retries"
+2 the standard input, document 3: Topic orders is there twice
+2 the standard input, document 4: Subscription billing: topic is missing
+2 the standard input, document 5: Queue orders: kind is Topic, Subscription or Schedule, and not "Queue"
+2 the standard input, document 6: name is missing
+2 the standard input, document 7: it has to be an object
+= 1
+
+$ codeq apply -f -
+< kind: Topic
+< name: orders
+<   spec: {priorityTiers: [0]}
+2 [ERROR] the standard input: document 1: yaml: line 3: mapping values are not allowed in this context
+= 1
+
+$ codeq apply -f -
+< # nothing
+2 [ERROR] the standard input has no document
+= 1
+
+$ codeq apply -f -
+< {kind: Topic, name: orders, spec: {priorityTiers: [0], maxAttempts: 3}}
+> GET /v1/codeq/admin/topics/orders
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:topics:manage"}
+2 [ERROR] Topic orders: forbidden: the token lacks the scope codeq:topics:manage (HTTP 403, request r-1)
+2 Nothing was changed. Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# The record of what administrators do
+
+$ codeq audit list
+> GET /v1/codeq/admin/audit?limit=500
++ 200 {"records":[{"id":"5b1c7f0a-5c0e-4a53-a1a2-8f3f0d8b7d10","at":"2026-12-25T10:05:12.4Z","tenantId":"acme","actor":"ops@acme.example","action":"queue.purge","target":"render_video","requestId":"9f86d081884c7d659a2feaa0c55ad015","outcome":"succeeded","detail":{"state":"dlq","purged":37,"remaining":false}},{"id":"0b9a5f0e-6f0d-4c39-9d0e-0f6d1c1f7a55","at":"2026-12-25T10:00:00.4Z","tenantId":"acme","actor":"ops@acme.example","action":"topic.upsert","target":"orders","requestId":"4a7c2f51-7a53-4c84-a1f5-6d0d8f1f9b3e","versionBefore":3,"versionAfter":4,"outcome":"succeeded"}]}
+1 TIME                  ACTION        OUTCOME    ACTOR             TARGET
+1 2026-12-25T10:05:12Z  queue.purge   succeeded  ops@acme.example  render_video
+1 2026-12-25T10:00:00Z  topic.upsert  succeeded  ops@acme.example  orders
+= 0
+
+$ codeq audit list --cursor a2
+> GET /v1/codeq/admin/audit?cursor=a2&limit=500
++ 200 {"records":[]}
+1 TIME  ACTION  OUTCOME  ACTOR  TARGET
+= 0
+
+$ codeq audit list --since 2026-12-24T00:00:00Z --until 2026-12-25T00:00:00+01:00 --action queue.pause --actor ops@acme.example --target render_video --all-tenants --limit 1
+> GET /v1/codeq/admin/audit?action=queue.pause&actor=ops%40acme.example&allTenants=true&limit=1&since=2026-12-24T00%3A00%3A00Z&target=render_video&until=2026-12-24T23%3A00%3A00Z
++ 200 {"records":[{"id":"5b1c7f0a-5c0e-4a53-a1a2-8f3f0d8b7d10","at":"2026-12-24T10:05:12.4Z","tenantId":"acme","actor":"ops@acme.example","action":"queue.pause","target":"render_video","requestId":"9f86d081884c7d659a2feaa0c55ad015","outcome":"succeeded","detail":{"reason":"the GPU nodes are down"}}],"nextCursor":"a2"}
+1 TENANT  TIME                  ACTION       OUTCOME    ACTOR             TARGET
+1 acme    2026-12-24T10:05:12Z  queue.pause  succeeded  ops@acme.example  render_video
+2 There is more. Go on with --cursor a2
+= 0
+
+# ------------------------------------------------------------------------------------------------
+# The cluster
+
+$ codeq cluster status
+> GET /v1/codeq/raft/status
++ 200 {"enabled":true,"numGroups":2,"groups":[{"shardIdx":0,"isLeader":false,"standing":"voter","selfId":"node-2","selfAddr":"node-2:7000","leaderId":"node-1","leaderAddr":"node-1:7000","leaderHTTPAddr":"http://node-1:8080","hasLeader":true},{"shardIdx":1,"isLeader":true,"standing":"voter","selfId":"node-2","selfAddr":"node-2:7000","leaderId":"node-2","leaderAddr":"node-2:7000","leaderHTTPAddr":"http://node-2:8080","hasLeader":true}]}
+1 SHARD  LEADER  LEADER ADDRESS      THIS NODE  ROLE
+1 0      node-1  http://node-1:8080  node-2     voter
+1 1      node-2  http://node-2:8080  node-2     leader
+= 0
+
+$ codeq cluster status
+> GET /v1/codeq/raft/status
++ 200 {"enabled":true,"numGroups":1,"groups":[{"shardIdx":0,"isLeader":false,"standing":"voter","selfId":"node-2","selfAddr":"node-2:7000","leaderId":"","leaderAddr":"","leaderHTTPAddr":"","hasLeader":false}]}
+1 SHARD  LEADER  LEADER ADDRESS  THIS NODE  ROLE
+1 0      -       -               node-2     voter
+= 0
+
+$ codeq cluster status
+> GET /v1/codeq/raft/status
++ 200 {"enabled":false,"numGroups":0}
+1 The server runs alone, without a cluster.
+= 0
+
+$ codeq cluster members
+> GET /v1/codeq/admin/cluster/members
++ 200 {"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","groups":[{"group":0,"leader":"node-1","members":[{"id":"node-1","raftAddr":"node-1:7000","httpAddr":"http://node-1:8080","suffrage":"voter","leader":true,"lastContactMs":0,"appliedIndex":4711},{"id":"node-2","raftAddr":"node-2:7000","httpAddr":"http://node-2:8080","suffrage":"voter","leader":false,"problem":"http://node-2:8080 has not answered: connection refused"}]}]}
+1 GROUP  MEMBER  ROLE    RAFT ADDRESS  HTTP ADDRESS        APPLIED  LAST CONTACT
+1 0      node-1  leader  node-1:7000   http://node-1:8080  4711     0s
+1 0      node-2  voter   node-2:7000   http://node-2:8080  -        -  http://node-2:8080 has not answered: connection refused
+= 0
+
+$ codeq cluster add node-4 --raft-addr node-4:7000 --http-addr http://node-4:8080
+> POST /v1/codeq/admin/cluster/members?timeoutSeconds=30 {"id":"node-4","raftAddr":"node-4:7000","httpAddr":"http://node-4:8080"}
++ 503 {"error":"member_not_ready","message":"node-4 has entry 10 and the leader has 4711"}
+> POST /v1/codeq/admin/cluster/members?timeoutSeconds=30 {"id":"node-4","raftAddr":"node-4:7000","httpAddr":"http://node-4:8080"}
++ 200 {"id":"node-4","groups":2,"changed":true}
+1 node-4 is a member of the cluster and votes in all 2 shard groups
+2 waiting: member_not_ready: node-4 has entry 10 and the leader has 4711
+= 0
+
+$ codeq cluster add node-1 --raft-addr node-1:7000 --http-addr http://node-1:8080
+> POST /v1/codeq/admin/cluster/members?timeoutSeconds=30 {"id":"node-1","raftAddr":"node-1:7000","httpAddr":"http://node-1:8080"}
++ 200 {"id":"node-1","groups":2,"changed":false}
+1 node-1 is a member of the cluster and votes in all 2 shard groups
+= 0
+
+$ codeq cluster remove node-3
+> DELETE /v1/codeq/admin/cluster/members/node-3
++ 409 {"error":"quorum_at_risk","message":"removing node-3 would leave group 0 with 1 voters that can confirm a write, and 2 are needed (node-2 does not answer); force=true removes it all the same"}
+2 [ERROR] quorum_at_risk: removing node-3 would leave group 0 with 1 voters that can confirm a write, and 2 are needed (node-2 does not answer); force=true removes it all the same (HTTP 409, request r-1)
+= 1
+
+$ codeq cluster remove node-3 --force
+> DELETE /v1/codeq/admin/cluster/members/node-3?force=true
++ 200 {"id":"node-3","groups":2,"changed":true}
+1 node-3 is no member of the cluster any more
+= 0
+
+$ codeq cluster remove node-9
+> DELETE /v1/codeq/admin/cluster/members/node-9
++ 200 {"id":"node-9","groups":2,"changed":false}
+1 nothing to do: the cluster has no member node-9
+= 0
+
+$ codeq cluster transfer node-2 -o json
+> POST /v1/codeq/admin/cluster/transfer {"to":"node-2"}
++ 200 {"id":"node-2","groups":2,"changed":true}
+1 {"id":"node-2","groups":2,"changed":true}
+= 0
+
+$ codeq cluster transfer node-2
+> POST /v1/codeq/admin/cluster/transfer {"to":"node-2"}
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:operator"}
+2 [ERROR] forbidden: the token lacks the scope codeq:operator (HTTP 403, request r-1)
+2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+= 1
+
+$ codeq admin backup -o codeq.tar
+> POST /v1/codeq/admin/cluster/backup
++ backup
+1 backup           codeq.tar
+1 taken            2026-12-25T18:30:00Z
+1 cluster          3f0c1a52-cluster
+1 cluster version  1
+1 written by       codeq 0.8.0 (abc1234)
+1 shards           2
+1 state            2.0 MiB
+1 The backup is whole. It holds payloads, results and webhook URLs, and it is not encrypted: protect it like the data directory.
+= 0
+
+$ codeq admin backup -o codeq.tar
+> POST /v1/codeq/admin/cluster/backup
++ 409 {"error":"leadership_split","message":"one node has to lead every shard for a backup, and they are led by different ones (shard 0 by node-1, shard 1 by node-2)","leaders":[{"shard":0,"nodeId":"node-1"},{"shard":1,"nodeId":"node-2"}]}
+2 [ERROR] leadership_split: one node has to lead every shard for a backup, and they are led by different ones (shard 0 by node-1, shard 1 by node-2) (HTTP 409, request r-1)
+2 codeq cluster transfer node-1 makes one node lead them all.
+= 1
+
+$ codeq admin backup -o codeq.tar
+> POST /v1/codeq/admin/cluster/backup
++ 409 {"error":"backup_in_progress","message":"another backup is under way"}
+2 [ERROR] backup_in_progress: another backup is under way (HTTP 409, request r-1)
+= 1
+
+# ------------------------------------------------------------------------------------------------
+# Who one is, and which server that is
+
+$ codeq auth whoami
+> GET /v1/codeq/whoami
++ 200 {"subject":"ops@acme.example","tenantId":"acme","scopes":["codeq:queues:read","codeq:queues:manage"],"eventTypes":["*"],"expiresAt":"2026-12-25T12:00:00Z"}
+1 FIELD       VALUE
+1 subject     ops@acme.example
+1 tenantId    acme
+1 scopes      codeq:queues:read, codeq:queues:manage
+1 eventTypes  *
+1 expiresAt   2026-12-25T12:00:00Z
+= 0
+
+$ codeq auth whoami --worker --worker-token a-token-of-a-worker
+> GET /v1/codeq/whoami
++ 200 {"subject":"worker-7","tenantId":"acme","scopes":["codeq:claim","codeq:result"],"eventTypes":["render_video"],"expiresAt":"2026-12-25T12:00:00Z"}
+1 FIELD       VALUE
+1 subject     worker-7
+1 tenantId    acme
+1 scopes      codeq:claim, codeq:result
+1 eventTypes  render_video
+1 expiresAt   2026-12-25T12:00:00Z
+= 0
+
+$ codeq version --server
+> GET /version
++ 200 {"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-25T12:00:00Z","goVersion":"go1.26.12","nodeId":"node-1","producerStreamAddr":":9092","workerStreamAddr":":9091","clusterVersion":3,"minClusterVersion":0,"maxClusterVersion":3,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","empty":false}
+1 FIELD               VALUE
+1 version             0.9.0
+1 commit              3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
+1 builtAt             2026-12-25T12:00:00Z
+1 goVersion           go1.26.12
+1 nodeId              node-1
+1 producerStreamAddr  :9092
+1 workerStreamAddr    :9091
+1 clusterVersion      3
+1 minClusterVersion   0
+1 maxClusterVersion   3
+1 clusterId           5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
+1 empty               false
+= 0
+
+# ------------------------------------------------------------------------------------------------
+# What can go wrong with every command
+
+# The address is another one than that of the server.
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ nobody
+> GET /v1/codeq/admin/queues/render_video
+2 [ERROR] http://localhost:8080: dial tcp: connection refused
+2 Is --base-url or CODEQ_BASE_URL the address of a server that runs?
+= 1
+
+$ codeq queue stats render_video --base-url http://node-1:8080,http://node-2:8080
+> GET /v1/codeq/admin/queues/render_video
++ nobody
+> GET /v1/codeq/admin/queues/render_video
++ 200 {"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20}
+1 FIELD       VALUE
+1 command     render_video
+1 ready       112
+1 delayed     3
+1 inProgress  20
+1 dlq         1
+1 paused      false
+1 inFlight    20
+= 0
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 307 https://codeq.example.com/v1/codeq/admin/queues/render_video
+2 [ERROR] --base-url: http://localhost:8080 answered 307 Temporary Redirect without an error of codeQ; the client does not follow the redirect to "https://codeq.example.com/v1/codeq/admin/queues/render_video"
+2 Set --base-url or CODEQ_BASE_URL to https://codeq.example.com.
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 302 https://login.example.com/?next=codeq
+2 [ERROR] --base-url: http://localhost:8080 answered 302 Found without an error of codeQ; the client does not follow the redirect to "https://login.example.com/?next=codeq"
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 403 <html>Forbidden</html>
+2 [ERROR] --base-url: http://localhost:8080 answered 403 Forbidden without an error of codeQ; is that another server?
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 404 <html>Not Found</html>
+2 [ERROR] --base-url: http://localhost:8080 answered 404 Not Found without an error of codeQ; is that another server?
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 200 <html>Welcome</html>
+2 [ERROR] http://localhost:8080: the answer is not the JSON that was expected: invalid character '<' looking for beginning of value
+2 Is --base-url or CODEQ_BASE_URL the address of codeQ?
+= 1
+
+$ codeq queue stats render_video --base-url codeq.example.com
+2 [ERROR] --base-url: it is not an http or https URL: "codeq.example.com"
+= 1
+
+$ codeq queue stats render_video --base-url ''
+2 [ERROR] --base-url: it is required
+= 1
+
+# The server does not take the token.
+$ codeq queue stats render_video --producer-token producer-token
+> GET /v1/codeq/admin/queues/render_video
++ 401 {"error":"unauthorized","message":"invalid token"}
+2 [ERROR] unauthorized: invalid token (HTTP 401, request r-1)
+2 No token is set. Run codeq auth login, or name a token with --producer-token or CODEQ_PRODUCER_TOKEN.
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 401 {"error":"unauthorized","message":"invalid token"}
+2 [ERROR] unauthorized: invalid token (HTTP 401, request r-1)
+2 Run codeq auth login for a new token, or name another one with --producer-token or CODEQ_PRODUCER_TOKEN.
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 403 {"error":"forbidden","message":"the token lacks the scope codeq:queues:read"}
+2 [ERROR] forbidden: the token lacks the scope codeq:queues:read (HTTP 403, request r-1)
+2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+= 1
+
+$ codeq queue stats render_video --producer-token ''
+2 [ERROR] token is required (run `codeq auth login` or set token)
+= 1
+
+# The server cannot answer now.
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 502 <html>Bad Gateway</html>
+> GET /v1/codeq/admin/queues/render_video
+2 waiting: HTTP 502 Bad Gateway
+2 [ERROR] http://localhost:8080 answered 502 Bad Gateway without an error of codeQ
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 40s 200 {}
+> GET /v1/codeq/admin/queues/render_video
+2 [ERROR] not finished within 30s; the last try: http://localhost:8080: no answer in time
+2 Is --base-url or CODEQ_BASE_URL the address of a server that runs?
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ cut
+> GET /v1/codeq/admin/queues/render_video
+2 [ERROR] http://localhost:8080: read tcp: connection reset by peer
+2 Is --base-url or CODEQ_BASE_URL the address of a server that runs?
+= 1
+
+$ codeq task cleanup --yes
+> POST /v1/codeq/admin/tasks/cleanup {"limit":1000}
++ 429 {"error":"rate_limited","message":"too many requests","scope":"admin","operation":"cleanup","retryAfterSeconds":7}
+2 [ERROR] rate_limited: too many requests (HTTP 429, request r-1)
+2 The server has not done it. The same command can succeed in 7s.
+= 1
+
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 500 {"error":"internal","message":"the server has failed"}
+> GET /v1/codeq/admin/queues/render_video
+2 waiting: internal: the server has failed
+2 [ERROR] internal: the server has failed (HTTP 500, request r-1)
+= 1
+
+$ codeq queue pause render_video
+> POST /v1/codeq/admin/queues/render_video/pause {}
++ 502 <html>Bad Gateway</html>
+> POST /v1/codeq/admin/queues/render_video/pause {}
+2 waiting: HTTP 502 Bad Gateway
+2 [ERROR] outcome_unknown: http://localhost:8080 answered 502 Bad Gateway without an error of codeQ
+2 Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+$ codeq queue pause render_video
+> POST /v1/codeq/admin/queues/render_video/pause {}
++ 502 {"error":"leader_forward_interrupted","message":"the connection to the leader broke before its answer; the request may or may not have been applied; a retry of a create must use the same task ID or idempotency key"}
+> POST /v1/codeq/admin/queues/render_video/pause {}
+2 waiting: leader_forward_interrupted: the connection to the leader broke before its answer; the request may or may not have been applied; a retry of a create must use the same task ID or idempotency key
+2 [ERROR] outcome_unknown: leader_forward_interrupted: the connection to the leader broke before its answer; the request may or may not have been applied; a retry of a create must use the same task ID or idempotency key (HTTP 502, request r-1)
+2 Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+$ codeq queue pause render_video
+> POST /v1/codeq/admin/queues/render_video/pause {}
++ 504 {"error":"outcome_unknown","message":"the write may or may not have been applied; a retry of a create must use the same task ID or idempotency key"}
+> POST /v1/codeq/admin/queues/render_video/pause {}
+2 waiting: outcome_unknown: the write may or may not have been applied; a retry of a create must use the same task ID or idempotency key
+2 [ERROR] outcome_unknown: the write may or may not have been applied; a retry of a create must use the same task ID or idempotency key (HTTP 504, request r-1)
+2 Nobody knows whether the server has done it. Run the command again: twice does no harm.
+= 1
+
+# The text of a server is only text.
+$ codeq queue stats render_video
+> GET /v1/codeq/admin/queues/render_video
++ 400 {"error":"invalid_request","message":"no\u001b[2Jsuch\nthing"}
+2 [ERROR] invalid_request: no\x1b[2Jsuch\nthing (HTTP 400, request r-1)
+= 1
+
+# The command line is wrong.
+$ codeq tsk
+2 [ERROR] unknown command "tsk" for "codeq"
+2
+2 Did you mean this?
+2 	task
+2
+2 Run 'codeq --help' for usage.
+= 1
+
+$ codeq task lst
+2 [ERROR] unknown command "lst" for "codeq task"
+2
+2 Did you mean this?
+2 	get
+2 	list
+2
+2 Run 'codeq task --help' for usage.
+= 1
+
+$ codeq task list render_video --stat ready
+2 [ERROR] unknown flag: --stat
+2 Run 'codeq task list --help' for usage.
+= 1
+
+$ codeq queue stats
+2 [ERROR] accepts 1 arg(s), received 0
+2 Run 'codeq queue stats --help' for usage.
+= 1
+
+$ codeq queue stats render_video -o xml
+2 [ERROR] invalid argument "xml" for "-o, --output" flag: use json, yaml or table
+2 Run 'codeq queue stats --help' for usage.
+= 1
+
+$ codeq queue stats render_video --token=my-secret
+2 [ERROR] unknown flag: --token
+2 Run 'codeq queue stats --help' for usage.
+= 1

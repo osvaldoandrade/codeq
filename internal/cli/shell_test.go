@@ -3,10 +3,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,19 +17,28 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// aToken is the token of the commands that a shell runs against its server.
-const aToken = "secret-token"
+const (
+	// aToken is the token of the commands that a shell runs against its server.
+	aToken = "secret-token"
+	// longest is how long a command of a shell can take before it is interrupted. In a
+	// bubble that is no time.
+	longest = time.Hour
+)
 
 // shell runs commands in the process of the test. With a server in memory a test can run
 // in a bubble, where nobody waits for the clock.
 type shell struct {
-	node *node
+	node http.RoundTripper
 	// stdin has the lines of the standard input, and typed says that somebody types them
 	// at a terminal.
 	stdin string
 	typed bool
+	// until is a text on the standard output after which the command is interrupted.
+	until string
 }
 
 // codeq runs a command line, without the word codeq in front of it.
@@ -44,13 +55,24 @@ func (s shell) run(t *testing.T, args []string) ended {
 		args = append([]string{"--producer-token", aToken}, args...)
 	}
 	a.somebodyAnswers = func(*cobra.Command) bool { return s.typed }
-	var stdout, stderr bytes.Buffer
+	ctx, interrupt := context.WithTimeout(t.Context(), longest)
+	defer interrupt()
+	stdout, stderr := &watched{text: s.until, seen: make(chan struct{})}, &bytes.Buffer{}
+	if s.until != "" {
+		go func() {
+			defer interrupt()
+			select {
+			case <-stdout.seen:
+			case <-ctx.Done():
+			}
+		}()
+	}
 	root.SetArgs(args)
 	root.SetIn(strings.NewReader(s.stdin))
-	root.SetOut(&stdout)
-	root.SetErr(&stderr)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
 	var done ended
-	if cmd, err := root.ExecuteC(); err != nil {
+	if cmd, err := root.ExecuteContextC(ctx); err != nil {
 		a.report(cmd, err)
 		done.status = 1
 	}
@@ -74,6 +96,8 @@ type node struct {
 type reply struct {
 	status int
 	body   string
+	// kind is the type of the body, unless that is JSON.
+	kind string
 	// location is where the server sends the client instead.
 	location string
 	// late is how long the server takes, and pause how long it stops in the middle of the
@@ -112,9 +136,10 @@ var (
 	errCut      = errors.New("read tcp: connection reset by peer")
 )
 
-// replies returns what texts say. "200 {}" is an answer with its status and its body, and
-// "307 http://other" a redirect. "40s 200 {}" is an answer that takes its time, "nobody" a
-// server that is not there, and "cut" a connection that breaks once the request is sent.
+// replies returns what texts say. "200 {}" is an answer with its status and its body,
+// "backup" one with a backup, and "307 http://other" a redirect. "40s 200 {}" is an answer
+// that takes its time, "nobody" a server that is not there, and "cut" a connection that
+// breaks once the request is sent.
 func replies(t *testing.T, texts ...string) []reply {
 	t.Helper()
 	all := make([]reply, len(texts))
@@ -127,6 +152,8 @@ func replies(t *testing.T, texts ...string) []reply {
 		}
 		var err error
 		switch r.status, err = strconv.Atoi(first); {
+		case first == "backup":
+			r.status, r.body, r.kind = http.StatusOK, string(aBackup(t)), contentTar
 		case first == "nobody":
 			r.err = errNoServer
 		case first == "cut":
@@ -149,7 +176,10 @@ func (n *node) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	n.mu.Lock()
 	n.got = append(n.got, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(body)))
-	reply := n.replies[min(len(n.got), len(n.replies))-1]
+	reply := reply{err: errNoServer} // which a test sees that has no reply for the request
+	if len(n.replies) > 0 {
+		reply = n.replies[min(len(n.got), len(n.replies))-1]
+	}
 	n.mu.Unlock()
 	// The clients learn from the trace whether the server can have the request, and every
 	// one of them has a trace.
@@ -168,23 +198,41 @@ func (n *node) RoundTrip(r *http.Request) (*http.Response, error) {
 	if reply.err != nil {
 		return nil, reply.err
 	}
-	answer := &http.Response{
+	return &http.Response{
 		StatusCode: reply.status, Status: strconv.Itoa(reply.status) + " " + http.StatusText(reply.status), Request: r,
-		Header: answerHeader(reply.body), Body: io.NopCloser(reply.content(r.Context())),
-	}
-	if reply.location != "" {
-		answer.Header.Set("Location", reply.location)
-	}
-	return answer, nil
+		Header: reply.header(), Body: io.NopCloser(reply.content(r.Context())),
+	}, nil
 }
 
-// answerHeader returns the header of an answer of codeQ.
-func answerHeader(body string) http.Header {
+// header returns the header of an answer of codeQ.
+func (r *reply) header() http.Header {
 	header := http.Header{"X-Request-Id": {"r-1"}}
-	if body != "" {
-		header.Set("Content-Type", contentJSON)
+	if r.body != "" {
+		header.Set("Content-Type", firstNonEmpty(r.kind, contentJSON))
+	}
+	if r.location != "" {
+		header.Set("Location", r.location)
+	}
+	if r.status == http.StatusUnauthorized {
+		header.Set("WWW-Authenticate", "Bearer")
+	}
+	var refusal struct {
+		Error             string
+		RetryAfterSeconds int
+	}
+	_ = json.Unmarshal([]byte(r.body), &refusal)
+	if wait, passes := domain.RetryAfter(&domain.Error{Code: refusal.Error}); passes {
+		header.Set("Retry-After", strconv.Itoa(max(refusal.RetryAfterSeconds, int(wait.Seconds()))))
 	}
 	return header
+}
+
+// routes is a server in memory that has a node for each last segment of a path, for a
+// client that sends several requests at the same time.
+type routes map[string]*node
+
+func (s routes) RoundTrip(r *http.Request) (*http.Response, error) {
+	return s[path.Base(r.URL.Path)].RoundTrip(r)
 }
 
 // requests returns what the server was asked.
