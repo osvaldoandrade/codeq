@@ -31,7 +31,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/peerversion"
-	"github.com/osvaldoandrade/codeq/internal/providers"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -138,8 +137,13 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	warnAboutSettings(rt.logger, cfg)
 	// The port of Raft is looked at, the policy is built and the certificates
 	// are read before any store opens, so a mistake in them stops the start
-	// without side effects.
+	// without side effects. So does a configuration without a provider for
+	// producers. An option that fails has its error when applyOptions gets to it.
 	if err = checkOpenRaft(rt.logger, cfg); err != nil {
+		return nil, err
+	}
+	given, _ := optionsOf(cfg, opts)
+	if err := checkProducers(cfg, given); err != nil {
 		return nil, err
 	}
 	policy, err := newWebhookPolicy(cfg)
@@ -678,9 +682,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		services.WithClaimsUntil(rt.claims),
 	)
-	results := services.NewResultsService(
-		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
-	)
+	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
 		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
@@ -998,7 +1000,7 @@ func installValidators(app *Application, cfg *config.Config) error {
 	scope := auth.NewScope()
 	return errors.Join(
 		installValidator(scope, &app.ProducerValidator, auth.ProviderConfig{Type: cfg.ProducerAuthProvider, Config: cfg.ProducerAuthConfig},
-			"producerAuthProvider", "producerAuthConfig or, without it, identityJwksUrl, identityIssuer and identityAudience"),
+			"producerAuthProvider", "producerAuthConfig or, without it, identityServiceUrl, identityJwksUrl, identityIssuer and identityAudience"),
 		installValidator(scope, &app.WorkerValidator, auth.ProviderConfig{Type: cfg.WorkerAuthProvider, Config: cfg.WorkerAuthConfig},
 			"workerAuthProvider", "workerAuthConfig or, without it, workerJwksUrl, workerIssuer and workerAudience"),
 	)

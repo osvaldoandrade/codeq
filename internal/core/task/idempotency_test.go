@@ -64,48 +64,14 @@ func TestValidIdempotencyKeyRefusesOnlyNUL(t *testing.T) {
 	}
 }
 
-func TestLegacyIdempotencyKey(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name, stored, tenant, want string
-		ok                         bool
-	}{
-		{"tenant form", "acme\x00order-42", "acme", "order-42", true},
-		{"client key with spaces and slashes", "acme\x00a b/c", "acme", "a b/c", true},
-		{"tenant form of another tenant", "globex\x00order-42", "acme", "", false},
-		{"tenant that is a prefix of the stored one", "acme-eu\x00k", "acme", "", false},
-		{"tenant that extends the stored one", "acme\x00k", "acme-eu", "", false},
-		{"binding form", "acme\x00invoices\x00order-42", "acme", "", false},
-		{"schedule form", schedule.SlotKey("acme.nightly", time.Unix(0, 0)), "acme", "", false},
-		{"keyed form", task.KeyedIdempotencyKey("render", "customer-1", "acme\x00order-42"), "acme", "", false},
-		{"tenant-less caller, keyed form", task.KeyedIdempotencyKey("render", "customer-1", "\x00order-42"), "", "", false},
-		{"legacy form", "order-42", "acme", "", false},
-		{"legacy key that starts like the tenant", "acme-order", "acme", "", false},
-		{"no client key after the separator", "acme\x00", "acme", "", false},
-		{"empty stored key", "", "acme", "", false},
-		{"tenant-less caller, tenant-less form", "\x00order-42", "", "order-42", true},
-		{"tenant-less caller, schedule form", schedule.SlotKey("acme.nightly", time.Unix(0, 0)), "", "", false},
-		{"tenant-less caller, legacy form", "order-42", "", "", false},
-	}
-	for _, tt := range tests {
-		got, ok := task.LegacyIdempotencyKey(tt.stored, tt.tenant)
-		if got != tt.want || ok != tt.ok {
-			t.Errorf("%s: LegacyIdempotencyKey(%q, %q) = %q, %v; want %q, %v", tt.name, tt.stored, tt.tenant, got, ok, tt.want, tt.ok)
-		}
-	}
-	// The legacy key of a tenant form is the client key it was built from.
-	if got, ok := task.LegacyIdempotencyKey(task.TenantIdempotencyKey("acme", "order-42"), "acme"); !ok || got != "order-42" {
-		t.Errorf("round trip = %q, %v", got, ok)
-	}
-}
-
 // labelPattern is the grammar of a verified tenant ID and event type.
 var labelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // TestIdempotencyKeyFormsNeverCollide checks the proof in idempotency.go on
 // values chosen to sit at the boundaries between the forms: every form of
 // every input is a different stored key, and a form is recognized by the
-// number of NULs it holds.
+// number of NULs it holds. A key as v0.5.15 stored it, which a store can
+// still hold, has none, so no form meets it.
 func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 	t.Parallel()
 	labels := []string{"a", "acme", "acme-eu", "b", "invoices", "schedule", "a-b", "b-c"}
@@ -131,7 +97,7 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 		}
 	}
 	for _, key := range keys {
-		add(key, "legacy("+key+")", 0)
+		add(key, "v0.5.15("+key+")", 0)
 		for _, tenant := range labels {
 			keyed(task.TenantIdempotencyKey(tenant, key), "tenant("+tenant+","+key+")", 1)
 			for _, eventType := range labels {
@@ -148,7 +114,8 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 }
 
 // FuzzIdempotencyKeyForms looks for two accepted inputs that share a stored
-// key, across the tenant, binding, keyed and legacy forms.
+// key, across the tenant, binding and keyed forms and the client key alone, as
+// v0.5.15 stored it.
 func FuzzIdempotencyKeyForms(f *testing.F) {
 	f.Add("acme", "invoices", "order-42", "acme", "invoices", "order-42")
 	f.Add("a", "b-c", "d", "a-b", "c", "d")
@@ -171,16 +138,7 @@ func FuzzIdempotencyKeyForms(f *testing.F) {
 			t.Fatalf("binding forms: (%q,%q,%q)=%q vs (%q,%q,%q)=%q", tenant1, event1, key1, b1, tenant2, event2, key2, b2)
 		}
 		if t1 == b2 || t1 == key2 || b1 == key2 {
-			t.Fatalf("forms collide: tenant %q, binding %q, legacy %q", t1, b2, key2)
-		}
-		if legacy, ok := task.LegacyIdempotencyKey(t1, tenant1); !ok || legacy != key1 {
-			t.Fatalf("LegacyIdempotencyKey(%q, %q) = %q, %v; want %q", t1, tenant1, legacy, ok, key1)
-		}
-		if _, ok := task.LegacyIdempotencyKey(b1, tenant1); ok {
-			t.Fatalf("binding form %q read as a tenant form", b1)
-		}
-		if _, ok := task.LegacyIdempotencyKey(t2, tenant1); ok && tenant1 != tenant2 {
-			t.Fatalf("tenant form %q of %q read as a form of %q", t2, tenant2, tenant1)
+			t.Fatalf("forms collide: tenant %q, binding %q, client key %q", t1, b2, key2)
 		}
 		// The labels serve as a command and as a concurrency key too.
 		k1, k2 := task.KeyedIdempotencyKey(domain.Command(event1), tenant2, t1), task.KeyedIdempotencyKey(domain.Command(event2), tenant1, t2)

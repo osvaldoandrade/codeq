@@ -31,7 +31,7 @@ func TestCreateTaskPassesDeduplicationKey(t *testing.T) {
 	ctrl := NewCreateTaskController(dedupeRecorder(&seen, nil))
 
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{
-		keyCommand: string(domain.CmdGenerateMaster), keyPayload: map[string]int{"n": 1}, keyDeduplication: dedupeKeyValue,
+		keyCommand: "GENERATE_MASTER", keyPayload: map[string]int{"n": 1}, keyDeduplication: dedupeKeyValue,
 	}))
 	ctrl.Handle(ctx)
 
@@ -53,9 +53,9 @@ func TestBatchCreatePassesDeduplicationKeyPerItem(t *testing.T) {
 
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{
 		keyTasks: []map[string]any{
-			{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyDeduplication: "a"},
-			{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 2},
-			{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 3, keyDeduplication: "b"},
+			{keyCommand: "GENERATE_MASTER", keyPayload: 1, keyDeduplication: "a"},
+			{keyCommand: "GENERATE_MASTER", keyPayload: 2},
+			{keyCommand: "GENERATE_MASTER", keyPayload: 3, keyDeduplication: "b"},
 		},
 	}))
 	ctrl.Handle(ctx)
@@ -73,7 +73,7 @@ func TestCreateTaskDeduplicationWithIdempotencyIsBadRequest(t *testing.T) {
 	ctrl := NewCreateTaskController(dedupeRecorder(&seen, domain.ErrDeduplicationWithIdempotency))
 
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{
-		keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, "idempotencyKey": "order-1", keyDeduplication: dedupeKeyValue,
+		keyCommand: "GENERATE_MASTER", keyPayload: 1, "idempotencyKey": "order-1", keyDeduplication: dedupeKeyValue,
 	}))
 	ctrl.Handle(ctx)
 

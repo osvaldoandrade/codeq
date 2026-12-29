@@ -104,10 +104,10 @@ func (f *endingFixture) noteCallers() {
 // topic absoluteTestTopic have an hour until their deadline.
 func (f *endingFixture) create(t *testing.T, cmd domain.Command, delay time.Duration, maxAttempts int) *domain.Task {
 	t.Helper()
-	ctx, visible := domain.WithConcurrency(context.Background(), f.key, 0), time.Time{}
-	ctx = domain.WithTaskMetadata(ctx, map[string]string{"note": endingNote})
+	ctx, visible := coretask.WithConcurrency(context.Background(), f.key, 0), time.Time{}
+	ctx = coretask.WithMetadata(ctx, map[string]string{"note": endingNote})
 	if cmd == absoluteTestTopic {
-		ctx = domain.WithTaskExpiry(ctx, f.repo.clock().Add(time.Hour))
+		ctx = coretask.WithExpiry(ctx, f.repo.clock().Add(time.Hour))
 	}
 	if delay > 0 {
 		visible = f.repo.clock().Add(delay)
@@ -447,11 +447,9 @@ type sentEvent struct {
 		Attempts int               `json:"attempts"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"task"`
-	Result         map[string]any    `json:"result"`
-	Error          string            `json:"error"`
-	ContentExpired bool              `json:"contentExpired"`
-	TaskID         string            `json:"taskId"`
-	Status         domain.TaskStatus `json:"status"`
+	Result         map[string]any `json:"result"`
+	Error          string         `json:"error"`
+	ContentExpired bool           `json:"contentExpired"`
 }
 
 func readEvent(t *testing.T, body []byte) sentEvent {
@@ -526,11 +524,11 @@ func (f *endingFixture) expectEvent(t *testing.T, before *domain.Task, want call
 	if event.ID != d.ID || event.Type != want || event.Error != failure || event.TenantID != countTenant {
 		t.Errorf("the event is %s", d.Body)
 	}
-	if event.Task.ID != before.ID || event.TaskID != before.ID || event.Task.Command != before.Command || event.Task.Attempts != before.Attempts {
+	if event.Task.ID != before.ID || event.Task.Command != before.Command || event.Task.Attempts != before.Attempts {
 		t.Errorf("the event tells of another task: %s", d.Body)
 	}
-	if status := statusOf[want]; event.Task.Status != status || event.Status != status {
-		t.Errorf("the event has the status %s, want %s", event.Status, status)
+	if status := statusOf[want]; event.Task.Status != status {
+		t.Errorf("the event has the status %s, want %s", event.Task.Status, status)
 	}
 	if event.ContentExpired != expired || (event.Task.Metadata["note"] == endingNote) == expired {
 		t.Errorf("the event of a task whose deadline has passed (%v) is %s", expired, d.Body)

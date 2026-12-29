@@ -19,6 +19,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -88,7 +89,7 @@ func TestAbsoluteExpiryFailedSyncProcessCannotAcknowledge(t *testing.T) {
 			t.Fatal(err)
 		}
 		fail.Store(true)
-		task, err := repo.Enqueue(domain.WithTaskExpiry(context.Background(), deadline), absoluteTestTopic, `{"batch":"sync-failure"}`, 0, "", 100, "", "", "logs-sync", time.Time{}, "tenant-a")
+		task, err := repo.Enqueue(coretask.WithExpiry(context.Background(), deadline), absoluteTestTopic, `{"batch":"sync-failure"}`, 0, "", 100, "", "", "logs-sync", time.Time{}, "tenant-a")
 		if err == nil && task != nil {
 			fmt.Println("ABSOLUTE_ACCEPTED")
 			return
@@ -124,7 +125,7 @@ func TestAbsoluteExpiryFailedSyncProcessCannotAcknowledge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	task, err := repo.Enqueue(domain.WithTaskExpiry(context.Background(), deadline), absoluteTestTopic, `{"batch":"sync-failure"}`, 0, "", 100, "", "", "logs-sync", time.Time{}, "tenant-a")
+	task, err := repo.Enqueue(coretask.WithExpiry(context.Background(), deadline), absoluteTestTopic, `{"batch":"sync-failure"}`, 0, "", 100, "", "", "logs-sync", time.Time{}, "tenant-a")
 	if err != nil || task == nil || task.ExpiresAt == nil || !task.ExpiresAt.Equal(deadline) {
 		t.Fatalf("recovered retry=%+v %v", task, err)
 	}
@@ -162,7 +163,7 @@ func TestAbsoluteExpiryAmbiguousReplayNeedsDurableFence(t *testing.T) {
 	db.AttachReplicator(owner)
 	owner.fail.Store(true)
 	deadline := time.Unix(0, clock.Load()).Add(time.Hour)
-	ctx := domain.WithTaskExpiry(context.Background(), deadline)
+	ctx := coretask.WithExpiry(context.Background(), deadline)
 	for attempt := range 2 {
 		task, err := repo.Enqueue(ctx, absoluteTestTopic, `{"batch":"ambiguous"}`, 0, "", 100, "", "", "logs-ambiguous", time.Time{}, "tenant-a")
 		if err == nil || task != nil {

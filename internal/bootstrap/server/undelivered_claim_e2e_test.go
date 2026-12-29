@@ -12,7 +12,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -70,7 +70,7 @@ func (s *interruptedClaims) lose(ctx context.Context, claimed int) {
 
 // newSuiteThatLosesClaims builds a suite whose claims can be lost, and returns a client
 // of its worker stream too.
-func newSuiteThatLosesClaims(t *testing.T, prepare func(*config.Config)) (*bindingSuite, *interruptedClaims, workerpb.WorkerStreamClient) {
+func newSuiteThatLosesClaims(t *testing.T, prepare func(*config.Config)) (*bindingSuite, *interruptedClaims, workerv1.WorkerStreamClient) {
 	t.Helper()
 	claims := &interruptedClaims{}
 	streams := freeAddr(t)
@@ -87,20 +87,20 @@ func newSuiteThatLosesClaims(t *testing.T, prepare func(*config.Config)) (*bindi
 	wait.Listening(t, streams)
 	conn := s.dialStreams(streams)
 	t.Cleanup(func() { _ = conn.Close() })
-	return s, claims, workerpb.NewWorkerStreamClient(conn)
+	return s, claims, workerv1.NewWorkerStreamClient(conn)
 }
 
 // claimAndLose asks for count tasks of command on a stream that ends before the server
 // can send them.
-func claimAndLose(ctx context.Context, t *testing.T, client workerpb.WorkerStreamClient, command string, count int32) {
+func claimAndLose(ctx context.Context, t *testing.T, client workerv1.WorkerStreamClient, command string, count int32) {
 	t.Helper()
 	stream, err := client.Stream(ctx)
 	if err != nil {
 		t.Fatalf("stream: %v", err)
 	}
-	for _, ev := range []*workerpb.WorkerEvent{
-		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: count}}},
+	for _, ev := range []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: staticWorkerTok}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, Count: count}}},
 	} {
 		if err := stream.Send(ev); err != nil {
 			t.Fatalf("send: %v", err)

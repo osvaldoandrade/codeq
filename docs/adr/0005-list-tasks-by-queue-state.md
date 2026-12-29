@@ -1,6 +1,6 @@
 # ADR 0005: List the tasks of a queue state
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.3
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -89,3 +89,21 @@ Implementation:
 ## References
 
 - ADR 0001 (target architecture) for the repository and transport layering.
+
+## Since then
+
+The code has what this record decides since v0.5.3. Later releases changed these parts:
+
+- **Seven states** (v0.7.0). `completed`, `failed` and `cancelled` list the finished
+  tasks that are still kept, the last one first, so the consequence about tasks that no
+  state lists is gone. Since v0.6.0 every failed task is a dead letter, and `dlq` has it
+  too.
+- **A filter** (v0.7.0). `metadata.<key>=<value>` lists the tasks with that metadata.
+  Such a page can be empty and still have a `nextCursor`.
+- **Who may call** (v0.6.0, [ADR 0018](0018-tenant-isolation-and-scopes.md)).
+  `RequireAdmin` gave way to the scope `codeq:queues:read`, which an administrator has
+  too.
+- **`limit=0`** means the default of 100.
+- **A task past its absolute deadline** is left out, like an entry without its task.
+- **Two implementations**, for one shard and for several. The cluster router, its RPC and
+  `pkg/persistence` went away with v0.6.0.

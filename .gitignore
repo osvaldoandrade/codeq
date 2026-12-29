@@ -15,7 +15,6 @@ go.work.sum
 codeq-install/
 .DS_Store
 tmp/
-.artifacts/
 
 # Python build artifacts
 __pycache__/

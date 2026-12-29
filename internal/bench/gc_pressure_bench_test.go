@@ -20,7 +20,7 @@ func BenchmarkGCPressure_SustainedEnqueue(b *testing.B) {
 
 	// Warm up: let the runtime settle.
 	for range 50 {
-		_, _ = a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"warmup":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, _ = a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"warmup":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 	}
 	runtime.GC()
 
@@ -30,7 +30,7 @@ func BenchmarkGCPressure_SustainedEnqueue(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, err := a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)
 		}
@@ -53,7 +53,7 @@ func BenchmarkGCPressure_ClaimSubmitCycle(b *testing.B) {
 	// Keep queue filled so claims always succeed.
 	const prefill = 500
 	for range prefill {
-		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"pre":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, err := a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"pre":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("prefill CreateTask: %v", err)
 		}
@@ -67,9 +67,9 @@ func BenchmarkGCPressure_ClaimSubmitCycle(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		// Replenish queue to keep depth > 0.
-		_, _ = a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, _ = a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 
-		task, ok, err := a.Scheduler.ClaimTask(ctx, benchWorkerSub, []domain.Command{domain.CmdGenerateMaster}, 60, 0, benchTenant)
+		task, ok, err := a.Scheduler.ClaimTask(ctx, benchWorkerSub, []domain.Command{"GENERATE_MASTER"}, 60, 0, benchTenant)
 		if err != nil || !ok || task == nil {
 			b.Fatalf("ClaimTask: ok=%v err=%v", ok, err)
 		}

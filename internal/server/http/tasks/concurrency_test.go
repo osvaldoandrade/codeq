@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -26,7 +27,7 @@ type concurrency struct {
 // that has them or with what domain.ValidateConcurrency says.
 func concurrencyRecorder(seen *[]concurrency) *mockSchedulerService {
 	return &mockSchedulerService{createFunc: func(ctx context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, _ string, _ string, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
-		key, limit := domain.RequestedConcurrency(ctx)
+		key, limit := coretask.RequestedConcurrency(ctx)
 		*seen = append(*seen, concurrency{key, limit})
 		if err := domain.ValidateConcurrency(key, limit); err != nil {
 			return nil, err
@@ -40,7 +41,7 @@ func TestCreateTaskPassesTheConcurrencyFields(t *testing.T) {
 	ctrl := NewCreateTaskController(concurrencyRecorder(&seen))
 	create := func(fields map[string]any) (int, map[string]any) {
 		t.Helper()
-		body := map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1}
+		body := map[string]any{keyCommand: "GENERATE_MASTER", keyPayload: 1}
 		for name, value := range fields {
 			body[name] = value
 		}
@@ -80,7 +81,7 @@ func TestBatchCreatePassesTheConcurrencyFieldsOfEachItem(t *testing.T) {
 	var seen []concurrency
 	ctrl := NewBatchCreateTaskController(concurrencyRecorder(&seen), testLimits)
 	item := func(fields map[string]any) map[string]any {
-		fields[keyCommand], fields[keyPayload] = string(domain.CmdGenerateMaster), 1
+		fields[keyCommand], fields[keyPayload] = "GENERATE_MASTER", 1
 		return fields
 	}
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyTasks: []map[string]any{

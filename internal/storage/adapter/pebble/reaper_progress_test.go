@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // reaperTicks reads codeq_reaper_ticks_total{sweep,outcome}.
@@ -151,7 +149,7 @@ func TestReaperReportsStalledSweep(t *testing.T) {
 // it moves no task: the table shrinks.
 func TestLeaseSweepCountsDroppedEntriesAsProgress(t *testing.T) {
 	db := openTestDB(t)
-	db.Leases.Set("gone", "w", domain.CmdGenerateMaster, "", 1)
+	db.Leases.Set("gone", "w", "GENERATE_MASTER", "", 1)
 	r := NewReaper(db, time.UTC, slog.Default(), ReaperOptions{})
 	res, err := r.leaseSweep(context.Background())
 	if err != nil || res.due != 1 || res.done != 1 || res.outcome() != outcomeProgress {

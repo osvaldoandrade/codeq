@@ -2,10 +2,8 @@ package pebble
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -255,13 +253,4 @@ func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, s coretask.Submi
 		return followUp{}, err
 	}
 	return d.stageFinish(b, t, end, now)
-}
-
-// DecodeBase64 decodes the content of an artifact, with or without the padding
-// at its end.
-func (r *ResultRepository) DecodeBase64(str string) ([]byte, error) {
-	if m := len(str) % 4; m != 0 {
-		str += strings.Repeat("=", 4-m)
-	}
-	return base64.StdEncoding.DecodeString(str)
 }

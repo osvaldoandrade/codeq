@@ -23,8 +23,8 @@ import (
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -294,14 +294,14 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 	}
 	for addr, open := range map[string]func(context.Context, *grpc.ClientConn) error{
 		n.app.Config.WorkerStreamAddr: func(ctx context.Context, conn *grpc.ClientConn) error {
-			stream, err := workerpb.NewWorkerStreamClient(conn).Stream(ctx)
+			stream, err := workerv1.NewWorkerStreamClient(conn).Stream(ctx)
 			if err == nil {
 				_, err = stream.Recv()
 			}
 			return err
 		},
 		n.app.Config.ProducerStreamAddr: func(ctx context.Context, conn *grpc.ClientConn) error {
-			stream, err := producerpb.NewProducerStreamClient(conn).Stream(ctx)
+			stream, err := producerv1.NewProducerStreamClient(conn).Stream(ctx)
 			if err == nil {
 				_, err = stream.Recv()
 			}
@@ -386,14 +386,9 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	}
 	serves()
 
-	streamsEnded := clientsOnStreams(t, n)
-	// The node believes what it is once it has seen that twice. The streams from before
-	// have to hear of the removal as well.
-	time.Sleep(3 * standingInterval)
 	c.remove(c.nodes[0], n.id)
 	expectAnswer(membership.Removed)
 	expectNoMember(t, n, membership.Removed, "it was removed")
-	streamsEnded() // the node tells them to go to another one
 	// It knows it after a restart too.
 	c.restart(n, current, c.joining(n, raftAddr, withStreams))
 	expectNoMember(t, n, membership.Removed, "it was removed")

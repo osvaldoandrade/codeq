@@ -74,7 +74,7 @@ func TestPurgeRemovesTheTasksOfOneState(t *testing.T) {
 		inProgress, done,
 		enqueueTask(t, repo, 0, time.Time{}, dlqOtherTenant),
 		enqueueTask(t, repo, 0, inAnHour(), dlqOtherTenant),
-		deadLetter(t, repo, domain.CmdGenerateCreative, dlqTenant, 0),
+		deadLetter(t, repo, "GENERATE_CREATIVE", dlqTenant, 0),
 	}
 
 	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, domain.QueueStateInProgress, purgeAll); !errors.Is(err, domain.ErrInvalidPurgeState) {
@@ -488,7 +488,7 @@ func TestPurgeCountsATaskWithTwoEntriesOnce(t *testing.T) {
 // task: it is delivered once, to a worker of its own command, and leaves nothing
 // in the ready index.
 func TestIDsOfPurgedTasksCanBeUsedAgain(t *testing.T) {
-	const otherCmd = domain.CmdGenerateCreative
+	const otherCmd = domain.Command("GENERATE_CREATIVE")
 	ctx := context.Background()
 	type place struct {
 		cmd  domain.Command
@@ -773,7 +773,7 @@ func TestPurgeOfTasksWithADeadline(t *testing.T) {
 	_, repo, _, clock := absoluteFixture(t)
 	create := func(id string, in time.Duration) {
 		t.Helper()
-		ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(in))
+		ctx := coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(in))
 		if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 5, "", "", id, time.Time{}, "tenant-a"); err != nil {
 			t.Fatal(err)
 		}

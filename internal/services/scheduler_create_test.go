@@ -40,7 +40,7 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	creates := []coretask.Create{
 		{Context: remote, Priority: 3, Webhook: "https://hooks.example.com/a", MaxAttempts: 7},
 		{Context: ctx, TaskID: "named"},
-		{Context: domain.WithTaskMetadata(domain.WithMaxDeferrals(ctx, 2), map[string]string{"owner": "billing"}), DeduplicationKey: "order"},
+		{Context: coretask.WithMetadata(coretask.WithMaxDeferrals(ctx, 2), map[string]string{"owner": "billing"}), DeduplicationKey: "order"},
 		{Context: remote, TaskID: "named"}, // the second of the batch
 		{Context: ctx, IdempotencyKey: "a", DeduplicationKey: "b"},
 		{Context: ctx, Webhook: "ftp://example.com"},
@@ -48,9 +48,9 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 		{Context: ctx, DelaySeconds: 60},
 		{Context: remote, DelaySeconds: 3601},
 		{Context: ctx, RunAt: limitsNow.Add(time.Minute), DelaySeconds: 5},
-		{Context: domain.WithMaxDeferrals(ctx, -1)},
-		{Context: domain.WithTaskMetadata(ctx, map[string]string{"": "no name"})},
-		{Context: domain.WithConcurrency(ctx, "customer", 0)}, // which the cluster does not know yet
+		{Context: coretask.WithMaxDeferrals(ctx, -1)},
+		{Context: coretask.WithMetadata(ctx, map[string]string{"": "no name"})},
+		{Context: coretask.WithConcurrency(ctx, "customer", 0)}, // which the cluster does not know yet
 		{Context: ctx, IdempotencyKey: "once"},
 		{Context: ctx, TenantID: "tenant-b", TaskID: "named"}, // of somebody else
 		{Context: ctx},

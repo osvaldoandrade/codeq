@@ -140,8 +140,23 @@ install whose streams are off (the default,
 | Static-ring cluster mode: `internal/cluster`, `cluster.*` | v0.6.0 |
 | `sharding.*`, `redisAddr`, `redisPassword`, `--redis-addr`, `codeq migrate-shards` | v0.6.0 |
 | `pkg/app`, `pkg/persistence` (deprecated by ADR 0001) | v0.6.0 |
+| `allowProducerAsWorker`, and the commands that a claim without commands was for | v0.7.0 |
+| The `Deployment` of the Helm chart, with `autoscaling` | v0.8.0 |
 | Queue-ready worker subscriptions (ADR 0025) | v0.9.0 |
+| The gauge `codeq_queue_depth` | v0.9.0 |
 | Inline artifacts stored as `file://` paths (`internal/providers/uploader.go`) | v1.0.0 |
+| `localArtifactsDir`, and `config.localArtifactsDir` of the Helm chart | v1.0.0 |
+| The stream names `workerpb.WorkerStream` and `producerpb.ProducerStream`, with `pkg/api/workerpb` and `pkg/api/producerpb` | v1.0.0 |
+| `taskId`, `eventType`, `status` and `completedAt` at the top of a callback (ADR 0026) | v1.0.0 |
+| `Connect`, `Session` and `ErrDraining` of `pkg/producerclient`; `Abandon`, `ErrDraining`, `Config.IdleBackoff` and `Task.LeaseUntil` of `pkg/workerclient` | v1.0.0 |
+| `raft.topicCatalogProtocol`, `raft.scheduleCatalogProtocol` (ADR 0024) | v1.0.0 |
+| The built-in identity service, `config.DefaultIdentityServiceURL` | v1.0.0 |
+| `allowedClockSkewSeconds`, `identityServiceApiKey`, `jwks.Config.ClockSkew` | v1.0.0 |
+| Idempotency keys as v0.5.15 and older releases stored them | v1.0.0 |
+| The context helpers of `pkg/domain` for a create, `CmdGenerateMaster`, `CmdGenerateCreative` | v1.0.0 |
+
+[UPGRADING.md](../../UPGRADING.md) says for each release what to do about them, and
+[Compatibility](../compatibility.md) what stays from v1.0.0 on.
 
 ## Consequences
 

@@ -44,7 +44,7 @@ func TestReaperDefersUntilLeaderAppliedItsLog(t *testing.T) {
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repl.awaitListener(t)
 	ctx := context.Background()
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	task, err := repo.Enqueue(ctx, cmd, `{"k":1}`, 0, "", 5, "", "", "", time.Time{}, "")
 	if err != nil {
 		t.Fatal(err)

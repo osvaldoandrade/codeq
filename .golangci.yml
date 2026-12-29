@@ -152,14 +152,6 @@ linters:
         linters:
           - gosec
           - prealloc
-      # The Go packages of the old stream names are deprecated. v1.0.0 removes them, and
-      # this rule with them. Until then these places need them: the translation for old
-      # clients, the Session of the Go producer client, which goes with them, and the tests
-      # that open a stream by its old name.
-      - path: ^(internal/server/grpc/oldnames/|pkg/producerclient/|(internal/bootstrap/server|internal/server/grpc/(handshake|leaders)|pkg/server)/[^/]+_test\.go$)
-        linters:
-          - staticcheck
-        text: 'SA1019: "github\.com/osvaldoandrade/codeq/pkg/api/(workerpb|producerpb)" is deprecated'
       # Code moved verbatim by the package restructuring (epics #648-#652)
       # arrives as "new" lines and brings its existing findings with it. The
       # paths below hold only such code; the debt is paid package by package

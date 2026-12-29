@@ -19,7 +19,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -153,7 +153,7 @@ func (s *bindingSuite) traceOnTheStream() {
 		{"garbage", spans.TraceState, "", ""},
 	} {
 		for range 2 {
-			ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), TraceParent: tc.sent, TraceState: tc.sentState})
+			ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), TraceParent: tc.sent, TraceState: tc.sentState})
 			if !ack.GetOk() {
 				s.t.Fatalf("create with trace_parent %q: %v", tc.sent, ack)
 			}
@@ -176,9 +176,12 @@ func newCallbackReceiver(t *testing.T) *callbackReceiver {
 	c := &callbackReceiver{seen: make(chan receivedCallback, 16)}
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var body struct{ TaskID, Status, Error string }
-		_ = json.Unmarshal(raw, &body)
-		c.seen <- receivedCallback{body.TaskID, body.Status, body.Error, r.Header.Get(headerTraceParent), r.Header.Get(headerTraceState)}
+		var event struct {
+			Task  struct{ ID, Status string }
+			Error string
+		}
+		_ = json.Unmarshal(raw, &event)
+		c.seen <- receivedCallback{event.Task.ID, event.Task.Status, event.Error, r.Header.Get(headerTraceParent), r.Header.Get(headerTraceState)}
 	}))
 	t.Cleanup(server.Close)
 	c.url = server.URL
@@ -270,7 +273,7 @@ func TestTraceContextWithTracingE2E(t *testing.T) {
 	s.expect(s.createTraced(pathTasks, named), http.StatusAccepted, "", "create that names its trace")
 	s.expectTraceOnStream(command, 1, namedTraceParent, namedTraceState)
 
-	if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); !ack.GetOk() {
+	if ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); !ack.GetOk() {
 		t.Fatalf("create on the stream: %v", ack)
 	}
 	started, _ := s.claimOf(command)[keyTraceParent].(string)

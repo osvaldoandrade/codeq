@@ -55,19 +55,19 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 |---|---|---|
 | [0001](0001-target-architecture.md) | Target architecture (layered + hexagonal) | Accepted |
 | [0002](0002-tenant-claim-resolution.md) | Resolve one canonical tenant claim | Accepted |
-| [0003](0003-binding-scoped-tokens.md) | Enforce binding-scoped tokens for workload-cluster QueueTopic bindings | Proposed |
-| [0004](0004-deduplicate-waiting-tasks.md) | Deduplicate creates while a task waits | Proposed |
-| [0005](0005-list-tasks-by-queue-state.md) | List the tasks of a queue state | Proposed |
-| [0006](0006-recurring-schedules.md) | Recurring schedules | Proposed |
-| [0007](0007-task-progress.md) | Task progress reported by the lease holder | Proposed |
-| [0008](0008-client-chosen-task-ids.md) | Client-chosen task IDs | Proposed |
-| [0009](0009-dlq-operations.md) | Requeue and delete dead-lettered tasks | Proposed |
-| [0010](0010-absolute-task-expiry.md) | Opt-in absolute task expiration | Implementation authorized |
+| [0003](0003-binding-scoped-tokens.md) | Enforce binding-scoped tokens for workload-cluster QueueTopic bindings | Accepted |
+| [0004](0004-deduplicate-waiting-tasks.md) | Deduplicate creates while a task waits | Accepted |
+| [0005](0005-list-tasks-by-queue-state.md) | List the tasks of a queue state | Accepted |
+| [0006](0006-recurring-schedules.md) | Recurring schedules | Accepted |
+| [0007](0007-task-progress.md) | Task progress reported by the lease holder | Accepted |
+| [0008](0008-client-chosen-task-ids.md) | Client-chosen task IDs | Accepted |
+| [0009](0009-dlq-operations.md) | Requeue and delete dead-lettered tasks | Accepted |
+| [0010](0010-absolute-task-expiry.md) | Opt-in absolute task expiration | Accepted |
 | [0011](0011-per-voter-raft-advertise-address.md) | Every Raft voter advertises its own peer address | Accepted |
 | [0012](0012-acknowledged-absolute-tasks-leave-nothing.md) | An acknowledged absolute task leaves nothing behind | Accepted |
-| [0013](0013-retire-expired-absolute-rows-in-batches.md) | Retire expired absolute rows in batches | Proposed |
-| [0014](0014-jwks-key-set-cache.md) | Cache the JWKS key set, bound its staleness and answer 503 when it is unusable | Proposed |
-| [0015](0015-dispatch-memory-proportional-to-hints.md) | Leader dispatch memory proportional to queued hints | Proposed |
+| [0013](0013-retire-expired-absolute-rows-in-batches.md) | Retire expired absolute rows in batches | Accepted |
+| [0014](0014-jwks-key-set-cache.md) | Cache the JWKS key set, bound its staleness and answer 503 when it is unusable | Accepted |
+| [0015](0015-dispatch-memory-proportional-to-hints.md) | Leader dispatch memory proportional to queued hints | Accepted |
 | [0016](0016-delivery-accounting.md) | Delivery accounting: attempts count deliveries, defer, dead-lettered failures | Accepted |
 | [0017](0017-v1-contract.md) | The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface | Accepted |
 | [0018](0018-tenant-isolation-and-scopes.md) | Tenant isolation and least-privilege scopes | Accepted |

@@ -412,6 +412,7 @@ func TestParseRefusesWhatItCannotUse(t *testing.T) {
 		"a range of statuses":           strings.Replace(petStore, "'404':", "4XX:", 1),
 		"a parameter with a wrong type": strings.Replace(petStore, "required: true", "required: always", 1),
 		"an answer of two kinds":        strings.Replace(petStore, "image/png: {}", "image/png: {}, application/json: {schema: {type: string}}", 1),
+		"a deprecation without header":  strings.Replace(petStore, "    Deprecation: {", "    Sunset: {", 1),
 	} {
 		if _, err := Parse([]byte(document)); err == nil {
 			t.Errorf("%s: Parse returns no error", what)

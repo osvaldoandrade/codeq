@@ -25,8 +25,9 @@ page is for whoever writes a client in another language, or has one from before 
 Each has one method, `Stream`, in which both sides send messages until one of them ends
 it. Generate your client from the two files. They say what every message and field does.
 
-A release adds messages and fields to them, and changes none that is there. So a client
-ignores an event and a field that it does not know.
+A release adds messages and fields to them, and changes none that is there
+([compatibility](compatibility.md#the-grpc-streams)). So a client ignores an event and a
+field that it does not know.
 
 The ports also answer the health checks of gRPC and have its reflection
 ([README](../README.md#architecture)).
@@ -154,12 +155,18 @@ the addresses of all nodes. It learns in two ways that it should go to another o
 ## From the names before v0.9.0
 
 Before v0.9.0 the services were `workerpb.WorkerStream` and `producerpb.ProducerStream`.
-v0.9.0 serves them as well, so a client that was generated from `workerpb.proto` or
-`producerpb.proto` keeps working. v1.0.0 does not have them any more.
+From v1.0.0 on the server does not have them any more, and ends a stream that a client
+opens by one of these names with `UNIMPLEMENTED`. v0.9.0 is the one release that has both
+names. So change your clients while your servers run it:
 
-Upgrade every node to v0.9.0 first: an older one does not know the new names and ends a
-stream with `UNIMPLEMENTED`. Then generate your client from the two files above and
-change what is different:
+1. Upgrade every node to v0.9.0. An older one does not know the new names.
+2. Build the programs that use the Go clients with v0.9.0 or later. Generate every other
+   client from the two files above, and change what is different.
+3. The log of v0.9.0 says who is left: the warning `codeq_deprecated_stream` comes once
+   per start for each tenant with a client that opens a stream by an old name. When it
+   does not come any more, upgrade the servers to v1.0.0.
+
+This is different:
 
 | Before | In v1 |
 |---|---|
@@ -173,9 +180,6 @@ change what is different:
 | `worker_id` is any text | It is empty or has 1 to 255 printable ASCII characters. Any other ends the stream with `INVALID_ARGUMENT` |
 | A valid token that lacks `eventTypes`, a scope or a subject ends the stream with `UNAUTHENTICATED` | It ends with `PERMISSION_DENIED`, and the text says what is missing |
 
-Everything else has kept its name and its meaning. Clients of both kinds can work on the
-same queues, so you can change one after the other. A worker that keeps its `worker_id`
-keeps its tasks.
-
-The log says who is left: the warning `codeq_deprecated_stream` comes once per start for
-each tenant with a client that opens a stream by an old name.
+Everything else has kept its name and its meaning. With v0.9.0 clients of both kinds can
+work on the same queues, so you can change one after the other. A worker that keeps its
+`worker_id` keeps its tasks.

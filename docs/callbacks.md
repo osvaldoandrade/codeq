@@ -69,8 +69,8 @@ A message that is published to a topic becomes a task for each
 `<topic>:<subscription>`. None of them is `task.expired`, because a message has no
 deadline.
 
-Later releases can add fields, and types of events. Ignore the ones you do not
-know.
+Later releases can add fields, and types of events
+([compatibility](compatibility.md#callbacks)). Ignore the ones you do not know.
 
 The [OpenAPI document](api.md) describes the event as the webhook `taskEnded`, with
 its headers and the schema `TaskEvent`. Tools that know OpenAPI 3.1 make the types of
@@ -79,10 +79,10 @@ a receiver from it.
 ### Receivers of the older body
 
 Before v0.9.0 the body was not an event. It had `taskId`, `eventType`, `status`,
-`result`, `error`, `artifacts` and `completedAt`. v0.9.0 sends all of them, next to
-the fields of the event, and v1.0.0 drops four:
+`result`, `error`, `artifacts`, which could be `null`, and `completedAt`. v0.9.0 sent
+all of them, next to the fields of the event, and v1.0.0 has dropped four:
 
-| Dropped in v1.0.0 | Read instead |
+| Gone since v1.0.0 | Read instead |
 |---|---|
 | `taskId` | `task.id` |
 | `eventType` | `task.command` |
@@ -91,6 +91,15 @@ the fields of the event, and v1.0.0 drops four:
 
 A `status` of `FAILED` can be a `task.failed` or a `task.dead_lettered`, and
 `EXPIRED` is new. Before v0.9.0 a task that expired sent nothing.
+
+The event is made when the task ends, and every attempt sends it as it was made. So
+one that v0.9.0 has stored still has the four fields, also when a later release sends
+it or an administrator has it sent again. During the upgrade to v1.0.0 a receiver gets
+events with them and without them, depending on which node led the shard of the task
+when it ended.
+
+A cluster below [version 4](#in-a-cluster) sends no events. Its callbacks have the
+older body in every release.
 
 ## Headers
 

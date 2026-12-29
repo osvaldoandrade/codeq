@@ -96,8 +96,23 @@ func TestTheKeySetIsRequiredByTheProviderOfEachRole(t *testing.T) {
 	}
 }
 
-// The loader derives the key set of the producers from identityServiceUrl,
-// so only a Config built in code can lack it.
+// Who signs the tokens of producers is up to the configuration: the loader makes
+// nothing up, and names no provider for a role that has none.
+func TestNoIdentityServiceIsBuiltIn(t *testing.T) {
+	cleanEnvironment(t)
+	t.Setenv("IDENTITY_AUDIENCE", "codeq-producer")
+	cfg, err := LoadConfigOptional("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IdentityServiceURL != "" || cfg.IdentityJwksURL != "" || cfg.IdentityIssuer != "" || cfg.ProducerAuthProvider != "" || cfg.ProducerAuthConfig != nil {
+		t.Errorf("the identity settings are %q, %q and %q and the provider is %q %s, want nothing",
+			cfg.IdentityServiceURL, cfg.IdentityJwksURL, cfg.IdentityIssuer, cfg.ProducerAuthProvider, cfg.ProducerAuthConfig)
+	}
+}
+
+// Validate leaves a configuration without a provider for producers to the server,
+// which refuses it unless a program has installed a validator.
 func TestTheProducerKeySetIsRequiredByTheProviderToo(t *testing.T) {
 	static := json.RawMessage(`{"token":"t"}`)
 	for name, c := range map[string]struct {
@@ -105,7 +120,7 @@ func TestTheProducerKeySetIsRequiredByTheProviderToo(t *testing.T) {
 		block    json.RawMessage
 		want     []string
 	}{
-		"none":      {"", nil, []string{"identityJwksUrl"}},
+		"none":      {"", nil, nil},
 		"jwks":      {"jwks", nil, []string{"identityJwksUrl"}},
 		"own block": {"jwks", json.RawMessage(`{"jwksUrl":"https://id.example.com/jwks"}`), nil},
 		"static":    {"static", static, nil},
@@ -136,11 +151,11 @@ func TestTheSettingsOfARoleConfigureANamedJWKSProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		if cfg.WorkerAuthProvider != "jwks" || !sameJSON(t, cfg.WorkerAuthConfig,
-			`{"jwksUrl":"https://id.example.com/jwks","issuer":"https://id.example.com","audience":"codeq-worker","clockSkew":60000000000,"httpTimeout":5000000000}`) {
+			`{"jwksUrl":"https://id.example.com/jwks","issuer":"https://id.example.com","audience":"codeq-worker","httpTimeout":5000000000}`) {
 			t.Errorf("named %q: worker = %s %s", named, cfg.WorkerAuthProvider, cfg.WorkerAuthConfig)
 		}
 		if cfg.ProducerAuthProvider != "jwks" || !sameJSON(t, cfg.ProducerAuthConfig,
-			`{"jwksUrl":"https://id.example.com/v1/.well-known/jwks.json","issuer":"https://id.example.com","audience":"codeq-producer","clockSkew":60000000000,"httpTimeout":5000000000}`) {
+			`{"jwksUrl":"https://id.example.com/v1/.well-known/jwks.json","issuer":"https://id.example.com","audience":"codeq-producer","httpTimeout":5000000000}`) {
 			t.Errorf("named %q: producer = %s %s", named, cfg.ProducerAuthProvider, cfg.ProducerAuthConfig)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -31,13 +32,13 @@ type createdLabels struct {
 func labelRecorder(seen *[]createdLabels) *mockSchedulerService {
 	return &mockSchedulerService{createFunc: func(ctx context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, _, _, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
 		parent, state := tracing.TraceContextStrings(ctx)
-		*seen = append(*seen, createdLabels{domain.RequestedTaskMetadata(ctx), parent, state})
-		return &domain.Task{ID: "t", Command: cmd, Metadata: domain.RequestedTaskMetadata(ctx)}, nil
+		*seen = append(*seen, createdLabels{coretask.RequestedMetadata(ctx), parent, state})
+		return &domain.Task{ID: "t", Command: cmd, Metadata: coretask.RequestedMetadata(ctx)}, nil
 	}}
 }
 
 func labeledItem(fields map[string]any) map[string]any {
-	item := map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1}
+	item := map[string]any{keyCommand: "GENERATE_MASTER", keyPayload: 1}
 	maps.Copy(item, fields)
 	return item
 }

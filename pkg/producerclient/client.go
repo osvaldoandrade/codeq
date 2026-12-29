@@ -117,8 +117,7 @@ type Client struct {
 	// out is how creates, messages and cancels reach the server.
 	out transport
 	// api is the HTTP API, and nil without HTTPBaseURL.
-	api      *remote.HTTP
-	sessions sessions
+	api *remote.HTTP
 }
 
 // transport is how creates, messages and cancels reach the server.
@@ -197,7 +196,6 @@ func (e *AddressError) Unwrap() error { return e.err }
 func (c *Client) Close() error {
 	c.life.End()
 	c.out.close()
-	c.sessions.close()
 	c.remote.Close()
 	return nil
 }

@@ -91,7 +91,6 @@ type Event struct {
 	// ContentExpired says that the absolute deadline of the task has passed
 	// (WithoutContent).
 	ContentExpired bool `json:"contentExpired,omitempty"`
-	Outcome
 }
 
 // Subject is the task of an event, as it was when it ended.
@@ -102,19 +101,6 @@ type Subject struct {
 	Attempts  int               `json:"attempts"`
 	Deferrals int               `json:"deferrals"`
 	Metadata  map[string]string `json:"metadata"`
-}
-
-// Outcome is what is left of the body that callbacks had before they were
-// events. A receiver written for it finds these fields where they were, and the
-// result, the error and the artifacts of the event too. The release after the
-// one that introduced events drops them (ADR 0026). None of them is ever empty.
-// They are optional because the document of the API must not promise them to a
-// receiver that is written today.
-type Outcome struct {
-	TaskID      string            `json:"taskId,omitempty"`
-	EventType   domain.Command    `json:"eventType,omitempty"`
-	Status      domain.TaskStatus `json:"status,omitempty"`
-	CompletedAt time.Time         `json:"completedAt,omitzero"`
 }
 
 // NewEvent describes how t has ended. id is what EventID said before it did, t is
@@ -132,11 +118,10 @@ func NewEvent(id string, t *domain.Task, reason string, result *domain.ResultRec
 		},
 		Error:     t.Error,
 		Artifacts: []domain.ArtifactOut{},
-		Outcome:   Outcome{TaskID: t.ID, EventType: t.Command, Status: t.Status, CompletedAt: at},
 	}
 	maps.Copy(event.Task.Metadata, t.Metadata)
 	if result != nil {
-		event.Result, event.Error, event.CompletedAt = result.Result, result.Error, result.CompletedAt
+		event.Result, event.Error = result.Result, result.Error
 		event.Artifacts = append(event.Artifacts, result.Artifacts...)
 	}
 	return event

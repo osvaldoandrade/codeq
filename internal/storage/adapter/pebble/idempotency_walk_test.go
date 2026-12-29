@@ -116,27 +116,26 @@ func countKeys(tb testing.TB, db *DB) int {
 
 // TestAKeyLivesAsLongAsItsTask: while the task is stored a create with its key gives
 // it back, finished or not. After that the record of the key goes, and a create makes
-// a new task. So it is with every form a key was ever stored in, on the shard of
-// each.
+// a new task. So it is with every form that the store has, on the shard of each. No
+// client gets a task by the one from before v0.5.16 any more, but its record goes too.
 func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 	const cmd = domain.Command("third") // nobody set a topic for it, so a finished task is kept for a day
-	concurrency := domain.WithConcurrency(context.Background(), "customer-1", 0)
+	concurrency := coretask.WithConcurrency(context.Background(), "customer-1", 0)
 	for name, tc := range map[string]struct {
 		ctx context.Context
-		// stored is the key the create had, and now the one of a create of today.
-		stored, now string
+		key string // as the store has it
 	}{
-		"a key of a tenant":          {context.Background(), coretask.TenantIdempotencyKey(keyTenant, "order-1"), coretask.TenantIdempotencyKey(keyTenant, "order-1")},
-		"a key of an event type":     {context.Background(), coretask.BindingIdempotencyKey(keyTenant, "paid", "order-1"), coretask.BindingIdempotencyKey(keyTenant, "paid", "order-1")},
-		"a key from before v0.5.16":  {context.Background(), "order-1", coretask.TenantIdempotencyKey(keyTenant, "order-1")},
-		"a key of a concurrency key": {concurrency, coretask.TenantIdempotencyKey(keyTenant, "order-1"), coretask.TenantIdempotencyKey(keyTenant, "order-1")},
+		"a key of a tenant":          {context.Background(), coretask.TenantIdempotencyKey(keyTenant, "order-1")},
+		"a key of an event type":     {context.Background(), coretask.BindingIdempotencyKey(keyTenant, "paid", "order-1")},
+		"a key from before v0.5.16":  {context.Background(), "order-1"},
+		"a key of a concurrency key": {concurrency, coretask.TenantIdempotencyKey(keyTenant, "order-1")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWaitingWorld(t, 3, true, 0)
 			ctx := context.Background()
-			create := func(key string) string {
+			create := func() string {
 				t.Helper()
-				task, err := w.tasks.Enqueue(tc.ctx, cmd, `{}`, 0, "", 3, key, "", "", time.Time{}, keyTenant)
+				task, err := w.tasks.Enqueue(tc.ctx, cmd, `{}`, 0, "", 3, tc.key, "", "", time.Time{}, keyTenant)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -163,7 +162,7 @@ func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 				w.results.shards[i].clock = w.now
 			}
 
-			first := create(tc.stored)
+			first := create()
 			if _, _, err := w.tasks.Claim(ctx, countWorker, []domain.Command{cmd}, 60, 50, 3, keyTenant); err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +171,7 @@ func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 			}
 			for _, age := range []time.Duration{0, 23 * time.Hour} {
 				w.clock.Add(int64(age))
-				if sweep(); keys() != 1 || create(tc.now) != first {
+				if sweep(); keys() != 1 || create() != first {
 					t.Fatalf("%s after its end the key does not give its task back", age)
 				}
 			}
@@ -180,9 +179,9 @@ func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 			if sweep(); keys() != 0 {
 				t.Fatalf("%d keys are left of a task that is gone", keys())
 			}
-			second := create(tc.now)
-			if sweep(); second == first || create(tc.now) != second {
-				t.Fatalf("the key made %s again, and now gives back %s", first, create(tc.now))
+			second := create()
+			if sweep(); second == first || create() != second {
+				t.Fatalf("the key made %s again, and now gives back %s", first, create())
 			}
 		})
 	}
@@ -216,7 +215,7 @@ func TestAKeyInUseAgainWhileItIsForgotten(t *testing.T) {
 			arrange := func(t *testing.T) (f *keyFixture, first string) {
 				t.Helper()
 				f = newKeyFixture(t)
-				first = f.mustCreate(domain.WithTaskExpiry(ctx, f.now().Add(time.Hour)), absoluteTestTopic, key)
+				first = f.mustCreate(coretask.WithExpiry(ctx, f.now().Add(time.Hour)), absoluteTestTopic, key)
 				if err := removal.free(f, first); err != nil {
 					t.Fatal(err)
 				}

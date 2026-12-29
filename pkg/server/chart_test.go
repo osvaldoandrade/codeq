@@ -261,11 +261,13 @@ func TestTheTokensInTheREADMEOfTheChart(t *testing.T) {
 		}
 		return path
 	}
+	// Each example has all that the chart asks for.
+	const nothingElse = "config.identityServiceUrl="
 	// All that production needs besides them is a secret for the webhooks.
-	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
+	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", nothingElse, "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
 		map[string]any{"env": "prod", "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"})
 
-	env := chart(t, "-f", values(examples[1]))
+	env := chart(t, "-f", values(examples[1]), "--set", nothingElse)
 	for name, value := range env {
 		t.Setenv(name, value)
 	}
@@ -288,25 +290,22 @@ func TestTheVolumesOfTheChart(t *testing.T) {
 		ofTheRelease, ofEachPod map[string]any
 		// The claims that the only pod names, by volume.
 		named map[string]any
+		// The volumes of a pod that the server does not use.
+		unused []string
 	}{
-		{nil, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}},
-		{
-			[]string{"--set", "persistence.artifacts.enabled=true"},
-			map[string]any{"codeq-pebble": "4Gi", "codeq-artifacts": "1Gi"},
-			nil,
-			map[string]any{"pebble": "codeq-pebble", "artifacts": "codeq-artifacts"},
-		},
-		{
-			[]string{"--set", "persistence.pebble.existingClaim=mine", "--set", "persistence.artifacts.existingClaim=mine-too"},
-			nil, nil,
-			map[string]any{"pebble": "mine", "artifacts": "mine-too"},
-		},
-		{[]string{"--set", "persistence.pebble.enabled=false"}, nil, nil, nil},
+		{nil, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}, nil},
+		{[]string{"--set", "persistence.pebble.existingClaim=mine"}, nil, nil, map[string]any{"pebble": "mine"}, nil},
+		{[]string{"--set", "persistence.pebble.enabled=false"}, nil, nil, nil, nil},
+		{[]string{"-f", shipped.Path("helm", "codeq", raftValues)}, nil, map[string]any{"pebble": "20Gi"}, nil, nil},
+		// The volume for artifacts, which the chart made up to v0.9.0. A single node does
+		// without it. Kubernetes lets no upgrade take it away from a cluster.
+		{[]string{"--set", "persistence.artifacts.enabled=true"}, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}, nil},
 		{
 			[]string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "persistence.artifacts.enabled=true"},
 			nil,
 			map[string]any{"pebble": "20Gi", "artifacts": "1Gi"},
 			nil,
+			[]string{"artifacts"},
 		},
 	} {
 		all := chartObjects(t, manifestsOf(t, "codeq", c.args...))
@@ -340,10 +339,11 @@ func TestTheVolumesOfTheChart(t *testing.T) {
 		for _, mount := range list(list(set, "spec", "template", "spec", "containers")[0], "volumeMounts") {
 			mounts = append(mounts, fmt.Sprint(at(mount, "name")))
 		}
+		used := slices.Concat(mounts, c.unused)
 		slices.Sort(volumes)
-		slices.Sort(mounts)
-		if !slices.Equal(volumes, mounts) {
-			t.Errorf("%v: the server mounts %v and the pod has %v", c.args, mounts, volumes)
+		slices.Sort(used)
+		if !slices.Equal(volumes, used) {
+			t.Errorf("%v: the server mounts %v and the pod has %v; want all but %v", c.args, mounts, volumes, c.unused)
 		}
 	}
 }
@@ -425,13 +425,21 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
 		{"autoscaling.enabled=true", "set replicaCount"},
 		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
-		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},
 		{"replicaCount=3,persistence.pebble.enabled=false", "needs persistence.pebble.enabled"},
 		{"terminationGracePeriodSeconds=" + strconv.Itoa(config.DefaultGracePeriodSeconds+4), "to " + strconv.Itoa(config.DefaultGracePeriodSeconds+5) + " or more"},
 		{"config.shutdown.gracePeriodSeconds=56", "to 61 or more"},
 		{"terminationGracePeriodSeconds=null", "to 35 or more"}, // Kubernetes waits for 30 seconds then
+		// Every chart up to v0.9.0 had the first two, so helm upgrade --reuse-values brings them.
+		{
+			"config.localArtifactsDir=/tmp/codeq-artifacts,config.allowedClockSkewSeconds=60",
+			"config.allowedClockSkewSeconds (it had no effect), config.localArtifactsDir (the server stores no files any more, and a worker sends the url of each one",
+		},
+		{"config.localArtifactsDir=/data", "because helm upgrade --reuse-values keeps the values of that one"},
+		{"config.identityServiceApiKey=x", "with them: config.identityServiceApiKey (it had no effect). Delete them."},
+		{"secrets.identityServiceApiKey=x", "with them: secrets.identityServiceApiKey (it had no effect). Delete them."},
+		{"config.raft.topicCatalogProtocol=v1", "config.raft.topicCatalogProtocol (the cluster version turns topics and schedules on"},
+		{"config.raft.scheduleCatalogProtocol=v1", "config.raft.scheduleCatalogProtocol (the cluster version turns topics and schedules on"},
 		{"config.webhookHmacSecret=x", "Set secrets.webhookHmacSecret"},
-		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
 		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},
 		{"config.persistenceConfig=x", "has to be a mapping"},
 		{"config.raft.bootstrap=false", "from replicaCount"},
@@ -505,6 +513,33 @@ func TestTheChartRefusesAClusterInPlaintext(t *testing.T) {
 	// A single node has no such port.
 	if raft := at(validated(t, chart(t)), "raft"); at(raft, "enabled") != false {
 		t.Errorf("a single node runs with raft = %v", raft)
+	}
+}
+
+// The server does not start until it knows who signs the tokens of producers. The chart
+// hears of it before Helm replaces a server that ran with the service that was built in.
+func TestTheChartNeedsAnIdentityProvider(t *testing.T) {
+	_, refusal := render(t, "codeq", nil)
+	for _, part := range []string{"config.identityServiceUrl is required", "config.identityJwksUrl with config.identityIssuer", "config.producerAuthProvider, such as static", `under "Tokens"`, "UPGRADING.md"} {
+		if !strings.Contains(refusal, part) {
+			t.Errorf("without values helm says %q, want it to say %q", refusal, part)
+		}
+	}
+	for name, args := range map[string][]string{
+		"the URL of a provider": {"--set", "config.identityServiceUrl=https://id.example.com"},
+		"the URL of a key set":  {"--set", "config.identityJwksUrl=https://id.example.com/jwks,config.identityIssuer=https://id.example.com"},
+		"another provider":      {"--set", "config.producerAuthProvider=static"},
+		"a cluster":             {"-f", shipped.Path("helm", "codeq", raftValues)},
+		"a variable":            {"--set", "extraEnv[0].name=LOG_LEVEL,extraEnv[0].value=warn,extraEnv[1].name=IDENTITY_SERVICE_URL,extraEnv[1].value=https://id.example.com"},
+		// Nobody but Kubernetes knows what is in it.
+		"variables from elsewhere": {"--set", "extraEnvFrom[0].secretRef.name=mine"},
+	} {
+		if _, refusal := render(t, "codeq", args); refusal != "" {
+			t.Errorf("%s: helm says %q", name, refusal)
+		}
+	}
+	if _, refusal := render(t, "codeq", []string{"--set", "extraEnv[0].name=LOG_LEVEL,extraEnv[0].value=warn"}); refusal == "" {
+		t.Error("a variable that names no identity provider is taken for one")
 	}
 }
 

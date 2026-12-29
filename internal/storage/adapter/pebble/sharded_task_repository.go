@@ -60,7 +60,6 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 	}
 	s := &ShardedTaskRepository{shards: shards}
 	for i, shard := range shards {
-		shard.store = s
 		shard.db.owns = func(id string) bool { return s.shardOf(id) == i }
 		shard.db.unrouted = shards[0].db.unrouted
 	}
@@ -77,15 +76,6 @@ func shardOf(key string, shards int) int {
 }
 
 func (s *ShardedTaskRepository) shardOf(key string) int { return shardOf(key, len(s.shards)) }
-
-// shardWith returns the shard of the store that has name, the ID of a task or an
-// idempotency key: r itself, unless the store has several.
-func (r *TaskRepository) shardWith(name string) *TaskRepository {
-	if r.store == nil {
-		return r
-	}
-	return r.store.shards[r.store.shardOf(name)]
-}
 
 // nextStart returns the round-robin starting shard for fan-out scans.
 // Wrapping uint64 atomic — no need to worry about overflow.
@@ -115,7 +105,7 @@ func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command,
 // several shards refuses one together with a concurrency key, which chooses the shard
 // too.
 func (s *ShardedTaskRepository) checkKeys(c *coretask.Create) error {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	concurrencyKey, _ := coretask.RequestedConcurrency(c.Context)
 	switch {
 	case c.IdempotencyKey != "" && c.DeduplicationKey != "":
 		return domain.ErrDeduplicationWithIdempotency
@@ -139,7 +129,7 @@ func (s *ShardedTaskRepository) checkKeys(c *coretask.Create) error {
 // the same lookup and lock. A concurrency key comes before them: the other two
 // count within it, and its shard finds a replay by itself.
 func (s *ShardedTaskRepository) newID(c *coretask.Create) string {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	concurrencyKey, _ := coretask.RequestedConcurrency(c.Context)
 	switch {
 	case concurrencyKey != "":
 		return s.idOnShard(s.shardOfKey(c.Command, c.TenantID, concurrencyKey))

@@ -1,7 +1,5 @@
 package domain
 
-import "context"
-
 const (
 	maxConcurrencyKeyLength = 128
 	// MaxConcurrencyLimit is the highest concurrencyLimit a task can have.
@@ -37,28 +35,4 @@ func ValidateConcurrency(key string, limit int) error {
 		return ErrInvalidConcurrencyLimit
 	}
 	return nil
-}
-
-type requestedConcurrencyKey struct{}
-
-type requestedConcurrency struct {
-	key   string
-	limit int
-}
-
-// WithConcurrency carries the concurrency fields of a create to storage, the way
-// WithMaxDeferrals carries its bound. Without a key and a limit it leaves ctx as
-// it is.
-func WithConcurrency(ctx context.Context, key string, limit int) context.Context {
-	if key == "" && limit == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, requestedConcurrencyKey{}, requestedConcurrency{key: key, limit: limit})
-}
-
-// RequestedConcurrency returns the concurrency fields of the create, or "" and
-// zero when it has none.
-func RequestedConcurrency(ctx context.Context) (key string, limit int) {
-	value, _ := ctx.Value(requestedConcurrencyKey{}).(requestedConcurrency)
-	return value.key, value.limit
 }

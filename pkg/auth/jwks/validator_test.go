@@ -39,7 +39,6 @@ func TestJWKSValidator(t *testing.T) {
 		JwksURL:     jwksServer.URL,
 		Issuer:      "test-issuer",
 		Audience:    "test-audience",
-		ClockSkew:   60 * time.Second,
 		HTTPTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -109,7 +108,6 @@ func TestJWKSValidatorInvalidIssuer(t *testing.T) {
 		JwksURL:     jwksServer.URL,
 		Issuer:      "test-issuer",
 		Audience:    "test-audience",
-		ClockSkew:   60 * time.Second,
 		HTTPTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -157,7 +155,6 @@ func TestJWKSValidatorInvalidAudience(t *testing.T) {
 		JwksURL:     jwksServer.URL,
 		Issuer:      "test-issuer",
 		Audience:    "test-audience",
-		ClockSkew:   60 * time.Second,
 		HTTPTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -205,7 +202,6 @@ func TestJWKSValidatorExpiredToken(t *testing.T) {
 		JwksURL:     jwksServer.URL,
 		Issuer:      "test-issuer",
 		Audience:    "test-audience",
-		ClockSkew:   1 * time.Second,
 		HTTPTimeout: 5 * time.Second,
 	})
 	if err != nil {

@@ -154,9 +154,6 @@ func fits(document *openapi.Document, request, answer string) error {
 	status, _ := strconv.Atoi(first)
 	var errs []error
 	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
-		if o.ID == "listQueues" {
-			query.Del("format") // only a server of v0.8.0 looks at it
-		}
 		errs = append(errs, o.CheckRequest(query, []byte(body)))
 	}
 	if status > 0 && status/100 != 3 && (said == "" || json.Valid([]byte(said))) {

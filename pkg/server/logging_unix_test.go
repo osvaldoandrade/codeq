@@ -116,7 +116,6 @@ func logFile(t *testing.T, level, format string) string {
 	return fmt.Sprintf(`
 logLevel: %s
 logFormat: %s
-localArtifactsDir: %s
 persistenceConfig:
   path: %s
 storage:
@@ -126,7 +125,7 @@ producerAuthProvider: static
 producerAuthConfig: %s
 workerAuthProvider: static
 workerAuthConfig: %s
-`, level, format, t.TempDir(), filepath.Join(t.TempDir(), "pebble"), producerAuthConfig, workerAuthConfig)
+`, level, format, filepath.Join(t.TempDir(), "pebble"), producerAuthConfig, workerAuthConfig)
 }
 
 func TestDebugAndTextTakeEffect(t *testing.T) {

@@ -50,7 +50,7 @@ func newOutboxFixture(t *testing.T) *outboxFixture {
 func (f *outboxFixture) owe(t *testing.T, tenant, taskID, webhook string, due time.Time) callback.Delivery {
 	t.Helper()
 	ended := domain.Task{
-		ID: taskID, TenantID: tenant, Command: domain.CmdGenerateMaster, Webhook: webhook, Status: domain.StatusInProgress,
+		ID: taskID, TenantID: tenant, Command: "GENERATE_MASTER", Webhook: webhook, Status: domain.StatusInProgress,
 		CreatedAt: outboxEpoch.Add(-time.Hour), UpdatedAt: outboxEpoch,
 	}
 	id := callback.EventID(&ended)

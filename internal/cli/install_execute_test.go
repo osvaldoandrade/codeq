@@ -165,7 +165,7 @@ func TestAnInstallationWithoutAProfile(t *testing.T) {
 func TestTheWayToAServerInKubernetes(t *testing.T) {
 	for _, release := range []string{"codeq", "jobs"} {
 		services := map[string]int{} // the port for HTTP of each
-		manifests := yaml.NewDecoder(strings.NewReader(renderRelease(t, release)))
+		manifests := yaml.NewDecoder(strings.NewReader(renderRelease(t, release, "--set", signedTokens)))
 		for {
 			var object struct {
 				Kind     string                `yaml:"kind"`

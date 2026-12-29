@@ -25,7 +25,7 @@ func TestEnqueueClaimComplete(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	enq, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
 	if err != nil {
@@ -58,7 +58,7 @@ func TestPriorityOrder(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	low, _ := repo.Enqueue(ctx, cmd, `{"p":0}`, 0, "", 3, "", "", "", time.Time{}, "")
 	high, _ := repo.Enqueue(ctx, cmd, `{"p":9}`, 9, "", 3, "", "", "", time.Time{}, "")
@@ -79,7 +79,7 @@ func TestFIFOWithinPriority(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	a, _ := repo.Enqueue(ctx, cmd, `{"o":"a"}`, 5, "", 3, "", "", "", time.Time{}, "")
 	b, _ := repo.Enqueue(ctx, cmd, `{"o":"b"}`, 5, "", 3, "", "", "", time.Time{}, "")
@@ -102,7 +102,7 @@ func TestNackDelayedThenReclaim(t *testing.T) {
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	// Make reconcile eager — the test would otherwise wait 500ms.
 	repo.reconcile.interval = 0
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	enq, _ := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
 	claimed, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
@@ -136,7 +136,7 @@ func TestNackEventuallyDLQ(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 1)
 	repo.reconcile.interval = 0
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	// Only a claim increments attempts. With maxAttempts=3 the sequence is:
 	// claim(1)→nack(1)→ready → claim(2)→nack(2)→ready → claim(3)→nack(3)→DLQ.
@@ -172,7 +172,7 @@ func TestDelayedCounterFastPath(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.reconcile.interval = 0
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	if got := delayedIn(repo, cmd, ""); got != 0 {
 		t.Fatalf("initial counter must be zero, got %d", got)
@@ -230,7 +230,7 @@ func TestDelayedCounterRecovery(t *testing.T) {
 		t.Fatalf("open 1: %v", err)
 	}
 	repo1 := NewTaskRepository(db1, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	for i := range 3 {
 		if _, err := repo1.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Now().Add(time.Hour), ""); err != nil {
 			t.Fatalf("seed enqueue %d: %v", i, err)
@@ -256,7 +256,7 @@ func TestIdempotencyReturnsOriginal(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	a, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "job-7", "", "", time.Time{}, "")
 	if err != nil {

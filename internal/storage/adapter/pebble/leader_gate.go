@@ -455,15 +455,3 @@ func (s *ShardedTaskRepository) RequireCurrentLeader(ctx context.Context, taskID
 func (s *ShardedResultRepository) RequireCurrentLeader(ctx context.Context, taskID string) error {
 	return s.shards[s.shardOf(taskID)].RequireCurrentLeader(ctx, taskID)
 }
-
-// currentIfLeading is the leader gate for a shard a create only consults and
-// does not write: the one an idempotency key hashes to in its legacy form, and
-// the one of a task that was not placed on the shard of its key. A shard this
-// node leads must be current; one led elsewhere is read as this node holds it,
-// because no single node need lead both.
-func (r *TaskRepository) currentIfLeading(ctx context.Context) error {
-	if err := r.db.RequireCurrentLeader(ctx); err != nil && !isNotLeader(err) {
-		return err
-	}
-	return nil
-}

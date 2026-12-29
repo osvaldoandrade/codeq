@@ -102,9 +102,9 @@ type enqueuer interface {
 func (w *leftoverWorld) enqueue(ctx context.Context, tasks enqueuer, queue domain.Command, n newTask) *domain.Task {
 	w.t.Helper()
 	if strings.HasPrefix(string(queue), deadlineQueue) {
-		ctx = domain.WithTaskExpiry(ctx, w.now().Add(time.Hour))
+		ctx = coretask.WithExpiry(ctx, w.now().Add(time.Hour))
 	}
-	ctx = domain.WithConcurrency(ctx, n.concurrencyKey, 0)
+	ctx = coretask.WithConcurrency(ctx, n.concurrencyKey, 0)
 	visibleAt := time.Time{}
 	if n.delay > 0 {
 		visibleAt = w.now().Add(n.delay)

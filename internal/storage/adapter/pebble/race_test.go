@@ -28,7 +28,7 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	// Seed N tasks all becoming visible at the same instant via
 	// Nack(delaySeconds=0): the producer enqueues, claims, then nacks

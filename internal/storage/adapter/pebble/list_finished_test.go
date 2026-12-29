@@ -164,9 +164,9 @@ func TestFinishedTasksAreListedNewestFirst(t *testing.T) {
 // listWithin lists with the reads that a filter has left.
 func (s *finishedStore) listWithin(state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
 	if sharded, ok := s.repo.(*ShardedTaskRepository); ok {
-		return sharded.listTasks(context.Background(), domain.CmdGenerateMaster, listTenant, state, metadata, limit, cursor, reads)
+		return sharded.listTasks(context.Background(), "GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
 	}
-	return s.shards[0].listTasks(domain.CmdGenerateMaster, listTenant, state, metadata, limit, cursor, reads)
+	return s.shards[0].listTasks("GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
 }
 
 // TestFinishedTasksAreFilteredByMetadata: a filter keeps the order and finds
@@ -182,12 +182,12 @@ func TestFinishedTasksAreFilteredByMetadata(t *testing.T) {
 		for i := range tasks {
 			ctx, status := context.Background(), domain.StatusCompleted
 			if i%7 == 0 {
-				ctx = domain.WithTaskMetadata(ctx, filter)
+				ctx = coretask.WithMetadata(ctx, filter)
 			}
 			if i%3 == 0 {
 				status = domain.StatusFailed
 			}
-			task := s.finishWith(ctx, domain.CmdGenerateMaster, listTenant, status, base.Add(time.Duration(i)*time.Second))
+			task := s.finishWith(ctx, "GENERATE_MASTER", listTenant, status, base.Add(time.Duration(i)*time.Second))
 			if status == domain.StatusCompleted {
 				completed = append([]string{task.ID}, completed...)
 				if i%7 == 0 {

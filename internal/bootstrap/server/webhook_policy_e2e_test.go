@@ -12,7 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -124,8 +124,8 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 	if text, _ := first["message"].(string); first["error"] != "invalid_request" || !strings.HasPrefix(text, refusedPrefix) || first[keyTask] != nil || second[keyTask] == nil {
 		t.Fatalf("batch: %s; want the first item refused and the second created", batch.raw)
 	}
-	ack := s.streamCreateTask(producer, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Webhook: hook.url})
-	if ack.Ok || ack.Code != "invalid_request" || !strings.HasPrefix(ack.ErrorMessage, "invalid_request: "+refusedPrefix) {
+	ack := s.streamCreateTask(producer, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Webhook: hook.url})
+	if why := ack.GetRefusal(); ack.Ok || why.GetCode() != "invalid_request" || !strings.HasPrefix(why.GetMessage(), refusedPrefix) {
 		t.Fatalf("stream create with a loopback webhook: %v", ack)
 	}
 	schedule := s.call(http.MethodPut, pathAdmin+"/schedules/iso-hook", admin, map[string]any{"cron": "@yearly", keyCommand: command, keyWebhook: hook.url})

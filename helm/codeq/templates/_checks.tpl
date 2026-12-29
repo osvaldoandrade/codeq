@@ -21,10 +21,8 @@ it. validate.yaml runs all of them.
 {{- fail "autoscaling is gone since v0.8.0: a data directory belongs to one server, and the members of a cluster are added one at a time. Delete autoscaling and set replicaCount" -}}
 {{- end -}}
 
-{{- range $volume := list "pebble" "artifacts" -}}
-{{- if and (include "codeq.clustered" $) (index $.Values.persistence $volume).existingClaim -}}
-{{- fail (printf "persistence.%s.existingClaim names one volume, and each of the %v nodes of a cluster needs its own. It is for replicaCount 1" $volume $.Values.replicaCount) -}}
-{{- end -}}
+{{- if and (include "codeq.clustered" .) .Values.persistence.pebble.existingClaim -}}
+{{- fail (printf "persistence.pebble.existingClaim names one volume, and each of the %v nodes of a cluster needs its own. It is for replicaCount 1" .Values.replicaCount) -}}
 {{- end -}}
 {{- if and (include "codeq.clustered" .) (not .Values.persistence.pebble.enabled) -}}
 {{- fail "a Raft cluster needs persistence.pebble.enabled: a node that forgets what it has voted for and stored can take acknowledged tasks with it" -}}
@@ -47,10 +45,41 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" $setting) -}}
 {{- end -}}
 {{- end -}}
-{{- range $setting := list "webhookHmacSecret" "identityServiceApiKey" -}}
-{{- if index $.Values.config $setting -}}
-{{- fail (printf "config.%s is a secret, and config ends up in a ConfigMap. Set secrets.%s" $setting $setting) -}}
+{{- /* What v1.0.0 removed. All of it at once, because the charts before had two of these
+values and an operator can have a copy of all. */ -}}
+{{- $removed := list -}}
+{{- range $setting, $why := dict
+      "localArtifactsDir" "the server stores no files any more, and a worker sends the url of each one with its result"
+      "allowedClockSkewSeconds" "it had no effect"
+      "identityServiceApiKey" "it had no effect" -}}
+{{- if hasKey $.Values.config $setting -}}
+{{- $removed = append $removed (printf "config.%s (%s)" $setting $why) -}}
 {{- end -}}
+{{- end -}}
+{{- range $setting := list "topicCatalogProtocol" "scheduleCatalogProtocol" -}}
+{{- if hasKey ($.Values.config.raft | default dict) $setting -}}
+{{- $removed = append $removed (printf "config.raft.%s (the cluster version turns topics and schedules on: see on GET /version that clusterVersion is 1 or above)" $setting) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.secrets.identityServiceApiKey -}}
+{{- $removed = append $removed "secrets.identityServiceApiKey (it had no effect)" -}}
+{{- end -}}
+{{- if $removed -}}
+{{- fail (printf "v1.0.0 removed some values, and the server does not start with them: %s. Delete them. One that your values do not have comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" (join ", " $removed)) -}}
+{{- end -}}
+{{- /* The server does not start without one of these. A variable has it too: extraEnv says
+which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
+{{- $identity := or .Values.config.identityServiceUrl .Values.config.identityJwksUrl .Values.config.producerAuthProvider .Values.extraEnvFrom -}}
+{{- range .Values.extraEnv -}}
+{{- if has .name (list "IDENTITY_SERVICE_URL" "IDENTITY_JWKS_URL" "PRODUCER_AUTH_PROVIDER") -}}
+{{- $identity = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $identity -}}
+{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- end -}}
+{{- if .Values.config.webhookHmacSecret -}}
+{{- fail "config.webhookHmacSecret is a secret, and config ends up in a ConfigMap. Set secrets.webhookHmacSecret" -}}
 {{- end -}}
 {{- $persistence := .Values.config.persistenceConfig -}}
 {{- if and $persistence (not (kindIs "map" $persistence)) -}}
@@ -133,6 +162,14 @@ to Kubernetes: helm template finds nothing, and neither does this check.
 {{- $set := lookup "apps/v1" "StatefulSet" $.Release.Namespace (include "codeq.fullname" $) -}}
 {{- $ready := gt (($set.status | default dict).readyReplicas | default 0 | int) 0 -}}
 
+{{- $volumes := list -}}
+{{- range ($set.spec | default dict).volumeClaimTemplates -}}
+{{- $volumes = append $volumes .metadata.name -}}
+{{- end -}}
+{{- if and $will (has "artifacts" $volumes) (not $.Values.persistence.artifacts.enabled) -}}
+{{- fail (printf "each node of this cluster has a volume for artifacts. The server does not use it any more, but Kubernetes lets no upgrade take it away. Set persistence.artifacts.enabled=true and persistence.artifacts.size as they were, or first delete the StatefulSet and not its pods: kubectl delete statefulset %s --namespace %s --cascade=orphan. The README of the chart has more under \"Volumes for artifacts\"" (include "codeq.fullname" $) $.Release.Namespace) -}}
+{{- end -}}
+
 {{- /* The nodes that start first become the members of the cluster. An empty one that
 comes while they do that could take itself for one of them, and nobody could add it.
 One that comes back with its volume knows better, and a cluster that has lost its
@@ -199,23 +236,18 @@ repeated. */ -}}
 {{- end -}}
 {{- end -}}
 
-{{- $made := list -}}
-{{- $used := list -}}
-{{- range $volume := list "pebble" "artifacts" -}}
-{{- $claim := include "codeq.claimName" (dict "root" $ "volume" $volume) -}}
-{{- $used = append $used $claim -}}
-{{- if not (index $.Values.persistence $volume).existingClaim -}}{{- $made = append $made $claim -}}{{- end -}}
-{{- end -}}
+{{- $used := include "codeq.claimName" . -}}
+{{- $made := empty .Values.persistence.pebble.existingClaim | ternary $used "" -}}
 {{- range $claim := (lookup "v1" "PersistentVolumeClaim" $namespace "").items -}}
 {{- $name := $claim.metadata.name -}}
 {{- if include "codeq.isOurs" (dict "root" $ "object" $claim) -}}
-{{- if and (hasSuffix "-pebble" $name) (not (has $name $used)) -}}
+{{- if and (hasSuffix "-pebble" $name) (ne $name $used) -}}
 {{- $with := "replicaCount=1 and persistence.pebble.enabled=true" -}}
 {{- if ne $name (printf "%s-pebble" $fullname) -}}{{- $with = printf "%s and persistence.pebble.existingClaim=%s" $with $name -}}{{- end -}}
 {{- fail (printf "the claim %s has the tasks of this release, and with these values nothing uses it. To go on with them, run a single node with it: %s. To start without them, delete the claim. %s" $name $with $guide) -}}
 {{- end -}}
 {{- $policy := index ($claim.metadata.annotations | default dict) "helm.sh/resource-policy" | toString -}}
-{{- if and $.Release.IsUpgrade (not (has $name $made)) (ne $policy "keep") -}}
+{{- if and $.Release.IsUpgrade (ne $name $made) (ne $policy "keep") -}}
 {{- fail (printf "Helm would delete the claim %s, and the data on it, because the release does not have it any more. Tell it not to: kubectl annotate pvc %s --namespace %s helm.sh/resource-policy=keep. %s" $name $name $namespace $guide) -}}
 {{- end -}}
 {{- end -}}

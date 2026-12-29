@@ -69,7 +69,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		Env:                             "prod",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               "/tmp/codeq-artifacts-test",
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,
@@ -77,7 +76,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		WorkerJwksURL:                   jwksSrv.URL,
 		WorkerAudience:                  "codeq-worker",
 		WorkerIssuer:                    "codeq-test",
-		AllowedClockSkewSeconds:         60,
 		WebhookHmacSecret:               "secret",
 		ResultWebhookMaxAttempts:        3,
 		ResultWebhookBaseBackoffSeconds: 1,
@@ -91,7 +89,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
@@ -99,7 +96,6 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 
@@ -131,11 +127,8 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 
 	select {
 	case payload := <-callbackCh:
-		if payload["taskId"] != taskID {
-			t.Fatalf("callback taskId mismatch: %v", payload["taskId"])
-		}
-		if payload["status"] != string(domain.StatusCompleted) {
-			t.Fatalf("callback status mismatch: %v", payload["status"])
+		if task := taskTold(payload); task[keyID] != taskID || task[keyStatus] != string(domain.StatusCompleted) {
+			t.Fatalf("the callback is %v, want one of %s that says COMPLETED", payload, taskID)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected webhook callback")
@@ -230,7 +223,7 @@ func signWorkerJWT(t *testing.T, key *rsa.PrivateKey, kid, iss, aud, sub string)
 		"iat":        now - 10,
 		"jti":        "jid-1",
 		"tenantId":   "test-tenant",
-		"eventTypes": []string{string(domain.CmdGenerateMaster)},
+		"eventTypes": []string{"GENERATE_MASTER"},
 		"scope":      "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result",
 	}
 	enc := func(v any) string {
@@ -314,7 +307,7 @@ func signAdminJWT(t *testing.T, key *rsa.PrivateKey, kid, iss, aud, sub string) 
 func createTask(t *testing.T, ctx context.Context, baseURL, token, webhook string) string {
 	t.Helper()
 	body := map[string]any{
-		keyCommand: string(domain.CmdGenerateMaster),
+		keyCommand: "GENERATE_MASTER",
 		keyPayload: map[string]any{"foo": "bar"},
 		"priority": 5,
 		"webhook":  webhook,
@@ -333,7 +326,7 @@ func createTask(t *testing.T, ctx context.Context, baseURL, token, webhook strin
 func claimTask(t *testing.T, ctx context.Context, baseURL, token, taskID string) {
 	t.Helper()
 	body := map[string]any{
-		"commands":     []string{string(domain.CmdGenerateMaster)},
+		"commands":     []string{"GENERATE_MASTER"},
 		"leaseSeconds": 60,
 		"waitSeconds":  1,
 	}
@@ -450,7 +443,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		Env:                             "prod",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               "/tmp/codeq-artifacts-test-shard",
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,
@@ -458,7 +450,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		WorkerJwksURL:                   jwksSrv.URL,
 		WorkerAudience:                  "codeq-worker",
 		WorkerIssuer:                    "codeq-test",
-		AllowedClockSkewSeconds:         60,
 		WebhookHmacSecret:               "secret",
 		ResultWebhookMaxAttempts:        3,
 		ResultWebhookBaseBackoffSeconds: 1,
@@ -470,7 +461,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
@@ -478,7 +468,6 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
-		"clockSkew":   time.Duration(cfg.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 

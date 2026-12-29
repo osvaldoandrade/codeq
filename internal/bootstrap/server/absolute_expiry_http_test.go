@@ -139,6 +139,7 @@ func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
 			_ = node.shutdown()
 		}
 	})
+	raiseVersion(t, nodes) // topics need it
 	leader, _ := waitForLeader(t, nodes, 20*time.Second)
 	ctx := context.Background()
 	policy := map[string]any{logsPrioritiesKey: []int{0}, logsAttemptsKey: 100, logsDLQKey: logsTestDLQ, logsRetentionKey: 3600, logsAbsoluteFlag: true}

@@ -66,7 +66,6 @@ func New(t *testing.T, change ...func(*config.Config)) *Server {
 		Env:                             "dev",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

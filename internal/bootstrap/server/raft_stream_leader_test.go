@@ -110,8 +110,7 @@ func (s streamsOfCluster) expectHealth(leader int) {
 			producerPort(s.ctx, s.t, node.app.Config.ProducerStreamAddr, plain),
 		} {
 			port.becomes("", serving)
-			port.becomes(port.v1, want)
-			port.becomes(port.old, want)
+			port.becomes(port.service, want)
 		}
 	}
 }
@@ -144,7 +143,7 @@ func TestStreamsFindTheLeader(t *testing.T) {
 
 	s.expectHealth(first)
 	balancer := workerPort(ctx, t, c.nodes[second].app.Config.WorkerStreamAddr, insecure.NewCredentials())
-	watch := balancer.watch(balancer.v1)
+	watch := balancer.watch(balancer.service)
 	balancer.told(watch, notServing)
 
 	version := c.call(first, http.MethodGet, "/version", "", nil, nil).body

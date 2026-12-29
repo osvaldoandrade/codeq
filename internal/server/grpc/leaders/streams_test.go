@@ -27,8 +27,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -93,7 +91,7 @@ func (c creates) CreateTask(context.Context, domain.Command, string, int, string
 	return &domain.Task{ID: "t"}, nil
 }
 
-// side is one kind of stream under one name, with a client of it.
+// side is one kind of stream, with a client of it.
 type side struct {
 	t      *testing.T
 	shard  *shard
@@ -108,10 +106,9 @@ type side struct {
 	event    func() proto.Message
 	// addr is where the leader takes these streams.
 	addr string
-	old  bool
 }
 
-// heard is an event of a server, in terms that all packages share.
+// heard is an event of a server, in terms that both packages share.
 type heard struct {
 	event  string
 	code   string
@@ -191,8 +188,8 @@ func (s side) expectEnd(stream grpc.ClientStream) {
 	}
 }
 
-// onEverySide runs test for both streams under both names. shard starts with leader.
-func onEverySide(t *testing.T, leader string, test func(s side)) {
+// onBothSides runs test for both streams. shard starts with leader.
+func onBothSides(t *testing.T, leader string, test func(s side)) {
 	t.Helper()
 	heartbeat := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: "t"}}}
 	ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"render"}}}}
@@ -213,16 +210,7 @@ func onEverySide(t *testing.T, leader string, test func(s side)) {
 		},
 		event: func() proto.Message { return &producerv1.ServerEvent{} },
 	}
-	// What a client sends has the same bytes under both names.
-	oldWorkers, oldProducers := workers, producers
-	oldWorkers.method, oldWorkers.old = workerpb.WorkerStream_Stream_FullMethodName, true
-	oldWorkers.event = func() proto.Message { return &workerpb.ServerEvent{} }
-	oldProducers.method, oldProducers.old = producerpb.ProducerStream_Stream_FullMethodName, true
-	oldProducers.event = func() proto.Message { return &producerpb.ServerEvent{} }
-
-	for name, s := range map[string]side{
-		"worker": workers, "worker, by its old name": oldWorkers, "producer": producers, "producer, by its old name": oldProducers,
-	} {
+	for name, s := range map[string]side{"worker": workers, "producer": producers} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s.t, s.shard, s.work, s.notice = t, &shard{}, &work{gate: make(chan struct{})}, drain.NewNotice()
@@ -266,19 +254,12 @@ func (s side) serve(test func(s side)) {
 }
 
 // TestANodeThatLeadsNothingSendsItsClientsToTheLeader: at once, so that a worker does
-// not wait there for tasks that never come. An old client would not understand it.
+// not wait there for tasks that never come.
 func TestANodeThatLeadsNothingSendsItsClientsToTheLeader(t *testing.T) {
 	for _, leader := range []string{anotherNode, ""} {
-		onEverySide(t, leader, func(s side) {
-			close(s.work.gate)
+		onBothSides(t, leader, func(s side) {
 			stream, began := s.open(), time.Now()
 			s.send(stream, s.hello(goodToken))
-			if s.old {
-				s.expect(stream, heard{event: "hello_ack"})
-				s.send(stream, s.messages...)
-				s.expect(stream, heard{event: s.ack})
-				return
-			}
 			want := toTheLeader
 			if leader != "" {
 				want.leader = s.addr
@@ -295,7 +276,7 @@ func TestANodeThatLeadsNothingSendsItsClientsToTheLeader(t *testing.T) {
 // TestOnlyAClientWithATokenLearnsWhereTheLeaderIs: the address says something about the
 // inside of the cluster.
 func TestOnlyAClientWithATokenLearnsWhereTheLeaderIs(t *testing.T) {
-	onEverySide(t, anotherNode, func(s side) {
+	onBothSides(t, anotherNode, func(s side) {
 		stream := s.open()
 		s.send(stream, s.hello("another token"))
 		if got, err := s.hear(stream); status.Code(err) != codes.Unauthenticated {
@@ -305,10 +286,9 @@ func TestOnlyAClientWithATokenLearnsWhereTheLeaderIs(t *testing.T) {
 }
 
 // TestAStreamWhoseNodeLosesItsLastShard: what the server has begun is answered. What
-// comes after that is not begun, and the client does it again on the leader. An old
-// stream goes on.
+// comes after that is not begun, and the client does it again on the leader.
 func TestAStreamWhoseNodeLosesItsLastShard(t *testing.T) {
-	onEverySide(t, thisNode, func(s side) {
+	onBothSides(t, thisNode, func(s side) {
 		stream := s.open()
 		s.send(stream, s.hello(goodToken))
 		s.expect(stream, heard{event: "hello_ack"})
@@ -319,23 +299,11 @@ func TestAStreamWhoseNodeLosesItsLastShard(t *testing.T) {
 		s.send(stream, s.messages...)
 		synctest.Wait()
 
-		want := int64(1)
-		if s.old {
-			want = 2
-		}
-		if begun := s.work.begun.Load(); begun != want {
-			s.t.Errorf("the server has begun %d messages, want %d", begun, want)
+		if begun := s.work.begun.Load(); begun != 1 {
+			s.t.Errorf("the server has begun %d messages, want 1", begun)
 		}
 		close(s.work.gate)
-		for range want {
-			s.expect(stream, heard{event: s.ack})
-		}
-		if s.old {
-			time.Sleep(time.Hour)
-			s.send(stream, s.messages...)
-			s.expect(stream, heard{event: s.ack})
-			return
-		}
+		s.expect(stream, heard{event: s.ack})
 		to := toTheLeader
 		to.leader = s.addr
 		s.expect(stream, to)
@@ -346,7 +314,7 @@ func TestAStreamWhoseNodeLosesItsLastShard(t *testing.T) {
 // TestAStreamOutlivesTheElectionThatItsNodeWins: with no more to be seen than some
 // refused messages.
 func TestAStreamOutlivesTheElectionThatItsNodeWins(t *testing.T) {
-	onEverySide(t, thisNode, func(s side) {
+	onBothSides(t, thisNode, func(s side) {
 		close(s.work.gate)
 		stream := s.open()
 		s.send(stream, s.hello(goodToken))
@@ -361,10 +329,10 @@ func TestAStreamOutlivesTheElectionThatItsNodeWins(t *testing.T) {
 }
 
 // TestAStreamOfANodeThatStops: the node leads until its streams have ended, so the
-// client reports on this one. When another node leads before that, a client of v1 is
-// told where to go, and one of an old stream goes on until it is silent.
+// client reports on this one. When another node leads before that, the client is told
+// where to go.
 func TestAStreamOfANodeThatStops(t *testing.T) {
-	onEverySide(t, thisNode, func(s side) {
+	onBothSides(t, thisNode, func(s side) {
 		close(s.work.gate)
 		stream := s.open()
 		s.send(stream, s.hello(goodToken))
@@ -374,12 +342,6 @@ func TestAStreamOfANodeThatStops(t *testing.T) {
 		s.send(stream, s.messages...)
 		s.expect(stream, heard{event: s.ack})
 		s.shard.leader.Store(anotherNode)
-		if s.old {
-			if got, err := s.hear(stream); !errors.Is(err, drain.ErrEnded) {
-				s.t.Errorf("an old client that has nothing to say gets %+v, %v; want %v", got, err, drain.ErrEnded)
-			}
-			return
-		}
 		want := toTheLeader
 		want.leader = s.addr
 		s.expect(stream, want)
@@ -389,24 +351,20 @@ func TestAStreamOfANodeThatStops(t *testing.T) {
 
 // TestADrainNamesTheNodeThatLeadsAlready: the client need not look for it.
 func TestADrainNamesTheNodeThatLeadsAlready(t *testing.T) {
-	onEverySide(t, thisNode, func(s side) {
+	onBothSides(t, thisNode, func(s side) {
 		stream := s.open()
 		s.send(stream, s.hello(goodToken))
 		s.expect(stream, heard{event: "hello_ack"})
 		s.shard.leader.Store(anotherNode)
 		s.notice.Give(time.Now().Add(time.Minute))
-		want := heard{event: "drain"}
-		if !s.old {
-			want.leader = s.addr
-		}
-		s.expect(stream, want)
+		s.expect(stream, heard{event: "drain", leader: s.addr})
 	})
 }
 
 // TestAClientThatLeavesWhileItIsSentAway: the server has nobody to tell, and the stream
 // ends all the same.
 func TestAClientThatLeavesWhileItIsSentAway(t *testing.T) {
-	onEverySide(t, thisNode, func(s side) {
+	onBothSides(t, thisNode, func(s side) {
 		ctx, leave := context.WithCancel(s.t.Context())
 		stream, err := s.conn.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, s.method)
 		if err != nil {

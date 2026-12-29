@@ -13,9 +13,8 @@ const IdempotencyKeySeparator = "\x00"
 
 // The idempotency index maps a stored key to a task ID. A key chosen by a
 // client is scoped by the tenant of its token (ADR 0018 rule 3), so two
-// tenants can use the same key without meeting. The index holds five forms:
+// tenants can use the same key without meeting. The index holds four forms:
 //
-//	legacy    <key>                              written up to v0.5.15
 //	tenant    <tenant> NUL <key>                 TenantIdempotencyKey
 //	binding   <tenant> NUL <eventType> NUL <key> BindingIdempotencyKey
 //	schedule  NUL "schedule" NUL <id> NUL <slot> schedule.SlotKey
@@ -28,10 +27,14 @@ const IdempotencyKeySeparator = "\x00"
 // [a-z0-9-]+, so they contain no NUL either; a schedule ID and a slot time
 // contain none; and the command and the concurrency key of a task that has one
 // follow the rule of task IDs, which allows none. A stored key therefore has
-// exactly as many NULs as its form writes: 0 (legacy), 1 (tenant), 2 (binding),
-// 3 (schedule), or 5 and 6 (keyed, around the tenant or the binding form). Two
-// keys of different forms differ in that count, and two keys of one form split
-// on NUL into the same components only when the inputs were equal.
+// exactly as many NULs as its form writes: 1 (tenant), 2 (binding), 3 (schedule),
+// or 5 and 6 (keyed, around the tenant or the binding form). Two keys of
+// different forms differ in that count, and two keys of one form split on NUL
+// into the same components only when the inputs were equal.
+//
+// A key without any NUL is from v0.5.15 or an older release, which stored what the
+// client wrote and nothing else. Nobody finds a task by it, because no form writes
+// it. It goes when its task does.
 
 // ValidIdempotencyKey reports whether a client may use key as an idempotency
 // key. Every transport checks it before it builds a stored key.
@@ -70,22 +73,4 @@ func KeyedIdempotencyKey(cmd domain.Command, concurrencyKey, stored string) stri
 		return stored
 	}
 	return strings.Join([]string{"", "keyed", strings.ToLower(string(cmd)), concurrencyKey, stored}, IdempotencyKeySeparator)
-}
-
-// LegacyIdempotencyKey returns the key releases up to v0.5.15 stored for the
-// client key inside stored, and whether stored has the tenant form of
-// tenantID at all. It is how a lookup that misses the tenant form finds a
-// mapping written before the upgrade; the caller accepts that mapping only
-// for a task of tenantID. The other forms never had a legacy form, and none of
-// them is in the tenant form, so they report false.
-func LegacyIdempotencyKey(stored, tenantID string) (string, bool) {
-	n := len(tenantID)
-	if len(stored) <= n+len(IdempotencyKeySeparator) || stored[:n] != tenantID || stored[n:n+len(IdempotencyKeySeparator)] != IdempotencyKeySeparator {
-		return "", false
-	}
-	key := stored[n+len(IdempotencyKeySeparator):]
-	if !ValidIdempotencyKey(key) {
-		return "", false
-	}
-	return key, true
 }

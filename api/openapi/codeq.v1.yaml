@@ -70,6 +70,8 @@ info:
     values to an `enum` in one: ignore a field that you do not know, and accept such
     a value. A limit can rise in a later release: a length, a number of items, a
     largest number. Do not check answers against it.
+    [Compatibility](https://github.com/osvaldoandrade/codeq/blob/main/docs/compatibility.md)
+    says what else a later release may do, and what stays.
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
@@ -1402,8 +1404,9 @@ paths:
         Stores the policy of the topic. The first request creates the topic and
         answers `201`. A request with another policy replaces it, raises
         `version` and answers `200`. A request with the same policy changes
-        nothing and answers `200`. It needs the scope `codeq:admin`, or
-        `codeq:topics:manage` in the token of a topic controller.
+        nothing and answers `200`. Nothing compares the versions, so the last
+        request wins. It needs the scope `codeq:admin`, or `codeq:topics:manage` in
+        the token of a topic controller.
 
         The policy applies to the tasks whose command is the name of the topic, in
         upper or lower case, alone or after the tenant and a dot:
@@ -1687,8 +1690,9 @@ paths:
         Stores the policy of the subscription and its filter. The first request
         creates the subscription and answers `201`. A request with another policy or
         another filter replaces both, raises `version` and answers `200`. A request
-        with the same ones changes nothing and answers `200`. It needs the scope
-        `codeq:admin`, or `codeq:topics:manage` in the token of a topic controller.
+        with the same ones changes nothing and answers `200`. Nothing compares the
+        versions, so the last request wins. It needs the scope `codeq:admin`, or
+        `codeq:topics:manage` in the token of a topic controller.
 
         The subscription gets the messages that are published from then on. Its queue
         has the command `<topic>:<name>`, and the policy applies to the tasks in this
@@ -1895,8 +1899,8 @@ paths:
         Stores a cron rule and the task to create at each of its slots. The first
         request creates the schedule and answers `201`. A request with another
         spec replaces it, raises `version` and answers `200`. A request with the
-        same spec changes nothing and answers `200`. It needs the scope
-        `codeq:schedules:manage`.
+        same spec changes nothing and answers `200`. Nothing compares the versions,
+        so the last request wins. It needs the scope `codeq:schedules:manage`.
 
         A slot that fires creates exactly one task, also across restarts and
         changes of the leader. `catchUp` says which slots still fire when nobody
@@ -2675,9 +2679,9 @@ webhooks:
 
         This needs
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4. Below it, the body has only `result`, `error`, `artifacts` and the fields
-        that are deprecated here, `artifacts` can be `null`, and the headers have
-        neither the ID nor the number of the attempt.
+        4. Below it, the body is
+        [the one from before v0.9.0](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md#receivers-of-the-older-body),
+        and the headers have neither the ID nor the number of the attempt.
       security:
         - {}
         - webhookUser: []
@@ -2745,10 +2749,6 @@ webhooks:
                   error: ''
                   artifacts:
                     - {name: master.csv, url: 'https://files.example.com/master.csv'}
-                  taskId: ws-1.export-42
-                  eventType: GENERATE_MASTER
-                  status: COMPLETED
-                  completedAt: '2026-12-25T10:00:21.4Z'
               expired:
                 summary: The absolute deadline of the task has passed first
                 value:
@@ -2767,10 +2767,6 @@ webhooks:
                   error: ''
                   artifacts: []
                   contentExpired: true
-                  taskId: ws-1.export-43
-                  eventType: GENERATE_MASTER
-                  status: EXPIRED
-                  completedAt: '2026-12-25T11:00:00Z'
       responses:
         2XX:
           description: |
@@ -4525,30 +4521,18 @@ components:
         title: A completed or a cancelled task
     ArtifactUpload:
       description: |
-        A file by its `url`, or with its content in `contentBase64`. If it has
-        neither, the server drops it.
+        A file that the worker has stored somewhere. The server keeps the name and
+        the `url` of it, and drops an entry without a `url`. It takes no files: an
+        entry with `contentBase64`, which was a field before v1.0.0, refuses the
+        result with `invalid_request`, in a batch that item only.
       type: object
       required: [name]
       properties:
         name:
-          description: |
-            What the file is called. With `contentBase64` it is a path that stays
-            with the result, such as `log.txt` or `logs/out.txt`. An empty one, or
-            one that leaves it, such as `../log.txt`, is refused. So is one of more
-            than 3072 bytes, one with more than 255 bytes in a part of the path, and
-            one that is the directory of another inline artifact of the result, such
-            as `logs` next to `logs/out.txt`. Two inline artifacts with the same name
-            are one file, with the content of the last one.
+          description: What the file is called, in any words.
           type: string
         url:
-          description: Where the file is. The server stores the URL and does not read it.
-          type: string
-        contentBase64:
-          description: The content of the file, which the server stores on its own disk.
-          type: string
-          contentEncoding: base64
-        contentType:
-          description: The media type of the content.
+          description: Where the file is. The server does not read it.
           type: string
     SubmitResults:
       type: object
@@ -4650,7 +4634,9 @@ components:
         name:
           type: string
         url:
-          description: Where the file is. A file the server stored has a `file://` path on its disk.
+          description: |
+            Where the file is. A result from before v1.0.0 can have a `file://` path
+            here: that file is on the disk of the node that took the result.
           type: string
     TaskResult:
       type: object
@@ -5771,8 +5757,9 @@ components:
       enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
     TaskEvent:
       description: |
-        The end of a task. From v1.0.0 on the server does not send the fields that are
-        deprecated here.
+        The end of a task. An event that v0.9.0 has stored also has the fields
+        `taskId`, `eventType`, `status` and `completedAt`, whichever release sends it.
+        Read what is described here instead.
       type: object
       required: [id, type, occurredAt, tenantId, task, result, error, artifacts]
       properties:
@@ -5835,24 +5822,6 @@ components:
             `artifacts` and `metadata` are empty, because the server keeps nothing of
             what was in a task past its deadline.
           type: boolean
-        taskId:
-          description: Read `task.id`.
-          type: string
-          deprecated: true
-        eventType:
-          description: The command of the task. Read `task.command`.
-          type: string
-          deprecated: true
-        status:
-          description: Read `task.status`.
-          type: string
-          enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
-          deprecated: true
-        completedAt:
-          description: Read `occurredAt`.
-          type: string
-          format: date-time
-          deprecated: true
 
     # ----------------------------------------------------------------- audit
 

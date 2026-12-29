@@ -39,12 +39,12 @@ outlive the deadline, and `dlqRetentionSeconds` is refused. `priorityTiers`,
 Deadlines apply to the command that is spelled like the topic. The tasks of the
 same command in other letters, `CF-LOGS`, are ordinary ones without a deadline.
 
-On replicated installations, topic catalog protocol `v1` must already be enabled
-on all peers under its existing rollout procedure. Non-durable activation is
-422 (`validation_failed`). Policy `visibilityFloor` is an optional RFC3339 timestamp: accepted tasks
-created at or before it are hidden and retired. The stored floor only increases.
-Changing retention preserves the old cutoff; increasing retention cannot
-resurrect existing records.
+In a Raft cluster topics need [cluster version 1](upgrading.md#the-cluster-version),
+which every cluster of v0.7.0 or later reaches by itself. Without `fsyncOnCommit` the
+write of such a topic gets 422 (`validation_failed`). Policy `visibilityFloor` is an
+optional RFC3339 timestamp: accepted tasks created at or before it are hidden and
+retired. The stored floor only increases. Changing retention preserves the old cutoff;
+increasing retention cannot resurrect existing records.
 
 ## Task lifecycle
 
@@ -116,8 +116,8 @@ Increasing it never authorizes additional infrastructure automatically.
 
 For an isolated process test, build `go build -o <test-binary> ./cmd/server`.
 Start a test-owned JWKS HTTP server with a disposable RSA key (publish only its
-public JWK with `kid`, `n`, `e`). Set `PORT`, `LOCAL_ARTIFACTS_DIR`,
-`PERSISTENCE_PROVIDER=pebble`, the JSON `PERSISTENCE_CONFIG` above,
+public JWK with `kid`, `n`, `e`). Set `PORT`, `PERSISTENCE_PROVIDER=pebble`, the JSON
+`PERSISTENCE_CONFIG` above,
 `IDENTITY_JWKS_URL`, `WORKER_JWKS_URL`, `IDENTITY_ISSUER`, `WORKER_ISSUER` and
 `WORKER_AUDIENCE=codeq-worker` for the test fixture. Explicit auth provider JSON:
 

@@ -13,10 +13,10 @@ import (
 func completeNamed(t *testing.T, tasks *TaskRepository, results *ResultRepository, id, payload string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := tasks.Enqueue(ctx, domain.CmdGenerateMaster, payload, 5, "", 3, "", "", id, time.Time{}, namedTenant); err != nil {
+	if _, err := tasks.Enqueue(ctx, "GENERATE_MASTER", payload, 5, "", 3, "", "", id, time.Time{}, namedTenant); err != nil {
 		t.Fatal(err)
 	}
-	claimed, ok, err := tasks.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, namedTenant)
+	claimed, ok, err := tasks.Claim(ctx, "w", []domain.Command{"GENERATE_MASTER"}, 60, 50, 3, namedTenant)
 	if err != nil || !ok || claimed.ID != id {
 		t.Fatalf("claim = %+v, %v, %v", claimed, ok, err)
 	}
@@ -40,7 +40,7 @@ func TestRetentionReapsLegacyResultWithTerminalBody(t *testing.T) {
 	}
 
 	// ADR-0008: the reaped ID is reusable and must not inherit the old result.
-	if _, err := tasks.Enqueue(ctx, domain.CmdGenerateMaster, `{"n":2}`, 5, "", 3, "", "", namedID, time.Time{}, namedTenant); err != nil {
+	if _, err := tasks.Enqueue(ctx, "GENERATE_MASTER", `{"n":2}`, 5, "", 3, "", "", namedID, time.Time{}, namedTenant); err != nil {
 		t.Fatal(err)
 	}
 	if rec, err := results.GetResult(ctx, namedID); err == nil || rec != nil {

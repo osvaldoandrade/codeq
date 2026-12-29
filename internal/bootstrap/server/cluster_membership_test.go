@@ -16,6 +16,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -59,6 +60,36 @@ func TestTheLogSaysWhatANodeIsOnce(t *testing.T) {
 	l.look(membership.Voter)
 	if logs.Len() != 0 {
 		t.Errorf("a member logs %q", logs.String())
+	}
+}
+
+// A node that was removed asks the clients on its streams to leave, and those that still
+// come. Once it is a member again they may stay.
+func TestTheStreamsOfARemovedNode(t *testing.T) {
+	rt, workers := &pebbleRuntime{cfg: &config.Config{}}, &grpcServerHandle{notice: drain.NewNotice()}
+	open := func() (leaves func() bool) {
+		stream, _ := workers.notice.Join()
+		return func() bool {
+			select {
+			case <-stream.Given():
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	early := open()
+	for _, step := range []struct {
+		is     membership.Standing
+		leaves bool
+	}{{membership.NonVoter, false}, {membership.Removed, true}, {membership.NonVoter, true}, {membership.Voter, false}} {
+		rt.endStreamsOfARemovedNode(step.is, []*grpcServerHandle{workers, nil}) // it has no stream for producers
+		if late := open(); late() != step.leaves {
+			t.Errorf("a stream that opens when the node is %s has to leave: %t, want %t", step.is, late(), step.leaves)
+		}
+		if step.is == membership.Removed && !early() {
+			t.Error("the stream that was open may stay at a node that was removed")
+		}
 	}
 }
 

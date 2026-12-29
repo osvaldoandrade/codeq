@@ -11,10 +11,10 @@ import (
 
 func TestReportProgressPassesThroughToRepository(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
-	if _, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", "", time.Time{}, 0, ""); err != nil {
+	if _, err := svc.CreateTask(ctx, "GENERATE_MASTER", `{}`, 5, "", 3, "", "", "", time.Time{}, 0, ""); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{domain.CmdGenerateMaster}, 60, 0, "")
+	task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{"GENERATE_MASTER"}, 60, 0, "")
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}

@@ -81,11 +81,6 @@ func Defer(delaySeconds int, reason string) Result {
 	return Result{kind: resultDeferred, delaySeconds: max(delaySeconds, 0), reason: reason}
 }
 
-// Abandon is Defer without a delay and without a reason.
-//
-// Deprecated: Defer(0, "") does the same. v1.0.0 removes Abandon.
-func Abandon() Result { return Defer(0, "") }
-
 // outcome is what the server is told about a task.
 type outcome struct {
 	kind resultKind

@@ -33,7 +33,6 @@ func Start(t *testing.T) (url string) {
 		"CODEQ_CONFIG_PATH":      "",
 		"CODEQ_ENV":              "dev",
 		"LOG_LEVEL":              "error",
-		"LOCAL_ARTIFACTS_DIR":    t.TempDir(),
 		"PERSISTENCE_CONFIG":     fmt.Sprintf(`{"path":%q}`, t.TempDir()),
 		"PRODUCER_AUTH_PROVIDER": "static",
 		"PRODUCER_AUTH_CONFIG":   producer,

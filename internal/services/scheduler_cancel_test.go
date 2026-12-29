@@ -266,36 +266,25 @@ func bothWaysToSubmit() []submitted {
 	}
 }
 
-// uploadCounter counts the artifacts it is given.
-type uploadCounter struct{ n int }
-
-func (u *uploadCounter) UploadBytes(context.Context, string, string, []byte) (string, error) {
-	u.n++
-	return "https://storage.example/artifact", nil
-}
-
 // TestACancelledResultNeedsARequest: a worker may stop a task only when somebody
-// has withdrawn it. It is told so before its artifacts are stored.
+// has withdrawn it.
 func TestACancelledResultNeedsARequest(t *testing.T) {
 	ctx := context.Background()
 	for _, way := range bothWaysToSubmit() {
 		t.Run(way.name, func(t *testing.T) {
 			stores, items := claimedBatch(t, 1)
-			cb, uploads := &captureCallback{}, &uploadCounter{}
-			svc := NewResultsService(stores.results, uploads, cb, slog.Default(), time.Now, time.UTC)
+			cb := &captureCallback{}
+			svc := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
 			id := items[0].TaskID
-			stopped := domain.SubmitResultRequest{
-				WorkerID: scopeWorker, TenantID: scopeTenantA, Status: domain.StatusCancelled,
-				Artifacts: []domain.ArtifactIn{{Name: "log", ContentBase64: "bG9n"}},
-			}
+			stopped := domain.SubmitResultRequest{WorkerID: scopeWorker, TenantID: scopeTenantA, Status: domain.StatusCancelled}
 			if got, err := way.run(svc, id, stopped); got != nil || !errors.Is(err, domain.ErrCancelNotRequested) {
 				t.Fatalf("without a request: %+v, %v; want ErrCancelNotRequested", got, err)
 			}
 			if task, err := stores.tasks.Get(ctx, id); err != nil || task.Status != domain.StatusInProgress || task.WorkerID != scopeWorker {
 				t.Fatalf("the refused result changed the task: %+v, %v", task, err)
 			}
-			if uploads.n != 0 || len(cb.snapshot()) != 0 {
-				t.Fatalf("the refused result stored %d artifacts and sent %d callbacks", uploads.n, len(cb.snapshot()))
+			if sent := len(cb.snapshot()); sent != 0 {
+				t.Fatalf("the refused result sent %d callbacks", sent)
 			}
 
 			if _, err := stores.tasks.CancelTask(ctx, coretask.Cancel{TaskID: id, TenantID: scopeTenantA, Command: "render", Reason: withdrawn}); err != nil {
@@ -328,7 +317,7 @@ func TestAWorkerSettlesACancelledTaskAsItLikes(t *testing.T) {
 		} {
 			stores, items := claimedBatch(t, 1)
 			cb := &captureCallback{}
-			svc := NewResultsService(stores.results, nil, cb, slog.Default(), time.Now, time.UTC)
+			svc := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
 			id := items[0].TaskID
 			if _, err := stores.tasks.CancelTask(ctx, coretask.Cancel{TaskID: id, TenantID: scopeTenantA, Command: "render", Reason: withdrawn}); err != nil {
 				t.Fatal(err)

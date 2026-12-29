@@ -39,6 +39,8 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 	}
 	n.follow(install[1])
 	n.edit("my-values.yaml", clusterValues)
+	// A volume for the files of results, which codeq install gave every cluster.
+	n.edit("my-values.yaml", "persistence: {artifacts: {enabled: true}}")
 	n.follow(install[0])
 	n.expectReady(nodes)
 	for _, server := range eachNode(n, nodes) {
@@ -50,6 +52,10 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 	complete(t, finished, api)
 	// Nobody works on this queue before the upgrade is over.
 	waiting := api.queue("LATER").createSome(t, "waiting", 20)
+
+	// Kubernetes would let no upgrade take a volume away from the nodes.
+	n.refused("Set persistence.artifacts.enabled=true", "upgrade", "codeq", shipped.Path("helm", "codeq"),
+		"--namespace", "codeq", "--values", "my-values.yaml", "--set", "persistence.artifacts.enabled=false")
 
 	loads := []*load{api.startLoad("upgrade"), api.connectingAgain().startLoad("upgrade-reconnecting")}
 	workers := []*worker{api.startWorker(), api.connectingAgain().startWorker()}

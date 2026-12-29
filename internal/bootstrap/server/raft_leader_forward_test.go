@@ -100,7 +100,7 @@ func staticForwardConfig(t *testing.T) *config.Config {
 	t.Helper()
 	return &config.Config{
 		Timezone: topicTestTimezone, LogLevel: topicTestLogLevel, LogFormat: topicTestLogFormat, Env: topicTestEnvironment,
-		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, LocalArtifactsDir: t.TempDir(), MaxAttemptsDefault: 5,
+		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, MaxAttemptsDefault: 5,
 		// The maximum also limits the delay that a worker asks for when it gives a task back.
 		BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: notInThisTest,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience,
@@ -133,8 +133,7 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		cfg.PersistenceConfig = raftStorage(t.TempDir()+"/pebble", opts.shards, false)
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: ids[i], BindAddr: raftPeers[ids[i]], Bootstrap: i == 0, Peers: raftPeers,
-			MuxEnabled: true, TopicCatalogProtocol: "v1", ScheduleCatalogProtocol: "v1",
-			CommitMS: 10, ApplyTimeoutSeconds: 3,
+			MuxEnabled: true, CommitMS: 10, ApplyTimeoutSeconds: 3,
 		}
 		steadyTimeouts(&cfg.Raft)
 		if opts.httpPeers {

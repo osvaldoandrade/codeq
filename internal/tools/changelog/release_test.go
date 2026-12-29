@@ -150,6 +150,7 @@ No incompatible changes.
 - attempts counts deliveries.
   Halve a doubled maxAttempts.
 - A server configured with cluster.enabled refuses to start.
+- The static-ring cluster mode is gone.
 
 ### What the next release will change
 
@@ -232,13 +233,16 @@ func TestReleaseSaysWhenNothingIsIncompatible(t *testing.T) {
 	requireFile(t, dir, changelogFile, changelogIntro+"\n## [0.5.17] - 2027-01-02\n\n### Fixed\n\n- Heartbeat on an unknown task answers 404.\n")
 }
 
+// What is gone breaks whoever still uses it.
 func TestReleaseWithBreakingChangesOnly(t *testing.T) {
 	t.Parallel()
-	dir := newRepo(t, map[string]string{"breaking-740-attempts.md": "- attempts counts deliveries.\n"})
-	if got := changelog(t, dir, commandRelease, "0.6.0", "--date", "2027-01-15"); got.status != exitOK {
-		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
+	for _, category := range []string{categoryBreaking, categoryRemoved} {
+		dir := newRepo(t, map[string]string{category + "-740-attempts.md": "- attempts counts deliveries.\n"})
+		if got := changelog(t, dir, commandRelease, "0.6.0", "--date", "2027-01-15"); got.status != exitOK {
+			t.Fatalf("%s: status %d, stderr:\n%s", category, got.status, got.stderr)
+		}
+		requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.6.0\n\n### What breaks in this release\n\n- attempts counts deliveries.\n")
 	}
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.6.0\n\n### What breaks in this release\n\n- attempts counts deliveries.\n")
 }
 
 func TestReleaseIsDatedTodayByDefault(t *testing.T) {

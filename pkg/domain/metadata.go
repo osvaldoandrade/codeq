@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -64,22 +63,4 @@ func validMetadataKey(key string) bool {
 		}
 	}
 	return true
-}
-
-type requestedMetadataKey struct{}
-
-// WithTaskMetadata carries the metadata of a create to storage, the way
-// WithMaxDeferrals carries its bound. Without an entry it leaves ctx as it is.
-func WithTaskMetadata(ctx context.Context, metadata map[string]string) context.Context {
-	if len(metadata) == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, requestedMetadataKey{}, metadata)
-}
-
-// RequestedTaskMetadata returns the metadata of the create, or nil when it has
-// none.
-func RequestedTaskMetadata(ctx context.Context) map[string]string {
-	value, _ := ctx.Value(requestedMetadataKey{}).(map[string]string)
-	return value
 }

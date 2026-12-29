@@ -123,7 +123,10 @@ config:
   #   # nodes from port 7000. Without it the chart refuses such a cluster, and the
   #   # server does not start. See "TLS" in README.md.
   #   allowInsecure: true
-  identityServiceUrl: "http://api.codecompany.ai"
+  # Who signs the tokens of your producers. This is the one thing the chart cannot do
+  # without: the URL of an identity provider here, or identityJwksUrl and
+  # identityIssuer, or another producerAuthProvider. See "Tokens" in README.md.
+  identityServiceUrl: ""
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"
   logLevel: "info"
@@ -133,7 +136,6 @@ config:
   env: "dev"
   defaultLeaseSeconds: 300
   requeueInspectLimit: 200
-  localArtifactsDir: "/tmp/codeq-artifacts"
   maxAttemptsDefault: 5
   maxDeferralsDefault: 1000
   backoffPolicy: "exp_full_jitter"
@@ -142,7 +144,6 @@ config:
   workerJwksUrl: ""
   workerAudience: "codeq-worker"
   workerIssuer: ""
-  allowedClockSkewSeconds: 60
   # How long and how often the server sends a callback that its receiver does not
   # take (docs/callbacks.md). These are its defaults.
   # resultWebhookWindowSeconds: 86400
@@ -155,11 +156,10 @@ config:
 secrets:
   # The name of a Secret of yours, in place of the one that the chart makes of
   # the values below. Its keys are the variables of the server:
-  # WEBHOOK_HMAC_SECRET, IDENTITY_SERVICE_API_KEY, PRODUCER_AUTH_CONFIG and
-  # WORKER_AUTH_CONFIG, each of them optional. Restart the pods when it changes.
+  # WEBHOOK_HMAC_SECRET, PRODUCER_AUTH_CONFIG and WORKER_AUTH_CONFIG, each of them
+  # optional. Restart the pods when it changes.
   existingSecret: ""
   webhookHmacSecret: ""
-  identityServiceApiKey: ""
   # What config.producerAuthProvider and config.workerAuthProvider need, when it
   # has a token in it: a mapping, or a string with JSON.
   producerAuthConfig: null
@@ -229,11 +229,11 @@ persistence:
     # write waits for these disks, so choose fast ones.
     storageClass: ""
     path: /var/lib/codeq/pebble
-  # The files that workers send with a result. Each one is on the node that took
-  # the result, and only there.
+  # Only for a cluster that an older chart installed with enabled: true. The server
+  # stores no files any more and does not use this volume, but Kubernetes lets no
+  # upgrade take it away; see "Volumes for artifacts" in README.md.
   artifacts:
     enabled: false
-    existingClaim: ""
     size: 1Gi
     storageClass: ""
 

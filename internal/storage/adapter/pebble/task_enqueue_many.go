@@ -113,8 +113,7 @@ func (b *createBatch) decide(i int) {
 	if existing != nil || err != nil {
 		b.out[i] = coretask.Created{Task: existing, Err: err}
 		if err == nil && existing.ExpiresAt != nil {
-			home := b.store.shardOf(existing.ID)
-			b.replays[home] = append(b.replays[home], i)
+			b.replays[route.shard] = append(b.replays[route.shard], i)
 		}
 		return
 	}

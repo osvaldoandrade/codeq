@@ -41,7 +41,7 @@ func (f *countFixture) createKeyed(t *testing.T, cmd domain.Command, tasks ...ke
 		if spec.delay > 0 {
 			visibleAt = f.repo.now().Add(spec.delay)
 		}
-		ctx := domain.WithConcurrency(context.Background(), spec.key, spec.limit)
+		ctx := coretask.WithConcurrency(context.Background(), spec.key, spec.limit)
 		task, err := f.repo.Enqueue(ctx, cmd, `{}`, spec.priority, "", 5, "", "", spec.id, visibleAt, countTenant)
 		if err != nil || task.ConcurrencyKey != spec.key || task.ConcurrencyLimit != spec.limit {
 			t.Fatalf("create %+v: %+v, %v", spec, task, err)
@@ -828,7 +828,7 @@ func TestParkedTasksCountTowardTheQuota(t *testing.T) {
 		t.Helper()
 		before := storeContents(t, f.db)
 		lines, parked := len(f.repo.lines), f.repo.parkedIn(refOf(cmd, countTenant))
-		ctx := domain.WithConcurrency(context.Background(), task.key, task.limit)
+		ctx := coretask.WithConcurrency(context.Background(), task.key, task.limit)
 		if _, err := f.repo.Enqueue(ctx, cmd, `{}`, 0, "", 5, "", "", task.id, time.Time{}, countTenant); !errors.Is(err, domain.ErrQueueFull) {
 			t.Fatalf("%s: create of %s: %v, want %s", when, task.id, err, domain.ErrQueueFull.Code)
 		}

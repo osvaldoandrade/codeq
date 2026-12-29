@@ -35,16 +35,3 @@ func TestValidateConcurrency(t *testing.T) {
 		})
 	}
 }
-
-func TestConcurrencyTravelsWithTheCreate(t *testing.T) {
-	ctx := t.Context()
-	if WithConcurrency(ctx, "", 0) != ctx {
-		t.Error("a create without a key got another context")
-	}
-	if key, limit := RequestedConcurrency(ctx); key != "" || limit != 0 {
-		t.Errorf("nothing was requested, got %q and %d", key, limit)
-	}
-	if key, limit := RequestedConcurrency(WithConcurrency(ctx, "account-7", 2)); key != "account-7" || limit != 2 {
-		t.Errorf("got %q and %d", key, limit)
-	}
-}

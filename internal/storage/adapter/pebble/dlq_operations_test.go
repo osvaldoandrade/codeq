@@ -27,7 +27,7 @@ const (
 	payloadN1      = `{"n":1}`
 )
 
-var dlqCmd = domain.CmdGenerateMaster
+var dlqCmd = domain.Command("GENERATE_MASTER")
 
 func newDLQRepo(t *testing.T) (*TaskRepository, *DB) {
 	t.Helper()
@@ -233,7 +233,7 @@ func TestRequeueDLQDrainsOneQueueInPages(t *testing.T) {
 		want[deadLetter(t, repo, dlqCmd, dlqTenant, i).ID] = true
 	}
 	other := deadLetter(t, repo, dlqCmd, dlqOtherTenant, 0)
-	otherCmd := deadLetter(t, repo, domain.CmdGenerateCreative, dlqTenant, 0)
+	otherCmd := deadLetter(t, repo, "GENERATE_CREATIVE", dlqTenant, 0)
 
 	got, calls := 0, 0
 	for remaining := true; remaining; calls++ {

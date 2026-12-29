@@ -21,11 +21,11 @@ func newDLQService(t *testing.T) (context.Context, SchedulerService) {
 // deadLetterViaService creates a one-attempt task, claims it and nacks it.
 func deadLetterViaService(t *testing.T, ctx context.Context, svc SchedulerService) *domain.Task {
 	t.Helper()
-	task, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{}`, 5, "", 1, "", "", "", time.Time{}, 0, dlqServiceTenant)
+	task, err := svc.CreateTask(ctx, "GENERATE_MASTER", `{}`, 5, "", 1, "", "", "", time.Time{}, 0, dlqServiceTenant)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, ok, err := svc.ClaimTask(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 0, dlqServiceTenant); err != nil || !ok {
+	if _, ok, err := svc.ClaimTask(ctx, "w", []domain.Command{"GENERATE_MASTER"}, 60, 0, dlqServiceTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	if returned, err := svc.NackTask(ctx, task.ID, "w", dlqServiceTenant, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {
@@ -50,20 +50,20 @@ func TestRequeueDLQTask(t *testing.T) {
 func TestRequeueDLQValidatesAndDefaults(t *testing.T) {
 	ctx, svc := newDLQService(t)
 	for _, limit := range []int{-1, MaxDLQRequeueLimit + 1} {
-		if _, err := svc.RequeueDLQ(ctx, domain.CmdGenerateMaster, dlqServiceTenant, limit); !errors.Is(err, domain.ErrInvalidRequeueLimit) {
+		if _, err := svc.RequeueDLQ(ctx, "GENERATE_MASTER", dlqServiceTenant, limit); !errors.Is(err, domain.ErrInvalidRequeueLimit) {
 			t.Fatalf("limit %d: err %v, want ErrInvalidRequeueLimit", limit, err)
 		}
 	}
 	if _, err := svc.RequeueDLQ(ctx, " ", dlqServiceTenant, 10); err == nil {
 		t.Fatal("blank command: want an error")
 	}
-	res, err := svc.RequeueDLQ(ctx, domain.CmdGenerateMaster, dlqServiceTenant, 0)
+	res, err := svc.RequeueDLQ(ctx, "GENERATE_MASTER", dlqServiceTenant, 0)
 	if err != nil || res.Requeued != 0 || res.Remaining {
 		t.Fatalf("empty queue: %+v, %v", res, err)
 	}
 
 	deadLetterViaService(t, ctx, svc)
-	res, err = svc.RequeueDLQ(ctx, domain.CmdGenerateMaster, dlqServiceTenant, 0)
+	res, err = svc.RequeueDLQ(ctx, "GENERATE_MASTER", dlqServiceTenant, 0)
 	if err != nil || res.Requeued != 1 || res.Remaining {
 		t.Fatalf("default limit: %+v, %v", res, err)
 	}

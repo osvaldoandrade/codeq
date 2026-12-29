@@ -154,7 +154,7 @@ func attachAbsolutePolicy(db *DB, retention int, floor *time.Time, updated time.
 func enqueueAbsolute(t *testing.T, repo *TaskRepository, clock *atomic.Int64, id, idem string, visible time.Time, maxAttempts int) *domain.Task {
 	t.Helper()
 	deadline := time.Unix(0, clock.Load()).Add(time.Hour).UTC()
-	ctx := domain.WithTaskExpiry(context.Background(), deadline)
+	ctx := coretask.WithExpiry(context.Background(), deadline)
 	task, err := repo.Enqueue(ctx, absoluteTestTopic, `{"batch":"sensitive-payload"}`, 3, "", maxAttempts, idem, "", id, visible, "tenant-a")
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestAbsoluteExpiryReplayWindowAndIdempotencyCleanup(t *testing.T) {
 		t.Fatalf("idempotency retained %v %v", yes, e)
 	}
 	deadline := db.expiryTime().Add(time.Hour)
-	retry := domain.WithTaskExpiry(ctx, deadline)
+	retry := coretask.WithExpiry(ctx, deadline)
 	if _, e := repo.EnqueueNamed(retry, task.ID, task.Command, task.Payload, 3, "", 100, time.Time{}, task.TenantID); !errors.Is(e, domain.ErrTaskExpired) {
 		t.Fatalf("retired replay=%v", e)
 	}
@@ -414,7 +414,7 @@ func TestAbsoluteExpiryCapacityDoesNotAffectLegacy(t *testing.T) {
 	if e := db.Set([]byte(absoluteCountKey), []byte(strconv.Itoa(maxAbsoluteIdentities))); e != nil {
 		t.Fatal(e)
 	}
-	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
+	ctx := coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 	if _, e := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 100, "", "", "logs-cap", time.Time{}, "tenant-a"); e == nil {
 		t.Fatal("capacity bypass")
 	}
@@ -437,7 +437,7 @@ func TestAbsoluteExpiryReducedBudgetKeepsAcceptedWork(t *testing.T) {
 	}
 	// A failed task keeps its identity, so the budget stays exceeded.
 	finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusFailed)
-	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
+	ctx := coretask.WithExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 	if _, err = repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 100, "", "", "logs-budget-c", time.Time{}, "tenant-a"); !errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
 		t.Fatalf("new work bypassed reduced budget: %v", err)
 	}

@@ -64,7 +64,6 @@ services:
       WEBHOOK_HMAC_SECRET: dev-cluster-secret
       # A development stack: receivers in this network are welcome.
       WEBHOOKS_DENY_PRIVATE_NETWORKS: "false"
-      LOCAL_ARTIFACTS_DIR: /var/lib/codeq/artifacts
       WORKER_AUDIENCE: codeq-worker
       PERSISTENCE_PROVIDER: pebble
       PERSISTENCE_CONFIG: '{"path":"/var/lib/codeq/pebble"}'
@@ -77,10 +76,6 @@ services:
       # an existing cluster requires re-bootstrap because the wire
       # shape changes.
       RAFT_MUX_ENABLED: "true"
-      # Queue topics and schedules turn on by themselves. An image of a release
-      # before v0.7.0 needs RAFT_TOPIC_CATALOG_PROTOCOL: "v1" and
-      # RAFT_SCHEDULE_CATALOG_PROTOCOL: "v1" for them.
-      #
       # RAFT_PEERS is "id=host:port,..." resolved via docker DNS.
       # All three peers run raft on container-local port 7000.
       RAFT_PEERS: "node-a=node-a:7000,node-b=node-b:7000,node-c=node-c:7000"
@@ -108,7 +103,6 @@ services:
       PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9092
     volumes:
       - node-a-data:/var/lib/codeq/pebble
-      - node-a-art:/var/lib/codeq/artifacts
     networks:
       - raft
 
@@ -131,7 +125,6 @@ services:
       PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9192
     volumes:
       - node-b-data:/var/lib/codeq/pebble
-      - node-b-art:/var/lib/codeq/artifacts
     networks:
       - raft
     # Wait for node-a's transport to be listening before starting —
@@ -159,7 +152,6 @@ services:
       PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9292
     volumes:
       - node-c-data:/var/lib/codeq/pebble
-      - node-c-art:/var/lib/codeq/artifacts
     networks:
       - raft
     depends_on:
@@ -168,11 +160,8 @@ services:
 
 volumes:
   node-a-data:
-  node-a-art:
   node-b-data:
-  node-b-art:
   node-c-data:
-  node-c-art:
 
 networks:
   raft:

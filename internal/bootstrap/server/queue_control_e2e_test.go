@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
@@ -56,7 +56,7 @@ func (s *wakeupServer) claimNow(t *testing.T) string {
 }
 
 // taskIDs are the tasks in one event of the worker stream.
-func taskIDs(ev *workerpb.ServerEvent) []string {
+func taskIDs(ev *workerv1.ServerEvent) []string {
 	if one := ev.GetTask().GetTask(); one != nil {
 		return []string{one.GetId()}
 	}

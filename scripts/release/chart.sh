@@ -24,7 +24,8 @@ trap 'rm -rf "$work"' EXIT
 git archive HEAD helm/codeq | tar -x -C "$work"
 helm package "$work/helm/codeq" --version "$version" --app-version "$version" --destination "$out"
 
-manifests="$(helm template codeq "$out/codeq-$version.tgz")"
+# The chart installs nothing until it has an identity provider.
+manifests="$(helm template codeq "$out/codeq-$version.tgz" --set config.identityServiceUrl=https://issuer.example.com)"
 if ! grep -qF "/codeq-service:$version\"" <<<"$manifests"; then
   echo "chart.sh: the chart does not install the image of $version" >&2
   exit 1

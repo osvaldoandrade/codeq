@@ -1,6 +1,6 @@
 # ADR 0010: Opt-in absolute task expiration (CFP-115)
 
-Status: implementation authorized; deployment and activation pending.
+Status: Accepted, and in effect since v0.5.6.
 
 ## Context and constraints
 
@@ -101,3 +101,28 @@ to an expiry-unaware writer or turn off fsync; retain capable durable writers
 and cleanup until tasks and the explicit 48-hour tombstone window have drained.
 Never delete unrelated data or clear indexes as a rollback. Independent review,
 measured load and end-to-end retention acceptance remain release obligations.
+
+## Since then
+
+The code has what this record decides since v0.5.6. Later releases changed these parts,
+and [Absolute task expiry](../absolute-expiry.md) describes what there is now:
+
+- **What a task leaves behind.** A task that was acknowledged leaves nothing, and its ID
+  is free again (v0.5.12, [ADR 0012](0012-acknowledged-absolute-tasks-leave-nothing.md)).
+  So does a cancelled one (v0.7.0).
+- **Retirement** goes in batches of 256 rows (v0.5.13,
+  [ADR 0013](0013-retire-expired-absolute-rows-in-batches.md)).
+- **Refusals** (v0.6.0, [ADR 0017](0017-v1-contract.md)) have the codes
+  `absolute_expiry_capacity`, `topic_in_use` and `validation_failed`. A create past its
+  deadline gets `410 task_expired`. To every other request an expired task is
+  `404 task_not_found`.
+- **Repeated creates.** The content is also compared when a create repeats an
+  `idempotencyKey` or a `deduplicationKey`. With other content it gets
+  `409 task_id_conflict`.
+- **Callbacks** (v0.9.0, [ADR 0026](0026-durable-callbacks-and-events.md)). A task with a
+  `webhook` that expires sends `task.expired`, and a callback that is on its way outlives
+  its task.
+- **What does not go with it.** A topic with `absoluteExpiry` takes no
+  `dlqRetentionSeconds` (v0.7.0), no schedule (v0.8.0) and no subscriptions (v0.9.0).
+- **Gone:** the memory plugin and the cluster topology, with v0.6.0. On the streams the
+  field `expires_at` is in the packages of v1.

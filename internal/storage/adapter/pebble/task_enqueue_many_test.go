@@ -252,7 +252,7 @@ func (p *batchTwins) aCreate() coretask.Create {
 	r := p.r
 	p.creates++
 	q := batchQueues[r.IntN(len(batchQueues))]
-	ctx := domain.WithTaskMetadata(context.Background(), map[string]string{madeBy: strconv.Itoa(p.creates)})
+	ctx := coretask.WithMetadata(context.Background(), map[string]string{madeBy: strconv.Itoa(p.creates)})
 	c := coretask.Create{Command: q.cmd, TenantID: q.tenant, Payload: []string{`{"n":1}`, `{"n":1}`, `{"n":2}`}[r.IntN(3)], Priority: 3 * r.IntN(4), MaxAttempts: 3}
 	switch r.IntN(20) {
 	case 0, 1, 2, 3:
@@ -268,7 +268,7 @@ func (p *batchTwins) aCreate() coretask.Create {
 	default:
 	}
 	if r.IntN(3) == 0 {
-		ctx = domain.WithConcurrency(ctx, fmt.Sprint("line-", r.IntN(3)), r.IntN(3))
+		ctx = coretask.WithConcurrency(ctx, fmt.Sprint("line-", r.IntN(3)), r.IntN(3))
 	}
 	if r.IntN(4) == 0 {
 		c.RunAt = p.batches.now().Add(time.Duration(r.IntN(60)-10) * time.Second)
@@ -281,7 +281,7 @@ func (p *batchTwins) aCreate() coretask.Create {
 		ctx = coretask.WithServerAttempts(ctx)
 	}
 	if absolute := q.cmd == absoluteTestTopic; absolute && r.IntN(10) > 0 || !absolute && r.IntN(30) == 0 {
-		ctx = domain.WithTaskExpiry(ctx, p.batches.now().Add([]time.Duration{-time.Second, time.Minute, time.Hour, time.Hour, 3 * time.Hour}[r.IntN(5)]))
+		ctx = coretask.WithExpiry(ctx, p.batches.now().Add([]time.Duration{-time.Second, time.Minute, time.Hour, time.Hour, 3 * time.Hour}[r.IntN(5)]))
 	}
 	c.Context = ctx
 	return c
@@ -291,20 +291,12 @@ func (p *batchTwins) aCreate() coretask.Create {
 func (p *batchTwins) createSome(t *testing.T) {
 	t.Helper()
 	creates := make([]coretask.Create, 1+p.r.IntN(14))
-	old := p.r.IntN(6) == 0
-	if old {
-		creates = creates[:1]
-	}
 	for i := range creates {
 		creates[i] = p.aCreate()
 		c := &creates[i]
-		if old {
-			// As releases up to v0.5.15 stored it: without the tenant.
-			c.TaskID, c.DeduplicationKey, c.IdempotencyKey = "", "", fmt.Sprint("key-", p.r.IntN(9))
-		}
-		key, limit := domain.RequestedConcurrency(c.Context)
+		key, limit := coretask.RequestedConcurrency(c.Context)
 		p.note("create %s: %s of %q, id %q, idempotency %q, dedupe %q, line %q %d, priority %d, at %v, until %v",
-			domain.RequestedTaskMetadata(c.Context)[madeBy], c.Command, c.TenantID, c.TaskID, c.IdempotencyKey, c.DeduplicationKey, key, limit, c.Priority, c.RunAt, domain.RequestedTaskExpiry(c.Context))
+			coretask.RequestedMetadata(c.Context)[madeBy], c.Command, c.TenantID, c.TaskID, c.IdempotencyKey, c.DeduplicationKey, key, limit, c.Priority, c.RunAt, coretask.RequestedExpiry(c.Context))
 	}
 	got := p.batches.answers(t, p.batches.tasks.EnqueueMany(creates))
 	want := p.singles.answers(t, enqueueEach(p.singles.tasks, creates))
@@ -725,7 +717,7 @@ func TestADeadlineKeepsBackOnlyItsOwnTask(t *testing.T) {
 					ends = w.now().Add(time.Minute)
 				}
 				creates[i].TenantID = "tenant-a"
-				creates[i].Context = domain.WithTaskExpiry(creates[i].Context, ends)
+				creates[i].Context = coretask.WithExpiry(creates[i].Context, ends)
 			}
 			// The batch has decided about everything once it asks for the last command.
 			creates = append(creates, plainCreates("the-end", 1)...)
@@ -971,7 +963,7 @@ func TestACreateWaitsForTheBatchWithItsKey(t *testing.T) {
 				create := func(n int) func() error {
 					return func() error {
 						creates := plainCreates(cmd, 3)
-						creates[1].Context = domain.WithTaskMetadata(creates[1].Context, map[string]string{madeBy: strconv.Itoa(n)})
+						creates[1].Context = coretask.WithMetadata(creates[1].Context, map[string]string{madeBy: strconv.Itoa(n)})
 						give(&creates[1])
 						if orders[n] {
 							got[n] = f.repo.EnqueueMany(creates)[1]

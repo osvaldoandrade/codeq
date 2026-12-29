@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -45,8 +45,8 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 			if asked < 9 {
 				t.Fatalf("%d worker routes were called, want at least 9", asked)
 			}
-			if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.Unauthenticated {
-				t.Errorf("%s, %q on the stream: %v, want %s", from, eventTypes, err, codes.Unauthenticated)
+			if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "the token has no eventTypes" {
+				t.Errorf("%s, %q on the stream: %v, want %s: the token has no eventTypes", from, eventTypes, err, codes.PermissionDenied)
 			}
 		}
 
@@ -124,15 +124,15 @@ func (s *bindingSuite) claimsFor(ctx context.Context, commands []string) map[str
 				s.t.Fatal(err)
 			}
 			defer func() { _ = stream.CloseSend() }()
-			ready := &workerpb.Ready{Commands: commands, Count: count}
-			if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: ready}}); err != nil {
+			ready := &workerv1.Ready{Commands: commands, Count: count}
+			if err := stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: ready}}); err != nil {
 				s.t.Fatal(err)
 			}
 			event, err := stream.Recv()
 			if err != nil {
 				s.t.Fatalf("a Ready for %d tasks: %v", count, err)
 			}
-			if refusal := event.GetError(); refusal != nil {
+			if refusal := event.GetReadyRefused().GetRefusal(); refusal != nil {
 				if refusal.GetCode() != domain.ErrInvalidRequest.Code {
 					s.t.Fatalf("a Ready for %d tasks: %v, want %s", count, refusal, domain.ErrInvalidRequest.Code)
 				}
@@ -182,7 +182,7 @@ func (s *bindingSuite) eachNamelessClaim(ctx context.Context, t *testing.T, name
 // and leaves every task where it is.
 func TestAClaimWithoutCommands(t *testing.T) {
 	const listed = "listed"
-	commands := []string{listed, "unlisted", string(domain.CmdGenerateMaster), string(domain.CmdGenerateCreative)}
+	commands := []string{listed, "unlisted", "GENERATE_MASTER", "GENERATE_CREATIVE"}
 	s := newBindingSuite(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

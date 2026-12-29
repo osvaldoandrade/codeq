@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,8 +140,8 @@ func TestRaftSchedulesStayClosedBelowTheirClusterVersion(t *testing.T) {
 		_ = a.TracingShutdown(context.Background())
 	})
 	status, raw := doJSON(t, context.Background(), http.MethodPut, srv.URL+scheduleEndpoint, "dev-token", map[string]any{keyCron: "@hourly", keyCommand: scheduleCommand}, nil)
-	if status != http.StatusServiceUnavailable {
-		t.Fatalf("schedules at cluster version 0: %d %s, want 503", status, raw)
+	if status != http.StatusServiceUnavailable || !strings.Contains(raw, `"error":"feature_unavailable"`) || !strings.Contains(raw, "raft.maxClusterVersion") {
+		t.Fatalf("schedules at cluster version 0: %d %s, want 503 feature_unavailable and what holds the version", status, raw)
 	}
 }
 
@@ -168,6 +169,7 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
+	raiseVersion(t, nodes) // schedules need it
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	start := time.Now()
 	var created scheduleView

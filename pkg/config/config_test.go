@@ -160,7 +160,6 @@ logLevel: "info"
 func TestLoadConfigOptional_EnvOverridesEmptyFile(t *testing.T) {
 	// Set multiple environment variables
 	t.Setenv("PORT", "7070")
-	t.Setenv("IDENTITY_SERVICE_API_KEY", "test-api-key")
 	t.Setenv("PRODUCER_AUTH_PROVIDER", "static")
 
 	cfg, err := LoadConfigOptional("")
@@ -175,37 +174,8 @@ func TestLoadConfigOptional_EnvOverridesEmptyFile(t *testing.T) {
 	if cfg.PersistenceProvider != providerPebble {
 		t.Errorf("Expected PersistenceProvider=pebble, got %q", cfg.PersistenceProvider)
 	}
-	if cfg.IdentityServiceApiKey != "test-api-key" {
-		t.Errorf("Expected IdentityServiceApiKey='test-api-key' from env, got %q", cfg.IdentityServiceApiKey)
-	}
 	if cfg.ProducerAuthProvider != "static" {
 		t.Errorf("Expected ProducerAuthProvider='static' from env, got %q", cfg.ProducerAuthProvider)
-	}
-}
-
-func TestValidate_RaftTopicCatalogProtocol(t *testing.T) {
-	const nodeID = "node-1"
-	base := func(protocol string) *Config {
-		return &Config{
-			Env:                 "dev",
-			WorkerAudience:      "codeq-worker",
-			PersistenceProvider: "pebble",
-			Raft: RaftConfig{
-				Enabled:              true,
-				SelfID:               nodeID,
-				BindAddr:             "127.0.0.1:7000",
-				Peers:                map[string]string{nodeID: "127.0.0.1:7000"},
-				TopicCatalogProtocol: protocol,
-			},
-		}
-	}
-	for _, protocol := range []string{"", "v1", " v1 "} {
-		if err := base(protocol).Validate(); err != nil {
-			t.Fatalf("protocol %q rejected: %v", protocol, err)
-		}
-	}
-	if err := base("v2").Validate(); err == nil || !strings.Contains(err.Error(), "topicCatalogProtocol") {
-		t.Fatalf("unsupported protocol error = %v", err)
 	}
 }
 
@@ -340,10 +310,9 @@ func TestValidate_RaftSettings(t *testing.T) {
 		want   []string
 	}{
 		"valid":               {func(*RaftConfig) {}, nil},
-		"off":                 {func(r *RaftConfig) { *r = RaftConfig{TopicCatalogProtocol: "v9"} }, nil},
+		"off":                 {func(r *RaftConfig) { *r = RaftConfig{BindAddr: "nowhere"} }, nil},
 		"nothing but on":      {func(r *RaftConfig) { *r = RaftConfig{Enabled: true} }, []string{"raft.selfId", "raft.bindAddr"}},
 		"not among the peers": {func(r *RaftConfig) { r.SelfID = "b" }, []string{"raft.selfId"}},
-		"unknown protocols":   {func(r *RaftConfig) { r.TopicCatalogProtocol, r.ScheduleCatalogProtocol = "v2", "v3" }, []string{"raft.topicCatalogProtocol", "raft.scheduleCatalogProtocol"}},
 		"pinned at zero":      {func(r *RaftConfig) { r.MaxClusterVersion = &zero }, nil},
 		"pinned below zero":   {func(r *RaftConfig) { r.MaxClusterVersion = &below }, []string{"raft.maxClusterVersion"}},
 		// The pin holds back a node without Raft too.

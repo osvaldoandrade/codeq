@@ -18,8 +18,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -232,7 +232,7 @@ func TestCommandRuleE2E(t *testing.T) {
 		if batch.status != http.StatusOK || !strings.Contains(batch.raw, `"error":"invalid_request"`) || strings.Contains(batch.raw, `"task"`) {
 			t.Fatalf("batch create under %q: %d %s", command, batch.status, batch.raw)
 		}
-		if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); ack.Ok || ack.Code != "invalid_request" {
+		if ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); ack.Ok || ack.GetRefusal().GetCode() != "invalid_request" {
 			t.Fatalf("stream create under %q: %v", command, ack)
 		}
 		for _, name := range []string{"new-name", "old-name"} {
@@ -279,35 +279,35 @@ func TestProducerStreamLimitsE2E(t *testing.T) {
 	const command = "limits-stream"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	stream, err := producerpb.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
+	stream, err := producerv1.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: staticProducerTok}}}); err != nil {
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: staticProducerTok}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := stream.Recv(); err != nil {
 		t.Fatalf("hello: %v", err)
 	}
 	payload := func(size int64) []byte { return []byte(`"` + strings.Repeat("x", int(size)-2) + `"`) }
-	single := func(task *producerpb.CreateTask) []*producerpb.CreateAck {
+	single := func(task *producerv1.CreateTask) []*producerv1.CreateAck {
 		t.Helper()
-		if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: task}}); err != nil {
+		if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: task}}); err != nil {
 			t.Fatal(err)
 		}
 		ev, err := stream.Recv()
 		if err != nil {
 			t.Fatalf("ack: %v", err)
 		}
-		return []*producerpb.CreateAck{ev.GetCreateAck()}
+		return []*producerv1.CreateAck{ev.GetCreateAck()}
 	}
-	batch := func(n int, size int64) []*producerpb.CreateAck {
+	batch := func(n int, size int64) []*producerv1.CreateAck {
 		t.Helper()
-		tasks := make([]*producerpb.CreateTask, n)
+		tasks := make([]*producerv1.CreateTask, n)
 		for i := range tasks {
-			tasks[i] = &producerpb.CreateTask{Seq: uint64(100 + i), Command: command, Payload: payload(size)}
+			tasks[i] = &producerv1.CreateTask{Seq: uint64(100 + i), Command: command, Payload: payload(size)}
 		}
-		if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: &producerpb.CreateTaskBatch{Tasks: tasks}}}); err != nil {
+		if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: &producerv1.CreateTaskBatch{Tasks: tasks}}}); err != nil {
 			t.Fatal(err)
 		}
 		ev, err := stream.Recv()
@@ -319,26 +319,26 @@ func TestProducerStreamLimitsE2E(t *testing.T) {
 	limit := testLimits.MaxBodyBytes
 	for _, tc := range []struct {
 		name, code, names string
-		acks              []*producerpb.CreateAck
+		acks              []*producerv1.CreateAck
 	}{
-		{"payload over", "payload_too_large", "4096 bytes", single(&producerpb.CreateTask{Command: command, Payload: payload(limit + 1)})},
-		{"payload at the limit", "", "", single(&producerpb.CreateTask{Command: command, Payload: payload(limit)})},
-		{"delay over", "invalid_request", "limits.maxDelaySeconds", single(&producerpb.CreateTask{Command: command, DelaySeconds: 3601})},
-		{"run_at over", "invalid_request", "limits.maxDelaySeconds", single(&producerpb.CreateTask{Command: command, RunAt: timestamppb.New(time.Now().Add(2 * time.Hour))})},
-		{"delay at the limit", "", "", single(&producerpb.CreateTask{Command: command, DelaySeconds: 3600})},
+		{"payload over", "payload_too_large", "4096 bytes", single(&producerv1.CreateTask{Command: command, Payload: payload(limit + 1)})},
+		{"payload at the limit", "", "", single(&producerv1.CreateTask{Command: command, Payload: payload(limit)})},
+		{"delay over", "invalid_request", "limits.maxDelaySeconds", single(&producerv1.CreateTask{Command: command, DelaySeconds: 3601})},
+		{"run_at over", "invalid_request", "limits.maxDelaySeconds", single(&producerv1.CreateTask{Command: command, RunAt: timestamppb.New(time.Now().Add(2 * time.Hour))})},
+		{"delay at the limit", "", "", single(&producerv1.CreateTask{Command: command, DelaySeconds: 3600})},
 		{"batch with too many tasks", "invalid_request", "limits.maxCreateBatch", batch(4, 3)},
 		{"batch with too much payload", "payload_too_large", "4096 bytes", batch(2, limit/2+1)},
 		{"batch at both limits", "", "", batch(3, limit/3)},
 	} {
 		for i, ack := range tc.acks {
-			if ack.GetCode() != tc.code || ack.GetOk() != (tc.code == "") || !strings.Contains(ack.GetErrorMessage(), tc.names) {
+			if why := ack.GetRefusal(); why.GetCode() != tc.code || ack.GetOk() != (tc.code == "") || !strings.Contains(why.GetMessage(), tc.names) {
 				t.Errorf("%s: ack %d is %v; want the code %q naming %q", tc.name, i, ack, tc.code, tc.names)
 			}
 		}
 	}
 
-	tooLarge := &producerpb.CreateTask{Command: command, Payload: payload(int64(maxStreamMessageBytes(declaredLimits(&config.Config{Limits: testLimits}))))}
-	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: tooLarge}}); err != nil {
+	tooLarge := &producerv1.CreateTask{Command: command, Payload: payload(int64(maxStreamMessageBytes(declaredLimits(&config.Config{Limits: testLimits}))))}
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: tooLarge}}); err != nil {
 		t.Fatal(err)
 	}
 	if ev, err := stream.Recv(); status.Code(err) != codes.ResourceExhausted {
@@ -355,17 +355,17 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	stream, err := workerpb.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}}); err != nil {
+	if err := stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: staticWorkerTok}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := stream.Recv(); err != nil {
 		t.Fatalf("hello: %v", err)
 	}
-	roundTrip := func(ev *workerpb.WorkerEvent) *workerpb.ServerEvent {
+	roundTrip := func(ev *workerv1.WorkerEvent) *workerv1.ServerEvent {
 		t.Helper()
 		if err := stream.Send(ev); err != nil {
 			t.Fatal(err)
@@ -376,11 +376,11 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 		}
 		return answer
 	}
-	ready := func(count, lease int32) *workerpb.ServerEvent {
-		return roundTrip(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: count, LeaseSeconds: lease}}})
+	ready := func(count, lease int32) *workerv1.ServerEvent {
+		return roundTrip(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, Count: count, LeaseSeconds: lease}}})
 	}
-	for setting, answer := range map[string]*workerpb.ServerEvent{"limits.maxClaimBatch": ready(3, 60), "limits.maxLeaseSeconds": ready(1, 121)} {
-		if e := answer.GetError(); e.GetCode() != "invalid_request" || !strings.Contains(e.GetMessage(), setting) {
+	for setting, answer := range map[string]*workerv1.ServerEvent{"limits.maxClaimBatch": ready(3, 60), "limits.maxLeaseSeconds": ready(1, 121)} {
+		if why := answer.GetReadyRefused().GetRefusal(); why.GetCode() != "invalid_request" || !strings.Contains(why.GetMessage(), setting) {
 			t.Fatalf("a claim over %s: %v", setting, answer)
 		}
 	}
@@ -390,31 +390,31 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 	}
 	first, second := claimed[0].Id, claimed[1].Id
 
-	beat := func(seconds int32) *workerpb.HeartbeatAck {
-		return roundTrip(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: first, ExtendSeconds: seconds}}}).GetHeartbeatAck()
+	beat := func(seconds int32) *workerv1.HeartbeatAck {
+		return roundTrip(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: first, ExtendSeconds: seconds}}}).GetHeartbeatAck()
 	}
-	if ack := beat(121); ack.GetOk() || ack.GetCode() != "invalid_request" || !strings.Contains(ack.GetErrorMessage(), "limits.maxLeaseSeconds") {
+	if ack := beat(121); ack.GetOk() || ack.GetRefusal().GetCode() != "invalid_request" || !strings.Contains(ack.GetRefusal().GetMessage(), "limits.maxLeaseSeconds") {
 		t.Fatalf("heartbeat over the lease limit: %v", ack)
 	}
 	if ack := beat(120); !ack.GetOk() {
 		t.Fatalf("heartbeat at the lease limit: %v", ack)
 	}
 
-	result := func(id string, size int64) *workerpb.Result {
-		return &workerpb.Result{TaskId: id, Status: string(domain.StatusFailed), Error: strings.Repeat("e", int(size))}
+	result := func(id string, size int64) *workerv1.Result {
+		return &workerv1.Result{TaskId: id, Status: string(domain.StatusFailed), Error: strings.Repeat("e", int(size))}
 	}
-	submit := func(results ...*workerpb.Result) []*workerpb.ResultAck {
-		return roundTrip(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: &workerpb.ResultBatch{Results: results}}}).GetResultAckBatch().GetAcks()
+	submit := func(results ...*workerv1.Result) []*workerv1.ResultAck {
+		return roundTrip(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: results}}}).GetResultAckBatch().GetAcks()
 	}
 	limit := testLimits.MaxBodyBytes
-	alone := roundTrip(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: result(first, limit+1)}}).GetResultAck()
+	alone := roundTrip(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: result(first, limit+1)}}).GetResultAck()
 	small := result(first, 1)
 	for name, tc := range map[string]struct {
-		acks []*workerpb.ResultAck
+		acks []*workerv1.ResultAck
 		n    int
 		code string
 	}{
-		"result over":                 {[]*workerpb.ResultAck{alone}, 1, "payload_too_large"},
+		"result over":                 {[]*workerv1.ResultAck{alone}, 1, "payload_too_large"},
 		"batch with too many results": {submit(small, small, small, small, small), 5, "invalid_request"},
 		"batch with too much payload": {submit(result(first, limit/2+1), result(second, limit/2+1)), 2, "payload_too_large"},
 		"batch at the limit":          {submit(result(first, limit/2), result(second, limit/2)), 2, ""},
@@ -423,7 +423,7 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 			t.Fatalf("%s: %d acks, want %d", name, len(tc.acks), tc.n)
 		}
 		for i, ack := range tc.acks {
-			if ack.GetCode() != tc.code || ack.GetOk() != (tc.code == "") {
+			if ack.GetRefusal().GetCode() != tc.code || ack.GetOk() != (tc.code == "") {
 				t.Errorf("%s: ack %d is %v, want the code %q", name, i, ack, tc.code)
 			}
 		}

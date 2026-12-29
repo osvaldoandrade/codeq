@@ -86,6 +86,9 @@ func TestDockerEnvForDevUsesStaticAuth(t *testing.T) {
 	if got := envValue(t, env, "PRODUCER_AUTH_PROVIDER"); got != "static" {
 		t.Errorf("PRODUCER_AUTH_PROVIDER = %q", got)
 	}
+	if got := envValue(t, env, "IDENTITY_SERVICE_URL"); got != "" {
+		t.Errorf("IDENTITY_SERVICE_URL = %q, and nothing asks an identity provider for keys", got)
+	}
 	if got := envValue(t, env, "WORKER_AUDIENCE"); got != "custom" {
 		t.Errorf("WORKER_AUDIENCE = %q, want the value the operator gave", got)
 	}

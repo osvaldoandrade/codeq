@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -183,51 +182,31 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 		t.Fatalf("claim on the stream: %v, %v; want task %s", task, err, streamed)
 	}
 	for name, token := range map[string]string{"a producer": s.producerToken(isoTenantA), "a grant alone": noScope, "worker scopes alone": noGrant} {
-		if _, err := s.streamClaim(token, command); status.Code(err) != codes.Unauthenticated {
-			t.Errorf("%s on the stream: %v, want %s", name, err, codes.Unauthenticated)
-		}
-		// The stream of v1 says what the token lacks, in the words of the worker routes.
-		if end, says := s.refusedV1(token), claim(token).body["message"]; end.Code() != codes.PermissionDenied || end.Message() != says {
-			t.Errorf("%s on the stream of v1: %v, want %s: %s", name, end, codes.PermissionDenied, says)
+		// The stream says what the token lacks, in the words of the worker routes.
+		_, err := s.streamClaim(token, command)
+		if end, says := status.Convert(err), claim(token).body["message"]; end.Code() != codes.PermissionDenied || end.Message() != says {
+			t.Errorf("%s on the stream: %v, want %s: %s", name, err, codes.PermissionDenied, says)
 		}
 	}
 }
 
-// refusedV1 opens a worker stream of v1 with a token that it refuses, and returns how it
-// ended.
-func (s *bindingSuite) refusedV1(token string) *status.Status {
+// streamClaim opens a worker stream with token, asks for one task of command
+// and returns it, or the error the stream ended with.
+func (s *bindingSuite) streamClaim(token, command string) (*workerv1.Task, error) {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
 	if err != nil {
-		s.t.Fatal(err)
-	}
-	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}})
-	event, err := stream.Recv()
-	if err == nil {
-		s.t.Fatalf("the stream took the token and answered %v", event)
-	}
-	return status.Convert(err)
-}
-
-// streamClaim opens a worker stream with token, asks for one task of command
-// and returns it, or the error the stream ended with.
-func (s *bindingSuite) streamClaim(token, command string) (*workerpb.Task, error) {
-	s.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	stream, err := workerpb.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
-	if err != nil {
 		return nil, err
 	}
 	// A send on a stream that the server has ended fails with io.EOF; the
 	// reason comes from Recv.
-	_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: token}}})
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}})
 	if _, err := stream.Recv(); err != nil {
 		return nil, err
 	}
-	_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, LeaseSeconds: 60}}})
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}})
 	event, err := stream.Recv()
 	if err != nil {
 		return nil, err

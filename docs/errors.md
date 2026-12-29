@@ -16,7 +16,7 @@ Every HTTP response with a status of 400 or above has this body:
   with, and a failed readiness probe has the result of its checks.
 
 A client should treat a code it does not know by its status: later releases
-may add codes.
+may add codes ([compatibility](compatibility.md#the-http-api)).
 
 ## Codes
 
@@ -176,6 +176,7 @@ the `Hello`, or the node leads no shard, the status has the same `Refusal` in it
 | `PERMISSION_DENIED` | `forbidden`, `route_not_allowed` | The token is valid and does not allow the stream. The text says what is missing. Another token of the same kind does not help |
 | `INVALID_ARGUMENT` | `invalid_request` | The `worker_id` is not a name that the server takes |
 | `FAILED_PRECONDITION` | `invalid_request` | The first message was not `Hello` |
+| `UNIMPLEMENTED` | none | The server has no stream of this name. The client is from before v0.9.0, or the server is ([what to change](streams.md#from-the-names-before-v090)). Trying again does not help |
 | `UNAVAILABLE` | `not_leader` | The node leads no shard. The `ServerError` before the end says where the leader is ([in a cluster](streams.md#in-a-cluster)) |
 | `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
 | `DEADLINE_EXCEEDED` | none | `Hello` did not come within 10 seconds. The same one can succeed on another stream |
@@ -185,11 +186,6 @@ the `Hello`, or the node leads no shard, the status has the same `Refusal` in it
 
 A node that stops, or was removed from its cluster, tells the client with a `Drain` first.
 [In a cluster](streams.md#in-a-cluster) says what the client does then.
-
-A client that uses the names from before v0.9.0 gets the code and the text of a refusal
-in other fields, and no `retry_after`
-([what is different](streams.md#from-the-names-before-v090)). With `rate_limited` the
-text has the seconds to wait. After `queue_full` it waits five seconds.
 
 ## Go
 

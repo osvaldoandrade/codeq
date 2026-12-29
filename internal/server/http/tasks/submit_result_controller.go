@@ -18,14 +18,46 @@ func NewSubmitResultController(s services.ResultsService) *submitResultControlle
 	return &submitResultController{svc: s}
 }
 
+// submitResultReq is the body of a result. Its artifacts take the place of those in
+// the request, because one can have a field that the server knows only to refuse it.
+type submitResultReq struct {
+	domain.SubmitResultRequest
+	Artifacts []artifactReq `json:"artifacts"`
+}
+
+type artifactReq struct {
+	domain.ArtifactIn
+	// ContentBase64 is the content of a file. The releases before v1.0.0 stored it.
+	ContentBase64 string `json:"contentBase64"`
+}
+
+// submission returns the result as the service takes it. The content of a file
+// refuses the result: any other field that the server does not know is ignored, but
+// here the worker would lose what it sent and not hear of it.
+func (r *submitResultReq) submission() (domain.SubmitResultRequest, error) {
+	submission := r.SubmitResultRequest
+	for _, a := range r.Artifacts {
+		if a.ContentBase64 != "" {
+			return submission, domain.ErrInvalidRequest.Withf("artifact %.100q: 'contentBase64' was removed in v1.0.0 (store the file yourself and send its 'url')", a.Name)
+		}
+		submission.Artifacts = append(submission.Artifacts, a.ArtifactIn)
+	}
+	return submission, nil
+}
+
 // Handle answers 200 with the stored result, or the error of a lease-holder
 // operation: 404 task_not_found, 409 task_not_in_progress or 403
 // not_lease_owner.
 func (h *submitResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
-	var req domain.SubmitResultRequest
-	if err := bindResults(c, &req); err != nil {
+	var body submitResultReq
+	if err := bindResults(c, &body); err != nil {
 		respondError(c, apierror.Body(err))
+		return
+	}
+	req, err := body.submission()
+	if err != nil {
+		respondError(c, err)
 		return
 	}
 	workerID, ok := middleware.GetWorkerID(c)

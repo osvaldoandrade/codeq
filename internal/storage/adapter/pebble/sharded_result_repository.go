@@ -2,9 +2,7 @@ package pebble
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"strings"
 	"sync"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -72,14 +70,6 @@ func (s *ShardedResultRepository) FinishMany(ctx context.Context, submissions []
 	}
 	wg.Wait()
 	return out
-}
-
-// DecodeBase64 decodes the content of an artifact. It involves no shard.
-func (s *ShardedResultRepository) DecodeBase64(str string) ([]byte, error) {
-	if m := len(str) % 4; m != 0 {
-		str += strings.Repeat("=", 4-m)
-	}
-	return base64.StdEncoding.DecodeString(str)
 }
 
 // Compile-time check.

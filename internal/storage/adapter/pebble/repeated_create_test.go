@@ -16,43 +16,35 @@ import (
 // once it is sure that this task lasts, and only if it asks for the same task. The number
 // of shards makes no difference, and neither does a batch.
 
-// naming is a way to say that a create repeats an earlier one: what the first create
-// brings, and what the others do. n is the number of the task.
-type naming struct {
-	first, again func(c *coretask.Create, n int)
-}
-
-func sameName(name func(c *coretask.Create, n int)) naming { return naming{name, name} }
+// naming is a way to say that a create repeats an earlier one: it gives the create of
+// the task with the number n its name.
+type naming func(c *coretask.Create, n int)
 
 var namings = map[string]naming{
-	"ID":                sameName(func(c *coretask.Create, n int) { c.TaskID = fmt.Sprint("name-", n) }),
-	"idempotency key":   sameName(func(c *coretask.Create, n int) { c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n)) }),
-	"deduplication key": sameName(func(c *coretask.Create, n int) { c.DeduplicationKey = fmt.Sprint("key-", n) }),
-	"key within a line": sameName(func(c *coretask.Create, n int) { c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n)); joinLine(c) }),
-	"key of an old build": {
-		// Releases up to v0.5.15 stored the key without the tenant, so on another shard.
-		first: func(c *coretask.Create, n int) { c.IdempotencyKey = fmt.Sprint("key-", n) },
-		again: func(c *coretask.Create, n int) { c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n)) },
+	"ID":                func(c *coretask.Create, n int) { c.TaskID = fmt.Sprint("name-", n) },
+	"idempotency key":   func(c *coretask.Create, n int) { c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n)) },
+	"deduplication key": func(c *coretask.Create, n int) { c.DeduplicationKey = fmt.Sprint("key-", n) },
+	"key within a line": func(c *coretask.Create, n int) {
+		c.IdempotencyKey = tenantKey(fmt.Sprint("key-", n))
+		c.Context = coretask.WithConcurrency(c.Context, "line", 100)
 	},
 }
-
-func joinLine(c *coretask.Create) { c.Context = domain.WithConcurrency(c.Context, "line", 100) }
 
 // repeats is a node on which creates of tasks with a deadline are repeated.
 type repeats struct {
 	*waitingWorld
-	naming
+	name naming
 }
 
 // forEachNaming runs do for every way to name a create, on nodes with one shard and with
 // three.
 func forEachNaming(t *testing.T, do func(t *testing.T, w repeats)) {
 	t.Helper()
-	for name, how := range namings {
+	for how, name := range namings {
 		for _, shards := range []int{1, 3} {
-			t.Run(fmt.Sprintf("%s, %d shards", name, shards), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, %d shards", how, shards), func(t *testing.T) {
 				t.Parallel()
-				w := repeats{newWaitingWorld(t, shards, true, 0), how}
+				w := repeats{newWaitingWorld(t, shards, true, 0), name}
 				w.settle(t)
 				do(t, w)
 			})
@@ -61,12 +53,12 @@ func forEachNaming(t *testing.T, do func(t *testing.T, w repeats)) {
 }
 
 // creates returns a create for each task from the number from up to the number to.
-func (w repeats) creates(name func(c *coretask.Create, n int), from, to int) []coretask.Create {
+func (w repeats) creates(from, to int) []coretask.Create {
 	creates := plainCreates(absoluteTestTopic, to-from)
 	for i := range creates {
 		creates[i].TenantID = gateTenant
-		creates[i].Context = domain.WithTaskExpiry(creates[i].Context, w.now().Add(time.Hour))
-		name(&creates[i], from+i)
+		creates[i].Context = coretask.WithExpiry(creates[i].Context, w.now().Add(time.Hour))
+		w.name(&creates[i], from+i)
 	}
 	return creates
 }
@@ -76,10 +68,10 @@ func (w repeats) creates(name func(c *coretask.Create, n int), from, to int) []c
 func TestARepeatedCreateHasToAskForTheSameTask(t *testing.T) {
 	forEachNaming(t, func(t *testing.T, w repeats) {
 		t.Helper()
-		mustCreateAll(t, w.tasks.EnqueueMany(w.creates(w.first, 0, 1)))
-		other, without := w.creates(w.again, 0, 1), w.creates(w.again, 0, 1)
+		mustCreateAll(t, w.tasks.EnqueueMany(w.creates(0, 1)))
+		other, without := w.creates(0, 1), w.creates(0, 1)
 		other[0].Payload = `{"other":true}`
-		without[0].Context = domain.WithTaskExpiry(without[0].Context, time.Time{})
+		without[0].Context = coretask.WithExpiry(without[0].Context, time.Time{})
 		for what, tc := range map[string]struct {
 			creates []coretask.Create
 			want    error
@@ -128,10 +120,10 @@ func TestARepeatedBatchTakesOneCommitForEachShard(t *testing.T) {
 				t.Errorf("%s: %v commits, want %v", what, commits, want)
 			}
 		}
-		create("the first batch", w.creates(w.first, 0, known))
-		create("the same again", w.creates(w.again, 0, known))
-		create("with new creates", w.creates(w.again, 0, all))
-		create("all again", w.creates(w.again, 0, all))
+		create("the first batch", w.creates(0, known))
+		create("the same again", w.creates(0, known))
+		create("with new creates", w.creates(0, all))
+		create("all again", w.creates(0, all))
 		requireCounted(t, "after the batches", w.waiting, w.dbs()...)
 	})
 }
@@ -150,18 +142,18 @@ func TestNobodyGetsATaskThatMayNotLast(t *testing.T) {
 			}
 		}
 		fail(unsure)
-		for _, name := range []func(c *coretask.Create, n int){w.first, w.again, w.again} {
-			for i, c := range w.tasks.EnqueueMany(w.creates(name, 0, tasks)) {
+		for range 3 {
+			for i, c := range w.tasks.EnqueueMany(w.creates(0, tasks)) {
 				if !errors.Is(c.Err, unsure) || c.Task != nil {
 					t.Fatalf("create %d got %+v, %v while no commit works", i, c.Task, c.Err)
 				}
 			}
-			if c := enqueueEach(w.tasks, w.creates(name, 0, 1))[0]; !errors.Is(c.Err, unsure) || c.Task != nil {
+			if c := enqueueEach(w.tasks, w.creates(0, 1))[0]; !errors.Is(c.Err, unsure) || c.Task != nil {
 				t.Fatalf("a create by itself got %+v, %v while no commit works", c.Task, c.Err)
 			}
 		}
 		fail(nil)
-		created := w.tasks.EnqueueMany(w.creates(w.again, 0, tasks))
+		created := w.tasks.EnqueueMany(w.creates(0, tasks))
 		mustCreateAll(t, created)
 		claimed, err := w.tasks.ClaimMany(context.Background(), countWorker, []domain.Command{absoluteTestTopic}, 60, tasks+1, 50, 3, gateTenant)
 		if err != nil || len(claimed) != tasks {

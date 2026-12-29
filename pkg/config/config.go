@@ -15,10 +15,6 @@ import (
 	"time"
 )
 
-// DefaultIdentityServiceURL is the identity service of a configuration that
-// names none.
-const DefaultIdentityServiceURL = "http://api.codecompany.ai"
-
 // Config is the server configuration: the YAML file, overlaid by environment
 // variables, with defaults filled in. Validate reports every problem at once.
 //
@@ -37,16 +33,19 @@ type Config struct {
 	TracingOtlpEndpoint         string          `yaml:"tracingOtlpEndpoint"`
 	TracingOtlpInsecure         bool            `yaml:"tracingOtlpInsecure"`
 	TracingSampleRatio          float64         `yaml:"tracingSampleRatio"`
-	IdentityServiceURL          string          `yaml:"identityServiceUrl"`
-	IdentityServiceApiKey       string          `yaml:"identityServiceApiKey"`
-	IdentityJwksURL             string          `yaml:"identityJwksUrl"`
-	IdentityIssuer              string          `yaml:"identityIssuer"`
-	IdentityAudience            string          `yaml:"identityAudience"`
-	ProducerAuthProvider        string          `yaml:"producerAuthProvider"`
-	ProducerAuthConfig          json.RawMessage `yaml:"-"`
-	Timezone                    string          `yaml:"timezone"`
-	LogLevel                    string          `yaml:"logLevel"`
-	LogFormat                   string          `yaml:"logFormat"`
+	// IdentityServiceURL is who signs the tokens of producers. It is the default of
+	// IdentityIssuer and, with /v1/.well-known/jwks.json behind it, of
+	// IdentityJwksURL. A server starts only when it or IdentityJwksURL is set, or
+	// ProducerAuthProvider names a provider that needs neither.
+	IdentityServiceURL   string          `yaml:"identityServiceUrl"`
+	IdentityJwksURL      string          `yaml:"identityJwksUrl"`
+	IdentityIssuer       string          `yaml:"identityIssuer"`
+	IdentityAudience     string          `yaml:"identityAudience"`
+	ProducerAuthProvider string          `yaml:"producerAuthProvider"`
+	ProducerAuthConfig   json.RawMessage `yaml:"-"`
+	Timezone             string          `yaml:"timezone"`
+	LogLevel             string          `yaml:"logLevel"`
+	LogFormat            string          `yaml:"logFormat"`
 	// AccessLog writes a line for every HTTP request, whatever LogLevel says. It
 	// has no token and no payload in it (docs/observability.md). Env ACCESS_LOG.
 	AccessLog bool   `yaml:"accessLog"`
@@ -60,7 +59,6 @@ type Config struct {
 	DevAllowRoleHeader              bool            `yaml:"devAllowRoleHeader"`
 	DefaultLeaseSeconds             int             `yaml:"defaultLeaseSeconds"`
 	RequeueInspectLimit             int             `yaml:"requeueInspectLimit"`
-	LocalArtifactsDir               string          `yaml:"localArtifactsDir"`
 	MaxAttemptsDefault              int             `yaml:"maxAttemptsDefault"`
 	MaxDeferralsDefault             int             `yaml:"maxDeferralsDefault"`
 	AbsoluteIdentityBudget          int             `yaml:"absoluteExpiryMaxIdentitiesPerShard"`
@@ -72,7 +70,6 @@ type Config struct {
 	WorkerIssuer                    string          `yaml:"workerIssuer"`
 	WorkerAuthProvider              string          `yaml:"workerAuthProvider"`
 	WorkerAuthConfig                json.RawMessage `yaml:"-"`
-	AllowedClockSkewSeconds         int             `yaml:"allowedClockSkewSeconds"`
 	WebhookHmacSecret               string          `yaml:"webhookHmacSecret"`
 	ResultWebhookMaxAttempts        int             `yaml:"resultWebhookMaxAttempts"`
 	ResultWebhookBaseBackoffSeconds int             `yaml:"resultWebhookBaseBackoffSeconds"`
@@ -112,9 +109,8 @@ type Config struct {
 	WorkerStreamAdvertiseAddr   string `yaml:"workerStreamAdvertiseAddr"`
 	ProducerStreamAdvertiseAddr string `yaml:"producerStreamAdvertiseAddr"`
 
-	// superfluous are the settings to delete that only the loader can see: the
-	// removed ones that it found and ignored, and the deprecated ones that go
-	// away whatever their value. Deprecations returns them.
+	// superfluous are the removed settings that the loader found and ignored,
+	// because they ask for what the server does anyway. Deprecations returns them.
 	superfluous []Deprecation `yaml:"-"`
 }
 
@@ -207,14 +203,6 @@ type RaftConfig struct {
 	// above it; 0 is a pin like any other. It never lowers a version, and it
 	// also holds back a node without Raft. Env RAFT_MAX_CLUSTER_VERSION.
 	MaxClusterVersion *int `yaml:"maxClusterVersion"`
-	// TopicCatalogProtocol "v1" enables the replicated topic catalog
-	// whatever the cluster version is. It is a deprecated setting, see
-	// Deprecations.
-	TopicCatalogProtocol string `yaml:"topicCatalogProtocol"`
-	// ScheduleCatalogProtocol "v1" enables replicated recurring schedules
-	// whatever the cluster version is. It is a deprecated setting, see
-	// Deprecations.
-	ScheduleCatalogProtocol string `yaml:"scheduleCatalogProtocol"`
 	// SnapshotRetain is how many FSM snapshots each voter keeps on disk.
 	// 0 (default) is auto: 1 on data volumes of at most 1 GiB, else 2.
 	// Env RAFT_SNAPSHOT_RETAIN.
@@ -330,21 +318,20 @@ func applyAuthDefaults(c *Config) {
 // producerKeySet is the configuration of the jwks provider that the identity
 // settings stand for.
 func (c *Config) producerKeySet() json.RawMessage {
-	return c.keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
+	return keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
 }
 
 // workerKeySet is the configuration of the jwks provider that the worker
 // settings stand for.
 func (c *Config) workerKeySet() json.RawMessage {
-	return c.keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
+	return keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
 }
 
-func (c *Config) keySet(jwksURL, issuer, audience string) json.RawMessage {
+func keySet(jwksURL, issuer, audience string) json.RawMessage {
 	block, _ := json.Marshal(map[string]any{
 		"jwksUrl":     jwksURL,
 		"issuer":      issuer,
 		"audience":    audience,
-		"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
 		"httpTimeout": 5 * time.Second,
 	})
 	return block
@@ -414,8 +401,6 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.positive(&c.Raft.ApplyTimeoutSeconds, "RAFT_APPLY_TIMEOUT_SECONDS")
 	env.boolean(&c.Raft.MuxEnabled, "RAFT_MUX_ENABLED")
 	env.optionalInteger(&c.Raft.MaxClusterVersion, "RAFT_MAX_CLUSTER_VERSION")
-	env.text(&c.Raft.TopicCatalogProtocol, envTopicCatalogProtocol)
-	env.text(&c.Raft.ScheduleCatalogProtocol, envScheduleCatalogProtocol)
 	env.integer(&c.Raft.SnapshotRetain, "RAFT_SNAPSHOT_RETAIN")
 	env.integer(&c.Raft.TrailingLogs, "RAFT_TRAILING_LOGS")
 }
@@ -429,10 +414,9 @@ func applyTracingEnv(env *environment, c *Config) {
 	env.number(&c.TracingSampleRatio, "TRACING_SAMPLE_RATIO")
 }
 
-// applyIdentityEnv reads the identity, auth provider and artifact overrides.
+// applyIdentityEnv reads the identity and auth provider overrides.
 func applyIdentityEnv(env *environment, c *Config) {
 	env.text(&c.IdentityServiceURL, "IDENTITY_SERVICE_URL")
-	env.text(&c.IdentityServiceApiKey, "IDENTITY_SERVICE_API_KEY")
 	env.text(&c.IdentityJwksURL, "IDENTITY_JWKS_URL")
 	env.text(&c.IdentityIssuer, "IDENTITY_ISSUER")
 	env.text(&c.IdentityAudience, "IDENTITY_AUDIENCE")
@@ -441,7 +425,6 @@ func applyIdentityEnv(env *environment, c *Config) {
 	env.block(&c.ProducerAuthConfig, "PRODUCER_AUTH_CONFIG")
 	env.text(&c.WorkerAuthProvider, "WORKER_AUTH_PROVIDER")
 	env.block(&c.WorkerAuthConfig, "WORKER_AUTH_CONFIG")
-	env.text(&c.LocalArtifactsDir, "LOCAL_ARTIFACTS_DIR")
 }
 
 // applyTaskPolicyEnv reads the retry, lease and webhook overrides.
@@ -457,7 +440,6 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.text(&c.WorkerJwksURL, "WORKER_JWKS_URL")
 	env.text(&c.WorkerAudience, "WORKER_AUDIENCE")
 	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
-	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
 	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
@@ -478,9 +460,6 @@ func applyDefaults(c *Config) {
 	}
 	if c.TracingSampleRatio <= 0 || c.TracingSampleRatio > 1 {
 		c.TracingSampleRatio = 1.0
-	}
-	if c.IdentityServiceURL == "" {
-		c.IdentityServiceURL = DefaultIdentityServiceURL
 	}
 	if c.IdentityJwksURL == "" && c.IdentityServiceURL != "" {
 		c.IdentityJwksURL = strings.TrimRight(c.IdentityServiceURL, "/") + "/v1/.well-known/jwks.json"
@@ -506,9 +485,6 @@ func applyDefaults(c *Config) {
 	if c.RequeueInspectLimit <= 0 {
 		c.RequeueInspectLimit = 200
 	}
-	if c.LocalArtifactsDir == "" {
-		c.LocalArtifactsDir = "/tmp/codeq-artifacts"
-	}
 	if c.MaxAttemptsDefault <= 0 {
 		c.MaxAttemptsDefault = 5
 	}
@@ -532,9 +508,6 @@ func applyDefaults(c *Config) {
 	}
 	if c.WorkerAudience == "" {
 		c.WorkerAudience = "codeq-worker"
-	}
-	if c.AllowedClockSkewSeconds <= 0 {
-		c.AllowedClockSkewSeconds = defaultClockSkewSeconds
 	}
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000
@@ -706,14 +679,16 @@ func validateIdentity(c *Config) []error {
 const keyWorkerJwksURL = "workerJwksUrl"
 
 // missingInProd reports the settings of a real installation that are empty.
-// In dev they may be.
+// In dev they may be. A configuration that names no provider for producers is not
+// among them: the server refuses it in dev too, unless the program that runs it
+// brings a validator, and only the server knows that.
 func missingInProd(c *Config) []error {
 	const (
 		otherWorkerProvider   = "unless workerAuthProvider selects a provider other than jwks"
 		otherProducerProvider = "unless producerAuthProvider selects a provider other than jwks"
 	)
 	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
-	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
+	producers := c.ProducerAuthProvider != "" && usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
 	webhooks := c.ResultWebhookWindowSeconds > 0
 	var errs []error
 	for _, setting := range []struct {
@@ -785,17 +760,7 @@ func validateRaft(c *Config) []error {
 		errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
 	}
 	errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
-	errs = append(errs, validateRaftJoin(c.Raft)...)
-	errs = append(errs, validateProtocol(keyTopicCatalogProtocol, c.Raft.TopicCatalogProtocol)...)
-	return append(errs, validateProtocol(keyScheduleCatalogProtocol, c.Raft.ScheduleCatalogProtocol)...)
-}
-
-// validateProtocol checks a setting that gates a replicated catalog.
-func validateProtocol(key, protocol string) []error {
-	if protocol = strings.TrimSpace(protocol); protocol == "" || protocol == "v1" {
-		return nil
-	}
-	return []error{&ValueError{Key: key, Problem: fmt.Sprintf("%q is unsupported (expected v1 or empty)", protocol)}}
+	return append(errs, validateRaftJoin(c.Raft)...)
 }
 
 // validateRaftPeerAddrs requires every voter of a multi-voter group to have

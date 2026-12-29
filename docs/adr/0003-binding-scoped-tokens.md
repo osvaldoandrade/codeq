@@ -1,6 +1,6 @@
 # ADR 0003: Enforce binding-scoped tokens for workload-cluster QueueTopic bindings
 
-- **Status**: Proposed (implementation of platform ADR-0022, accepted by the owner on 2026-10-07; independent review pending)
+- **Status**: Accepted, and in effect since v0.4.0 (implementation of platform ADR-0022, accepted by the owner on 2026-10-07)
 - **Date**: 2026-10-07
 - **Deciders**: Osvaldo Andrade
 - **Tracks**: Code Foundry CFP-070, customer issue #33; platform ADR-0022 contracts C1.1-C1.5 (revision after architecture review 1)
@@ -298,3 +298,34 @@ and the `Authorization` header are never logged.
 
 - Code Foundry platform ADR-0022, contract C1.
 - [ADR 0002](0002-tenant-claim-resolution.md), [platform topic authority](../platform-topic-authority.md).
+
+## Since then
+
+The code has what this record decides since v0.4.0. Later releases changed these parts:
+
+- **Refusals** (v0.6.0, [ADR 0017](0017-v1-contract.md)). The body is
+  `{"error": "<code>", "message": "<text>"}`, and the codes have other names: `not-owner`
+  is `not_lease_owner`, `not found` and `task not found` are both `task_not_found`,
+  `request_too_large` is `payload_too_large`, and an item of a batch that this node does
+  not lead answers `leader_unavailable`. On the streams of v1 (v0.9.0) an ack has the code
+  in `refusal.code`.
+- **The allow-list** also has `POST /v1/codeq/tasks/:id/cancel` for a publish token,
+  `/progress` and `/defer` for a subscribe token, and `GET /v1/codeq/whoami` for both. The
+  routes of worker subscriptions are gone since v0.9.0.
+- **Administrator routes** (v0.6.0, [ADR 0018](0018-tenant-isolation-and-scopes.md)).
+  `RequireAdmin` gave way to a scope for each group of routes, so the other tokens no
+  longer behave as before. A binding token is refused before any of them, as decided.
+- **`ALLOW_PRODUCER_AS_WORKER`** was removed in v0.7.0. A producer token works on tasks
+  by its scopes and `eventTypes`, and a binding token never does. The `X-Role` header
+  counts only with `devAllowRoleHeader` (v0.5.16).
+- **Idempotency keys.** Since v0.5.16 the key of every other token is stored with its
+  tenant, which is the follow-up that "Residual" names. v1.0.0 no longer finds a key that
+  v0.5.15 or an older release has stored.
+- **Forwarding.** Every node refuses a body over `limits.maxBodyBytes`, 1 MiB by default,
+  before it forwards (v0.6.0). A forwarded request also carries the trace context
+  (v0.7.0), and the answer brings `WWW-Authenticate` back (v0.8.0).
+- **The static ring** and its cluster router went away with v0.6.0, so the words about
+  the router in the part on idempotency describe nothing.
+- **Webhooks.** `webhooks.denyPrivateNetworks` refuses a `webhook` that leads into a
+  private network. It came with v0.5.16 and is on by default since v0.6.0, which is the
+  other follow-up.

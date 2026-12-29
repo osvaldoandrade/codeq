@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -291,24 +290,13 @@ func featureNames(features []clusterversion.Feature) []string {
 	return names
 }
 
-// earlyFeatures returns the features that do not wait for the cluster
-// version on this node: the catalogs that a deprecated setting enables
-// (config.Deprecations) and, without Raft, both, which such a node has always
-// had.
+// earlyFeatures returns the features that do not wait for the cluster version on
+// this node: without Raft both catalogs, which such a node has always had.
 func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
-	var early []clusterversion.Feature
-	for _, catalog := range []struct {
-		protocol string
-		feature  clusterversion.Feature
-	}{
-		{cfg.Raft.TopicCatalogProtocol, clusterversion.TopicCatalog},
-		{cfg.Raft.ScheduleCatalogProtocol, clusterversion.ScheduleCatalog},
-	} {
-		if strings.TrimSpace(catalog.protocol) == "v1" || !cfg.Raft.Enabled {
-			early = append(early, catalog.feature)
-		}
+	if cfg.Raft.Enabled {
+		return nil
 	}
-	return early
+	return []clusterversion.Feature{clusterversion.TopicCatalog, clusterversion.ScheduleCatalog}
 }
 
 // askPeers asks the other nodes who they are. The answers have the ID of the node

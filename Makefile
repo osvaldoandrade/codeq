@@ -33,6 +33,8 @@ BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 OASDIFF_VERSION          := v1.46.0
+# golang.org/x/exp has no releases: this is the commit of its apidiff.
+APIDIFF_VERSION          := v0.0.0-20261221221335-b60be12c2001
 KIND_VERSION             := v0.33.0
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
@@ -195,15 +197,19 @@ api-check: $(TOOL_BIN)/oasdiff ## Check that the changelog announces what breaks
 	@$(GO) test -count=1 ./internal/tools/changelog -oasdiff=$(TOOL_BIN)/oasdiff
 	@scripts/api-check.sh
 
+.PHONY: go-api-check
+go-api-check: $(TOOL_BIN)/apidiff ## Fail when a program that builds with the last release would not build with pkg/ now (needs the release tags).
+	@scripts/go-api-check.sh
+
 ##@ CI
 
 .PHONY: ci
-ci: tidy-check changelog-check api-check vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check changelog-check api-check go-api-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint $(TOOL_BIN)/oasdiff ## Install all dev tools.
+tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint $(TOOL_BIN)/oasdiff $(TOOL_BIN)/apidiff ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
@@ -255,6 +261,10 @@ $(TOOL_BIN)/protoc-gen-go-grpc:
 $(TOOL_BIN)/oasdiff:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
+
+$(TOOL_BIN)/apidiff:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install golang.org/x/exp/cmd/apidiff@$(APIDIFF_VERSION)
 
 $(TOOL_BIN)/kind:
 	@mkdir -p $(TOOL_BIN)
@@ -317,11 +327,14 @@ HELM_TAG  := helm
 HELM_ARGS ?=
 
 .PHONY: lint-helm test-helm
+# values.yaml leaves the identity provider of the producers to the operator, and the
+# chart installs nothing without one.
 lint-helm: ## Lint and render the Helm chart with each of its value files (needs helm).
 	@for values in helm/codeq/values*.yaml; do \
 		echo "$$values"; \
-		helm lint --strict --quiet helm/codeq --values "$$values" && \
-		helm template codeq helm/codeq --values "$$values" >/dev/null || exit 1; \
+		set -- helm/codeq --values "$$values" --set config.identityServiceUrl=https://issuer.example.com; \
+		helm lint --strict --quiet "$$@" && \
+		helm template codeq "$$@" >/dev/null || exit 1; \
 	done
 
 test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).

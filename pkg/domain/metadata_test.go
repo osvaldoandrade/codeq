@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -85,32 +84,5 @@ func TestMetadataRefusalIsStable(t *testing.T) {
 	}
 	if n := len(huge.Error()); n > 256 {
 		t.Fatalf("a key of 1 MiB is answered with %d bytes", n)
-	}
-}
-
-func TestTaskMetadataTravelsInTheContext(t *testing.T) {
-	ctx := context.Background()
-	if got := RequestedTaskMetadata(ctx); got != nil {
-		t.Fatalf("a create without metadata has %v", got)
-	}
-	if WithTaskMetadata(ctx, nil) != ctx || WithTaskMetadata(ctx, map[string]string{}) != ctx {
-		t.Fatal("metadata without an entry must leave the context as it is")
-	}
-	got := RequestedTaskMetadata(WithTaskMetadata(ctx, map[string]string{"owner": "billing"}))
-	if len(got) != 1 || got["owner"] != "billing" {
-		t.Fatalf("metadata %v, want the entry that was put in", got)
-	}
-}
-
-func TestTaskTraceContextTravelsInTheContext(t *testing.T) {
-	ctx := context.Background()
-	if parent, state := TaskTraceContext(ctx); parent != "" || state != "" {
-		t.Fatalf("a create without a trace has %q, %q", parent, state)
-	}
-	if WithTaskTraceContext(ctx, "", "vendor=value") != ctx {
-		t.Fatal("a traceState without a traceParent is no trace context")
-	}
-	if parent, state := TaskTraceContext(WithTaskTraceContext(ctx, "parent", "state")); parent != "parent" || state != "state" {
-		t.Fatalf("trace context %q, %q", parent, state)
 	}
 }

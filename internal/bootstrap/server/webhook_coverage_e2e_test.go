@@ -24,7 +24,7 @@ import (
 //
 // Each path drives the REST surface and asserts the per-task webhook
 // callback actually fires with the expected payload. A captureSink
-// records POSTs keyed by taskId so the asserts don't race on delivery
+// records POSTs keyed by the task so the asserts don't race on delivery
 // order.
 func TestWebhookCoverage_E2E(t *testing.T) {
 	t.Parallel()
@@ -43,7 +43,6 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		Env:                             "dev",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              1, // first Nack lands the task in DLQ
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,
@@ -103,11 +102,11 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 
 		c1 := sink.wait(t, t1, 3*time.Second)
 		c2 := sink.wait(t, t2, 3*time.Second)
-		if c1["status"] != "COMPLETED" {
-			t.Errorf("t1 status: want COMPLETED, got %v", c1["status"])
+		if status := taskTold(c1)[keyStatus]; status != "COMPLETED" {
+			t.Errorf("t1 status: want COMPLETED, got %v", status)
 		}
-		if c2["status"] != "FAILED" || c2["error"] != "intentional" {
-			t.Errorf("t2: want FAILED/intentional, got status=%v error=%v", c2["status"], c2["error"])
+		if status := taskTold(c2)[keyStatus]; status != "FAILED" || c2["error"] != "intentional" {
+			t.Errorf("t2: want FAILED/intentional, got status=%v error=%v", status, c2["error"])
 		}
 	})
 
@@ -129,8 +128,8 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		resp.Body.Close()
 
 		c := sink.wait(t, id, 3*time.Second)
-		if c["status"] != "FAILED" {
-			t.Errorf("status: want FAILED, got %v", c["status"])
+		if status := taskTold(c)[keyStatus]; status != "FAILED" {
+			t.Errorf("status: want FAILED, got %v", status)
 		}
 		if c["error"] != "fatal-test" {
 			t.Errorf("error: want fatal-test, got %v", c["error"])
@@ -155,8 +154,8 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		claimResp.Body.Close()
 		// Don't submit; let the lease expire and the reaper take over.
 		c := sink.wait(t, id, 8*time.Second)
-		if c["status"] != "FAILED" {
-			t.Errorf("status: want FAILED, got %v", c["status"])
+		if status := taskTold(c)[keyStatus]; status != "FAILED" {
+			t.Errorf("status: want FAILED, got %v", status)
 		}
 		if c["error"] != "LEASE_EXPIRED" {
 			t.Errorf("error: want LEASE_EXPIRED, got %v", c["error"])
@@ -165,7 +164,7 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 }
 
 // captureSink is an http.Handler that buffers every webhook POST keyed
-// by taskId. Tests pull entries with wait() to dodge delivery races.
+// by the task. Tests pull entries with wait() to dodge delivery races.
 type captureSink struct {
 	mu sync.Mutex
 	// per-taskID single-shot channel; created lazily on first wait.
@@ -186,7 +185,7 @@ func (s *captureSink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	var payload map[string]any
 	_ = json.Unmarshal(b, &payload)
-	id, _ := payload["taskId"].(string)
+	id, _ := taskTold(payload)[keyID].(string)
 	if id == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return

@@ -42,14 +42,13 @@ func newKillable(t *testing.T, n int, settings string) []*killable {
 	for i := range servers {
 		dir := t.TempDir()
 		servers[i] = &killable{dir: dir, file: fmt.Sprintf(`
-localArtifactsDir: %s
 persistenceConfig: {path: %q%s}
 storage: {reserveBytes: 0, admissionMaxUsedFraction: 1}
 producerAuthProvider: static
 producerAuthConfig: %s
 workerAuthProvider: static
 workerAuthConfig: %s
-`, t.TempDir(), dir, settings, producerAuthConfig, workerAuthConfig)}
+`, dir, settings, producerAuthConfig, workerAuthConfig)}
 		if n > 1 {
 			id, address, _ := strings.Cut(peers[i], "=")
 			servers[i].env = map[string]string{

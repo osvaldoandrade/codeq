@@ -56,7 +56,7 @@ func readyCount(t *testing.T, repo repository.TaskRepository, cmd domain.Command
 func assertDedupeLifecycle(t *testing.T, repo dedupeRepo, claimMany bool) {
 	t.Helper()
 	ctx := context.Background()
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	first := enqueueDedupe(t, repo, cmd, dedupeTenant, dedupeKey, time.Time{})
 	if first.DeduplicationKey != dedupeKey {
@@ -127,7 +127,7 @@ func TestDedupeLifecycle(t *testing.T) {
 
 func TestDedupeJoinsDelayedTask(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	later := time.Now().Add(time.Hour)
 
 	delayed := enqueueDedupe(t, repo, cmd, dedupeTenant, dedupeKey, later)
@@ -152,7 +152,7 @@ func TestDedupeJoinsDelayedTask(t *testing.T) {
 
 func TestDedupeScope(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	base := enqueueDedupe(t, repo, domain.CmdGenerateMaster, dedupeTenant, dedupeKey, time.Time{})
+	base := enqueueDedupe(t, repo, "GENERATE_MASTER", dedupeTenant, dedupeKey, time.Time{})
 
 	distinct := []struct {
 		name   string
@@ -160,10 +160,10 @@ func TestDedupeScope(t *testing.T) {
 		tenant string
 		key    string
 	}{
-		{"other tenant", domain.CmdGenerateMaster, "tenant-b", dedupeKey},
-		{"legacy empty tenant", domain.CmdGenerateMaster, "", dedupeKey},
-		{"other command", domain.CmdGenerateCreative, dedupeTenant, dedupeKey},
-		{"other key", domain.CmdGenerateMaster, dedupeTenant, dedupeKey + "-2"},
+		{"other tenant", "GENERATE_MASTER", "tenant-b", dedupeKey},
+		{"legacy empty tenant", "GENERATE_MASTER", "", dedupeKey},
+		{"other command", "GENERATE_CREATIVE", dedupeTenant, dedupeKey},
+		{"other key", "GENERATE_MASTER", dedupeTenant, dedupeKey + "-2"},
 	}
 	for _, d := range distinct {
 		if got := enqueueDedupe(t, repo, d.cmd, d.tenant, d.key, time.Time{}); got.ID == base.ID {
@@ -175,14 +175,14 @@ func TestDedupeScope(t *testing.T) {
 	// the same queue and the same deduplication scope.
 	lower := domain.Command("generate_master")
 	if got := enqueueDedupe(t, repo, lower, dedupeTenant, dedupeKey, time.Time{}); got.ID != base.ID {
-		t.Fatalf("command %q did not join the task of %q", lower, domain.CmdGenerateMaster)
+		t.Fatalf("command %q did not join the task of %q", lower, "GENERATE_MASTER")
 	}
 }
 
 func TestDedupeWithoutKeyNeverJoins(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	a := enqueueDedupe(t, repo, domain.CmdGenerateMaster, dedupeTenant, "", time.Time{})
-	b := enqueueDedupe(t, repo, domain.CmdGenerateMaster, dedupeTenant, "", time.Time{})
+	a := enqueueDedupe(t, repo, "GENERATE_MASTER", dedupeTenant, "", time.Time{})
+	b := enqueueDedupe(t, repo, "GENERATE_MASTER", dedupeTenant, "", time.Time{})
 	if a.ID == b.ID || a.DeduplicationKey != "" {
 		t.Fatalf("creates without a key must stay independent: %s %s %q", a.ID, b.ID, a.DeduplicationKey)
 	}
@@ -193,7 +193,7 @@ func TestDedupeWithoutKeyNeverJoins(t *testing.T) {
 func TestDedupeStaleMappingIsReplaced(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	gone := enqueueDedupe(t, repo, cmd, dedupeTenant, dedupeKey, time.Time{})
 	if err := db.Delete(KeyTask(gone.ID)); err != nil {
 		t.Fatalf("delete task body: %v", err)
@@ -230,7 +230,7 @@ func TestDedupeConcurrentCreatesWriteOneTask(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					task, err := repo.Enqueue(context.Background(), domain.CmdGenerateMaster, `{}`, 5, "", 3, "", dedupeKey, "", time.Time{}, dedupeTenant)
+					task, err := repo.Enqueue(context.Background(), "GENERATE_MASTER", `{}`, 5, "", 3, "", dedupeKey, "", time.Time{}, dedupeTenant)
 					if err == nil {
 						ids[i] = task.ID
 					}
@@ -248,7 +248,7 @@ func TestDedupeConcurrentCreatesWriteOneTask(t *testing.T) {
 					t.Fatalf("concurrent creates wrote %s and %s; want one task", ids[0], id)
 				}
 			}
-			if n := readyCount(t, repo, domain.CmdGenerateMaster, dedupeTenant); n != 1 {
+			if n := readyCount(t, repo, "GENERATE_MASTER", dedupeTenant); n != 1 {
 				t.Fatalf("ready = %d, want 1", n)
 			}
 		})
@@ -291,7 +291,7 @@ func TestDedupeClaimDeletesMapping(t *testing.T) {
 	for _, claimMany := range []bool{false, true} {
 		db := openTestDB(t)
 		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-		cmd := domain.CmdGenerateMaster
+		cmd := domain.Command("GENERATE_MASTER")
 		enqueueDedupe(t, repo, cmd, dedupeTenant, dedupeKey, time.Time{})
 		if _, err := db.Get(KeyDedupe(cmd, dedupeTenant, dedupeKey)); err != nil {
 			t.Fatalf("mapping missing after create: %v", err)
@@ -318,7 +318,7 @@ func TestDedupeReclaimOfARetryKeepsTheNewerHolder(t *testing.T) {
 	for _, claimMany := range []bool{false, true} {
 		ctx := context.Background()
 		repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-		cmd := domain.CmdGenerateMaster
+		cmd := domain.Command("GENERATE_MASTER")
 		claim := func() *domain.Task {
 			t.Helper()
 			if claimMany {
@@ -380,7 +380,7 @@ func snapshotStore(t *testing.T, db *DB) map[string]string {
 func TestDedupeJoinIsSideEffectFree(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	first, err := repo.Enqueue(context.Background(), cmd, payloadN1, 5, "", 3, "", dedupeKey, "", time.Time{}, dedupeTenant)
 	if err != nil {
 		t.Fatalf("first create: %v", err)

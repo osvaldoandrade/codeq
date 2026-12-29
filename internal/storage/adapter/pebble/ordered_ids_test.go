@@ -19,7 +19,7 @@ func unnamed(key string) []coretask.Create {
 		{},
 		{IdempotencyKey: coretask.TenantIdempotencyKey(dedupeTenant, key)},
 		{DeduplicationKey: key},
-		{Context: domain.WithConcurrency(context.Background(), key, 0)},
+		{Context: coretask.WithConcurrency(context.Background(), key, 0)},
 	}
 	for i := range creates {
 		c := &creates[i]

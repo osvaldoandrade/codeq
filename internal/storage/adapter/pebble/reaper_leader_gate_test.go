@@ -33,7 +33,7 @@ func setupExpiredLease(t *testing.T, db *DB, repo *TaskRepository, cmd domain.Co
 func TestReaper_LeaderGate_SkipsTickWhenNotLeader(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	id := setupExpiredLease(t, db, repo, cmd)
 
 	gateCalls := atomic.Int32{}
@@ -73,7 +73,7 @@ func TestReaper_LeaderGate_SkipsTickWhenNotLeader(t *testing.T) {
 func TestReaper_LeaderGate_RunsTickWhenLeader(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	id := setupExpiredLease(t, db, repo, cmd)
 
 	subCtx, cancel := context.WithCancel(context.Background())
@@ -97,7 +97,7 @@ func TestReaper_LeaderGate_RunsTickWhenLeader(t *testing.T) {
 func TestReaper_NilGate_RunsAlways(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 	id := setupExpiredLease(t, db, repo, cmd)
 
 	subCtx, cancel := context.WithCancel(context.Background())

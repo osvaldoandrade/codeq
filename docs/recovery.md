@@ -138,8 +138,8 @@ history, pauses, idempotency and deduplication keys, and the audit trail.
   A task is always whole. Two tasks that were created during those milliseconds may
   not both be in it. If they are of one [message](subscriptions.md), publish the message
   again with its `messageId`: the subscription without a task gets it then.
-- It holds nothing that belongs to a node: no configuration, no tokens, no Raft
-  log, and no artifacts, which are files next to the store (`localArtifactsDir`).
+- It holds nothing that belongs to a node: no configuration, no tokens and no Raft
+  log. A result has the URLs of its artifacts, not the files.
 
 The file is a tar archive. `manifest.json`, its last entry, says which cluster it
 is of, which release has written it and when, and has the SHA-256 of every shard.

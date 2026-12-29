@@ -35,6 +35,7 @@ func (s *newLeaderSuite) schedule(t *testing.T, n *raftTestNode) scheduleState {
 // still waiting and the schedule had just been created.
 func TestRaftRestartedNodeNeverReadsOlderState(t *testing.T) {
 	s := startNewLeaderSuite(t)
+	raiseVersion(t, s.nodes) // schedules need it
 	leader, followers := s.leader(t)
 	const tick = `{"cron":"@every 1s","command":"TICK","payload":{},"paused":%t}`
 	s.must(t, leader, http.StatusCreated, http.MethodPut, "/admin/schedules/tick", fmt.Sprintf(tick, false))

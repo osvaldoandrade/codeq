@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -17,7 +18,7 @@ func TestCreateTaskWithAConcurrencyKey(t *testing.T) {
 	asked := 0
 	ctx, svc := setupSchedulerTest(t, WithConcurrencyKeys(func() error { asked++; return gate }))
 	create := func(key string, limit int) (*domain.Task, error) {
-		return svc.CreateTask(domain.WithConcurrency(ctx, key, limit), domain.CmdGenerateMaster, `{}`, 0, "", 3, "", "", "", time.Time{}, 0, "tenant")
+		return svc.CreateTask(coretask.WithConcurrency(ctx, key, limit), "GENERATE_MASTER", `{}`, 0, "", 3, "", "", "", time.Time{}, 0, "tenant")
 	}
 	for name, tc := range map[string]struct {
 		key   string
@@ -55,7 +56,7 @@ func TestCreateTaskWithAConcurrencyKey(t *testing.T) {
 // key needs nothing.
 func TestConcurrencyKeysWithoutAGate(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
-	task, err := svc.CreateTask(domain.WithConcurrency(ctx, "customer-1", 0), domain.CmdGenerateMaster, `{}`, 0, "", 3, "", "", "", time.Time{}, 0, "tenant")
+	task, err := svc.CreateTask(coretask.WithConcurrency(ctx, "customer-1", 0), "GENERATE_MASTER", `{}`, 0, "", 3, "", "", "", time.Time{}, 0, "tenant")
 	if err != nil || task.ConcurrencyKey != "customer-1" {
 		t.Fatalf("%+v, %v", task, err)
 	}

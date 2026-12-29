@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -14,8 +15,7 @@ import (
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
-// The streams of v1 through the production server: what a worker and a producer do
-// there that the packages before v0.9.0 had no message for.
+// The streams through the production server.
 
 // answerTo sends ev and returns the next event of the stream.
 func answerTo[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S], ev *C) *S {
@@ -59,18 +59,65 @@ func (s *bindingSuite) producerV1(ctx context.Context, token string) producerv1.
 	return stream
 }
 
-// TestTheStreamsSayWhenALeaseEnds: at the time that the task shows over HTTP, which v1
-// has as a time and the old name as the text itself. The ack of a heartbeat has the new
-// end. The lease of a task with a deadline does not pass it, and is the one that does not
-// end at a whole second.
-func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
+// TestATaskOverTheStreams takes a task through its life on a producer stream and a worker
+// stream, with a request to cancel it on the way.
+func TestATaskOverTheStreams(t *testing.T) {
+	const command, name = "over-streams", "a-worker-with-a-name"
+	labels := map[string]string{"owner": "billing"}
+	s := newBindingSuite(t)
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+
+	producer, err := producerv1.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := answerTo(t, producer, &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: staticProducerTok}}})
+	if hello.GetHelloAck().GetTenantId() != suiteTenant {
+		t.Fatalf("the producer stream answers Hello with %v", hello)
+	}
+	created := answerTo(t, producer, &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{
+		Seq: 7, Command: command, Payload: []byte(`{"n":1}`), MaxDeferrals: 3, Metadata: labels,
+	}}}).GetCreateAck()
+	if !created.GetOk() || created.GetSeq() != 7 || created.GetTaskId() == "" {
+		t.Fatalf("the create is answered with %v", created)
+	}
+
+	worker, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	welcome := answerTo(t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: staticWorkerTok, WorkerId: name}}})
+	if ack := welcome.GetHelloAck(); ack.GetTenantId() != suiteTenant || ack.GetWorkerId() != name {
+		t.Fatalf("the worker stream answers Hello with %v", welcome)
+	}
+	ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}}}}
+	task := answerTo(t, worker, ready).GetTask().GetTask()
+	if task.GetId() != created.GetTaskId() || string(task.GetPayload()) != `{"n":1}` || task.GetMaxDeferrals() != 3 || !maps.Equal(task.GetMetadata(), labels) {
+		t.Fatalf("the worker got %v, want the task %s as it was created", task, created.GetTaskId())
+	}
+
+	s.withdraw(task.GetId(), withdrawn)
+	if notice := heardOn(t, worker).GetTaskCancel(); notice.GetTaskId() != task.GetId() || notice.GetReason() != withdrawn {
+		t.Fatalf("the worker heard %v of the cancel request", notice)
+	}
+	ended := answerTo(t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: task.GetId(), Status: statusCancelled}}}).GetResultAck()
+	if !ended.GetOk() || ended.GetTaskId() != task.GetId() {
+		t.Fatalf("the result is answered with %v", ended)
+	}
+	s.expectTaskStatus(task.GetId(), statusCancelled)
+}
+
+// TestTheStreamSaysWhenALeaseEnds: at the time that the task shows over HTTP. The ack of a
+// heartbeat has the new end. The lease of a task with a deadline does not pass it, and is
+// the one that does not end at a whole second.
+func TestTheStreamSaysWhenALeaseEnds(t *testing.T) {
 	s := newBindingSuite(t, true)
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()
 	const plain, withDeadline = "lease-end", "lease-end-deadline"
 	deadline := s.queueWithDeadlines(withDeadline)
 	for command, body := range map[string]map[string]any{plain: {}, withDeadline: {logsExpiryKey: deadline}} {
-		s.accountedTask(command, body)
 		s.accountedTask(command, body)
 		ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
 		worker := s.workerV1(ctx, staticWorkerTok)
@@ -82,13 +129,6 @@ func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
 		extended := answerTo(t, worker, beat).GetHeartbeatAck().GetLeaseUntil().AsTime()
 		if got, want := extended.Format(time.RFC3339Nano), s.read(task.GetId())["leaseUntil"]; got != want || !extended.After(task.GetLeaseUntil().AsTime()) {
 			t.Errorf("%s: a heartbeat extends the lease from %v to %v on the stream and to %v over HTTP", command, task.GetLeaseUntil().AsTime(), got, want)
-		}
-		before, err := s.streamClaim(staticWorkerTok, command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, want := before.GetLeaseUntil(), s.read(before.GetId())["leaseUntil"]; got != want {
-			t.Errorf("%s: the lease ends at %q on the stream with the old name and at %v over HTTP", command, got, want)
 		}
 	}
 }

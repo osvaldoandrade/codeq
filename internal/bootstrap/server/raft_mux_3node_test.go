@@ -103,7 +103,6 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 		Env:                             "dev",
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   "fixed",
 		BackoffBaseSeconds:              1,

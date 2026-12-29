@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -77,6 +80,50 @@ func TestScriptsForV080GoOn(t *testing.T) {
 		if !strings.Contains(then.String(), d.old) {
 			t.Errorf("v0.8.0 did not print %q: take that out of the list", d.old)
 		}
+	}
+}
+
+// A newer command line reads the profiles that an older one has written
+// (docs/compatibility.md). The file is what codeq v0.8.0 wrote, with every setting that a
+// profile had then. A later release can add one, and none of these goes or gets another
+// name.
+func TestTheProfilesOfV080AreRead(t *testing.T) {
+	written, err := os.ReadFile(filepath.Join("testdata", "config-v0.8.0.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("CODEQ_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := cliConfig{CurrentProfile: "prod", Profiles: map[string]profile{
+		"dev": {
+			BaseURL: "http://localhost:8080", Token: "dev-token", TLS: tlsSettings{Insecure: true},
+			Auth: authConfig{Login: loginConfig{Headers: map[string]string{}}, Exchange: exchangeConfig{Headers: map[string]string{}, Scopes: []string{}}},
+		},
+		"prod": {
+			BaseURL: "https://codeq.example.com", IAMBaseURL: "https://id.example.com/v1/accounts", IAMAPIKey: "key-1",
+			Token: "token-1", ProducerToken: "producer-1", WorkerToken: "worker-1", Admin: true,
+			Auth: authConfig{
+				Login: loginConfig{
+					URLTemplate: "https://id.example.com/login?key={{apiKey}}", Method: http.MethodPost, Headers: map[string]string{"X-Client": "codeq"},
+					BodyTemplate: `{"email":"{{email}}","password":"{{password}}"}`, ContentType: "application/json", TokenPath: "idToken",
+				},
+				Exchange: exchangeConfig{
+					URLTemplate: "https://id.example.com/exchange?key={{apiKey}}", Method: http.MethodPut, Headers: map[string]string{"X-Tenant": "acme"},
+					ContentType: "text/plain", TokenPath: "accessToken", Audience: "codeq-producer", TenantID: "acme", Scopes: []string{"codeq:claim", "codeq:result"},
+				},
+			},
+			TLS: tlsSettings{CACert: "/etc/codeq/ca.pem", ClientCert: "/etc/codeq/client.pem", ClientKey: "/etc/codeq/client.key"},
+		},
+	}}
+	got, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the profiles of v0.8.0 are read as\n%+v\nwant\n%+v", got, want)
 	}
 }
 

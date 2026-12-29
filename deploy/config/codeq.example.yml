@@ -237,9 +237,6 @@ metrics:
 # console:
 #   enabled: true
 
-# === Storage ===
-localArtifactsDir: /tmp/codeq-artifacts
-
 # === Tracing (Optional) ===
 tracingEnabled: false
 tracingServiceName: codeq

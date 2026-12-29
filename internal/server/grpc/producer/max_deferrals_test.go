@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -14,7 +15,7 @@ import (
 type deferralRecorder struct{ seen []int }
 
 func (r *deferralRecorder) CreateTask(ctx context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _, _, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
-	r.seen = append(r.seen, domain.RequestedMaxDeferrals(ctx))
+	r.seen = append(r.seen, coretask.RequestedMaxDeferrals(ctx))
 	return &domain.Task{ID: "t"}, nil
 }
 

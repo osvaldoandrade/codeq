@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/pkg/domain"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 )
 
 func createExpiryContext(ctx context.Context, value string) (context.Context, error) {
@@ -15,5 +15,5 @@ func createExpiryContext(ctx context.Context, value string) (context.Context, er
 	if err != nil || deadline.IsZero() {
 		return nil, errInvalidExpiresAt
 	}
-	return domain.WithTaskExpiry(ctx, deadline), nil
+	return coretask.WithExpiry(ctx, deadline), nil
 }

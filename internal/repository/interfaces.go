@@ -137,5 +137,4 @@ type ResultRepository interface {
 	// order: one that fails changes nothing and does not keep the others. Of
 	// two submissions for one task the first counts.
 	FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished
-	DecodeBase64(s string) ([]byte, error)
 }

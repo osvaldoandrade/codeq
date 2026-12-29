@@ -19,7 +19,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -157,7 +157,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 
 	w.tasks[taskReady] = w.createA(map[string]any{keyCommand: confReady, keyIdempotency: confKey})
 	w.tasks[taskReady2] = w.createA(map[string]any{keyCommand: confReady})
-	streamed := w.streamCreateTask(w.producerA, &producerpb.CreateTask{Seq: 1, Command: confReady, Payload: []byte(`{"secret":"` + confSecret + `"}`), IdempotencyKey: confStreamKey})
+	streamed := w.streamCreateTask(w.producerA, &producerv1.CreateTask{Seq: 1, Command: confReady, Payload: []byte(`{"secret":"` + confSecret + `"}`), IdempotencyKey: confStreamKey})
 	if !streamed.GetOk() || streamed.GetTaskId() == "" {
 		t.Fatalf("create on the stream as tenant A: %v", streamed)
 	}

@@ -181,6 +181,7 @@ make fmt
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make proto-breaking` | The `.proto` files next to those of the last release: see [Changing the gRPC API](#changing-the-grpc-api). Needs the release tags. |
+| `make go-api-check` | The Go packages under `pkg/` next to those of the last release: see [Changing the Go packages](#changing-the-go-packages). Needs the release tags. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
@@ -272,9 +273,10 @@ only the statuses and codes that its handler, or a middleware before it, can ans
 reads from the release tag (`git fetch --tags`). An addition passes, and so does a
 higher limit, also in an answer: the document tells clients to expect both. A change
 that breaks a client fails, such as a route or a field that is gone, a new required
-field, or a value that the server no longer takes. Take it back, or announce it in a
-`breaking` or `removed` [fragment](#changelog) that names the operation as the check
-prints it, like `GET /v1/codeq/admin/queues`.
+field, or a value that the server no longer takes. Take it back, and
+[deprecate](#deprecating-something) what is in the way. In a major release, announce it
+in a `breaking` or `removed` [fragment](#changelog) that names the operation as the
+check prints it, like `GET /v1/codeq/admin/queues`.
 
 [oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and
 `internal/tools/changelog/api.go` has those that codeQ judges in another way. The
@@ -302,8 +304,20 @@ last release has, because the clients have generated code from it. For something
    streams do not have.
 3. Run `make proto-breaking`, which compares the files with those of the last release.
 
-`pkg/api/workerpb` and `pkg/api/producerpb` have the names from before v0.9.0. They get
-nothing new, and the release after v0.9.0 removes them.
+### Changing the Go packages
+
+The packages under `pkg/` are for the programs of others, except `pkg/internal`, and
+[docs/compatibility.md](docs/compatibility.md#the-go-packages) says what a release keeps
+of them. A release adds names, fields of a struct and values of a type. It does not remove
+or rename an exported name, change its type, or give a new method to an interface that a
+program can implement, because such a program would no longer build. A name that has to
+go is [deprecated](#deprecating-something) and waits for a major release.
+
+`make go-api-check` compares the packages with those of the last release, which it reads
+from the release tag. [apidiff](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) finds
+the changes. The promise begins with v1.0.0, so the check compares nothing while the last
+release is older; `scripts/go-api-check.sh v0.8.0` compares with a release that you name.
+It does not see that a function does something else than before. The tests are for that.
 
 ### Changing the command line
 
@@ -316,9 +330,11 @@ The commands of `codeq` are in `internal/cli`. For a new one, or a new flag:
 3. Write the help into [docs/cli.md](docs/cli.md):
    `go test ./internal/cli -run TestTheManual -update`.
 
-A script that works today works with the next release too. Names, flags, exit statuses and
-what a command prints without `--output` stay as they are: `TestScriptsForV080GoOn` runs
-the commands of v0.8.0 and compares with what they printed.
+[docs/compatibility.md](docs/compatibility.md#the-command-line) promises the names, the
+flags, the exit statuses and the JSON. Scripts read what a command prints for people too,
+so do not change that without a reason: `TestScriptsForV080GoOn` runs the commands of
+v0.8.0 and compares with what they printed. Its list `differs` has the differences that
+are meant.
 
 ### Manual Testing
 
@@ -449,12 +465,39 @@ the changelog.
   and, when it matters, what the reader has to do.
 - A `breaking` or `removed` fragment about the HTTP API names the operation, like
   `GET /v1/codeq/admin/queues`. `make api-check` looks for that name.
-- A change that breaks clients or operators is announced one release ahead:
-  an `upcoming` fragment in the release before it, and a `breaking` fragment
-  in the pull request that makes the change.
+- A change that breaks what [docs/compatibility.md](docs/compatibility.md) covers
+  waits for a major release, and until then a `deprecated` fragment
+  [announces it](#deprecating-something). The pull request that makes the change has a
+  `breaking` or `removed` fragment.
+- What else a later release changes for its users, such as the version of
+  Kubernetes that it needs, is announced one release ahead with an `upcoming`
+  fragment.
 
 `make changelog-check` validates the fragments and is part of `make ci`.
 [`changelog.d/README.md`](changelog.d/README.md) has the details.
+
+### Deprecating something
+
+What [docs/compatibility.md](docs/compatibility.md#how-something-goes-away) covers goes
+away only in a major release, and only after a minor release has called it deprecated.
+Until then it works as before. The pull request that deprecates something says since
+which release, and what to use instead, where whoever uses the thing sees it:
+
+| What goes away | Where it says so |
+| --- | --- |
+| An operation, a parameter or a field of the HTTP API | `deprecated: true` in the document, and `Deprecated: since v1.3.0, use ...` in its description. Each answer of the operation has the headers `Deprecation` and `Link` |
+| A name of a package under `pkg/` | `// Deprecated: since v1.3.0, use ...` as the last paragraph of its comment |
+| A message or a field of a stream | `deprecated = true` in the `.proto` file, and the same sentence in its comment |
+| A setting | `Config.Deprecations` in `pkg/config/deprecations.go` returns it. The server and `codeq-server --validate` warn of it then |
+| A command or a flag of `codeq` | The command prints a warning on the standard error, and the help says it too |
+
+It also adds a fragment `deprecated-<issue>-<slug>.md` with the name in backticks, as
+somebody would look for it: `GET /v1/codeq/admin/queues`, `priority` or
+`producerclient.Client.Produce`.
+
+`TestWhatIsDeprecatedIsAnnounced` in `internal/tools/changelog` fails for a Go name and
+for a part of the OpenAPI document that lacks one of the two. Nothing checks the other
+three.
 
 ### PR Review Criteria
 
@@ -462,7 +505,8 @@ the changelog.
 - Changes are focused and scoped
 - Code follows style guidelines
 - Documentation is updated
-- No breaking changes (or clearly documented)
+- Nothing breaks that [docs/compatibility.md](docs/compatibility.md) covers, except in a
+  major release
 - Commit history is clean
 
 ### CI/CD Checks

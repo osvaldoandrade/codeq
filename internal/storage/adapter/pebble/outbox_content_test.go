@@ -82,7 +82,7 @@ func TestAnAttemptAfterTheDeadlineHasNoContent(t *testing.T) {
 		if !bare.ContentExpired || len(bare.Task.Metadata) != 0 || bare.Result != nil || bare.Error != "" {
 			t.Errorf("%s: after the deadline the event is %s", end.name, late[0].Body)
 		}
-		if bare.ID != whole.ID || bare.Type != whole.Type || !bare.OccurredAt.Equal(whole.OccurredAt) || bare.Task.ID != whole.Task.ID || bare.Status != whole.Status {
+		if bare.ID != whole.ID || bare.Type != whole.Type || !bare.OccurredAt.Equal(whole.OccurredAt) || bare.Task.ID != whole.Task.ID || bare.Task.Status != whole.Task.Status {
 			t.Errorf("%s: the event is another one after the deadline: %s, before it %s", end.name, late[0].Body, owed.Body)
 		}
 		if end.name != failIt.name { // its task is there until a sweep

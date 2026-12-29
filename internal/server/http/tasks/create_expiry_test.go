@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/pkg/domain"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 )
 
 func FuzzCreateExpiryContext(f *testing.F) {
@@ -18,7 +18,7 @@ func FuzzCreateExpiryContext(f *testing.F) {
 		}
 		ctx, err := createExpiryContext(context.Background(), value)
 		if err == nil {
-			actual := domain.RequestedTaskExpiry(ctx)
+			actual := coretask.RequestedExpiry(ctx)
 			if value == "" {
 				if !actual.IsZero() {
 					t.Fatal("absent expiry invented")

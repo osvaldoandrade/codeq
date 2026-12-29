@@ -14,7 +14,7 @@ func TestRebuildDispatchRestoresPendingHints(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	first, err := repo.Enqueue(ctx, cmd, payloadN1, 5, "", 3, "", "", "", time.Time{}, "")
 	if err != nil {
@@ -56,7 +56,7 @@ func TestRequeueExpiredAdoptsLiveLease(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	task, err := repo.Enqueue(ctx, cmd, `{"k":1}`, 5, "", 3, "", "", "", time.Time{}, "")
 	if err != nil {
@@ -90,7 +90,7 @@ func TestRequeueExpiredWithoutMemoryLeaseRequeues(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	cmd := domain.CmdGenerateMaster
+	cmd := domain.Command("GENERATE_MASTER")
 
 	task, err := repo.Enqueue(ctx, cmd, `{"k":1}`, 5, "", 3, "", "", "", time.Time{}, "")
 	if err != nil {

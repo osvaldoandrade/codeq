@@ -126,9 +126,7 @@ can take the place of the page. **Correct**: single statements are wrong.
     settings (L37), Sous (L216), streams (L164 to L211).
 - [ ] [Run In Docker](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Run-In-Docker).
   Correct.
-  - L119, L122: artifacts go to `/tmp/codeq-artifacts` inside the container until
-    `LOCAL_ARTIFACTS_DIR=/var/lib/codeq/artifacts` is set. The volume of the page
-    stays empty.
+  - L119, L122: the server stores no files, so the volume for artifacts has no use.
   - L135: a release may raise the format of the data, and an older one then does
     not open it. See [rolling back](upgrading.md#rolling-back).
   - L9: `latest` is the last final release, not a build of `main`.
@@ -162,10 +160,8 @@ can take the place of the page. **Correct**: single statements are wrong.
   - L109: `GET .../result` answers for every task that has ended, also when no worker
     sent a result, and with `404` until then. With `waitSeconds` the request waits for
     the end of the task.
-  - L45, L49, L98: the server writes artifacts to files on the node that took the
-    result, and a body has 1 MiB at most. For more, the worker uploads the file and
-    sends its `url`. The `name` of an artifact in the body is a path that stays with
-    its result, such as `logs/out.txt`.
+  - L45, L49, L98: the server stores no files. The worker puts a file somewhere and
+    sends its `url` with the result.
   - L45, L99: `result` is optional.
   - L72: a finished task stays 24 hours and a failed one 14 days, unless its topic
     says something else.
@@ -374,7 +370,7 @@ Sous itself was not checked.
   - L5, L56: every create counts for the [rate limit](limits.md#rate-limits).
   - L25 to L32, L64 to L133, L151, L153: `Produce` and `ProduceBatch` are methods of the
     client since v0.9.0. It connects at the first call and again after an outage. `Connect`
-    and `Session` are deprecated.
+    and `Session` are gone since v1.0.0.
   - L155: the client sends a create again that got no answer, under the same ID.
   - L159: a refused create is a `*domain.Error`, and `domain.CodeOf` reads its code.
   - streams (L3, L22), limits (L97, L111, L131, L141), metrics (L161), webhooks
@@ -383,7 +379,7 @@ Sous itself was not checked.
   Replace: [README](../README.md#go-sdk).
   - L42, L52: there are seven results. `Defer` is the one for a task that the handler
     did not try, and it uses up no attempt.
-  - L50: `Abandon` is deprecated, and `Defer(0, "")` does the same. A worker that stops
+  - L50: `Abandon` is gone since v1.0.0, and `Defer(0, "")` does the same. A worker that stops
     gives back by itself what its handlers have not done.
   - L9: the commands come with each claim and not with `Hello`.
   - L11: a claim waits until there is a task. Nothing polls.
@@ -534,7 +530,7 @@ Sous itself was not checked.
     `raft.leaderLeaseMS`, `raft.commitMS` and `raft.applyTimeoutSeconds`.
   - L41: `raft.commitMS` batches nothing. It decides how soon followers hear of a
     commit when nothing else is written.
-  - L27: `IdleBackoff` has no effect since v0.9.0. Before that it was the pause after a
+  - L27: `IdleBackoff` is gone since v1.0.0. Before v0.9.0 it was the pause after a
     claim that failed. A worker with an empty queue does not poll.
   - timers (L35, L37, L39, L61), limits (L23, L61), lease (L23, L25), shards (L11,
     L61), crash (L13).

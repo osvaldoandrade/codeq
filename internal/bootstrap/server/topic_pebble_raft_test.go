@@ -109,6 +109,7 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 		}
 	})
 
+	raiseVersion(t, nodes) // topics need it
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	created := putTopic(t, leader, topicTestPolicy(20), http.StatusCreated)
 	if created.Version != 1 || created.TopicID != "dev-tenant.events" {
@@ -175,7 +176,6 @@ func newTopicPebbleConfig(t *testing.T, path string) *config.Config {
 		Env:                             topicTestEnvironment,
 		DefaultLeaseSeconds:             60,
 		RequeueInspectLimit:             50,
-		LocalArtifactsDir:               t.TempDir(),
 		MaxAttemptsDefault:              5,
 		BackoffPolicy:                   topicTestBackoffPolicy,
 		BackoffBaseSeconds:              1,

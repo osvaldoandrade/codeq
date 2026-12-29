@@ -17,8 +17,9 @@ const upgradingDoc = "UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob
 // A load that meets several removed settings joins one RemovedKeyError per
 // setting, so errors.As finds the first and the message lists them all.
 type RemovedKeyError struct {
-	// Key is the top-level key of the configuration file, or the name of
-	// the environment variable when Env is true.
+	// Key is the key in the configuration file, such as raft.enabled for one
+	// that is not at the top, or the name of the environment variable when Env is
+	// true.
 	Key string
 	// Env reports that Key names an environment variable.
 	Env bool
@@ -51,10 +52,11 @@ const (
 	releaseV060     = "v0.6.0"
 	releaseV070     = "v0.7.0"
 	releaseV090     = "v0.9.0"
+	releaseV100     = "v1.0.0"
 	replacementRaft = "raft"
 )
 
-// The removed top-level keys of the configuration file.
+// The removed keys of the configuration file.
 const (
 	keyCluster                     = "cluster"
 	keySharding                    = "sharding"
@@ -63,6 +65,11 @@ const (
 	keyAllowProducerAsWorker       = "allowProducerAsWorker"
 	keySubscriptionMinInterval     = "subscriptionMinIntervalSeconds"
 	keySubscriptionCleanupInterval = "subscriptionCleanupIntervalSeconds"
+	keyLocalArtifactsDir           = "localArtifactsDir"
+	keyTopicCatalogProtocol        = "raft.topicCatalogProtocol"
+	keyScheduleCatalogProtocol     = "raft.scheduleCatalogProtocol"
+	keyAllowedClockSkew            = "allowedClockSkewSeconds"
+	keyIdentityServiceKey          = "identityServiceApiKey"
 )
 
 // The removed environment variables.
@@ -74,10 +81,15 @@ const (
 	envAllowProducerAsWorker       = "ALLOW_PRODUCER_AS_WORKER"
 	envSubscriptionMinInterval     = "SUBSCRIPTION_MIN_INTERVAL_SECONDS"
 	envSubscriptionCleanupInterval = "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
+	envLocalArtifactsDir           = "LOCAL_ARTIFACTS_DIR"
+	envTopicCatalogProtocol        = "RAFT_TOPIC_CATALOG_PROTOCOL"
+	envScheduleCatalogProtocol     = "RAFT_SCHEDULE_CATALOG_PROTOCOL"
+	envAllowedClockSkew            = "ALLOWED_CLOCK_SKEW_SECONDS"
+	envIdentityServiceKey          = "IDENTITY_SERVICE_API_KEY"
 )
 
-// removedYAMLKeys are the top-level keys of the configuration file that no
-// longer exist. Their presence is refused whatever the value: "cluster:
+// removedYAMLKeys are the keys of the configuration file that no longer
+// exist. Their presence is refused whatever the value: "cluster:
 // {enabled: false}" still describes a mode the server no longer has. The
 // exception is allowProducerAsWorker; see dropProducerAsWorker.
 var removedYAMLKeys = map[string]removedSetting{
@@ -96,6 +108,11 @@ var removedYAMLKeys = map[string]removedSetting{
 	keyRedisPassword:               removedRedisSetting,
 	keySubscriptionMinInterval:     removedSubscriptionSetting,
 	keySubscriptionCleanupInterval: removedSubscriptionSetting,
+	keyLocalArtifactsDir:           removedArtifactsSetting,
+	keyTopicCatalogProtocol:        removedCatalogSetting,
+	keyScheduleCatalogProtocol:     removedCatalogSetting,
+	keyAllowedClockSkew:            removedClockSkewSetting,
+	keyIdentityServiceKey:          removedIdentityKeySetting,
 }
 
 // removedRedisSetting is what the Redis connection keys report.
@@ -112,6 +129,38 @@ var removedSubscriptionSetting = removedSetting{
 	hint:      "the queue-ready worker subscriptions, which it belonged to, no longer exist; delete this setting",
 }
 
+// removedArtifactsSetting is what the directory of the files of results reports, as
+// a key and as a variable. Whoever has it may have files there, so it says what comes
+// of them.
+var removedArtifactsSetting = removedSetting{
+	removedIn: releaseV100,
+	hint: "the server stores no files any more, a worker sends the url of each one with its result; " +
+		"what is in the directory stays there; delete this setting",
+}
+
+// removedCatalogSetting is what the two switches of the replicated catalogs report,
+// as keys and as variables. A cluster that is at version 0 has topics and schedules
+// only because of them, so it says what to look at before they go.
+var removedCatalogSetting = removedSetting{
+	removedIn: releaseV100,
+	hint: "the cluster version turns topics and schedules on by itself; " +
+		"delete this setting once GET /version shows clusterVersion 1 or above on every node",
+}
+
+// removedClockSkewSetting and removedIdentityKeySetting are what the two settings
+// without an effect report, as keys and as variables. Whoever has one believes that it
+// does something.
+var (
+	removedClockSkewSetting = removedSetting{
+		removedIn: releaseV100,
+		hint:      "it had no effect, because a token is valid until its exp and not longer; delete this setting",
+	}
+	removedIdentityKeySetting = removedSetting{
+		removedIn: releaseV100,
+		hint:      "it had no effect; delete this setting",
+	}
+)
+
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
@@ -126,6 +175,11 @@ var removedEnvVars = []struct {
 	{envClusterNodes, removedClusterVariable},
 	{envSubscriptionMinInterval, removedSubscriptionSetting},
 	{envSubscriptionCleanupInterval, removedSubscriptionSetting},
+	{envLocalArtifactsDir, removedArtifactsSetting},
+	{envTopicCatalogProtocol, removedCatalogSetting},
+	{envScheduleCatalogProtocol, removedCatalogSetting},
+	{envAllowedClockSkew, removedClockSkewSetting},
+	{envIdentityServiceKey, removedIdentityKeySetting},
 }
 
 // removedClusterVariable is what every variable of the static ring reports.
@@ -173,11 +227,11 @@ var (
 // off has to go together with the variable.
 //
 // Every other removed setting is refused whatever its value, "cluster:
-// {enabled: false}" included. The difference is deliberate: up to the release
-// before the removal the Helm chart and codeq install wrote this setting
-// whether or not anybody asked for it, and refusing their false would stop
-// operators who never chose it. No installer ever wrote a cluster key, and the
-// chart left out those of the worker subscriptions a release before they went.
+// {enabled: false}" included. The difference is deliberate: the Helm chart and
+// codeq install wrote this one whether or not anybody asked for it, and its false is
+// what the server does anyway, so refusing it would stop operators who have nothing
+// to decide. They wrote localArtifactsDir too, but every value of that one names a
+// directory in which files can be.
 func (c *Config) dropProducerAsWorker(inFile *bool) []error {
 	env := &environment{get: os.Getenv}
 	var inEnvironment *bool

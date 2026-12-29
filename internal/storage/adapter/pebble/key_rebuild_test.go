@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -132,7 +133,7 @@ func TestTasksThatMoveDuringARebuild(t *testing.T) {
 		return err
 	}}
 	createIt := change{"create", func(f *changeFixture, task changed) error {
-		ctx := domain.WithConcurrency(context.Background(), "a", 0)
+		ctx := coretask.WithConcurrency(context.Background(), "a", 0)
 		_, err := f.repo.Enqueue(ctx, task.cmd, `{}`, 0, "", 5, "", "", task.id, time.Time{}, countTenant)
 		return err
 	}}

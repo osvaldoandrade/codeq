@@ -46,7 +46,7 @@ func TestEndingsOverHTTP(t *testing.T) {
 		"nack":                       {Nack(30, "busy"), `nack {"delaySeconds":30,"reason":"busy"}`},
 		"nack with backoff":          {NackWithBackoff("busy"), `nack {"delaySeconds":0,"reason":"busy","backoff":true}`},
 		"defer":                      {Defer(30, "no room"), `defer {"delaySeconds":30,"reason":"no room"}`},
-		"abandon":                    {Abandon(), `defer {"delaySeconds":0}`},
+		"defer without a delay":      {Defer(0, ""), `defer {"delaySeconds":0}`},
 	} {
 		f, got := recorded(http.StatusOK, `{}`)
 		transport, _ := overAPI(t, Config{}, f)

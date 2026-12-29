@@ -47,8 +47,8 @@ func TestWhatAHandlerIsTold(t *testing.T) {
 				TenantID: "dev-tenant", Webhook: "https://example.com/hook", CreatedAt: created.CreatedAt, Metadata: map[string]string{"owner": "ws-1"},
 				TraceParent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", TraceState: "a=1", ConcurrencyKey: "k", ConcurrencyLimit: 2,
 			}
-			// The text of a Task leaves out its times and what no test can know.
-			if text(got) != text(want) || !got.CreatedAt.Equal(want.CreatedAt) || got.LeaseUntil == "" {
+			// The text of a Task leaves out when it was created, which the zone can differ in.
+			if text(got) != text(want) || !got.CreatedAt.Equal(want.CreatedAt) {
 				t.Errorf("the handler got\n%s, want\n%s", text(got), text(want))
 			}
 			if task := s.Task("t-1"); task.Status != domain.StatusCompleted || s.result("t-1") != `{"n":1}` {
@@ -90,7 +90,7 @@ func TestTheTasksOfAMessage(t *testing.T) {
 }
 
 func text(t workerclient.Task) string {
-	t.CreatedAt, t.LeaseUntil = time.Time{}, ""
+	t.CreatedAt = time.Time{}
 	out, _ := json.Marshal(t)
 	return string(out)
 }

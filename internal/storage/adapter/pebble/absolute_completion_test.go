@@ -169,11 +169,11 @@ func TestAbsoluteBatchCompletionLeavesNothing(t *testing.T) {
 	if err != nil || !ok || claimed.ID != task.ID {
 		t.Fatalf("claim=%+v,%v,%v", claimed, ok, err)
 	}
-	legacy, err := repo.Enqueue(ctx, domain.CmdGenerateMaster, `{"n":1}`, 0, "", 3, "", "", "", time.Time{}, "tenant-a")
+	legacy, err := repo.Enqueue(ctx, "GENERATE_MASTER", `{"n":1}`, 0, "", 3, "", "", "", time.Time{}, "tenant-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, e := repo.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 100, 3, "tenant-a"); e != nil || !ok || got.ID != legacy.ID {
+	if got, ok, e := repo.Claim(ctx, "w", []domain.Command{"GENERATE_MASTER"}, 60, 100, 3, "tenant-a"); e != nil || !ok || got.ID != legacy.ID {
 		t.Fatalf("legacy claim=%+v,%v,%v", got, ok, e)
 	}
 	for i, finished := range results.FinishMany(ctx, []coretask.Submission{

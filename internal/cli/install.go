@@ -76,8 +76,6 @@ type installProfile struct {
 	MemoryRequest       string
 	CPULimit            string
 	MemoryLimit         string
-	ArtifactsEnabled    bool
-	ArtifactsSize       string
 	RequeueInspectLimit int
 	DevAuth             bool
 }
@@ -221,7 +219,6 @@ func installProfiles() map[string]installProfile {
 			MemoryRequest:       "256Mi",
 			CPULimit:            "500m",
 			MemoryLimit:         "512Mi",
-			ArtifactsSize:       "1Gi",
 			RequeueInspectLimit: 200,
 			DevAuth:             true,
 		},
@@ -233,7 +230,6 @@ func installProfiles() map[string]installProfile {
 			MemoryRequest:       "512Mi",
 			CPULimit:            "1",
 			MemoryLimit:         "1Gi",
-			ArtifactsSize:       "5Gi",
 			RequeueInspectLimit: 200,
 		},
 		"medium": {
@@ -244,8 +240,6 @@ func installProfiles() map[string]installProfile {
 			MemoryRequest:       "1Gi",
 			CPULimit:            "2",
 			MemoryLimit:         "2Gi",
-			ArtifactsEnabled:    true,
-			ArtifactsSize:       "20Gi",
 			RequeueInspectLimit: 500,
 		},
 		"large": {
@@ -256,8 +250,6 @@ func installProfiles() map[string]installProfile {
 			MemoryRequest:       "2Gi",
 			CPULimit:            "4",
 			MemoryLimit:         "4Gi",
-			ArtifactsEnabled:    true,
-			ArtifactsSize:       "100Gi",
 			RequeueInspectLimit: 1000,
 		},
 	}
@@ -434,7 +426,6 @@ services:
       WEBHOOK_HMAC_SECRET: ${WEBHOOK_HMAC_SECRET}
       WEBHOOKS_ALLOWED_HOSTS: ${WEBHOOKS_ALLOWED_HOSTS:-}
       WEBHOOKS_DENY_PRIVATE_NETWORKS: ${WEBHOOKS_DENY_PRIVATE_NETWORKS:-}
-      LOCAL_ARTIFACTS_DIR: /var/lib/codeq/artifacts
       DEFAULT_LEASE_SECONDS: ${DEFAULT_LEASE_SECONDS}
       REQUEUE_INSPECT_LIMIT: ${REQUEUE_INSPECT_LIMIT}
       MAX_ATTEMPTS_DEFAULT: ${MAX_ATTEMPTS_DEFAULT}
@@ -451,7 +442,6 @@ services:
       TRACING_OTLP_INSECURE: ${TRACING_OTLP_INSECURE}
       TRACING_SAMPLE_RATIO: ${TRACING_SAMPLE_RATIO}
     volumes:
-      - codeq-artifacts:/var/lib/codeq/artifacts
       - codeq-pebble:/var/lib/codeq/pebble
     restart: unless-stopped
     # Longer than the server takes to stop (shutdown.gracePeriodSeconds, 30 unless you
@@ -461,7 +451,6 @@ services:
       - codeq
 
 volumes:
-  codeq-artifacts:
   codeq-pebble:
 
 networks:
@@ -484,7 +473,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	if profile.DevAuth {
 		envMode = "dev"
 		logLevel = "debug"
-		identityURL = "http://api.codecompany.ai"
+		identityURL = ""
 		workerJwksURL = ""
 		workerIssuer = ""
 		producerAuthProvider = "static"
@@ -584,17 +573,11 @@ resources:
     cpu: %q
     memory: %q
 
-persistence:
-  artifacts:
-    enabled: %t
-    size: %q
-
 %s`, helmImageValues(opts.Image), profile.Replicas, envMode, logLevel,
 		opts.IdentityServiceURL, emptyOr(opts.IdentityAudience, defaultIdentityAudience),
 		opts.WorkerJwksURL, opts.WorkerIssuer, emptyOr(opts.WorkerAudience, "codeq-worker"),
 		profile.RequeueInspectLimit, auth, secrets,
-		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,
-		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"), ingressBlock)
+		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit, ingressBlock)
 }
 
 // helmImageValues returns the image block of the values. Without an image there

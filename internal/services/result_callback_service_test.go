@@ -76,7 +76,7 @@ func TestResultCallbackServiceSendNoWebhook(t *testing.T) {
 
 	task := domain.Task{
 		ID:      "task-123",
-		Command: domain.CmdGenerateMaster,
+		Command: "GENERATE_MASTER",
 		Webhook: "", // No webhook
 	}
 
@@ -112,7 +112,7 @@ func TestResultCallbackServiceSendWithWebhook(t *testing.T) {
 
 	task := domain.Task{
 		ID:      "task-123",
-		Command: domain.CmdGenerateMaster,
+		Command: "GENERATE_MASTER",
 		Webhook: hook.URL,
 	}
 

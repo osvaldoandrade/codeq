@@ -15,7 +15,7 @@ import (
 // enqueueWith creates a ready task of the listed command that carries metadata.
 func enqueueWith(t *testing.T, repo repository.TaskRepository, prio int, metadata map[string]string, tenant string) *domain.Task {
 	t.Helper()
-	task, err := repo.Enqueue(domain.WithTaskMetadata(context.Background(), metadata), domain.CmdGenerateMaster, `{}`, prio, "", 3, "", "", "", time.Time{}, tenant)
+	task, err := repo.Enqueue(coretask.WithMetadata(context.Background(), metadata), "GENERATE_MASTER", `{}`, prio, "", 3, "", "", "", time.Time{}, tenant)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestListFiltersEveryState(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	filter := map[string]string{"owner": "billing"}
-	cmds := []domain.Command{domain.CmdGenerateMaster}
+	cmds := []domain.Command{"GENERATE_MASTER"}
 	claim := func() *domain.Task {
 		task, ok, err := repo.Claim(ctx, "w", cmds, 60, 50, 3, listTenant)
 		if err != nil || !ok {
@@ -137,10 +137,10 @@ func TestFilteredListingReadsABoundedNumberOfTasks(t *testing.T) {
 		extra int
 	}{
 		"one store": {single, &boundedLister{bound: bound, list: func(state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
-			return single.listTasks(domain.CmdGenerateMaster, listTenant, state, metadata, limit, cursor, reads)
+			return single.listTasks("GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
 		}}, 0},
 		"sharded": {sharded, &boundedLister{bound: bound, list: func(state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
-			return sharded.listTasks(context.Background(), domain.CmdGenerateMaster, listTenant, state, metadata, limit, cursor, reads)
+			return sharded.listTasks(context.Background(), "GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
 		}}, shardCount - 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -173,7 +173,7 @@ func TestFilteredListingReadsABoundedNumberOfTasks(t *testing.T) {
 				}
 			}
 
-			page, err := tc.lister.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, tasks, "")
+			page, err := tc.lister.ListTasks(context.Background(), "GENERATE_MASTER", listTenant, domain.QueueStateReady, nil, tasks, "")
 			if err != nil || len(page.Tasks) != tasks || page.NextCursor != "" {
 				t.Fatalf("without a filter: %d tasks, cursor %q, %v; want all %d in one page", len(page.Tasks), page.NextCursor, err, tasks)
 			}
@@ -191,7 +191,7 @@ func TestFilterReadsOnlyTheListedQueue(t *testing.T) {
 	filter := map[string]string{"owner": "billing"}
 	deadLetter := func(id string, cmd domain.Command, tenant string) {
 		t.Helper()
-		if _, err := repo.EnqueueNamed(domain.WithTaskMetadata(ctx, filter), id, cmd, `{}`, 5, "", 1, time.Time{}, tenant); err != nil {
+		if _, err := repo.EnqueueNamed(coretask.WithMetadata(ctx, filter), id, cmd, `{}`, 5, "", 1, time.Time{}, tenant); err != nil {
 			t.Fatal(err)
 		}
 		if task, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 1, tenant); err != nil || !ok || task.ID != id {
@@ -202,12 +202,12 @@ func TestFilterReadsOnlyTheListedQueue(t *testing.T) {
 		}
 	}
 	const inside = domain.Command("generate_master/" + listTenant + "/dlq/old")
-	deadLetter("a1", domain.CmdGenerateMaster, listTenant)
+	deadLetter("a1", "GENERATE_MASTER", listTenant)
 	for _, id := range []string{"b1", "b2", "b3"} {
 		deadLetter(id, inside, listOtherTenant)
 	}
 	l := &boundedLister{bound: 1, list: func(state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
-		return repo.listTasks(domain.CmdGenerateMaster, listTenant, state, metadata, limit, cursor, reads)
+		return repo.listTasks("GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
 	}}
 
 	assertIDs(t, listMatching(t, l, domain.QueueStateDLQ, listTenant, filter, 10), []string{"a1"})
@@ -215,13 +215,13 @@ func TestFilterReadsOnlyTheListedQueue(t *testing.T) {
 		t.Errorf("%d pages for the one task of the queue: only tasks of another queue follow it", len(l.pages))
 	}
 
-	deadLetter("z1", domain.CmdGenerateMaster, listTenant)
+	deadLetter("z1", "GENERATE_MASTER", listTenant)
 	l.pages, l.used = nil, nil
 	assertIDs(t, listMatching(t, l, domain.QueueStateDLQ, listTenant, filter, 10), []string{"a1", "z1"})
 	if len(l.used) != 2 || l.used[0] != 1 || l.used[1] != 1 {
 		t.Errorf("the pages read %v entries, want one of the queue each", l.used)
 	}
-	if want := base64.RawURLEncoding.EncodeToString(KeyDLQ(domain.CmdGenerateMaster, listTenant, "a1")); l.pages[0].NextCursor != want {
+	if want := base64.RawURLEncoding.EncodeToString(KeyDLQ("GENERATE_MASTER", listTenant, "a1")); l.pages[0].NextCursor != want {
 		t.Errorf("the cursor is %q, want the key of the last task that was read, %q", l.pages[0].NextCursor, want)
 	}
 }
@@ -238,7 +238,7 @@ func TestFilteredListingStopsAfter5000Tasks(t *testing.T) {
 			shards[i] = NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 			b := db.Batch()
 			for n := range entries / shardCount {
-				if err := b.Set(KeyPending(domain.CmdGenerateMaster, listTenant, 5, uint64(n), fmt.Sprintf("gone-%d", n)), nil, nil); err != nil {
+				if err := b.Set(KeyPending("GENERATE_MASTER", listTenant, 5, uint64(n), fmt.Sprintf("gone-%d", n)), nil, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -252,7 +252,7 @@ func TestFilteredListingStopsAfter5000Tasks(t *testing.T) {
 			repo = mustShardedTasks(shards)
 		}
 		list := func(metadata map[string]string, cursor string) *domain.TaskPage {
-			page, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, metadata, 500, cursor)
+			page, err := repo.ListTasks(context.Background(), "GENERATE_MASTER", listTenant, domain.QueueStateReady, metadata, 500, cursor)
 			if err != nil || len(page.Tasks) != 0 {
 				t.Fatalf("%d shards: page %+v, %v; want an empty one", shardCount, page, err)
 			}

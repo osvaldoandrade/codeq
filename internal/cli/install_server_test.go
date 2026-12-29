@@ -113,6 +113,10 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 	}
 }
 
+// signedTokens is the value that the chart cannot do without: who signs the tokens of
+// producers.
+const signedTokens = "config.identityServiceUrl=https://issuer.example.com"
+
 // renderChart returns what helm would send to Kubernetes for the chart. It
 // skips the test where helm is not installed, except in CI.
 func renderChart(t *testing.T, args ...string) string {
@@ -141,11 +145,11 @@ func renderRelease(t *testing.T, release string, args ...string) string {
 	return string(rendered)
 }
 
-// Helm deletes what a release no longer has, and the claims hold the tasks and
+// Helm deletes what a release no longer has, and the claim holds the tasks and
 // the results.
 func TestHelmKeepsTheVolumesOfTheChart(t *testing.T) {
 	kept := map[string]string{}
-	manifests := yaml.NewDecoder(strings.NewReader(renderChart(t, "--set", "persistence.artifacts.enabled=true")))
+	manifests := yaml.NewDecoder(strings.NewReader(renderChart(t, "--set", signedTokens)))
 	for {
 		var object struct {
 			Kind     string `yaml:"kind"`
@@ -163,7 +167,7 @@ func TestHelmKeepsTheVolumesOfTheChart(t *testing.T) {
 			kept[object.Metadata.Name] = object.Metadata.Annotations["helm.sh/resource-policy"]
 		}
 	}
-	if want := map[string]string{"codeq-artifacts": "keep", "codeq-pebble": "keep"}; !maps.Equal(kept, want) {
+	if want := map[string]string{"codeq-pebble": "keep"}; !maps.Equal(kept, want) {
 		t.Errorf("the resource policy of the volume claims is %v, want %v", kept, want)
 	}
 }

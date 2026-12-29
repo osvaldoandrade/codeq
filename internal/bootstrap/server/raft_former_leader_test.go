@@ -107,8 +107,7 @@ func startFormerCluster(t *testing.T) *formerCluster {
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: ids[i], BindAddr: raftPeers[ids[i]], Bootstrap: i == 1, Peers: raftPeers,
 			PeerHTTPAddrs: httpPeers, PeerDialAddrs: dial[ids[i]],
-			MuxEnabled: true, TopicCatalogProtocol: "v1", ScheduleCatalogProtocol: "v1",
-			CommitMS: 10, ApplyTimeoutSeconds: 3,
+			MuxEnabled: true, CommitMS: 10, ApplyTimeoutSeconds: 3,
 		}
 		steadyTimeouts(&cfg.Raft)
 		if i == formerNode {

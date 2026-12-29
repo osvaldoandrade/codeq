@@ -1,6 +1,6 @@
 # ADR 0009: Requeue and delete dead-lettered tasks
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.4
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -186,3 +186,28 @@ Windows that remain, none of them introduced by this ADR:
 - ADR 0003 (binding-scoped tokens; `/admin` refused).
 - ADR 0005 (listing a queue state; the node walk the bulk requeue reuses).
 - Platform ADR-0022 C1.5 (in-process leader forwarding).
+
+## Since then
+
+The code has what this record decides since v0.5.4. Later releases changed these parts:
+
+- **Who may call** (v0.6.0, [ADR 0018](0018-tenant-isolation-and-scopes.md)).
+  `RequireAdmin` gave way to the scope `codeq:dlq:manage`, which an administrator has
+  too. Since v0.8.0 the three operations are in the audit trail.
+- **Refusals** (v0.6.0, [ADR 0017](0017-v1-contract.md)). An unknown task is
+  `404 task_not_found`, with a `message`.
+- **A task that a result has failed** is a dead letter since v0.6.0
+  ([ADR 0016](0016-delivery-accounting.md)) and can be requeued. Only one that an older
+  server has failed in that way gets `409 task_not_in_dlq`.
+- **A requeue also clears** the deferrals, the time of the end and a request to cancel.
+  The log of the attempts stays.
+- **Retention** (v0.7.0, [ADR 0020](0020-enforced-queue-policy.md)) keeps a failed task
+  for 14 days from its failure and removes its entry in the DLQ with it.
+- **A delete also removes** the callbacks of the task (v0.9.0) and, since v0.5.15, the
+  mapping of its deduplication key.
+- **Locks** (v0.6.0, [ADR 0028](0028-one-change-of-a-task-at-a-time.md)). All three
+  operations hold the lock of the task, and so do the retention sweep and a result. That
+  closes the first two of the windows that this record lists. The third, of a replica
+  that lags, is still there.
+- **Gone:** worker subscriptions (v0.9.0), so a requeue only wakes the claims that wait,
+  and the RPCs of the cluster mode and `pkg/persistence` (v0.6.0).

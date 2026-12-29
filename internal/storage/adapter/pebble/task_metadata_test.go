@@ -26,7 +26,7 @@ func labels() map[string]string { return map[string]string{"owner": "billing", "
 
 // labeled is the context of a create with metadata and a trace context.
 func labeled(metadata map[string]string) context.Context {
-	return domain.WithTaskTraceContext(domain.WithTaskMetadata(context.Background(), metadata), labelTraceParent, labelTraceState)
+	return coretask.WithTraceContext(coretask.WithMetadata(context.Background(), metadata), labelTraceParent, labelTraceState)
 }
 
 func expectLabels(t *testing.T, task *domain.Task, when string) {
@@ -139,7 +139,7 @@ func TestReplayedCreateKeepsTheFirstLabels(t *testing.T) {
 			return task
 		}
 		first := create(labeled(labels()))
-		again := create(domain.WithTaskMetadata(context.Background(), map[string]string{"owner": "somebody else"}))
+		again := create(coretask.WithMetadata(context.Background(), map[string]string{"owner": "somebody else"}))
 		if again.ID != first.ID {
 			t.Fatalf("%s: the second create made task %s, want %s", name, again.ID, first.ID)
 		}
@@ -183,7 +183,7 @@ func TestRollingUpgradeReadsTasksOfBothReleases(t *testing.T) {
 	ctx := context.Background()
 	f := newCountFixture(t)
 	const cmd = domain.Command("upgraded")
-	if _, err := f.repo.Enqueue(domain.WithMaxDeferrals(labeled(labels()), 7), cmd, `{"n":1}`, 4, "https://hook.example/done", 9, "", "sync-1", "", time.Time{}, countTenant); err != nil {
+	if _, err := f.repo.Enqueue(coretask.WithMaxDeferrals(labeled(labels()), 7), cmd, `{"n":1}`, 4, "https://hook.example/done", 9, "", "sync-1", "", time.Time{}, countTenant); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	f.deferTask(t, f.claim(t, cmd), 0, coretask.Limits{})

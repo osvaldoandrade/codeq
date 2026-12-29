@@ -21,7 +21,6 @@ services:
       - CODEQ_ENV=dev
       - LOG_LEVEL=debug
       - LOG_FORMAT=text
-      - LOCAL_ARTIFACTS_DIR=/app/.artifacts
       - CONSOLE_ENABLED=${CONSOLE_ENABLED:-true}
       # Webhook receivers on this machine or in this network are welcome.
       - WEBHOOKS_DENY_PRIVATE_NETWORKS=${WEBHOOKS_DENY_PRIVATE_NETWORKS:-false}

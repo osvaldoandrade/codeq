@@ -498,7 +498,7 @@ $ codeq task cleanup --yes -o json
 # Queues
 
 $ codeq queue list
-> GET /v1/codeq/admin/queues?format=list&limit=500
+> GET /v1/codeq/admin/queues?limit=500
 + 200 {"queues":[{"command":"render_video","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20},{"command":"send_mail","ready":0,"delayed":0,"inProgress":0,"dlq":0,"paused":true,"pausedAt":"2026-12-25T10:00:00.4Z","pausedBy":"ops@acme.example","inFlight":0}]}
 1 QUEUE         READY  DELAYED  IN PROGRESS  DLQ  PAUSED
 1 render_video  112    3        20           1    -
@@ -506,14 +506,14 @@ $ codeq queue list
 = 0
 
 $ codeq queue list --cursor q2
-> GET /v1/codeq/admin/queues?cursor=q2&format=list&limit=500
+> GET /v1/codeq/admin/queues?cursor=q2&limit=500
 + 200 {"queues":[{"command":"thumbnails","ready":1,"delayed":0,"inProgress":0,"dlq":0,"paused":false,"inFlight":0}]}
 1 QUEUE       READY  DELAYED  IN PROGRESS  DLQ  PAUSED
 1 thumbnails  1      0        0            0    -
 = 0
 
 $ codeq queue list --all-tenants --limit 2
-> GET /v1/codeq/admin/queues?allTenants=true&format=list&limit=2
+> GET /v1/codeq/admin/queues?allTenants=true&limit=2
 + 200 {"queues":[{"command":"render_video","tenantId":"acme","ready":112,"delayed":3,"inProgress":20,"dlq":1,"paused":false,"inFlight":20},{"command":"render_video","tenantId":"umbrella","ready":0,"delayed":0,"inProgress":0,"dlq":4,"paused":false,"inFlight":0}],"nextCursor":"q2"}
 1 TENANT    QUEUE         READY  DELAYED  IN PROGRESS  DLQ  PAUSED
 1 acme      render_video  112    3        20           1    -

@@ -1,6 +1,6 @@
 # ADR 0008: Client-chosen task IDs
 
-- **Status**: Proposed
+- **Status**: Accepted, and in effect since v0.5.4
 - **Date**: 2026-10-08
 - **Deciders**: @osvaldoandrade (maintainer); proposed by @fernandomarcius
 - **Tracks**: —
@@ -89,3 +89,26 @@ Implementation:
 
 - ADR 0003 for binding namespaces.
 - `repository.ReplayIdempotent` for the cross-tenant rule.
+
+## Since then
+
+The code has what this record decides since v0.5.4. Later releases changed these parts:
+
+- **The look after the leader gate.** The server asks whether the ID exists only once it
+  knows that it leads, since v0.5.16. The releases before it looked first.
+- **In a topic with an absolute deadline** ([ADR 0010](0010-absolute-task-expiry.md),
+  v0.5.6) a repeated create with another command or payload gets `409 task_id_conflict`,
+  one for a task past its deadline `410 task_expired`, and the ID of a task that was
+  retired at its deadline is refused for 48 hours.
+- **How long an ID is taken.** A finished task is kept for 24 hours, and a failed one for
+  14 days, unless the topic says otherwise (v0.7.0,
+  [ADR 0020](0020-enforced-queue-policy.md)).
+- **With a `concurrencyKey`** a server with several shards refuses a `taskId` (v0.7.0).
+- **In a cluster** the answer to a repeated create waits until a majority has confirmed
+  the leader (v0.8.0, [ADR 0028](0028-one-change-of-a-task-at-a-time.md)). A batch holds
+  the locks of all its items until its last commit.
+- **The Go client** gives a `TaskID` to every create that names no key (v0.9.0), so a
+  create that it sends again makes no second task.
+- **The cluster router**, with `ring.Owner` and the field `named` of its request, went
+  away with v0.6.0. On the stream the field is in the package `codeq.producer.v1` since
+  v0.9.0.

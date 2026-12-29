@@ -43,7 +43,6 @@ func newBenchApp(b *testing.B) *server.Application {
 		PersistenceConfig:   pcfg,
 		DefaultLeaseSeconds: 60,
 		RequeueInspectLimit: 50,
-		LocalArtifactsDir:   b.TempDir(),
 		MaxAttemptsDefault:  5,
 		BackoffPolicy:       "fixed",
 		BackoffBaseSeconds:  1,
@@ -161,7 +160,7 @@ func BenchmarkScheduler_CreateOnly(b *testing.B) {
 
 	b.ResetTimer()
 	for range b.N {
-		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, err := a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)
 		}
@@ -174,7 +173,7 @@ func BenchmarkScheduler_CreateClaimComplete(b *testing.B) {
 
 	const prefill = 100
 	for range prefill {
-		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, err := a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("prefill CreateTask: %v", err)
 		}
@@ -182,11 +181,11 @@ func BenchmarkScheduler_CreateClaimComplete(b *testing.B) {
 
 	b.ResetTimer()
 	for range b.N {
-		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
+		_, err := a.Scheduler.CreateTask(ctx, "GENERATE_MASTER", `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)
 		}
-		task, ok, err := a.Scheduler.ClaimTask(ctx, benchWorkerSub, []domain.Command{domain.CmdGenerateMaster}, 60, 0, benchTenant)
+		task, ok, err := a.Scheduler.ClaimTask(ctx, benchWorkerSub, []domain.Command{"GENERATE_MASTER"}, 60, 0, benchTenant)
 		if err != nil || !ok || task == nil {
 			b.Fatalf("ClaimTask: ok=%v err=%v", ok, err)
 		}

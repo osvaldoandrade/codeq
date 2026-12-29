@@ -109,13 +109,11 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 }
 
 // TestAWorkerIsToldWhatItsTokenLacks: a valid token that is no worker's is forbidden,
-// whichever validator has accepted it, and a new one of the same kind would be too. The
-// service with the old name goes on saying that the token is not valid.
+// whichever validator has accepted it, and a new one of the same kind would be too.
 func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 	claim, grant := []string{auth.ScopeClaim}, []string{"render"}
 	anotherScope := producerClaims([]string{auth.ScopeAdmin}, grant)
 	accepted := func(claims *auth.Claims) mapValidator { return mapValidator{tokenOfTest: claims} }
-	notValid := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
 	for name, tc := range map[string]struct {
 		worker mapValidator
 		// producer is nil for a server without one.
@@ -135,25 +133,23 @@ func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 	} {
 		srv := &Server{Validator: tc.worker, ProducerValidator: tc.producer}
 		want := session{ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code, text: tc.lacks.Error()}
-		if got := hello(srv, "", false); got != want {
+		if got := hello(srv, ""); got != want {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
-		}
-		if got := hello(srv, "", true); got != notValid {
-			t.Errorf("%s, on the old name: %+v, want %+v", name, got, notValid)
 		}
 	}
 	// A validator that accepts a token and returns no claims has not said what it lacks.
+	notValid := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
 	for _, srv := range []*Server{
 		{Validator: accepted(nil)},
 		{Validator: mapValidator{}, ProducerValidator: accepted(nil)},
 	} {
-		if got := hello(srv, "", false); got != notValid {
+		if got := hello(srv, ""); got != notValid {
 			t.Errorf("accepted without claims: %+v, want %+v", got, notValid)
 		}
 	}
 	// A token of the worker validator opens the stream with any scope. What the scope does
 	// not cover is refused one by one.
-	if got := hello(&Server{Validator: accepted(anotherScope)}, "", false); got != (session{worker: anotherScope.Subject}) {
+	if got := hello(&Server{Validator: accepted(anotherScope)}, ""); got != (session{worker: anotherScope.Subject}) {
 		t.Errorf("a worker's token with another scope: %+v, want a session", got)
 	}
 }
@@ -210,14 +206,13 @@ type session struct {
 	ends                  codes.Code
 }
 
-// hello opens a stream for a worker of this name, under the name of the service in v1
-// or under the old one.
-func hello(srv *Server, workerID string, old bool) session {
+// hello opens a stream for a worker of this name.
+func hello(srv *Server, workerID string) session {
 	srv.Logger = slog.New(slog.DiscardHandler)
 	stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
 		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
 	}}
-	end := status.Convert(srv.open(stream, old))
+	end := status.Convert(srv.Stream(stream))
 	got := session{ends: end.Code(), text: end.Message()}
 	for _, detail := range end.Details() {
 		if why, ok := detail.(*workerv1.Refusal); ok {
@@ -231,37 +226,37 @@ func hello(srv *Server, workerID string, old bool) session {
 }
 
 // TestASessionActsForAWorkerWithAName: Hello names the worker, or the subject of the
-// token does. A session with neither does not open. v1 has a rule for the name in Hello.
-// The service with the old name takes the ones that it has always taken, and nothing
-// holds the subject to the rule: the issuer of the token chose it.
+// token does. A session with neither does not open. There is a rule for the name in Hello.
+// Nothing holds the subject to it: the issuer of the token chose that name.
 func TestASessionActsForAWorkerWithAName(t *testing.T) {
 	const machine, key = "machine-7", "api-key-1"
 	longest := strings.Repeat("w", domain.MaxWorkerIDLength)
 	is := func(worker string) session { return session{worker: worker} }
-	noName := "a worker token must name its subject, or Hello its worker_id"
-	nameless := session{ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code, text: noName}
-	before := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: noName}
+	nameless := session{
+		ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code,
+		text: "a worker token must name its subject, or Hello its worker_id",
+	}
 	misnamed := session{
 		ends: codes.InvalidArgument, refusal: domain.ErrInvalidRequest.Code,
 		text: "invalid worker_id (use 1 to 255 printable ASCII characters, with no space at either end)",
 	}
 	for _, tc := range []struct {
 		subject, workerID string
-		v1, old           session
+		want              session
 	}{
-		{key, "", is(key), is(key)},
-		{key, machine, is(machine), is(machine)},
-		{"", machine, is(machine), is(machine)},
-		{key, longest, is(longest), is(longest)},
-		{key, longest + "w", misnamed, is(longest + "w")},
-		{key, " " + machine + " ", misnamed, is(machine)},
-		{key, "wörker", misnamed, is("wörker")},
-		{key, "  ", misnamed, is(key)},
-		{"clé", "", is("clé"), is("clé")},
-		{"", "", nameless, before},
-		{"", "  ", misnamed, before},
-		{" ", "", nameless, before},
-		{" ", "\t", misnamed, before},
+		{key, "", is(key)},
+		{key, machine, is(machine)},
+		{"", machine, is(machine)},
+		{key, longest, is(longest)},
+		{key, longest + "w", misnamed},
+		{key, " " + machine + " ", misnamed},
+		{key, "wörker", misnamed},
+		{key, "  ", misnamed},
+		{"clé", "", is("clé")},
+		{"", "", nameless},
+		{"", "  ", misnamed},
+		{" ", "", nameless},
+		{" ", "\t", misnamed},
 	} {
 		claims := producerClaims([]string{auth.ScopeClaim}, []string{"render"})
 		claims.Subject = tc.subject
@@ -269,10 +264,8 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 			"the worker validator accepts it":   {Validator: mapValidator{tokenOfTest: claims}},
 			"the producer validator accepts it": {Validator: mapValidator{}, ProducerValidator: mapValidator{tokenOfTest: claims}},
 		} {
-			for old, want := range map[bool]session{false: tc.v1, true: tc.old} {
-				if got := hello(srv, tc.workerID, old); got != want {
-					t.Errorf("%s, subject %q and worker_id %q, old name %t: %+v, want %+v", name, tc.subject, tc.workerID, old, got, want)
-				}
+			if got := hello(srv, tc.workerID); got != tc.want {
+				t.Errorf("%s, subject %q and worker_id %q: %+v, want %+v", name, tc.subject, tc.workerID, got, tc.want)
 			}
 		}
 	}
@@ -281,7 +274,7 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 // Only a client with a token hears what is wrong with its name.
 func TestTheTokenIsCheckedBeforeTheNameOfTheWorker(t *testing.T) {
 	want := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
-	if got := hello(&Server{Validator: mapValidator{}}, "wörker", false); got != want {
+	if got := hello(&Server{Validator: mapValidator{}}, "wörker"); got != want {
 		t.Errorf("a bad name with a bad token: %+v, want %+v", got, want)
 	}
 }

@@ -88,7 +88,7 @@ func TestEveryDeadLetterIsCopied(t *testing.T) {
 	f.topic(t, "render-dlq", queuetopic.Policy{PriorityTiers: []int{4, 2, 7}, MaxAttempts: 9})
 	labels := map[string]string{"command": "render", "outcome": "copied"}
 	const parent, state = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "vendor=1"
-	ctx = domain.WithTaskTraceContext(domain.WithTaskMetadata(ctx, map[string]string{"owner": "billing"}), parent, state)
+	ctx = coretask.WithTraceContext(coretask.WithMetadata(ctx, map[string]string{"owner": "billing"}), parent, state)
 	for name, tc := range f.failures(t) {
 		t.Run(name, func(t *testing.T) {
 			maxAttempts := 1

@@ -110,8 +110,7 @@ func TestAnEventSaysHowTheTaskEnded(t *testing.T) {
 	}
 	want := `{"id":"` + id + `","type":"task.completed","occurredAt":"2026-12-25T10:02:00Z","tenantId":"acme",` +
 		`"task":{"id":"t-1","command":"invoice.send","status":"COMPLETED","attempts":2,"deferrals":1,"metadata":{"owner":"billing"}},` +
-		`"result":{"a":"<&>","b":9007199254740993},"error":"","artifacts":[{"name":"log","url":"https://files.example/log"}],` +
-		`"taskId":"t-1","eventType":"invoice.send","status":"COMPLETED","completedAt":"2026-12-25T07:01:59.999-03:00"}`
+		`"result":{"a":"<&>","b":9007199254740993},"error":"","artifacts":[{"name":"log","url":"https://files.example/log"}]}`
 	if string(body) != want {
 		t.Fatalf("the body is\n%s\nwant\n%s", body, want)
 	}
@@ -138,8 +137,7 @@ func TestAnEventWithoutAResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, want := range map[string]any{
-		"type": "task.dead_lettered", "taskId": "t-1", "eventType": "invoice.send", "status": "FAILED", "error": "boom",
-		"result": nil, "completedAt": "2026-12-25T10:02:00Z",
+		"type": "task.dead_lettered", "occurredAt": "2026-12-25T10:02:00Z", "error": "boom", "result": nil,
 	} {
 		if value, named := got[field]; !named || value != want {
 			t.Errorf("%s is %v (named: %v), want %v", field, value, named, want)
@@ -172,8 +170,7 @@ func TestAnEventWithoutItsContent(t *testing.T) {
 	}
 	want := `{"id":"evt-1","type":"task.failed","occurredAt":"2026-12-25T10:02:00Z","tenantId":"acme",` +
 		`"task":{"id":"t-1","command":"invoice.send","status":"FAILED","attempts":2,"deferrals":1,"metadata":{}},` +
-		`"result":null,"error":"","artifacts":[],"contentExpired":true,` +
-		`"taskId":"t-1","eventType":"invoice.send","status":"FAILED","completedAt":"2026-12-25T10:02:00Z"}`
+		`"result":null,"error":"","artifacts":[],"contentExpired":true}`
 	if string(bare) != want {
 		t.Errorf("without its content the event is\n%s\nwant\n%s", bare, want)
 	}
@@ -197,7 +194,7 @@ func TestArtifactsAreAList(t *testing.T) {
 		done := held()
 		done.Status = domain.StatusCompleted
 		body, err := NewEvent("evt-1", &done, "", &domain.ResultRecord{Artifacts: tc.artifacts}, ended).Body()
-		if err != nil || !strings.Contains(string(body), `"artifacts":`+tc.want+`,`) {
+		if err != nil || !strings.HasSuffix(string(body), `,"artifacts":`+tc.want+`}`) {
 			t.Errorf("%s: %s, %v; want the artifacts %s", name, body, err, tc.want)
 		}
 	}

@@ -68,8 +68,8 @@ func TestATokenMayKeepTheScopeOfSubscriptions(t *testing.T) {
 
 	alone := s.scopedToken(isoTenantA, []string{scopeOfSubscriptions}, []string{command})
 	s.expect(s.call(http.MethodPost, pathClaim, alone, map[string]any{keyCommands: []string{command}}), http.StatusForbidden, domain.ErrForbidden.Code, "claim with the scope alone")
-	if _, err := s.streamClaim(alone, command); status.Code(err) != codes.Unauthenticated {
-		t.Errorf("claim on the stream with the scope alone: %v, want %s", err, codes.Unauthenticated)
+	if _, err := s.streamClaim(alone, command); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("claim on the stream with the scope alone: %v, want %s", err, codes.PermissionDenied)
 	}
 }
 

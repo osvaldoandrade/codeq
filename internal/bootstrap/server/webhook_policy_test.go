@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -50,12 +49,9 @@ func TestInvalidWebhookSettingStopsTheStart(t *testing.T) {
 		"webhooks.allowedSchemes": {AllowedSchemes: []string{"ftp"}},
 		"webhooks.allowedHosts":   {AllowedHosts: []string{"https://example.com/hook"}},
 	} {
-		dir := t.TempDir()
-		persistence, err := json.Marshal(map[string]string{"path": dir + "/data"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		app, err := NewApplication(&config.Config{PersistenceConfig: persistence, Webhooks: webhooks})
+		cfg := checkable(t)
+		cfg.Webhooks = webhooks
+		app, err := NewApplication(cfg)
 		if err == nil || app != nil || !strings.HasPrefix(err.Error(), name+":") {
 			t.Fatalf("NewApplication with an invalid %s = %v, %v; want an error that names the setting", name, app, err)
 		}

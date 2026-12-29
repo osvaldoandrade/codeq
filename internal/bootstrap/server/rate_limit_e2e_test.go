@@ -14,8 +14,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -60,33 +60,33 @@ func rateLimitHits(t *testing.T, scope, operation string) float64 {
 // ratedStream is a worker stream of the test.
 type ratedStream struct {
 	t      *testing.T
-	stream workerpb.WorkerStream_StreamClient
+	stream workerv1.WorkerStream_StreamClient
 }
 
 func (s *bindingSuite) ratedStream(token string) *ratedStream {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.t.Cleanup(cancel)
-	stream, err := workerpb.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("worker stream: %v", err)
 	}
 	w := &ratedStream{t: s.t, stream: stream}
-	w.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: token}}})
+	w.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}})
 	if ack := w.next().GetHelloAck(); ack == nil {
 		s.t.Fatal("the worker stream did not answer Hello")
 	}
 	return w
 }
 
-func (w *ratedStream) send(ev *workerpb.WorkerEvent) {
+func (w *ratedStream) send(ev *workerv1.WorkerEvent) {
 	w.t.Helper()
 	if err := w.stream.Send(ev); err != nil {
 		w.t.Fatalf("send: %v", err)
 	}
 }
 
-func (w *ratedStream) next() *workerpb.ServerEvent {
+func (w *ratedStream) next() *workerv1.ServerEvent {
 	w.t.Helper()
 	ev, err := w.stream.Recv()
 	if err != nil {
@@ -98,7 +98,7 @@ func (w *ratedStream) next() *workerpb.ServerEvent {
 // ready sends a Ready for one task of command.
 func (w *ratedStream) ready(command string) {
 	w.t.Helper()
-	w.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}}}})
+	w.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}}}})
 }
 
 // task returns the ID of the task that the next event assigns.
@@ -130,7 +130,7 @@ func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 	message := map[string]any{keyPayload: 1}
 
 	s.createTask(first, command)
-	if ack := s.streamCreateTask(second, &producerpb.CreateTask{Seq: 1, Command: command}); !ack.Ok {
+	if ack := s.streamCreateTask(second, &producerv1.CreateTask{Seq: 1, Command: command}); !ack.Ok {
 		t.Fatalf("a create on the stream: %v", ack)
 	}
 	s.expect(s.call(http.MethodPost, publishPath(fanTopic), first, message), http.StatusAccepted, "", "a publish to two subscriptions, which is one request")
@@ -147,7 +147,7 @@ func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 		s.expectRateLimited(refused, "producer", "create_task", label)
 	}
 	s.expectRateLimited(s.call(http.MethodPost, publishPath(fanTopic), first, message), "producer", "publish", "publish")
-	if ack := s.streamCreateTask(first, &producerpb.CreateTask{Seq: 1, Command: command}); ack.Ok || ack.Code != domain.ErrRateLimited.Code {
+	if ack := s.streamCreateTask(first, &producerv1.CreateTask{Seq: 1, Command: command}); ack.Ok || ack.GetRefusal().GetCode() != domain.ErrRateLimited.Code {
 		t.Fatalf("a create on the stream over the rate: %v", ack)
 	}
 	if depth := s.readyDepth(second, command); depth != 6 {
@@ -155,7 +155,7 @@ func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 	}
 
 	s.createTask(s.producerToken(isoTenantB), command)
-	if ack := s.streamCreateTask(s.adminToken(isoTenantB), &producerpb.CreateTask{Seq: 1, Command: command}); !ack.Ok {
+	if ack := s.streamCreateTask(s.adminToken(isoTenantB), &producerv1.CreateTask{Seq: 1, Command: command}); !ack.Ok {
 		t.Fatalf("a create of another tenant: %v", ack)
 	}
 }
@@ -193,7 +193,7 @@ func TestTheClaimsOfATenantShareOneRateE2E(t *testing.T) {
 	id, _ := held.body[keyID].(string)
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", first, map[string]any{}), http.StatusOK, "", "heartbeat")
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/result", first, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "result")
-	stream.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: streamed, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)}}})
+	stream.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: streamed, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)}}})
 	if ev := stream.next(); !ev.GetResultAck().GetOk() {
 		t.Fatalf("got %v, want the ack of the result", ev)
 	}
@@ -256,7 +256,7 @@ func TestAReadyBeyondTheOpenOnesIsRefusedE2E(t *testing.T) {
 	stream := s.ratedStream(s.workerToken(isoTenantA, "worker-1"))
 	stream.ready(command)
 	stream.ready(command)
-	if e := stream.next().GetError(); e.GetCode() != domain.ErrRateLimited.Code {
+	if e := stream.next().GetReadyRefused(); e.GetRefusal().GetCode() != domain.ErrRateLimited.Code {
 		t.Fatalf("a second open Ready: %v", e)
 	}
 	if got := rateLimitHits(t, "worker", "open_ready") - before; got != 1 {

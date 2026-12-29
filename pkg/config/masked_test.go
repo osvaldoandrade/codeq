@@ -29,7 +29,6 @@ func TestMaskedYAMLHidesEverySecret(t *testing.T) {
 	t.Setenv("WORKER_AUTH_CONFIG", `{"keys":{"api-key-SECRET":{"subject":"w"}}}`)
 	path := writeConfig(t, `
 identityServiceUrl: https://svc:url-SECRET@id.example.com/base
-identityServiceApiKey: apikey-SECRET
 webhookHmacSecret: hmac-SECRET
 tracingOtlpEndpoint: https://token-SECRET@collector:4317
 producerAuthProvider: static
@@ -50,13 +49,12 @@ raft:
 		t.Errorf("the output holds a secret:\n%s", out)
 	}
 	for key, want := range map[string]any{
-		"identityServiceApiKey": "***",
-		"webhookHmacSecret":     "***",
-		"producerAuthConfig":    "***",
-		"workerAuthConfig":      "***",
-		"identityServiceUrl":    "https://***@id.example.com/base",
-		"tracingOtlpEndpoint":   "https://***@collector:4317",
-		"producerAuthProvider":  "static",
+		"webhookHmacSecret":    "***",
+		"producerAuthConfig":   "***",
+		"workerAuthConfig":     "***",
+		"identityServiceUrl":   "https://***@id.example.com/base",
+		"tracingOtlpEndpoint":  "https://***@collector:4317",
+		"producerAuthProvider": "static",
 	} {
 		if settings[key] != want {
 			t.Errorf("%s = %v, want %v", key, settings[key], want)

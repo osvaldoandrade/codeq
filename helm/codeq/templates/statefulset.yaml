@@ -88,8 +88,6 @@ spec:
               readOnly: true
             - name: pebble
               mountPath: {{ .Values.persistence.pebble.path }}
-            - name: artifacts
-              mountPath: {{ .Values.config.localArtifactsDir | default "/tmp/codeq-artifacts" }}
             {{- range $listener, $_ := include "codeq.tlsSecrets" . | fromYaml }}
             # The whole directory. Kubernetes does not update a file that is
             # mounted by a subPath, and the server would see no new certificate.
@@ -139,16 +137,14 @@ spec:
         - name: config
           configMap:
             name: {{ include "codeq.configName" . }}
-        {{- range $volume := list "pebble" "artifacts" }}
-        {{- $claim := include "codeq.claimName" (dict "root" $ "volume" $volume) }}
+        {{- $claim := include "codeq.claimName" . }}
         {{- if $claim }}
-        - name: {{ $volume }}
+        - name: pebble
           persistentVolumeClaim:
             claimName: {{ $claim }}
-        {{- else if not (index $.Values.persistence $volume).enabled }}
-        - name: {{ $volume }}
+        {{- else if not .Values.persistence.pebble.enabled }}
+        - name: pebble
           emptyDir: {}
-        {{- end }}
         {{- end }}
         {{- range $listener, $secret := include "codeq.tlsSecrets" . | fromYaml }}
         - name: tls-{{ kebabcase $listener }}
@@ -188,7 +184,8 @@ spec:
   {{- if include "codeq.clustered" . }}
   # Kubernetes makes a claim of each for every pod, called <name>-<pod>, and
   # keeps it when the pod, the StatefulSet or the release is deleted. It accepts
-  # no change to this list in a live release.
+  # no change to this list in a live release, so a cluster that got a volume for
+  # artifacts keeps it, though the server does not use it any more.
   volumeClaimTemplates:
     {{- range $volume := list "pebble" "artifacts" }}
     {{- with index $.Values.persistence $volume }}

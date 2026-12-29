@@ -1,14 +1,11 @@
 package services
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -18,7 +15,6 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
-	"github.com/osvaldoandrade/codeq/internal/providers"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -41,23 +37,19 @@ type ResultsService interface {
 
 type resultsService struct {
 	repo     repository.ResultRepository
-	uploader providers.Uploader
 	callback ResultCallbackService
 	logger   *slog.Logger
 	now      func() time.Time
 	loc      *time.Location
 }
 
-func NewResultsService(repo repository.ResultRepository, uploader providers.Uploader, callback ResultCallbackService, logger *slog.Logger, now func() time.Time, loc *time.Location) ResultsService {
-	return &resultsService{repo: repo, uploader: uploader, callback: callback, logger: logger, now: now, loc: loc}
+// NewResultsService returns the service that takes the results of tasks and reads them.
+func NewResultsService(repo repository.ResultRepository, callback ResultCallbackService, logger *slog.Logger, now func() time.Time, loc *time.Location) ResultsService {
+	return &resultsService{repo: repo, callback: callback, logger: logger, now: now, loc: loc}
 }
 
 // Submit stores the result of a task and finishes it. Whether it may is
 // decided from the task as stored, so the task is read behind the leader gate.
-//
-// Inline artifacts are stored before the commit, after every check that needs
-// none. Their files stay behind when another upload fails, or when the commit is
-// refused, for example because the lease has ended meanwhile.
 func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
 		return nil, err
@@ -92,35 +84,16 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		return nil, refused(span, err)
 	}
 
-	outs, uploads := keptArtifacts(req.Artifacts)
-	for i := range uploads {
-		u := &uploads[i]
-		if u.path, err = artifactPath(taskID, u.Name); err != nil {
-			return nil, refused(span, err)
-		}
-		if u.content, err = s.repo.DecodeBase64(u.ContentBase64); err != nil {
-			return nil, refused(span, domain.ErrInvalidRequest.Withf("artifact %q: 'contentBase64' is not valid base64", u.Name))
-		}
-	}
-	if err := fileAndDirectory(uploads); err != nil {
-		return nil, refused(span, err)
-	}
-
-	if err := s.storeUploads(taskCtx, oneForEachFile(uploads), outs); err != nil {
-		span.RecordError(err)
-		return nil, refused(span, err)
-	}
-
 	rec := domain.ResultRecord{
 		TaskID:      taskID,
 		Status:      req.Status,
 		Result:      req.Result,
 		Error:       req.Error,
-		Artifacts:   outs,
+		Artifacts:   keptArtifacts(req.Artifacts),
 		CompletedAt: s.now().In(s.loc),
 	}
-	// Uploads take time, and the task may be somebody else's by now. The store
-	// looks again before it writes.
+	// The task may be somebody else's by now. The store looks again before it
+	// writes.
 	traceParent, traceState := tracing.TraceContextStrings(taskCtx)
 	finished, err := s.repo.Finish(taskCtx, coretask.Submission{
 		WorkerID: req.WorkerID, TenantID: req.TenantID, Result: rec, TraceParent: traceParent, TraceState: traceState,
@@ -168,61 +141,16 @@ var (
 	errNumberTooLarge = domain.ErrInvalidRequest.Withf("invalid 'result' (a number in it is larger than 1.7976931348623157e308)")
 )
 
-// upload is an inline artifact, whose content is stored before the result.
-type upload struct {
-	domain.ArtifactIn
-	places  []int // of the artifact in the result, several when it is there again
-	path    string
-	content []byte
-}
-
 // keptArtifacts returns the artifacts as the result keeps them, in the order of
-// the request, and the inline ones among them, which have no URL yet. One with
-// neither a link nor a content is left out.
-func keptArtifacts(artifacts []domain.ArtifactIn) (kept []domain.ArtifactOut, inline []upload) {
+// the request. One without a link is left out.
+func keptArtifacts(artifacts []domain.ArtifactIn) []domain.ArtifactOut {
+	kept := make([]domain.ArtifactOut, 0, len(artifacts))
 	for _, a := range artifacts {
-		if a.URL == "" && a.ContentBase64 == "" {
-			continue
+		if a.URL != "" {
+			kept = append(kept, domain.ArtifactOut(a))
 		}
-		if a.URL == "" {
-			inline = append(inline, upload{ArtifactIn: a, places: []int{len(kept)}})
-		}
-		kept = append(kept, domain.ArtifactOut{Name: a.Name, URL: a.URL})
 	}
-	return kept, inline
-}
-
-// storeUploads stores the inline artifacts, five at a time, and fills in where
-// they are in kept. It returns the first failure, after which no upload begins.
-func (s *resultsService) storeUploads(ctx context.Context, uploads []upload, kept []domain.ArtifactOut) error {
-	var running sync.WaitGroup
-	slots := make(chan struct{}, 5)
-	var mu sync.Mutex // over failure
-	var failure error
-	for _, u := range uploads {
-		slots <- struct{}{}
-		running.Go(func() {
-			defer func() { <-slots }()
-			mu.Lock()
-			failed := failure != nil
-			mu.Unlock()
-			if failed {
-				return
-			}
-			url, err := s.uploader.UploadBytes(ctx, u.path, u.ContentType, u.content)
-			if err != nil {
-				mu.Lock()
-				failure = cmp.Or(failure, fmt.Errorf("artifact %s upload: %w", u.Name, err))
-				mu.Unlock()
-				return
-			}
-			for _, place := range u.places {
-				kept[place].URL = url
-			}
-		})
-	}
-	running.Wait()
-	return failure
+	return kept
 }
 
 // validateOutcome checks that a result carries what its status requires, and
@@ -286,9 +214,7 @@ func (s *resultsService) Get(ctx context.Context, taskID string) (*domain.Result
 	return res, task, nil
 }
 
-// BatchSubmit stores the results of several tasks and completes them. A result
-// with inline artifacts is submitted like a single one, and after the others, so
-// that they do not wait for its uploads.
+// BatchSubmit stores the results of several tasks and completes them.
 //
 // Every item has its own answer. The error is for the batch: it is set when no
 // result was stored and this node failed on one, never because items were refused.
@@ -296,7 +222,6 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	responses := make([]domain.BatchSubmitResponse, len(items))
 	submissions := make([]coretask.Submission, 0, len(items))
 	positions := make([]int, 0, len(items)) // of each submission in items
-	var alone []int                         // the items with inline artifacts
 	now := s.now().In(s.loc)
 	traceParent, traceState := tracing.TraceContextStrings(ctx)
 	for i, item := range items {
@@ -310,39 +235,31 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 			responses[i].Err = s.invalidItem(ctx, item, err)
 			continue
 		}
-		artifacts, inline := keptArtifacts(req.Artifacts)
-		if len(inline) > 0 {
-			alone = append(alone, i)
-			continue
-		}
 		submissions = append(submissions, coretask.Submission{WorkerID: req.WorkerID, TenantID: req.TenantID, Result: domain.ResultRecord{
 			TaskID:      item.TaskID,
 			Status:      req.Status,
 			Result:      req.Result,
 			Error:       req.Error,
-			Artifacts:   append([]domain.ArtifactOut{}, artifacts...),
+			Artifacts:   keptArtifacts(req.Artifacts),
 			CompletedAt: now,
 		}, TraceParent: traceParent, TraceState: traceState})
 		positions = append(positions, i)
 	}
-	if len(submissions) == 0 && len(alone) == 0 {
+	if len(submissions) == 0 {
 		return responses, nil
 	}
 
 	completed := 0
 	var failure error // of this node, which answers for a batch it stored nothing of
-	refuse := func(i int, err error) {
-		responses[i].Err = err
-		// A batch without a leader is sent to the new one, all of it. One of which
-		// something may be stored is not, so any other failure comes first.
-		if nodeFailed(err) && (failure == nil || errors.Is(failure, domain.ErrLeaderUnavailable)) {
-			failure = err
-		}
-	}
 	callbackCtx := context.WithoutCancel(ctx)
 	for j, finished := range s.repo.FinishMany(ctx, submissions) {
-		if finished.Err != nil {
-			refuse(positions[j], expiredIsUnknown(finished.Err))
+		if err := expiredIsUnknown(finished.Err); err != nil {
+			responses[positions[j]].Err = err
+			// A batch without a leader is sent to the new one, all of it. One of which
+			// something may be stored is not, so any other failure comes first.
+			if nodeFailed(err) && (failure == nil || errors.Is(failure, domain.ErrLeaderUnavailable)) {
+				failure = err
+			}
 			continue
 		}
 		completed++
@@ -352,15 +269,6 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		if s.callback != nil && !finished.CallbackStored {
 			s.callback.Send(callbackCtx, *finished.Task, submissions[j].Result)
 		}
-	}
-	for _, i := range alone {
-		result, err := s.Submit(ctx, items[i].TaskID, items[i].SubmitResultRequest)
-		if err != nil {
-			refuse(i, err)
-			continue
-		}
-		completed++
-		responses[i].Result = result
 	}
 	if completed > 0 {
 		return responses, nil

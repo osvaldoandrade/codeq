@@ -24,7 +24,7 @@ import (
 
 const (
 	service = "codeq.test.v1.Stream"
-	oldName = "test.Stream" // of the same service
+	another = "codeq.test.v1.Another"
 	second  = time.Second
 
 	serving    = healthgrpc.HealthCheckResponse_SERVING
@@ -32,7 +32,7 @@ const (
 	unknown    = healthgrpc.HealthCheckResponse_SERVICE_UNKNOWN
 )
 
-// listener is a server with one service under two names, and a client of it.
+// listener is a server with two services, and a client of it.
 type listener struct {
 	healthgrpc.HealthClient
 	t      *testing.T
@@ -49,7 +49,7 @@ func with(t *testing.T, test func(l *listener)) {
 		l := &listener{t: t, srv: grpc.NewServer()}
 		l.ready.Store(true)
 		l.leads.Store(true)
-		for _, name := range []string{service, oldName} {
+		for _, name := range []string{service, another} {
 			l.srv.RegisterService(&grpc.ServiceDesc{ServiceName: name, HandlerType: (*any)(nil)}, nil)
 		}
 		l.health = health.Register(l.srv, func(ctx context.Context) bool {
@@ -108,18 +108,18 @@ func (l *listener) told(stream healthgrpc.Health_WatchClient, want healthgrpc.He
 // The server as a whole, which has the empty name, is serving on a follower too.
 func TestAServiceIsServingWhereAStreamCanWork(t *testing.T) {
 	with(t, func(l *listener) {
-		l.is(serving, "", service, oldName)
+		l.is(serving, "", service, another)
 		l.leads.Store(false) // no need to wait: this is asked every time
 		l.is(serving, "")
-		l.is(notServing, service, oldName)
+		l.is(notServing, service, another)
 		l.ready.Store(false)
 		time.Sleep(second)
-		l.is(notServing, "", service, oldName)
+		l.is(notServing, "", service, another)
 		l.leads.Store(true)
-		l.is(notServing, "", service, oldName)
+		l.is(notServing, "", service, another)
 		l.ready.Store(true)
 		time.Sleep(second)
-		l.is(serving, "", service, oldName)
+		l.is(serving, "", service, another)
 
 		_, err := l.Check(l.t.Context(), &healthgrpc.HealthCheckRequest{Service: "codeq.test.v1.Other"})
 		if status.Code(err) != codes.NotFound {
@@ -197,7 +197,7 @@ func TestANodeThatLeavesSaysSoAtOnce(t *testing.T) {
 		}
 		l.asked.Store(0)
 		time.Sleep(time.Hour)
-		l.is(notServing, "", service, oldName)
+		l.is(notServing, "", service, another)
 		if asked := l.asked.Load(); asked != 0 {
 			l.t.Errorf("the node was checked %d times, and nothing depends on it any more", asked)
 		}
