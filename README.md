@@ -213,25 +213,26 @@ when it was created, claimed and completed. All modes have one shard:
 
 | Mode                     | `fsyncOnCommit`   | Tasks per second |
 |--------------------------|-------------------|------------------|
-| Single node, gRPC stream | `false` (default) | **16,200**       |
-| 3-node Raft, gRPC stream | `true` (default)  | **6,100**        |
-| 3-node Raft, gRPC stream | `false`           | **6,400**        |
-| 3-node Raft, HTTP REST   | `true` (default)  | **1,900**        |
-| 3-node Raft, HTTP REST   | `false`           | **3,900**        |
+| Single node, gRPC stream | `false` (default) | **19,400**       |
+| 3-node Raft, gRPC stream | `true` (default)  | **9,000**        |
+| 3-node Raft, gRPC stream | `false`           | **8,800**        |
+| 3-node Raft, HTTP REST   | `true` (default)  | **2,000**        |
+| 3-node Raft, HTTP REST   | `false`           | **4,200**        |
 
-Each figure is the median of three runs on 2026-12-25 on one of GitHub's runners
-(`ubuntu-latest`) with 4 virtual processors (Intel Xeon Platinum 8573C) and 16 GB of
-memory, where a sync takes 0.5 to 1 ms.
+Each figure is the median of three runs of v0.9.0 on 2026-12-29 on one of GitHub's
+runners (`ubuntu-latest`) with 4 virtual processors (Intel Xeon Platinum 8573C) and
+16 GB of memory, where a sync takes 0.4 to 1 ms.
 
 Raft costs more than half of the throughput of a single node: every write goes to a
 majority over `:7000`, and each node writes it twice, to the replicated log and to
 the state. By default it also waits for three syncs, one after the other. Requests
-that are under way at the same time share them, so they cost little over gRPC, where
-the benchmark has hundreds, and half of the throughput over HTTP, where it has 32
-clients that wait for each answer. Three nodes on one drive are the worst case for
-that drive, because their syncs wait for each other. On a slower disk more is lost:
-where a sync took 1.2 to 1.5 ms, 71% of the throughput was left over gRPC and 30% over
-HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
+that are under way at the same time share them. Over gRPC, where the benchmark has
+hundreds, they cost nothing that it could measure on this disk, and over HTTP, where
+it has 32 clients that wait for each answer, half of the throughput. Three nodes on
+one drive are the worst case for that drive, because their syncs wait for each other.
+On a slower disk more is lost: where a sync took 1 to 1.6 ms, 65% of the throughput
+was left over gRPC and 28% over HTTP
+([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
 
 Pick Raft when you need fault tolerance (`f = 1` with `N = 3`), and a single node when
 you need the most throughput on one machine.

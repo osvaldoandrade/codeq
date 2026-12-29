@@ -36,24 +36,46 @@ Three nodes with one shard, in tasks per second:
 
 | Disk | A sync takes | gRPC, `false` | gRPC, `true` | HTTP, `false` | HTTP, `true` |
 | --- | --- | --- | --- | --- | --- |
-| The machine's own | 0.5 to 1 ms | 6,400 | 6,100 (96%) | 3,900 | 1,900 (48%) |
-| 0.3 ms for every write | 1.2 to 1.5 ms | 7,900 | 5,600 (71%) | 3,800 | 1,100 (30%) |
-| 1 ms for every write | 3.9 to 4.7 ms | 7,900 | 3,000 (38%) | 3,700 | 440 (12%) |
+| The machine's own | 0.4 to 1 ms | 8,800 | 9,000 (103%) | 4,200 | 2,000 (48%) |
+| 0.3 ms for every write | 1 to 1.6 ms | 12,300 | 8,000 (65%) | 4,300 | 1,200 (28%) |
+| 1 ms for every write | 3.1 to 4.3 ms | 12,100 | 4,100 (34%) | 4,300 | 450 (10%) |
 
-A single node did 16,200 tasks per second over gRPC on the same machine, with
+A single node did 19,400 tasks per second over gRPC on the same machine, with
 `fsyncOnCommit: false`.
 
-Each figure is the median of three runs on 2026-12-25 on a GitHub-hosted runner of
-the type `ubuntu-latest`, with 4 virtual processors (Intel Xeon Platinum 8573C) and
-16 GB of memory. The two slower disks are in memory and take a set time for every
-read and write, with ext4 on them. With their own disks, runners with other
-processors kept 86% to 88% over gRPC and 62% to 65% over HTTP.
+Each figure is the median of three runs of v0.9.0 on 2026-12-29 on a GitHub-hosted
+runner of the type `ubuntu-latest`, with 4 virtual processors (Intel Xeon Platinum
+8573C) and 16 GB of memory. The two slower disks are in memory and take a set time
+for every read and write, with ext4 on them. The time of a sync is that of the middle
+half of the syncs under these loads: a quarter of them were faster, and a quarter
+slower.
+
+Other runners on the same day, with their own disks:
+
+| Processor | Single node | gRPC, `false` | gRPC, `true` | HTTP, `false` | HTTP, `true` |
+| --- | --- | --- | --- | --- | --- |
+| Intel Xeon Platinum 8573C | 19,400 | 8,400 | 7,500 (89%) | 4,300 | 1,900 (46%) |
+| AMD EPYC 7763 | 16,300 | 9,600 | 8,900 (93%) | 3,200 | 1,900 (60%) |
+| AMD EPYC 7763 | 16,200 | 9,300 | 9,000 (96%) | 3,300 | 1,900 (59%) |
+| AMD EPYC 9V74 | 22,300 | 8,800 | 9,000 (102%) | 4,900 | 2,000 (41%) |
+| AMD EPYC 9V74 | 21,900 | 9,200 | 6,700 (73%) | 4,700 | 1,200 (27%) |
+
+The processor decides what a single node does, and what a cluster does over HTTP
+without the syncs. With the syncs it is the disk, and the disk of a runner is not
+always the same: on those with an EPYC 9V74 the three runs with the syncs over gRPC
+were between 2,500 and 10,700 tasks per second on one, and between 4,100 and 7,300
+on the other. On the disks in memory the three runs of a figure were at most 12%
+apart on every runner.
 
 - **Many requests at once make the syncs cheap.** A write waits for three syncs, one
   after the other, and as a rule for the end of the three before them. Writes that
   arrive meanwhile share the next three. So a load of hundreds of requests at once
-  loses little, and a client that waits for each answer feels every sync: on the
-  second disk a request over HTTP took about 9 ms instead of 3 ms.
+  loses the least, and a client that waits for each answer feels every sync: on the
+  second disk a request over HTTP took about 9 ms instead of 2.5 ms.
+- **Without the syncs a disk can still hold a cluster back.** On the disk of this
+  runner the cluster was no faster over gRPC without them: 8,800 and 9,000 tasks per
+  second are within what three runs differ by. On the disks in memory it did 12,300
+  without them.
 - **A batch waits like a single request.** All that it creates, claims or submits in a
   shard is written together. Three nodes on a Mac, where a sync takes long, answered a
   create after 32 ms, a batch of 10 creates after 32 ms and one of 50 after 37 ms. A
@@ -136,10 +158,10 @@ Tasks per second with and without that, on disks that take 0.3 ms for every writ
 | 3 | 2 | 4 | 4,800 | 6,200 | 1,230 | 1,250 |
 | 3 | 2 | 8 | 3,100 | 5,700 | 1,170 | 1,260 |
 
-Each figure is the median of five runs on 2026-12-28 on a runner with 4 virtual
-processors (AMD EPYC 9V74). Every node had `fsyncOnCommit: true`, a process of its own
-and a disk of its own. With 2 processors each process could run on two of the four, and
-two of the three nodes of a cluster shared theirs.
+Each figure is the median of five runs on 2026-12-28, before v0.9.0, on a runner with
+4 virtual processors (AMD EPYC 9V74). Every node had `fsyncOnCommit: true`, a process
+of its own and a disk of its own. With 2 processors each process could run on two of
+the four, and two of the three nodes of a cluster shared theirs.
 
 - **Without the additional thread the figures swing.** On two processors a node with
   three shards did 630 tasks per second over HTTP in one run and 3,500 in another. With

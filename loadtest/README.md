@@ -150,7 +150,10 @@ PHASE8_SHARDS=4 PHASE6_BATCH=32 PHASE6_PROD_BATCH=8 \
 ```
 
 Here a producer creates 8 tasks with a request. A worker asks for 32 at a time, and
-tells the server in one message what became of those that ended together.
+tells the server in one message what became of those that ended together. With v0.9.0
+that made 25,300 tasks per second on the runner of
+[performance](../docs/performance.md#a-cluster-with-and-without-the-syncs), where a
+single node did 19,400 with one shard and one task for each request.
 
 The same command writes CPU, alloc, block, and mutex profiles to
 `/tmp/codeq-profiles/`:
