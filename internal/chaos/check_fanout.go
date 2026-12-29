@@ -260,14 +260,14 @@ func (c *checker) checkSameAnswer(m *message, fan *fanOut) {
 const ruleAnswerChanged = "publish-answer-changed"
 
 // ruleForgotten names what a server does that looks for the tasks of a message only
-// in the queues of the subscriptions that its topic has now. Such a server does not
-// name the task of a subscription that was deleted since, where no task that it does
-// find tells it of that one. When all subscriptions that got a message are gone, it
-// takes a repeat for a new message: it answers that nobody has it, or gives it to the
-// subscriptions that came later. The tasks of the first publish are still there, so
-// docs/subscriptions.md promises the first answer and no new recipient. It has a
-// name of its own because it is one defect, which the rules beside it would report
-// in three ways.
+// in the queues of the subscriptions that its topic has now, as v0.9.0 did (#1005).
+// Such a server does not name the task of a subscription that was deleted since,
+// where no task that it does find tells it of that one. When all subscriptions that
+// got a message are gone, it takes a repeat for a new message: it answers that nobody
+// has it, or gives it to the subscriptions that came later. The tasks of the first
+// publish are still there, so docs/subscriptions.md promises the first answer and no
+// new recipient. It has a name of its own because it is one defect, which the rules
+// beside it would report in three ways.
 const ruleForgotten = "repeat-forgot-the-message"
 
 // forgot reports whether a later answer differs from the first one as it does when

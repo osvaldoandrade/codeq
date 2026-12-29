@@ -2,12 +2,18 @@ package pebble
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -217,5 +223,83 @@ func BenchmarkLockTask(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		db.lockTask(ids[i%len(ids)]).Unlock()
+	}
+}
+
+// BenchmarkPublishLooksForItsCopies measures what a publish with an ID of the
+// publisher's pays to learn whether the message was published before (#1005): one
+// iterator over the task IDs that begin like its copies, on each shard. The store
+// has many other tasks, on disk. For comparison it reads one ID that is not there,
+// which is what a create with a 'taskId' does.
+//
+// Run: go test -run '^$' -bench BenchmarkPublishLooksForItsCopies -benchmem ./internal/storage/adapter/pebble/
+func BenchmarkPublishLooksForItsCopies(b *testing.B) {
+	for _, tasks := range []int{10_000, 1_000_000} {
+		b.Run(fmt.Sprintf("%d tasks", tasks), func(b *testing.B) {
+			db, err := Open(Options{Path: b.TempDir()})
+			if err != nil {
+				b.Fatalf("open: %v", err)
+			}
+			defer db.Close()
+			repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+			publisher := NewPublisher(nil, repo)
+			body, err := sonic.Marshal(&domain.Task{Command: "GENERATE_MASTER", Payload: `{"x":1}`, Status: domain.StatusCompleted, TenantID: "acme"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			batch := db.Raw().NewBatch()
+			for n := range tasks {
+				if err := batch.Set(KeyTask(uuid.NewString()), body, nil); err != nil {
+					b.Fatal(err)
+				}
+				if n%10_000 == 9_999 || n == tasks-1 {
+					if err := batch.Commit(pebbledb.NoSync); err != nil {
+						b.Fatal(err)
+					}
+					batch = db.Raw().NewBatch()
+				}
+			}
+			known := fanout.Message{ID: "order-4711", TenantID: "acme", Topic: "events", Payload: `{"x":1}`}
+			for n := range 16 {
+				sub := queuetopic.Subscription{Name: fmt.Sprintf("consumer-%02d", n), Command: queuetopic.SubscriptionCommand("events", fmt.Sprintf("consumer-%02d", n))}
+				copied, err := sonic.Marshal(known.Copy(sub, nil, time.Now()))
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := db.Set(KeyTask(fanout.CopyID(known.ID, sub.Name)), copied); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := db.Raw().Flush(); err != nil {
+				b.Fatal(err)
+			}
+
+			b.Run("a message that was never published", func(b *testing.B) {
+				b.ReportAllocs()
+				for i := range b.N {
+					w := &publish{Publisher: publisher, m: fanout.Message{ID: "invoice-" + strconv.Itoa(i), TenantID: "acme", Topic: "events"}, copies: map[string]*domain.Task{}}
+					if looked, err := w.search(repo); err != nil || looked != 0 {
+						b.Fatalf("looked at %d IDs, %v", looked, err)
+					}
+				}
+			})
+			b.Run("a message with 16 copies", func(b *testing.B) {
+				b.ReportAllocs()
+				for range b.N {
+					w := &publish{Publisher: publisher, m: known, copies: map[string]*domain.Task{}}
+					if looked, err := w.search(repo); err != nil || looked != 16 || len(w.copies) != 16 {
+						b.Fatalf("looked at %d IDs and found %d copies, %v", looked, len(w.copies), err)
+					}
+				}
+			})
+			b.Run("one read of an ID that is not there", func(b *testing.B) {
+				b.ReportAllocs()
+				for i := range b.N {
+					if _, err := db.Get(KeyTask("invoice-" + strconv.Itoa(i) + ":consumer-00")); !errors.Is(err, ErrNotFound) {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
 	}
 }

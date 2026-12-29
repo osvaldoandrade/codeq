@@ -648,16 +648,28 @@ func publishThroughFaults(s *scenario) {
 // are deleted. A topic takes sixteen, and every one that stays is one more task for
 // each message, so they must not pile up. What is not deleted in time is left to the
 // client that changes the subscriptions.
+//
+// When they are gone the messages are sent a third time. Their tasks are still
+// there, so the answer is the first one once more, with the task of a subscription
+// that is deleted, and nobody who has come since gets the message (#1005).
 func (s *scenario) betweenRounds() {
 	pick := newPicker(s.rng, s.work.nodes)
-	for _, spec := range s.again {
-		s.work.publish(s.api, "nemesis", pick, s.rng, spec)
+	again := func() {
+		for _, spec := range s.again {
+			s.work.publish(s.api, "nemesis", pick, s.rng, spec)
+		}
 	}
+	again()
+	gone := len(s.passed) > 0
 	for _, sub := range s.passed {
 		s.work.fan.change(sub, func(sub *subscribed) { sub.unwanted = true })
 		if !s.work.unsubscribe(s.api, "nemesis", pick, s.rng, sub, retireWithin) {
 			s.t.Logf("%s was not deleted within %s; tasks kept waiting in its queue, or no node took the request", sub.command(), retireWithin)
+			gone = false
 		}
+	}
+	if gone {
+		again()
 	}
 	s.again, s.passed = nil, nil
 }
@@ -755,10 +767,13 @@ func (s *scenario) meanwhile(send func(a *api) Op) <-chan Op {
 
 // publishWhileApart sends messages to the nodes that are left if the shards have
 // their leaders on different nodes now, which is how a fault leaves them more often
-// than not. One node has to lead the first shard and every shard that gets a task of
-// a message. Until then a publish is refused and nothing is stored
+// than not. A message with an ID of the publisher's may have been published before,
+// and a task of it can be on any shard, so it needs one node that leads them all. One
+// that the server names needs the first shard and those that get a task of it. Until
+// a node has what a publish needs, the publish is refused and nothing is stored
 // (docs/subscriptions.md, "Several shards"), or it is answered publish_incomplete and
-// a repeat completes it. It returns the messages, to be sent again.
+// a repeat completes it. Each node gets a message of either kind. It returns the
+// messages that somebody can send again.
 func (s *scenario) publishWhileApart(round int, nodes []string) []publishSpec {
 	if s.cluster.shards <= 1 {
 		return nil
@@ -771,7 +786,9 @@ func (s *scenario) publishWhileApart(round int, nodes []string) []publishSpec {
 	var answers []<-chan Op
 	for i, node := range slices.Concat(nodes, nodes) {
 		spec := publishSpec{Key: fmt.Sprintf("apart-%03d-%d", round, i), Topic: topicFan, Odd: i%2 == 0}
-		spec.MessageID = "m-" + spec.Key
+		if i < len(nodes) {
+			spec.MessageID = "m-" + spec.Key
+		}
 		specs = append(specs, spec)
 		answers = append(answers, s.meanwhile(func(a *api) Op { return a.Publish("nemesis", node, spec) }))
 	}
@@ -780,20 +797,27 @@ func (s *scenario) publishWhileApart(round int, nodes []string) []publishSpec {
 	// the requests came.
 	still := s.leadersApart(0)
 	told := map[string]int{}
-	for _, answer := range answers {
+	for i, answer := range answers {
 		op := <-answer
 		told[string(op.Outcome)+" "+op.Error]++
+		if specs[i].MessageID == "" && op.Published != nil {
+			specs[i].MessageID = op.Published.MessageID
+		}
 	}
+	// A message that the server was to name, and whose publish no answer has named,
+	// cannot be sent again: a repeat would be another message.
+	sent := len(specs)
+	specs = slices.DeleteFunc(specs, func(spec publishSpec) bool { return spec.MessageID == "" })
 	if still == nil {
-		s.t.Logf("the shards had their leaders on different nodes (%v), and no longer when %d messages had been sent; they count for nothing", led, len(specs))
+		s.t.Logf("the shards had their leaders on different nodes (%v), and no longer when %d messages had been sent; they count for nothing", led, sent)
 		return specs
 	}
-	s.apart += len(specs)
+	s.apart += sent
 	var how []string
 	for _, answer := range sortedKeys(told) {
 		how = append(how, fmt.Sprintf("%d %s", told[answer], strings.TrimSpace(answer)))
 	}
-	s.t.Logf("%d messages arrived while the shards had their leaders on different nodes (%v): %s", len(specs), led, strings.Join(how, ", "))
+	s.t.Logf("%d messages arrived while the shards had their leaders on different nodes (%v): %s", sent, led, strings.Join(how, ", "))
 	return specs
 }
 

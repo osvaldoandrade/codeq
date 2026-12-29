@@ -362,17 +362,208 @@ func TestPublishAfterEveryCopyIsGone(t *testing.T) {
 		t.Run(store, func(t *testing.T) {
 			f := newFanned(t, shards, "audit", "billing", "crm")
 			first := f.publish(message("m-1"))
-			f.remove("m-1:audit", "m-1:billing")
-			f.unsubscribe("crm") // its copy stays, a worker may hold it
+			f.unsubscribe("crm")
 			f.subscribe("late", nil)
+			f.remove("m-1:audit", "m-1:billing", "m-1:crm")
 			if again := f.publish(message("m-1")); receivers(again) != "audit billing late" || again.Stored != 3 || again.Repeated {
 				t.Errorf("published %+v", again)
 			}
-			// The subscription is back and finds its copy of the first message, which
-			// does not say who got the second one.
+			// The subscription is back. The message that it got is gone, and the one
+			// of now was not for it.
 			f.subscribe("crm", nil)
 			if again := f.publish(message("m-1")); receivers(again) != "audit billing late" || again.Stored != 0 || !again.Repeated {
 				t.Errorf("the repeat of the second message: %+v, the first one was %+v", again, first)
+			}
+		})
+	}
+}
+
+// A message is known by its copies, whatever subscriptions the topic has by then. A
+// repeat finds them when the subscriptions they are for are deleted, one after the
+// other and then all of them, and gives nothing to a subscription that has come
+// since (#1005). With several shards every copy is on a shard of its own here, and
+// the one that was stored last is deleted first: nothing that is left on the other
+// shards says that this one was stored.
+func TestRepeatFindsTheCopiesOfDeletedSubscriptions(t *testing.T) {
+	for store, shards := range fannedOn {
+		t.Run(store, func(t *testing.T) {
+			f, id := newFanned(t, shards, "audit", "billing", "search"), "m-1"
+			if shards > 1 {
+				id = f.idFor([]string{"audit"}, []string{"billing"}, []string{"search"})
+			}
+			first := f.publish(message(id))
+			before := f.stored()
+			for _, since := range []struct {
+				what string
+				do   func()
+			}{
+				{"the subscription whose copy was stored last is deleted", func() { f.unsubscribe("search") }},
+				{"two of them are deleted", func() { f.unsubscribe("audit") }},
+				{"all of them are deleted", func() { f.unsubscribe("billing") }},
+				{"another subscription has come", func() { f.subscribe("late", nil) }},
+				{"one of them is there again", func() { f.subscribe("audit", nil) }},
+			} {
+				since.do()
+				if again := f.publish(message(id)); !slices.Equal(again.Tasks, first.Tasks) || again.Stored != 0 || !again.Repeated {
+					t.Errorf("%s: the repeat is answered %+v, want the tasks of %+v", since.what, again, first)
+				}
+			}
+			if after := f.stored(); !reflect.DeepEqual(after, before) {
+				t.Errorf("the repeats changed the tasks from %v to %v", before, after)
+			}
+
+			other := message(id)
+			other.Payload = `{"n":2}`
+			f.refused(other, domain.ErrTaskIDConflict, "another payload under the ID of a message whose subscriptions are gone")
+
+			// The ID is free when the last task of the message is gone.
+			f.remove(id+":audit", id+":billing", id+":search")
+			if out := f.publish(message(id)); receivers(out) != "audit late" || out.Stored != 2 || out.Repeated {
+				t.Errorf("the tasks of the message are gone: %+v", out)
+			}
+		})
+	}
+}
+
+// A leader of v0.9.0 took a repeat for a new message when the subscriptions of the
+// first publish were gone, and stored it for the subscriptions of then. Nothing is
+// stored differently since, so both are there after an upgrade: a repeat names the
+// copies of both, stores nothing, and gives the message to nobody who came later.
+func TestRepeatAfterAnOlderLeaderForgotTheMessage(t *testing.T) {
+	for store, shards := range fannedOn {
+		t.Run(store, func(t *testing.T) {
+			f, m := newFanned(t, shards, "audit"), message("m-1")
+			f.publish(m)
+			f.unsubscribe("audit")
+			f.subscribe("late", nil)
+			again := m.Copy(f.subscribed("late"), fanout.Recipients{{"late"}}, time.Now())
+			body, err := json.Marshal(again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.shard(again.ID).Set(KeyTask(again.ID), body); err != nil {
+				t.Fatal(err)
+			}
+			f.subscribe("later", nil)
+			before := f.stored()
+			if out := f.publish(m); receivers(out) != "audit late" || out.Stored != 0 || !out.Repeated {
+				t.Errorf("the repeat after the upgrade: %+v", out)
+			}
+			if after := f.stored(); !reflect.DeepEqual(after, before) {
+				t.Errorf("the repeat changed the tasks from %v to %v", before, after)
+			}
+		})
+	}
+}
+
+// A task is a copy of a message by what it says of itself, and not by its ID. A task
+// that somebody created with such an ID, a message that is named after this one, and a
+// message with the same ID in another topic change nothing for a repeat, as long as
+// none of them has an ID that a copy of this one still needs.
+func TestOtherTasksThatBeginLikeAMessage(t *testing.T) {
+	for store, shards := range fannedOn {
+		t.Run(store, func(t *testing.T) {
+			f := newFanned(t, shards, "audit", "gone")
+			first := f.publish(message("m-1"))
+			f.unsubscribe("gone")
+			if _, err := f.create("m-1:ghost", "jobs"); err != nil {
+				t.Fatal(err)
+			}
+			if out := f.publish(message("m-1:audit")); receivers(out) != "audit" {
+				t.Fatalf("a message that is named like a copy of another one: %+v", out)
+			}
+			storeTopic(t, f.topics, namedTopic(t, "acme", "returns", testPolicy(0)))
+			sub, err := queuetopic.NewSubscription("acme", "returns", "gone", testPolicy(0), nil, testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storeSubscription(t, f.topics, sub)
+			elsewhere := message("m-2")
+			elsewhere.Topic = "returns"
+			f.publish(elsewhere)
+			f.subscribe("late", nil)
+
+			if again := f.publish(message("m-1")); !slices.Equal(again.Tasks, first.Tasks) || again.Stored != 0 {
+				t.Errorf("the repeat is answered %+v, want the tasks of %+v", again, first)
+			}
+			// The topic has no subscription of that name, so the copy of the other
+			// topic's message keeps nothing from being stored and is none of this one.
+			if out := f.publish(message("m-2")); receivers(out) != "audit late" || out.Stored != 2 {
+				t.Errorf("a message with the ID of one in another topic: %+v", out)
+			}
+		})
+	}
+}
+
+// lookedAt returns how many task IDs a publish of m looks at, on all shards together,
+// when it looks for copies whose subscriptions are gone.
+func (f *fanned) lookedAt(m fanout.Message) int {
+	f.t.Helper()
+	w := &publish{Publisher: f.publisher, m: m, copies: map[string]*domain.Task{}}
+	total := 0
+	for _, shard := range f.publisher.shards {
+		looked, err := w.search(shard)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		total += looked
+	}
+	return total
+}
+
+// put stores something under the ID of a task, as another tenant would have it.
+func (f *fanned) put(ids ...string) {
+	f.t.Helper()
+	for _, id := range ids {
+		if err := f.shard(id).Set(KeyTask(id), fmt.Appendf(nil, `{"id":%q,"tenantId":"umbrella"}`, id)); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// The tasks are stored by their IDs, so the copies of a message are next to each
+// other. A publish reads them and nothing else: no task with another ID, and of the
+// tasks that are named after the message one for each name. When there are more of
+// those than a message can have copies, it does not read on.
+func TestPublishReadsOnlyWhatBeginsLikeItsCopies(t *testing.T) {
+	for store, shards := range fannedOn {
+		t.Run(store, func(t *testing.T) {
+			f := newFanned(t, shards, "audit", "billing", "gone")
+			for n := range 2000 {
+				f.put(fmt.Sprintf("job-%04d", n), fmt.Sprintf("m-%04d:audit", n))
+			}
+			if looked := f.lookedAt(message("m-new")); looked != 0 {
+				t.Errorf("a message that was never published: %d IDs were looked at, want none", looked)
+			}
+			f.publish(message("m-1"))
+			f.unsubscribe("gone")
+			if looked := f.lookedAt(message("m-1")); looked != 3 {
+				t.Errorf("a message with three copies: %d IDs were looked at", looked)
+			}
+
+			// Three hundred tasks that are named after the message, under three names.
+			parts := map[string]bool{}
+			for n := range 100 {
+				for _, part := range []string{"a", "b", "c"} {
+					id := fmt.Sprintf("m-1:%s:%03d", part, n)
+					f.put(id)
+					parts[fmt.Sprintf("%s on shard %d", part, f.tasks.shardOf(id))] = true
+				}
+			}
+			if looked := f.lookedAt(message("m-1")); looked != 3+len(parts) {
+				t.Errorf("with 300 tasks named after it under three names: %d IDs were looked at, want the three copies and %d names", looked, len(parts))
+			}
+			if again := f.publish(message("m-1")); receivers(again) != "audit billing gone" || again.Stored != 0 {
+				t.Errorf("the repeat: %+v", again)
+			}
+
+			// One more name than a publish looks at, on every shard.
+			for n := range shards * (maxAlike + 1) * 2 {
+				f.put(fmt.Sprintf("m-9:x%05d", n))
+			}
+			f.refused(message("m-9"), domain.ErrTaskIDConflict, "too many task IDs begin with the ID of the message")
+			if looked := f.lookedAt(message("m-1")); looked != 3+len(parts) {
+				t.Errorf("the tasks named after another message cost this one %d looks", looked)
 			}
 		})
 	}

@@ -181,21 +181,25 @@ get an answer to it.
 
 - The first publish decides who gets the message. A subscription that was created
   later, or that has another filter now, gets nothing from a repeat.
-- That holds as long as the subscriptions that got the message are still there, because
-  the server knows a message by their tasks. The task of a subscription that was
-  deleted since is missing in the answer to a repeat, although the task is still there.
-  When every subscription that got the message is deleted, a repeat is a new message:
-  the subscriptions of now get it, also one that was created after the first publish.
-  So do not delete a subscription while its messages may still be published again
-  ([#1005](https://github.com/osvaldoandrade/codeq/issues/1005)).
+- The server knows a message by its tasks, whatever has become of the subscriptions.
+  The answer to a repeat has the task of a subscription that was deleted since, as long
+  as that task is there. While one task of the message is left, no subscription that
+  came later gets it, also when every subscription of the first publish is deleted.
 - The ID with another payload or other metadata answers `409 task_id_conflict`, and
   nothing is stored. The other fields of a repeat are not compared.
 - Use an ID for one message only, in all topics of the tenant. The IDs of the
   tasks, `<messageId>:<subscription>`, are among those of all other tasks: when
   another task has one of them, the answer is `409 task_id_conflict` as well.
-- An ID is free again when all tasks of the message are gone, which is some time
-  after they were finished ([retention](../README.md#queue-topic-administration)). A
-  message that reached nobody leaves nothing, so its ID is free at once.
+- An ID is free again when all tasks of the message are gone: some time after they
+  were finished ([retention](../README.md#queue-topic-administration)), or when their
+  subscriptions were [deleted](#deleting) with `purge=true` while they waited. A message
+  that reached nobody leaves nothing, so its ID is free at once.
+- The server finds the tasks of a message by their IDs, which begin with
+  `<messageId>:`. The IDs of other tasks and of other messages may begin in the same
+  way: `order-1:eu` is a message of its own, and its tasks are none of `order-1`. A
+  publish looks at up to 1,024 such IDs on a shard. When there are more, it answers
+  `409 task_id_conflict`. So do not make the ID of one message, with a colon behind it,
+  the beginning of the IDs of thousands of others.
 - On a server with [several shards](#several-shards) a repeat can store a task again
   that is gone already. So do not wait with it until the first tasks are.
 
@@ -233,12 +237,20 @@ than 16 MiB of payload together.
   that cannot complete the message yet, because a queue is full for example, gets
   `publish_incomplete` again, and the message says why.
 - The subscriptions that the first publish found are the ones that get the message
-  from a repeat. One that was deleted in the meantime does not.
-- In Raft mode one node has to lead the first shard, which has the subscriptions, and
-  every shard that gets a task of the message. The nodes
+  from a repeat. Every task of the message records them, so a repeat knows them from
+  any task that is left, also when the subscription of that task is gone. It stores
+  the message for those of them that lack it and are still there. One that was deleted
+  in the meantime gets nothing, and neither does one that came later. When no task is
+  left, the ID is [free](#repeating-a-publish), and a repeat is a new message.
+- In Raft mode a message with a `messageId` of yours needs one node that leads every
+  shard. A task of an earlier publish of it can be on any of them, and only the node
+  that leads a shard knows what is there. A message that the server names was never
+  published before: it needs the first shard, which has the subscriptions, and every
+  shard that gets a task of it. The nodes
   [see to that](cluster-operations.md#one-leader-for-every-shard) within about 8 seconds
   after a failure. Until then the answer is `503 leader_unavailable`, and nothing is
-  stored.
+  stored: a repeat never answers `202` with a part of the tasks because it could not
+  look at a shard.
   With `raft.keepLeadersTogether: false` the leaders stay apart, and most messages are
   refused: do not turn it off when you publish to topics.
 - A task that was finished, and removed by the retention of its subscription, looks
