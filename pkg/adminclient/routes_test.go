@@ -25,10 +25,8 @@ import (
 // their parameters, and laterTypes the schemas that it does not have as the types are here.
 // They come with other changes, and a test fails when an entry is not needed any more.
 var (
-	laterCalls = []string{
-		"putTopicSubscription", "getTopicSubscription", "listTopicSubscriptions", "deleteTopicSubscription", "whoAmI",
-	}
-	laterTypes = []string{"TopicSubscription", "SubscriptionFilter", "Identity"}
+	laterCalls = []string{"whoAmI"}
+	laterTypes = []string{"Identity"}
 )
 
 // route is a call of the client and the operation that it is for.

@@ -24,7 +24,7 @@ func Errors(tb testing.TB) map[string]*domain.Error {
 		domain.ErrLeaderForwardInterrupted, domain.ErrLeaderUnavailable, domain.ErrNotLeader, domain.ErrAuthUnavailable,
 		domain.ErrFeatureUnavailable, domain.ErrNotReady, domain.ErrLeaderForwardTimeout, domain.ErrOutcomeUnknown,
 		domain.ErrMemberRefused, domain.ErrQuorumAtRisk, domain.ErrMemberNotReady, domain.ErrBackupInProgress,
-		domain.ErrLeadershipSplit,
+		domain.ErrLeadershipSplit, domain.ErrSubscriptionInUse, domain.ErrPublishIncomplete,
 	}
 	codes := domain.ErrorCodes()
 	errs := make(map[string]*domain.Error, len(all))
