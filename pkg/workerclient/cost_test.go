@@ -146,7 +146,7 @@ func (s *loop) work(tb testing.TB, h Handler, onSettled func(Task, error)) {
 // the client allocates for it. These bounds have room for a quarter more than it does, and
 // hold what was won against the 54 objects that a task once took, and the 41 of a task
 // that was claimed with others. A worker with an OnSettled has a goroutine for the calls
-// of each claim, which costs three objects more.
+// of each claim, which costs two objects more.
 func TestWhatATaskCostsAWorker(t *testing.T) {
 	result := map[string]any{"ok": true}
 	handler := func(context.Context, Task) Result { return Completed(result) }
@@ -154,7 +154,7 @@ func TestWhatATaskCostsAWorker(t *testing.T) {
 		tasks     int // of a claim
 		onSettled func(Task, error)
 		most      float64 // objects for each task
-	}{{1, nil, 27}, {32, nil, 16}, {1, func(Task, error) {}, 30}} {
+	}{{1, nil, 27}, {32, nil, 16}, {1, func(Task, error) {}, 29}} {
 		s := newLoop(c.tasks)
 		s.work(t, handler, c.onSettled)
 		for range 20 {
