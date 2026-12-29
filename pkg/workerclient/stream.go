@@ -31,7 +31,7 @@ type overStream struct {
 	// take makes the worker hold the tasks that have come, and giveBack returns those that
 	// no place waits for.
 	take     func([]*workerv1.Task) []*holding
-	giveBack func([]*holding)
+	giveBack func(got []*holding, reason string)
 	// run ends when the run is to stop, and unhook ends what the transport does about
 	// that.
 	run    context.Context
@@ -112,7 +112,16 @@ func (t *overStream) claimWhile(ctx context.Context, meanwhile func()) ([]*holdi
 	}
 	t.wait(came)
 	if meanwhile != nil {
+		// It is the owner's logger, at the least, that meanwhile can call, and that can end
+		// the goroutine. Nobody waits at came then.
+		returned := false
+		defer func() {
+			if !returned {
+				t.left(came)
+			}
+		}()
 		meanwhile()
+		returned = true
 	}
 	select {
 	case got := <-came:
@@ -131,6 +140,22 @@ func (t *overStream) claimWhile(ctx context.Context, meanwhile func()) ([]*holdi
 		return got.tasks, got.err
 	default:
 		return nil, nil
+	}
+}
+
+// left takes a place away that waits for a task and whose goroutine is gone. The Ready
+// that it has sent is one that has nobody waiting from now on, and the tasks that have
+// come for it go back.
+func (t *overStream) left(came chan claimed) {
+	t.Lock()
+	if i := slices.Index(t.waiting, came); i >= 0 {
+		t.waiting = slices.Delete(t.waiting, i, i+1)
+	}
+	t.Unlock()
+	select {
+	case got := <-came:
+		t.giveBack(got.tasks, noPlace)
+	default:
 	}
 }
 
@@ -312,7 +337,7 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 // says next.
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
 	if got := (claimed{tasks: t.take(tasks), err: err}); !t.answered(l, got) {
-		t.giveBack(got.tasks)
+		t.giveBack(got.tasks, noPlace)
 	}
 }
 

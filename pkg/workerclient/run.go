@@ -170,11 +170,13 @@ func await(done, cut <-chan struct{}, d time.Duration) {
 //
 // A place has one goroutine, in which its handlers run as well. When the run waits no
 // longer for a handler, or a handler ends the goroutine, another goroutine goes on with
-// the place, so that a handler that does not return holds up nothing but itself.
+// the place, so that a handler that does not return holds up nothing but itself. When
+// something else of the owner's ends the goroutine, the place is given up: see fallen.
 type place struct {
 	run *run
-	// left is told when the place is not needed any more.
+	// left is told when the place is not needed any more, once.
 	left *sync.WaitGroup
+	gone sync.Once
 	// gathers is the transport, if the endings of several tasks travel together on it.
 	gathers gatherer
 
@@ -221,20 +223,28 @@ func (p *place) work() {
 	var kept [stackInUse]byte
 	inUse(&kept)
 	// calls is the ending that a handler fills which this goroutine has called and which
-	// has not returned.
+	// has not returned. returns says that the goroutine ends because the place has no
+	// use for it, and not because something has ended it.
 	var calls *ending
-	defer func() { p.fallen(calls) }()
+	returns := false
+	defer func() {
+		if !returns {
+			p.fallen(calls)
+		}
+	}()
 	concluded := p.concluded
 	for {
 		for p.next < len(p.tasks) {
 			h, room := p.tasks[p.next], &p.endings[p.next]
 			p.next++
 			if !p.handle(h, room, p.next < len(p.tasks), &calls) {
+				returns = true
 				return
 			}
 		}
 		p.tasks, p.next = p.run.claim(p.gathers, concluded, p.tell()), 0
 		if len(p.tasks) == 0 {
+			returns = true
 			p.leave()
 			return
 		}
@@ -262,8 +272,11 @@ func (p *place) handle(h *holding, room *ending, more bool, calls **ending) (min
 	r := p.run
 	switch {
 	case h.isLost() != nil:
-		r.log.Warn("workerclient: the lease of a task was lost before its handler began", h.attrs(h.isLost())...)
+		// The task is let go before the log has it, which is the owner's and can end the
+		// goroutine.
+		lost := h.attrs(h.isLost())
 		h.release()
+		r.log.Warn("workerclient: the lease of a task was lost before its handler began", lost...)
 		return true
 	case r.stopping.Err() != nil:
 		*room = ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}
@@ -349,19 +362,38 @@ func (p *place) abandon() {
 	}()
 }
 
-// fallen is called when the goroutine of a place ends, with the ending that a handler
-// fills which it has called and which has not returned. If there is one, the handler has
-// ended the goroutine, as a test does that fails, and the place goes on in another
-// goroutine with what the handler has left.
+// fallen is called when something has ended the goroutine of a place, with the ending
+// that a handler fills which it has called and which has not returned.
+//
+// If there is one, it is the handler that has ended the goroutine, as a test does that
+// fails, and the place goes on in another goroutine with what the handler has left.
+//
+// Otherwise it was something else of the owner's that the place has called: the transport
+// or the token source of a claim over HTTP, or the logger. The place is given up, as it
+// would be the same again, and another goroutine sees to what it has begun.
 func (p *place) fallen(e *ending) {
-	if e == nil || !p.busy.CompareAndSwap(e, nil) {
-		return
+	switch {
+	case e == nil:
+		go p.giveUp()
+	case p.busy.CompareAndSwap(e, nil):
+		go func() {
+			e.of.end(nil)
+			p.note(p.run.checked(e), false)
+			p.work()
+		}()
 	}
-	go func() {
-		e.of.end(nil)
-		p.note(p.run.checked(e), false)
-		p.work()
-	}()
+}
+
+// giveUp ends a place whose goroutine is gone. The tasks that it has claimed and not begun
+// go back, the server hears of those that are done, and the place waits for the answers as
+// it would have.
+func (p *place) giveUp() {
+	defer p.leave() // whatever else ends this goroutine too
+	rest := p.tasks[p.next:]
+	p.next = len(p.tasks)
+	p.run.giveBack(rest, noPlace)
+	p.tell()
+	p.concluded()
 }
 
 // note takes note of how a task has ended. With ahead the server is told at once, of this
@@ -438,26 +470,31 @@ func (p *place) tell() (now time.Time) {
 // concluded returns when the server has answered everything about the tasks of the place,
 // and their owner knows of it. The place calls it once its next claim is under way.
 func (p *place) concluded() {
+	// The endings are not the place's to tell any more, whatever ends this goroutine.
+	ended := p.ended
+	p.ended = nil
 	switch {
-	case len(p.ended) == 0:
+	case len(ended) == 0:
 	case p.run.cfg.OnSettled == nil:
-		p.run.concludeAll(p.gathers, &p.told, p.ended, &p.settling)
+		p.run.concludeAll(p.gathers, &p.told, ended, &p.settling)
 	default:
 		// What the owner of the client does there is not done in the goroutine of the
 		// place: a test that fails ends its goroutine.
-		p.settling.Go(func() { p.run.concludeAll(p.gathers, &p.told, p.ended, &p.settling) })
+		p.settling.Go(func() { p.run.concludeAll(p.gathers, &p.told, ended, &p.settling) })
 	}
 	p.settling.Wait()
-	clear(p.ended)
-	p.ended = p.ended[:0]
+	clear(ended)
+	p.ended = ended[:0]
 }
 
 // leave is called when the place is not needed any more.
 func (p *place) leave() {
-	if p.lull != nil {
-		p.lull.Stop()
-	}
-	p.left.Done()
+	p.gone.Do(func() {
+		if p.lull != nil {
+			p.lull.Stop()
+		}
+		p.left.Done()
+	})
 }
 
 // claim returns the next tasks of a place, and none when the run stops. It calls
@@ -565,10 +602,10 @@ func (r *run) take(got []delivery) []*holding { return r.held.take(r, got) }
 // takeOff is take for the tasks that a stream has brought.
 func (r *run) takeOff(tasks []*workerv1.Task) []*holding { return r.held.takeOff(r, tasks) }
 
-// giveBack returns tasks to the server that no place waits for.
-func (r *run) giveBack(got []*holding) {
+// giveBack returns tasks to the server that no place takes, for this reason.
+func (r *run) giveBack(got []*holding, reason string) {
 	for _, h := range got {
-		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: noPlace}}) })
+		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: reason}}) })
 	}
 }
 
