@@ -218,6 +218,8 @@ func (r *run) newPlace(left *sync.WaitGroup) *place {
 // work runs the handlers of a place from where it is, until the run stops or another
 // goroutine has the place.
 func (p *place) work() {
+	var kept [stackInUse]byte
+	inUse(&kept)
 	// calls is the ending that a handler fills which this goroutine has called and which
 	// has not returned.
 	var calls *ending
@@ -240,6 +242,18 @@ func (p *place) work() {
 		p.endings = make([]ending, len(p.tasks))
 	}
 }
+
+// stackInUse is how much of its stack a place has in use while it waits for tasks. The
+// collector halves a stack of which less than a quarter is in use, and the next handler
+// that needs more has it grown again: that is a copy of the stack after every collection,
+// for every place. With this much in use a stack stays at 8 kilobytes, which is enough to
+// encode a result.
+const stackInUse = 2 << 10
+
+// inUse does nothing with a part of the stack, so that the compiler leaves it there.
+//
+//go:noinline
+func inUse(*[stackInUse]byte) {}
 
 // handle runs the handler for a task and takes note of how it has ended, in room. more
 // says that the claim has brought other tasks, which come after this one. It reports
