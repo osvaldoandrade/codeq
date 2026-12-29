@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -124,11 +124,11 @@ func TestTheServerReadsAsFarAsTheProducerReadsItsAnswers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				before := runtime.NumGoroutine()
+				before := goroutines.Count()
 				stream, _, ended := openLiveStream(t, &quickCreator{}, tc.message, messages)
 				synctest.Wait()
 				// The count is that of the whole process, so it has some room.
-				if more := runtime.NumGoroutine() - before; more > crew.PerStream+50 {
+				if more := goroutines.Count() - before; more > crew.PerStream+50 {
 					t.Fatalf("%d goroutines for a stream that nobody reads, want about %d", more, crew.PerStream)
 				}
 				for i := range messages {

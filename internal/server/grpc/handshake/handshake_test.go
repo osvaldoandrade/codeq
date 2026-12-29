@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -21,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
+	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -105,13 +105,13 @@ func withEachServer(t *testing.T, test func(c client)) {
 func TestAStreamThatSaysNothingEnds(t *testing.T) {
 	const streams = 500
 	withEachServer(t, func(c client) {
-		before, began := runtime.NumGoroutine(), time.Now()
+		before, began := goroutines.Count(), time.Now()
 		silent := make([]grpc.ClientStream, streams)
 		for i := range silent {
 			silent[i] = c.open(c.t.Context())
 		}
 		synctest.Wait()
-		if open := runtime.NumGoroutine() - before; open < streams {
+		if open := goroutines.Count() - before; open < streams {
 			c.t.Fatalf("%d goroutines for %d streams; the servers have not got them", open, streams)
 		}
 		for i, stream := range silent {
@@ -126,7 +126,7 @@ func TestAStreamThatSaysNothingEnds(t *testing.T) {
 		}
 		synctest.Wait()
 		// The count is that of the whole process, so it has some room.
-		if left := runtime.NumGoroutine() - before; left > 50 {
+		if left := goroutines.Count() - before; left > 50 {
 			c.t.Errorf("%d goroutines are left of %d streams that have ended", left, streams)
 		}
 	})
