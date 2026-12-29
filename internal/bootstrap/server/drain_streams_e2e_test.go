@@ -73,8 +73,13 @@ func clientsOnStreams(t *testing.T, n *versionNode) (awaitEnd func()) {
 	session := connectProducer(t, n)
 	return func() {
 		t.Helper()
-		if err := <-ran; !errors.Is(err, workerclient.ErrDraining) {
-			t.Errorf("Run = %v, want ErrDraining", err)
+		select {
+		case err := <-ran:
+			if !errors.Is(err, workerclient.ErrDraining) {
+				t.Errorf("Run = %v, want ErrDraining", err)
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("nobody has told the worker to leave")
 		}
 		wait.Until(t, wait.DefaultTimeout, "the producer to be told to leave", func() bool {
 			_, err := session.Produce(t.Context(), producerclient.CreateRequest{Command: "NOTHING", Payload: []byte(`1`)})
