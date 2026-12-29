@@ -31,6 +31,10 @@ The topic has to exist. The name of a subscription follows the rule of a topic
 name: up to 63 lowercase letters, digits and dashes, with a letter or a digit at
 both ends.
 
+`codeq topic subscription` has [a command](cli.md#codeq-topic-subscription-apply) for each
+of the routes, and `codeq apply` takes [a file](cli.md#topics-and-schedules-in-a-file) with
+topics and their subscriptions.
+
 ```bash
 curl -X PUT http://localhost:8080/v1/codeq/admin/topics/orders/subscriptions/billing \
   -H 'Authorization: Bearer <admin-token>' \
@@ -87,6 +91,8 @@ curl -X POST http://localhost:8080/v1/codeq/topics/orders/publish \
 `202` means that every one of these tasks is stored. A message goes to the
 subscriptions that exist when it is published. When there are none, or no filter
 accepts the message, `tasks` is empty and nothing is kept of it.
+[`codeq topic publish`](cli.md#codeq-topic-publish) does the same from a terminal or a
+script.
 
 The body has the fields of a create, with `messageId` for `taskId` and without
 `command`:
