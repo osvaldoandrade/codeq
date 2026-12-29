@@ -59,7 +59,6 @@ func TestAHandlerRunsInASpanOfItsTask(t *testing.T) {
 		"failed":                  {Failed("no such order"), codes.Error, "no such order"},
 		"nacked":                  {Nack(5, "busy"), codes.Error, "busy"},
 		"given back":              {Defer(5, "no room"), codes.Unset, ""},
-		"abandoned":               {Abandon(), codes.Unset, ""},
 		"cancelled":               {Cancelled(), codes.Unset, ""},
 		"nacked without a reason": {NackWithBackoff(""), codes.Error, ""},
 		"without a result":        {Result{}, codes.Error, errMissingResult.Error()},

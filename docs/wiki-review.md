@@ -370,7 +370,7 @@ Sous itself was not checked.
   - L5, L56: every create counts for the [rate limit](limits.md#rate-limits).
   - L25 to L32, L64 to L133, L151, L153: `Produce` and `ProduceBatch` are methods of the
     client since v0.9.0. It connects at the first call and again after an outage. `Connect`
-    and `Session` are deprecated.
+    and `Session` are gone since v1.0.0.
   - L155: the client sends a create again that got no answer, under the same ID.
   - L159: a refused create is a `*domain.Error`, and `domain.CodeOf` reads its code.
   - streams (L3, L22), limits (L97, L111, L131, L141), metrics (L161), webhooks
@@ -379,7 +379,7 @@ Sous itself was not checked.
   Replace: [README](../README.md#go-sdk).
   - L42, L52: there are seven results. `Defer` is the one for a task that the handler
     did not try, and it uses up no attempt.
-  - L50: `Abandon` is deprecated, and `Defer(0, "")` does the same. A worker that stops
+  - L50: `Abandon` is gone since v1.0.0, and `Defer(0, "")` does the same. A worker that stops
     gives back by itself what its handlers have not done.
   - L9: the commands come with each claim and not with `Hello`.
   - L11: a claim waits until there is a task. Nothing polls.
@@ -530,7 +530,7 @@ Sous itself was not checked.
     `raft.leaderLeaseMS`, `raft.commitMS` and `raft.applyTimeoutSeconds`.
   - L41: `raft.commitMS` batches nothing. It decides how soon followers hear of a
     commit when nothing else is written.
-  - L27: `IdleBackoff` has no effect since v0.9.0. Before that it was the pause after a
+  - L27: `IdleBackoff` is gone since v1.0.0. Before v0.9.0 it was the pause after a
     claim that failed. A worker with an empty queue does not poll.
   - timers (L35, L37, L39, L61), limits (L23, L61), lease (L23, L25), shards (L11,
     L61), crash (L13).

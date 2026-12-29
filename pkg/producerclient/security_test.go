@@ -95,15 +95,6 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 			case !strings.Contains(err.Error(), "the last try: ") && !errors.As(err, new(*producerclient.AddressError)):
 				t.Errorf("Produce returned %v, want why there is no connection", err)
 			}
-			if tc.cfg.Addr != "" {
-				sess, err := c.Connect(ctx)
-				if (err == nil) != tc.connects {
-					t.Errorf("Connect returned %v, want a session = %v", err, tc.connects)
-				}
-				if err == nil {
-					_ = sess.Close()
-				}
-			}
 			if complained := strings.Contains(log.String(), "is not encrypted"); complained != tc.complains {
 				t.Errorf("logged %q, want a warning = %v", log.String(), tc.complains)
 			}

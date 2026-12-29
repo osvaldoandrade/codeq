@@ -533,15 +533,6 @@ func claimedOnStream(p *workerv1.Task) time.Time {
 	return timeOf(p.GetUpdatedAt())
 }
 
-// leaseText returns the end of the lease of a task as HTTP has it, or nothing when it has
-// none.
-func leaseText(p *workerv1.Task) string {
-	if until := p.GetLeaseUntil(); until != nil {
-		return until.AsTime().Format(time.RFC3339Nano)
-	}
-	return ""
-}
-
 func timeOf(t *timestamppb.Timestamp) time.Time {
 	if t == nil {
 		return time.Time{}
@@ -549,7 +540,7 @@ func timeOf(t *timestamppb.Timestamp) time.Time {
 	return t.AsTime()
 }
 
-// taskOnStream returns the task that the stream has assigned, but for its LeaseUntil.
+// taskOnStream returns the task that the stream has assigned.
 func taskOnStream(p *workerv1.Task) Task {
 	task := Task{
 		ID:               p.GetId(),

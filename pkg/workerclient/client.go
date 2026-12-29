@@ -186,11 +186,6 @@ type Config struct {
 
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
-
-	// IdleBackoff has no effect.
-	//
-	// Deprecated: the client chooses its pauses itself. v1.0.0 removes IdleBackoff.
-	IdleBackoff time.Duration
 }
 
 var (
@@ -203,12 +198,6 @@ var (
 	// longer the worker's, because the server has not heard from the worker for as
 	// long as the lease, or because the task was deleted.
 	ErrLeaseLost = errors.New("workerclient: the lease of the task is lost")
-
-	// ErrDraining was what Run returned when its node stopped.
-	//
-	// Deprecated: Run goes on at another node, and never returns it. v1.0.0 removes
-	// ErrDraining.
-	ErrDraining = errors.New("workerclient: the server hands out no more tasks on this stream")
 )
 
 // AddressError says that the address in the Config is wrong: it is none, or something else

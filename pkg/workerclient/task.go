@@ -27,12 +27,7 @@ type Task struct {
 	MaxDeferrals int
 	TenantID     string
 	Webhook      string
-	// LeaseUntil is when the lease of the task ended as it was delivered.
-	//
-	// Deprecated: the client renews the lease, so this is never the time at which
-	// it ends. v1.0.0 removes LeaseUntil.
-	LeaseUntil string
-	CreatedAt  time.Time
+	CreatedAt    time.Time
 	// ExpiresAt is the absolute deadline of the task. Most tasks have none.
 	ExpiresAt *time.Time
 	// Metadata is what the producer says about the task next to its payload. It is
@@ -115,7 +110,6 @@ func taskOf(t *domain.Task) Task {
 		MaxDeferrals:     t.MaxDeferrals,
 		TenantID:         t.TenantID,
 		Webhook:          t.Webhook,
-		LeaseUntil:       t.LeaseUntil,
 		CreatedAt:        t.CreatedAt,
 		ExpiresAt:        t.ExpiresAt,
 		Metadata:         t.Metadata,

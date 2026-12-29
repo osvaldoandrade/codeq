@@ -84,7 +84,6 @@ func TestEndingsOnTheStream(t *testing.T) {
 		"nack with backoff":           {NackWithBackoff("busy"), nack(&workerv1.Nack{Backoff: true, Reason: "busy"})},
 		"defer":                       {Defer(30, "no room"), giveBack(&workerv1.Defer{DelaySeconds: 30, Reason: "no room"})},
 		"defer with a negative delay": {Defer(-1, ""), giveBack(&workerv1.Defer{})},
-		"abandon":                     {Abandon(), giveBack(&workerv1.Defer{})},
 	} {
 		told, err := c.result.outcome()
 		if err != nil {
@@ -102,15 +101,14 @@ func TestATaskArrivesWhole(t *testing.T) {
 	at := time.Date(2026, 12, 25, 10, 0, 0, 5, time.UTC)
 	sent := &workerv1.Task{
 		Id: "t-1", Command: "render", Payload: []byte(`{"page":1}`), Priority: 3, Webhook: "https://example.com/hook",
-		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantId: "tenant", LeaseUntil: timestamppb.New(time.Date(2026, 12, 25, 10, 1, 0, 0, time.UTC)),
+		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantId: "tenant",
 		CreatedAt: timestamppb.New(at), ExpiresAt: timestamppb.New(at.Add(time.Hour)), Metadata: map[string]string{"owner": "billing"},
 		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2, MessageId: "order-1", Subscription: "print",
 		DeadLetter: &workerv1.DeadLetter{SourceCommand: "draw", TaskId: "t-0", Attempts: 5, Error: "no disk", FailedAt: timestamppb.New(at), Path: []string{"order", "print"}},
 	}
-	// The second of two tasks has the text of its lease from the first.
 	r := &run{handling: t.Context()}
-	taken := r.takeOff([]*workerv1.Task{{LeaseUntil: sent.LeaseUntil}, sent})
-	onStream := taken[1].task
+	taken := r.takeOff([]*workerv1.Task{sent})
+	onStream := taken[0].task
 	onStream.run, onStream.delivery = nil, 0
 	for _, h := range taken {
 		h.release()
@@ -118,7 +116,7 @@ func TestATaskArrivesWhole(t *testing.T) {
 	deadline := at.Add(time.Hour)
 	overHTTP := taskOf(&domain.Task{
 		ID: "t-1", Command: "render", Payload: `{"page":1}`, Priority: 3, Webhook: "https://example.com/hook",
-		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantID: "tenant", LeaseUntil: "2026-12-25T10:01:00Z",
+		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantID: "tenant",
 		CreatedAt: at, ExpiresAt: &deadline, Metadata: map[string]string{"owner": "billing"},
 		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2, MessageID: "order-1", Subscription: "print",
 		DeadLetter: &domain.DeadLetter{SourceCommand: "draw", TaskID: "t-0", Attempts: 5, Error: "no disk", FailedAt: at, Path: []domain.Command{"order", "print"}},
