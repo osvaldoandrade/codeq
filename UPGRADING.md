@@ -758,3 +758,196 @@ No incompatible changes.
   If a client of yours already sends one of them, delete it from the request, or let the
   client follow `nextCursor` until an answer has none. Without them nothing changes
   ([#887](https://github.com/osvaldoandrade/codeq/issues/887)).
+
+## 0.9.0-rc.1
+
+### What breaks in this release
+
+- The gauge `codeq_queue_depth` is gone, as v0.8.0 announced. Use
+  `sum by (command) (codeq_queue_tasks{state="ready"})`, which has the same numbers and
+  is there since v0.8.0. Look for the old name in your dashboards and alerts before you
+  upgrade, because an alert on a metric that does not exist never fires
+  ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+- `limits.maxSubscriptionsPerTopic` (`LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC`) bounds how
+  many subscriptions a topic can have, as v0.8.0 announced. A server does not start
+  with a value over 100, and `0` means 16 and no longer no limit. If you have set it,
+  lower it to 100 or less before you upgrade, or delete it
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- The server no longer calls a worker when a queue has a task:
+  `POST /v1/codeq/workers/subscriptions` and
+  `POST /v1/codeq/workers/subscriptions/{id}/heartbeat`, which v0.8.0 deprecated,
+  answer `404`. Before you upgrade, let your workers claim with `waitSeconds` or
+  open a worker stream: both get a task as soon as there is one.
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  shows how to change over, and how v0.8.0 tells whether a worker still subscribes.
+  The `webhook` of a task, which gets the result, stays
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The server does not start with `subscriptionMinIntervalSeconds` or
+  `subscriptionCleanupIntervalSeconds`, as a key or as a variable
+  (`SUBSCRIPTION_MIN_INTERVAL_SECONDS`, `SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS`),
+  whatever the value. Delete them before you upgrade; `codeq-server --validate`
+  names the ones you have. The Helm charts before v0.8.0 always write both, so
+  upgrade the chart no later than the server. The new chart refuses values that
+  have one of them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The scope `codeq:subscribe` opens nothing any more. Tokens may keep it, but the
+  token of a producer that has no other worker scope can no longer open a worker
+  stream, where it could do nothing: its `Hello` gets `Unauthenticated`
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- What the subscriptions have stored is deleted once every node runs this release
+  and the cluster is at
+  [version 4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  also after the restore of an older backup. The log says so once
+  (`codeq_worker_subscriptions_removed`)
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- `kind="queue_ready"` of the metric `codeq_webhook_deliveries_total` and
+  `operation="queue_ready"` of `codeq_rate_limit_hits_total` are gone. Delete the
+  panels and alerts that select them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- `SubscriptionMinIntervalSeconds` and `SubscriptionCleanupIntervalSeconds` of
+  `config.Config`, `domain.Subscription` and `auth.ScopeSubscribe` are gone. A Go
+  program that names one of them does not compile: delete what uses them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The gRPC streams have new names with a version, `codeq.worker.v1.WorkerStream` and
+  `codeq.producer.v1.ProducerStream`. Their `.proto` files are under
+  [`api/proto`](https://github.com/osvaldoandrade/codeq/tree/main/api/proto). v0.9.0
+  still serves the old names, `workerpb.WorkerStream` and `producerpb.ProducerStream`,
+  as before, so no client has to change with this upgrade. v1.0.0 removes them. If you
+  generated a client from the old files, generate it from the new ones once every node
+  runs v0.9.0, because an older server does not know the new names. Three things are
+  different there: how a refusal looks, the end of a lease, which is a time and not a
+  text, and a node that leads no shard, which ends the stream
+  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- The CLI has no identity service built in. `codeq auth login` asks for the address when
+  neither `--iam-base-url`, `CODEQ_IAM_BASE_URL` nor the profile has one, and fails when
+  there is nobody to ask. `codeq init` goes on without it. If a script logs in on a new
+  machine, let it name the address
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- What a command prints when it fails is another text. It was the answer of the server,
+  twice. Now it is one line with the code, the message, the HTTP status and the ID of
+  the request, and one more where there is something to do about it. The exit status is
+  still `1`. A script that took the JSON out of the text can look for the code alone,
+  such as `task_not_found`
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq worker start` needs the scope `codeq:nack` to give a task back, which is what
+  it does without `--ack`. It needed `codeq:abandon`. Add the scope to the token before
+  you upgrade the CLI
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq worker start` ends with the exit status `1` when the server refuses its token
+  or what it asks for, also when that happens while it runs. It went on for ever with a
+  warning. If something restarts the command when it fails, give that a pause and an
+  alert ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- The CLI follows no redirect of the server or of the identity service, because it would
+  take the token or the password along. The error names the address. Set it in
+  `--base-url`, in `CODEQ_BASE_URL` or in the profile
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `GET /v1/codeq/admin/queues` always answers with a list that has one entry for each
+  queue. v0.8.0 does so for `format=list` only, and answers any other request with a
+  number for each queue and state:
+
+  ```json
+  {"codeq:q:generate_master:acme:pending:3": 12, "codeq:q:generate_master:acme:dlq": 1}
+  ```
+
+  In the list, `pending:<priority>` is in `ready` and in `readyByPriority`, `inprog`
+  is `inProgress`, and a pause is `paused: true`:
+
+  ```json
+  {"queues": [{"command": "generate_master", "ready": 12, "delayed": 0, "inProgress": 0, "dlq": 1, "readyByPriority": [{"priority": 3, "count": 12}], "paused": false}]}
+  ```
+
+  A page has 100 queues, or as many as you ask for with `limit`, up to 500. Read the
+  next one with `cursor=<nextCursor>` until an answer has no `nextCursor`.
+
+  Change your client before you upgrade: let it send `format=list` and read the list.
+  Then it gets the same from v0.8.0 and from v0.9.0, also while the nodes of a cluster
+  run different versions. v0.9.0 ignores the parameter, so you can leave it out later
+  ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
+- The worker routes answer `403` with `forbidden` to a valid token that has no subject
+  (`sub`), no `eventTypes` or no scope at all. A worker token without `eventTypes` gets
+  the same from `GET /v1/codeq/tasks/{id}`, `GET /v1/codeq/tasks/{id}/result` and
+  `GET /v1/codeq/raft/status`. v0.8.0 answers `401` with `unauthorized`. A `401` now
+  always means that the token is missing or not valid. If your worker gets a new token
+  after a `401`, see to it that it reports a `403` as an error: a new token of the same
+  kind does not help ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
+
+### What the next release will change
+
+- From v1.0.0 the body of a result callback no longer has the fields `taskId`,
+  `eventType`, `status` and `completedAt`. From v0.9.0 on it is an event, which has
+  the same in `task.id`, `task.command`, `task.status` and `occurredAt`. v0.9.0 sends
+  both, so change your receivers once the cluster runs v0.9.0. `result`, `error` and
+  `artifacts` stay where they are
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- v1.0.0 removes the names of the Go clients that this release marks as deprecated:
+  `Connect`, `Session` and `ErrDraining` of `pkg/producerclient`, and `Abandon`,
+  `ErrDraining`, `Config.IdleBackoff` and `Task.LeaseUntil` of `pkg/workerclient`. **Replace
+  `Connect` and `Session` before you upgrade your servers to v1.0.0:** a session opens the
+  stream by its old name, which v1.0.0 does not serve. A server of this release logs the
+  warning `codeq_deprecated_stream` for a tenant that still does so. The comment on each
+  name says what takes its place
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- v1.0.0 removes the old names of the gRPC streams, `workerpb.WorkerStream` and
+  `producerpb.ProducerStream`, and the Go packages `pkg/api/workerpb` and
+  `pkg/api/producerpb`. Before you upgrade to it, build the programs that use
+  `pkg/workerclient` or `pkg/producerclient` with v0.9.0 or later, and generate every other
+  client from the `.proto` files of v1. Go tools report an import of the two packages as
+  deprecated. A server of v0.9.0 says which clients are left: it logs the warning
+  `codeq_deprecated_stream` once per start for each tenant with a client that uses an old
+  name
+  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- v1.0.0 does not start with `raft.topicCatalogProtocol` or
+  `raft.scheduleCatalogProtocol`, as a key or as a variable. Since v0.7.0 the cluster
+  version turns topics and schedules on by itself. Delete both settings once
+  `clusterVersion` on `GET /version` is 1 or above; `codeq-server --validate` names the
+  ones you have. v0.7.0 announced that v0.8.0 ignores them, but v0.8.0 and this release
+  still obey them
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Go packages lose in v1.0.0 the names that belong to what it removes:
+  `ContentBase64` and `ContentType` of `domain.ArtifactIn`, `LocalArtifactsDir` of
+  `config.Config`, `TopicCatalogProtocol` and `ScheduleCatalogProtocol` of
+  `config.RaftConfig`, and `config.DefaultIdentityServiceURL`. A program that uses one of
+  them does not build with v1.0.0
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Helm chart of v1.0.0 refuses the value `config.localArtifactsDir`, and it mounts no
+  volume for artifacts. Delete the value from your own values before you upgrade to it, and
+  do not upgrade with `--reuse-values`, which brings it back. If you installed the cluster
+  with `persistence.artifacts.enabled: true`, leave that as it is: Kubernetes lets no
+  upgrade take the volume away
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- From v1.0.0 the server has no identity service built in. Today a configuration that
+  names none takes the keys for the tokens of producers from `http://api.codecompany.ai`,
+  and so does the Helm chart. The server says so when it starts:
+  `identityServiceUrl is the built-in default`. If yours says that, and you have not named
+  another `producerAuthProvider`, set `identityServiceUrl`, or `identityJwksUrl` together
+  with `identityIssuer`, before you upgrade
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- From v1.0.0 a result no longer takes the content of a file: an entry of `artifacts`
+  with `contentBase64` gets `400 invalid_request`. Today the server writes the content to
+  the disk of the node that takes the result, and it has no route to read it back. Before
+  you upgrade, let your workers put files into a storage of your own and send the `url` of
+  each one with the result. That works with this release too and stays as it is. v1.0.0
+  does not start with `localArtifactsDir` (`LOCAL_ARTIFACTS_DIR`) either, and it does not
+  delete what is in that directory
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- v1.0.0 no longer finds a task by an idempotency key that v0.5.15 or an older release
+  has stored. A create that repeats such a key makes a new task then. This matters only
+  if a task from that time is still in the store, because a key lasts as long as its
+  task
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- Two settings have no effect, and v1.0.0 does not start with them:
+  `allowedClockSkewSeconds` (`ALLOWED_CLOCK_SKEW_SECONDS`) and `identityServiceApiKey`
+  (`IDENTITY_SERVICE_API_KEY`, and `secrets.identityServiceApiKey` in the values of the Helm
+  chart). A token is valid until its `exp` and not longer, whatever the first one says.
+  Delete both from your configuration before you upgrade to v1.0.0
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Go package `pkg/domain` loses in v1.0.0 what only the server itself could use:
+  `WithConcurrency`, `WithMaxDeferrals`, `WithTaskExpiry`, `WithTaskMetadata`,
+  `WithTaskTraceContext`, `RequestedConcurrency`, `RequestedMaxDeferrals`,
+  `RequestedTaskExpiry`, `RequestedTaskMetadata` and `TaskTraceContext`. The constants
+  `CmdGenerateMaster` and `CmdGenerateCreative` go too: write the name of the command in
+  their place. `config.Config` loses the fields of the two settings above, and
+  `jwks.Config` loses `ClockSkew`, which has no effect
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).

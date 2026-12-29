@@ -9,6 +9,657 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [0.9.0-rc.1] - 2026-12-29
+
+This is the first candidate of v0.9.0. One repair is still to come before v0.9.0. The
+new Go clients, `pkg/producerclient` and `pkg/workerclient`, need about half as much
+processor time again for a task as those of v0.8.0, and nearly twice as much when claims
+and creates travel in batches. Where a client and the server share four processors, 6 to
+9 % fewer tasks are completed per second, and 16 to 23 % fewer with batches. The server
+needs no more than before.
+
+v0.9.0 closes the cluster version 4. Until then what that version means can still
+change, so do not use this candidate for data that you want to keep.
+
+### Breaking changes
+
+- The gauge `codeq_queue_depth` is gone, as v0.8.0 announced. Use
+  `sum by (command) (codeq_queue_tasks{state="ready"})`, which has the same numbers and
+  is there since v0.8.0. Look for the old name in your dashboards and alerts before you
+  upgrade, because an alert on a metric that does not exist never fires
+  ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+- `limits.maxSubscriptionsPerTopic` (`LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC`) bounds how
+  many subscriptions a topic can have, as v0.8.0 announced. A server does not start
+  with a value over 100, and `0` means 16 and no longer no limit. If you have set it,
+  lower it to 100 or less before you upgrade, or delete it
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- The server no longer calls a worker when a queue has a task:
+  `POST /v1/codeq/workers/subscriptions` and
+  `POST /v1/codeq/workers/subscriptions/{id}/heartbeat`, which v0.8.0 deprecated,
+  answer `404`. Before you upgrade, let your workers claim with `waitSeconds` or
+  open a worker stream: both get a task as soon as there is one.
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  shows how to change over, and how v0.8.0 tells whether a worker still subscribes.
+  The `webhook` of a task, which gets the result, stays
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The server does not start with `subscriptionMinIntervalSeconds` or
+  `subscriptionCleanupIntervalSeconds`, as a key or as a variable
+  (`SUBSCRIPTION_MIN_INTERVAL_SECONDS`, `SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS`),
+  whatever the value. Delete them before you upgrade; `codeq-server --validate`
+  names the ones you have. The Helm charts before v0.8.0 always write both, so
+  upgrade the chart no later than the server. The new chart refuses values that
+  have one of them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The scope `codeq:subscribe` opens nothing any more. Tokens may keep it, but the
+  token of a producer that has no other worker scope can no longer open a worker
+  stream, where it could do nothing: its `Hello` gets `Unauthenticated`
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- What the subscriptions have stored is deleted once every node runs this release
+  and the cluster is at
+  [version 4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  also after the restore of an older backup. The log says so once
+  (`codeq_worker_subscriptions_removed`)
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- `kind="queue_ready"` of the metric `codeq_webhook_deliveries_total` and
+  `operation="queue_ready"` of `codeq_rate_limit_hits_total` are gone. Delete the
+  panels and alerts that select them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- `SubscriptionMinIntervalSeconds` and `SubscriptionCleanupIntervalSeconds` of
+  `config.Config`, `domain.Subscription` and `auth.ScopeSubscribe` are gone. A Go
+  program that names one of them does not compile: delete what uses them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- The gRPC streams have new names with a version, `codeq.worker.v1.WorkerStream` and
+  `codeq.producer.v1.ProducerStream`. Their `.proto` files are under
+  [`api/proto`](https://github.com/osvaldoandrade/codeq/tree/main/api/proto). v0.9.0
+  still serves the old names, `workerpb.WorkerStream` and `producerpb.ProducerStream`,
+  as before, so no client has to change with this upgrade. v1.0.0 removes them. If you
+  generated a client from the old files, generate it from the new ones once every node
+  runs v0.9.0, because an older server does not know the new names. Three things are
+  different there: how a refusal looks, the end of a lease, which is a time and not a
+  text, and a node that leads no shard, which ends the stream
+  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- The CLI has no identity service built in. `codeq auth login` asks for the address when
+  neither `--iam-base-url`, `CODEQ_IAM_BASE_URL` nor the profile has one, and fails when
+  there is nobody to ask. `codeq init` goes on without it. If a script logs in on a new
+  machine, let it name the address
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- What a command prints when it fails is another text. It was the answer of the server,
+  twice. Now it is one line with the code, the message, the HTTP status and the ID of
+  the request, and one more where there is something to do about it. The exit status is
+  still `1`. A script that took the JSON out of the text can look for the code alone,
+  such as `task_not_found`
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq worker start` needs the scope `codeq:nack` to give a task back, which is what
+  it does without `--ack`. It needed `codeq:abandon`. Add the scope to the token before
+  you upgrade the CLI
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq worker start` ends with the exit status `1` when the server refuses its token
+  or what it asks for, also when that happens while it runs. It went on for ever with a
+  warning. If something restarts the command when it fails, give that a pause and an
+  alert ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- The CLI follows no redirect of the server or of the identity service, because it would
+  take the token or the password along. The error names the address. Set it in
+  `--base-url`, in `CODEQ_BASE_URL` or in the profile
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `GET /v1/codeq/admin/queues` always answers with a list that has one entry for each
+  queue. v0.8.0 does so for `format=list` only, and answers any other request with a
+  number for each queue and state:
+
+  ```json
+  {"codeq:q:generate_master:acme:pending:3": 12, "codeq:q:generate_master:acme:dlq": 1}
+  ```
+
+  In the list, `pending:<priority>` is in `ready` and in `readyByPriority`, `inprog`
+  is `inProgress`, and a pause is `paused: true`:
+
+  ```json
+  {"queues": [{"command": "generate_master", "ready": 12, "delayed": 0, "inProgress": 0, "dlq": 1, "readyByPriority": [{"priority": 3, "count": 12}], "paused": false}]}
+  ```
+
+  A page has 100 queues, or as many as you ask for with `limit`, up to 500. Read the
+  next one with `cursor=<nextCursor>` until an answer has no `nextCursor`.
+
+  Change your client before you upgrade: let it send `format=list` and read the list.
+  Then it gets the same from v0.8.0 and from v0.9.0, also while the nodes of a cluster
+  run different versions. v0.9.0 ignores the parameter, so you can leave it out later
+  ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
+- The worker routes answer `403` with `forbidden` to a valid token that has no subject
+  (`sub`), no `eventTypes` or no scope at all. A worker token without `eventTypes` gets
+  the same from `GET /v1/codeq/tasks/{id}`, `GET /v1/codeq/tasks/{id}/result` and
+  `GET /v1/codeq/raft/status`. v0.8.0 answers `401` with `unauthorized`. A `401` now
+  always means that the token is missing or not valid. If your worker gets a new token
+  after a `401`, see to it that it reports a `403` as an error: a new token of the same
+  kind does not help ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
+
+### Added
+
+- A topic can have subscriptions, so that several consumers get every message. Each
+  subscription is a queue of its own with the command `<topic>:<name>`, a policy and,
+  if you want, a filter on the metadata of a message. Manage them under
+  `/v1/codeq/admin/topics/{topic}/subscriptions`, with the scope
+  `codeq:topics:manage`. `codeq:queues:read` is enough to read and to list them, in
+  pages as the topics are listed. Workers claim their queues like any other, with a
+  grant that names them ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- A subscription with waiting tasks is only deleted with `purge=true`, which deletes
+  the tasks too. That needs the scope `codeq:queues:manage` as well, as the purge of a
+  queue does. The audit trail has the changes of subscriptions under
+  `subscription.upsert` and `subscription.delete`
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- `POST /v1/codeq/topics/{topic}/publish` stores a message as one task for each
+  subscription whose filter accepts it. Repeating it with the same `messageId` stores
+  nothing twice. `Publish` does the same on the stream `codeq.producer.v1`.
+  `POST /v1/codeq/tasks` creates one task as before, whether the topic of that name has
+  subscriptions or not ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- A message can have a `concurrencyKey`, which all of its tasks get. With
+  `"ordered": true` in the policy of a subscription, its workers get the messages of a
+  key one at a time and in the order in which you published them. A server with more
+  than one shard refuses a message with a key
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- A publish can answer `503 publish_incomplete`, a new error code: some subscriptions
+  have the message and others may not. Publish it again with the `messageId` of the
+  answer, and the missing ones get it. This can only happen on a server with several
+  shards, or to a message whose tasks have more than 16 MiB of payload together
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- In a cluster with several shards a message needs one node that leads the first shard
+  and every shard that gets a task of it. The nodes see to that by themselves. If you
+  have set `raft.keepLeadersTogether: false`, most messages are refused with
+  `503 leader_unavailable`, so remove the setting before you publish to topics
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- The new metrics `codeq_topic_published_total{topic}` and
+  `codeq_topic_fanout_tasks_total{topic}` count the messages and the tasks that they
+  became ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- All of this turns on at [cluster version
+  4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  which a cluster reaches by itself after its last node is upgraded. While a node still
+  runs a release before v0.9.0, these requests answer `503 feature_unavailable`
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- The body of a result callback is an event. Its `type` is `task.completed`,
+  `task.failed`, `task.dead_lettered`, `task.cancelled` or `task.expired`, so a
+  receiver can tell a task that its worker gave up from one whose attempts ran out.
+  `task` has the ID, the command, the status, the attempts and the `metadata`.
+  The fields of the body before are still there
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- Every callback has the header `X-CodeQ-Event-Id`, which is the same each time the
+  event is sent, and `X-CodeQ-Delivery-Attempt`. An event can arrive more than once,
+  as before: a receiver now knows a repeat by its ID
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- A task that has not ended by its absolute deadline sends `task.expired`. It was the
+  one way to end a task that called no `webhook`. The status in the event is `EXPIRED`,
+  which a receiver that knows the other statuses has not seen before
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- `artifacts` is always a list in a callback. It was `null` for a single result without
+  artifacts, and an empty list for one of a batch
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- Nothing of a task is kept past its
+  [absolute deadline](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md),
+  also not in a callback that waits for its receiver. One that is sent after the
+  deadline says `"contentExpired": true` and has no `result`, `error`, `artifacts` or
+  `metadata`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The OpenAPI document `api/openapi/codeq.v1.yaml` describes the event and its headers
+  as the webhook `taskEnded`, so a tool can make the types of a receiver from it
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The events start at cluster version 4, together with the stored callbacks. Until
+  then the body is the one of v0.8. `docs/callbacks.md` describes the event, how to
+  check its signature and what a receiver has to do
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The Go package `pkg/adminclient` is new. It administers a server over HTTP: topics and
+  their subscriptions, schedules, queues and their tasks, dead letters, callbacks that have
+  not arrived, the audit trail, the members of a cluster, and backups. A list comes one
+  page at a time, or as a loop over all pages. The client sends a request again when a node
+  does not answer or none leads, unless that could do something twice. `Backup` checks the
+  backup while it writes it
+  ([Go SDK](https://github.com/osvaldoandrade/codeq/blob/main/README.md#administer-a-server),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- The Go clients for producers and workers can work over HTTP: give the `Config` the URL of
+  the server in `HTTPBaseURL` in place of `Addr`. So they no longer need a server that has
+  opened its gRPC streams. Both settings take the nodes of a cluster, separated by commas.
+  The client goes on to another node when one stops or does not answer, and to the leader
+  when a node names it
+  ([Go SDK](https://github.com/osvaldoandrade/codeq/blob/main/README.md#go-sdk),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `pkg/producerclient` creates tasks without a session: `Produce` and `ProduceBatch` are
+  methods of the `Client`, which connects by itself. While the server does not answer it
+  sends a create again, until the context of the call ends. That makes no second task,
+  because the client gives an ID to a create that has no ID and no key. `Get`, `Result` and
+  `WaitResult` read a task, and `Cancel` withdraws it
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `Publish` of `pkg/producerclient` gives a message to the subscriptions of a topic. The
+  client sends it again until each of them has its task, and none gets two. A worker finds
+  the message in `Task.MessageID` and `Task.Subscription`
+  ([Go SDK](https://github.com/osvaldoandrade/codeq/blob/main/README.md#publish-messages),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `pkg/workerclient` keeps the lease of a task while its handler runs, so a handler can
+  take as long as it needs. `Config.OnSettled` hears for each task whether the server has
+  stored what the handler returned. `Task.ReportProgress` stores the progress of a task,
+  `FailedWith` fails one with a result, and `Completed` takes any value that encodes to a
+  JSON object ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `Config.TokenSource` of the Go clients returns a new token when the server refuses the
+  one in use ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `domain.RetryAfter(err)` says whether the request that failed with `err` can succeed
+  later, and when. An error of the HTTP API has a `RequestID`, under which the server has
+  the request in its log and in the audit trail
+  ([errors](https://github.com/osvaldoandrade/codeq/blob/main/docs/errors.md#go),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- A client of the gRPC streams can send pings (keepalive of HTTP/2) to notice that the
+  network to its node is gone: one in 5 seconds at most, while it has a stream. Before,
+  the server ended the connection of a client that sent more than one in 5 minutes. The Go
+  clients send them by themselves
+  ([limits](https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md#limits-without-a-setting),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- A worker and a producer can do on their gRPC stream what they can do over HTTP, with the
+  names of v1. A worker reports the progress of a task, and gets the last one with the
+  task and the time of its claim. The answer to a heartbeat has the new end of the lease.
+  A producer cancels a task. A refusal says how long to wait when the reason passes by
+  itself
+  ([the streams](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- In a Raft cluster a node that leads no shard ends a stream of v1 with the code
+  `not_leader`, and names the address at which the leader takes streams: the host of its
+  HTTP address, with the port that it says on `GET /version`. If your clients reach the
+  nodes in another way, tell each node its address for them with
+  `workerStreamAdvertiseAddr` and `producerStreamAdvertiseAddr`
+  (`WORKER_STREAM_ADVERTISE_ADDR`, `PRODUCER_STREAM_ADVERTISE_ADDR`). Set the two on a node
+  once it runs v0.9.0, and take them out before it goes back: an older server refuses to
+  start with a key that it does not know
+  ([settings](https://github.com/osvaldoandrade/codeq/blob/main/deploy/config/README.md#streams),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- The ports of the streams answer the health checks of gRPC and have its reflection, so
+  `grpc_health_probe` and `grpcurl` work there. Neither needs a token. The probe of a pod
+  has to ask without the name of a service: a stream is `SERVING` only on a node that leads
+  a shard ([health](https://github.com/osvaldoandrade/codeq/blob/main/README.md#architecture),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- `codeq` has a command for every route of an administrator. `codeq queue` lists,
+  pauses, resumes and purges queues. `codeq task` and `codeq dlq` list, cancel, requeue
+  and delete tasks. `codeq topic` and `codeq schedule` create, change and delete topics,
+  their subscriptions and schedules. `codeq callback` lists the callbacks that have not
+  arrived and sends them again, `codeq audit list` shows who has changed what, `codeq
+  cluster status` which node leads each shard, and `codeq auth whoami` what a token may
+  do. The commands that delete tasks, topics, subscriptions or schedules say what will
+  be gone and ask first. In a script they need `--yes`.
+  [The command line](https://github.com/osvaldoandrade/codeq/blob/main/docs/cli.md)
+  describes them all, with the scope that each one needs
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq apply -f <file>` creates the topics, the subscriptions and the schedules that a
+  file describes, or changes them to what it says. It checks the whole file before it
+  changes anything, says for each what it did, and stops at the first that the server
+  refuses. Running it again changes nothing
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `-o json`, `-o yaml` and `-o table` choose the output of a command. `json` is the
+  answer of the server byte for byte, and a list of several pages is one document.
+  Without the flag the commands that v0.8.0 has print what they printed there
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq task create` has a flag for every field of a task, such as `--task-id`,
+  `--idempotency-key`, `--dedup-key`, `--run-at`, `--delay`, `--expires-at`,
+  `--max-attempts`, `--max-deferrals` and `--metadata`
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq topic publish` gives a message to the subscriptions of a topic, and says how many
+  of them get it. With `--message-id` you can run it again, and no task is created twice
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `--base-url` takes the addresses of several nodes, with commas between them. When one
+  does not answer, `codeq` asks the next
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq version --server` shows the version of the server
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- codeQ has a web console at `/console/`, on the port of the API. It shows the queues
+  with what holds each of them up, their tasks with payload, error and attempts, the
+  dead letters, the callbacks that have not arrived, the schedules, the topics with their
+  subscriptions, the audit trail and the members of a cluster. It pauses, resumes and
+  purges queues, requeues, cancels and deletes tasks, sends callbacks again, and edits
+  schedules, policies and subscriptions. It is part of the binary, loads nothing from
+  another server, and works with the token of the person who uses it, so it can do what
+  that token may do in the API.
+  [docs/console.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/console.md)
+  describes it ([#798](https://github.com/osvaldoandrade/codeq/issues/798)).
+- The console is off until you set `console.enabled: true` (`CONSOLE_ENABLED`). v0.8.x
+  refuses a configuration file with a key it does not know: set it once every node runs
+  v0.9.0, and remove it before a node goes back. The environment variable does no harm
+  there ([#798](https://github.com/osvaldoandrade/codeq/issues/798)).
+- `GET /v1/codeq/whoami` tells what a token says about its holder: the subject, the
+  tenant, the scopes, the event types and when it ends. Every valid token may ask, of a
+  producer as well as of a worker
+  ([#798](https://github.com/osvaldoandrade/codeq/issues/798)).
+- The fault-injection scenarios now fill the data volume of a node, kill a node
+  while it starts, as its store opens and while a snapshot of the leader comes
+  in, change the members of a cluster that is cut in two, run the faults against
+  several shards and set the clock of the machine. A soak of two hours, the
+  scenarios with five minutes of faults each and every fuzz target run every
+  night.
+  [Resilience](https://github.com/osvaldoandrade/codeq/blob/main/docs/resilience.md)
+  says what each scenario shows, has the report of a run, and names what is not
+  covered: a slow disk, clocks that differ between the nodes, and one cluster that
+  runs for days
+  ([#802](https://github.com/osvaldoandrade/codeq/issues/802)).
+- `make fuzz` fuzzes every fuzz target of the module, where it ran three of nine,
+  and `make test-chaos-soak` runs the soak
+  ([#802](https://github.com/osvaldoandrade/codeq/issues/802)).
+- `GET /v1/codeq/admin/topics` lists the topics of the token's tenant in the order
+  of their names, each with its policy and its version. It answers up to `limit`
+  topics (100 by default, 500 at most) and a `nextCursor` for the next page. It needs
+  the scope `codeq:queues:read`, `codeq:topics:manage` or `codeq:admin`. A node of an
+  older release answers `404`
+  ([#887](https://github.com/osvaldoandrade/codeq/issues/887)).
+- `GET /v1/codeq/admin/topics/{topicName}` takes a token with `codeq:queues:read` too,
+  where an older release answers `403`. Nothing changes for storing and deleting a
+  topic ([#887](https://github.com/osvaldoandrade/codeq/issues/887)).
+- `GET /v1/codeq/admin/schedules` takes `limit` and `cursor` too, and then answers one
+  page. Without them it answers every schedule, as before. An older release ignored
+  both, so a client that already sends a `limit` now has to follow `nextCursor` until
+  there is none ([#887](https://github.com/osvaldoandrade/codeq/issues/887)).
+- The gauge `codeq_retention_behind_seconds` says for each shard how long ago the oldest
+  finished task should have been removed. The alert
+  [`CodeqRetentionBehind`](https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqretentionbehind)
+  tells when a shard has not kept up for an hour
+  ([#946](https://github.com/osvaldoandrade/codeq/issues/946)).
+
+### Changed
+
+- The callback to the `webhook` of a task or a schedule is stored by the commit that
+  ends the task and sent afterwards. A restart, a crash or a change of the Raft leader
+  no longer loses the callbacks that have not arrived: the server delivers them when
+  it is back, or the next leader does. A server that is told to stop waits for the
+  answers to those on their way, for three seconds at most
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- `GET /v1/codeq/admin/callbacks?state=failed` lists the callbacks that were given
+  up after their last attempt, with the reason, and
+  `POST /v1/codeq/admin/callbacks/{id}/redeliver` has one sent again.
+  `state=pending` lists the ones still on their way. Both routes need the scope
+  `codeq:dlq:manage` or `codeq:admin`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- codeQ sends a callback until the receiver answers `2xx`, for 24 hours at most. It
+  used to give up after five attempts, about half a minute after the end of the task.
+  `resultWebhookMaxAttempts` is `0` by default now, which sets no limit, and
+  `resultWebhookMaxBackoffSeconds` is 1800 instead of 60, so a receiver that is down
+  all day gets a callback about 70 times. A value that you have set still counts, also
+  one that came with `deploy/config/codeq.example.yml`: delete it to have the new
+  default, or set `resultWebhookMaxAttempts` to `5` to keep five attempts
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The new setting `resultWebhookWindowSeconds` (`RESULT_WEBHOOK_WINDOW_SECONDS`) says
+  how long codeQ sends a callback, 86400 seconds by default. v0.8 refuses a
+  configuration file with the new key: set it once every node runs v0.9.0, and delete
+  it before a node goes back
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- `codeq_webhook_deliveries_total{kind="task_result",outcome="failure"}` counts a
+  callback when it is given up, which can be a day after the end of its task, and so
+  the alert `CodeqWebhookFailureRate` comes that late. The new alert
+  `CodeqCallbacksLate` watches `codeq_callback_oldest_pending_age_seconds` and says
+  after 20 minutes that a receiver is down. Load `deploy/observability/alerting-rules.yml`
+  again to have it
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- A result callback follows only the redirects `307` and `308`. After a `301`, `302`
+  or `303` the server used to send a `GET` without a body to the new URL and to count
+  its `2xx` as a delivery. Such an answer is now a failed attempt: name the final URL
+  as the `webhook`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- A node delivers at most 256 callbacks at the same time, and at most 64 to one host
+  and port. A receiver that does not answer gets one at a time and does not hold
+  back the callbacks to others
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- `codeq_callbacks{shard,state}` and `codeq_callback_oldest_pending_age_seconds{shard}`
+  show the callbacks a leader has to deliver, and
+  `codeq_callback_attempts_total{outcome}` counts the attempts. For a callback that is
+  given up, the log has the event `codeq_callback_given_up` with its ID, its task, the
+  host of the receiver and the reason, in place of the line `result callback failed`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- A backup has the callbacks that were pending. A cluster that is restored from it
+  sends them, also the ones that have arrived since, with the same event ID
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- All of this starts at cluster version 4, which a Raft cluster reaches by itself
+  once every node runs v0.9.0. Until then the callbacks are kept in memory, the two
+  routes answer `503 feature_unavailable`, and a node that restarts for the upgrade
+  loses the callbacks it has not delivered, as before
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- **Upgrade your servers first, and then build your programs with the Go clients of this
+  release.** On the gRPC streams the clients use the names of v0.9.0, which an older server
+  does not know. Over HTTP they work with v0.8.0 as well. Programs that were built with
+  v0.8.0 go on working with a server of this release
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `Run` of `pkg/workerclient` goes on until its context ends, and returns `nil` then, not
+  `context.Canceled`. When the connection breaks or its node stops, it connects again and
+  reports the tasks in hand there, where it used to return. It returns an error only when
+  the server refuses the token or a setting for good. If your program calls `Run` in a loop,
+  let the loop end once `ctx.Err() != nil`. A client has one `Run` at a time and refuses a
+  second one ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- When its context ends, `Run` takes no more tasks and waits up to 25 seconds for the
+  handlers, whose contexts used to end at once. What is not done by then goes back to the
+  queue. If something kills your program less than 30 seconds after it has told it to stop,
+  set `Config.DrainTimeout` ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- The worker client renews the leases of its tasks. **The token of a worker needs the scope
+  `codeq:heartbeat` for that, and `codeq:nack` to give a task back unused**, for which
+  `Abandon` needed `codeq:abandon`. A handler that hangs keeps its task, so give the work in
+  it a time limit ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `LeaseSeconds` of the worker client no longer has to cover the longest task. It is how
+  long it takes until another worker gets the tasks of one that is gone. With at least 60
+  seconds, and at least 30 more than `shutdown.gracePeriodSeconds` of the server, a node
+  that stops does not have to wait for the handlers of the worker: their results go to the
+  next leader. If you raised the grace period for long tasks, you can lower it again
+  ([how long a stop takes](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#how-long-a-stop-takes),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- Without a `WorkerID` the worker client makes a name of the host and a random part. Before,
+  the server took the subject of the token. A `WorkerID` has 1 to 255 printable ASCII
+  characters and no space at either end
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- What a handler does wrong has other consequences in the worker client. The empty
+  `workerclient.Result{}` completed the task, and now gives it back as `NackWithBackoff`
+  does. So does a panic, which ended the program; it is in the log with its stack. A result
+  that is no JSON object, or larger than the server takes, now fails the task at once,
+  because the next delivery would do the work for the same end
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `codeq install`, the Compose files and the Helm chart open the gRPC streams: workers on
+  port 9091 and producers on 9092. The server itself still opens a stream only when it has
+  an address for it. With Compose, `CODEQ_WORKER_STREAM_PORT` and
+  `CODEQ_PRODUCER_STREAM_PORT` name other ports of the machine. With the chart an upgrade
+  adds the ports to your Services, the one of the workers when `config` has
+  `workerJwksUrl` or `workerAuthProvider`. A stream without a certificate stays closed
+  while HTTP has one, until you name one in `tls.default` or in the block of the stream.
+  `config.workerStreamAddr` and `config.producerStreamAddr` open a stream in every case,
+  and `""` keeps it closed
+  ([streams in the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#streams),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- `codeq worker start` gives a task back with a delay of 5 seconds. It got the same task
+  again at once, hundreds of times in a second
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `--wait-seconds` of `codeq worker start` does nothing any more, and the command says
+  so. The worker waits up to 30 seconds for a task
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- While no node leads the cluster, a command tries again for up to 30 seconds, or 90 when
+  it is about many tasks. It failed at once. `codeq task create` gives the task an ID
+  before it sends it, unless it has an idempotency key, so that no try makes a second
+  one ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- A name that is no command, as in `codeq task lst`, is an error with the exit status
+  `1`. It showed the help and ended with `0`
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- Every release, a release candidate too, has passed the long fault-injection tests on
+  its own commit. Until now it had passed the CI, which gives them a short time. A
+  release that could not wait for them, such as the fix of a security hole, says so in
+  the message of its tag
+  ([#803](https://github.com/osvaldoandrade/codeq/issues/803)).
+- The tags of releases are annotated from this one on. In a clone,
+  `git rev-parse v0.9.0` prints the name of the tag object, and
+  `git rev-parse 'v0.9.0^{commit}'` that of the commit, which is the one that
+  `GET /version` answers with
+  ([#803](https://github.com/osvaldoandrade/codeq/issues/803)).
+- In a cluster with several shards one node leads all of them again within about 8
+  seconds after the leader has failed, not 15. Until then a claim misses the tasks of some
+  shards, and most messages to topics are refused
+  ([#882](https://github.com/osvaldoandrade/codeq/issues/882)).
+- The server and the Go clients give a task or a message without an ID one that begins with
+  the time, a UUID of version 7. The IDs used to be random. Tasks that were created one
+  after the other lie side by side on the disk now, so workers claim about twice as many
+  tasks a second from a backlog that does not fit into memory
+  ([figures](https://github.com/osvaldoandrade/codeq/blob/main/docs/performance.md#ids-that-begin-with-the-time)),
+  and the server removes finished tasks two to four times as fast. There is nothing to do.
+  Tasks that you have keep their IDs, and the gain grows as they go
+  ([#986](https://github.com/osvaldoandrade/codeq/issues/986)).
+- Everybody who sees an ID can tell from it when the task was created. If your clients make
+  up random IDs, let them begin with the time too, or leave them to the server
+  ([#986](https://github.com/osvaldoandrade/codeq/issues/986)).
+
+### Deprecated
+
+- Some names of the Go clients are deprecated. Programs that use them still build, and Go
+  tools report the use ([#795](https://github.com/osvaldoandrade/codeq/issues/795)):
+  - `Connect` and `Session` of `pkg/producerclient`: call `Produce` and `ProduceBatch` on
+    the `Client`. Its `ProduceBatch` returns an error when one of the creates has failed,
+    where that of a session has it in the results alone.
+  - `workerclient.Abandon()`: `Defer(0, "")` does the same.
+  - `ErrDraining` of both clients: `Run` and the `Client` go on at another node by
+    themselves and never return it.
+  - `Config.IdleBackoff` and `Task.LeaseUntil` of `pkg/workerclient`: the client chooses
+    its pauses and renews the lease itself. The first has no effect any more.
+
+### Fixed
+
+- `Close` of a `Session` of `pkg/producerclient` ended the whole program with the panic
+  "send on closed channel" when a `Produce` was under way. The `Produce` returns an error
+  now ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- After `codeq install --execute` in the size `dev` the other commands work: the profile
+  has the address and the token of the server that was started. A profile of another
+  server stays as it is
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `--iam-base-url`, `--iam-api-key` and their variables win over the profile, as every
+  other setting does ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq auth login` works with a password that has a quote or a backslash in it, and
+  reads the email address and the password from a pipe
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq init` shows only a part of the stored API key when it asks for one
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- The server no longer warns at every start that `identityServiceApiKey` is not set.
+  Nothing uses that setting, so nothing is missing without it. Now it warns when the
+  setting is there, and when `allowedClockSkewSeconds` is anything but 60: neither of the
+  two has an effect ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The server removes finished tasks for as long as there are any whose retention is over.
+  It used to do so for 10 seconds in every 30, and a shard that finished more than about
+  2,000 tasks a second for days kept more and more of them. Claims and results no longer
+  wait while it reads those tasks from the disk. How many go in a second
+  [depends on the disk](https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#what-the-server-removes-by-itself)
+  ([#946](https://github.com/osvaldoandrade/codeq/issues/946)).
+- A stored schedule can always be paused. A `PUT` that only sets `paused` was refused
+  with `422` or `400` when the topic of the schedule, `limits.minScheduleIntervalSeconds`
+  or the outbound policy no longer allowed what is stored, so one had to delete the
+  schedule to stop it. It is checked when it is resumed
+  ([#949](https://github.com/osvaldoandrade/codeq/issues/949)).
+- To find a key, the store reads fewer blocks from its files. The bloom filters that
+  tell it which tables do not have the key were never written. Now they are. A claim of
+  a task that has waited for long reads 1.5 blocks instead of 3.7. In our measurement
+  with five million tasks a node did 9 % more creates, claims and completions, with 7 %
+  less CPU for each. There is nothing to do: an existing store gets the filters with its
+  compactions, and an earlier release still opens it
+  ([#957](https://github.com/osvaldoandrade/codeq/issues/957)).
+- In a topic with an absolute deadline, a store with several shards treats a repeated
+  `idempotencyKey` as one with a single shard does. Until now it gave the earlier task
+  also to a create with another command or payload, which now gets
+  `409 task_id_conflict`, and it did not first make sure that this task lasts
+  ([#959](https://github.com/osvaldoandrade/codeq/issues/959)).
+- A batch of creates that repeat earlier ones in such a topic takes one commit for each
+  shard, and no longer one for each create
+  ([#959](https://github.com/osvaldoandrade/codeq/issues/959)).
+- When a write panics, which ends one request and not the server, everything that the
+  request had taken is free again. A lock stayed taken before: after the next change of
+  the leader, no write of the shard went through until the node was started again. Tasks
+  that the request had in hand could not be claimed until then either. No such panic is
+  known ([#960](https://github.com/osvaldoandrade/codeq/issues/960)).
+- A node that does not lead keeps its connections to the leader. Until now it kept 32,
+  and with more requests than that at once it opened a connection for most of those it
+  passed on, and closed it again. Under load it could run out of ports that way, and
+  then answered `503 leader_unavailable`
+  ([#963](https://github.com/osvaldoandrade/codeq/issues/963)).
+- A node of a cluster that applies its log again after a start no longer answers reads
+  from the past ([#992](https://github.com/osvaldoandrade/codeq/issues/992)). Its store
+  goes through older states then, so a task that the node had shown as finished could
+  wait again there, or be missing. The node now answers `503` `leader_unavailable` until
+  it has everything that it had, and `GET /readyz` says `applying its log again`. Writes
+  and claims were never affected, because they go to the leader. A node does this
+  [after an upgrade from a release before v0.6.0 and in a few other
+  cases](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#restart-of-a-raft-voter).
+  One of them has become rare: a process that was killed while it started.
+- With `raft.muxEnabled`, a node that had too many files open tried to accept the
+  connections of other nodes without a pause. That occupied a processor and wrote hundreds
+  of thousands of lines a second into the log. The node waits between two tries now, up to a
+  second, and writes one line for all of them
+  ([#993](https://github.com/osvaldoandrade/codeq/issues/993)).
+
+### Announced for the next release
+
+- From v1.0.0 the body of a result callback no longer has the fields `taskId`,
+  `eventType`, `status` and `completedAt`. From v0.9.0 on it is an event, which has
+  the same in `task.id`, `task.command`, `task.status` and `occurredAt`. v0.9.0 sends
+  both, so change your receivers once the cluster runs v0.9.0. `result`, `error` and
+  `artifacts` stay where they are
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- v1.0.0 removes the names of the Go clients that this release marks as deprecated:
+  `Connect`, `Session` and `ErrDraining` of `pkg/producerclient`, and `Abandon`,
+  `ErrDraining`, `Config.IdleBackoff` and `Task.LeaseUntil` of `pkg/workerclient`. **Replace
+  `Connect` and `Session` before you upgrade your servers to v1.0.0:** a session opens the
+  stream by its old name, which v1.0.0 does not serve. A server of this release logs the
+  warning `codeq_deprecated_stream` for a tenant that still does so. The comment on each
+  name says what takes its place
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- v1.0.0 removes the old names of the gRPC streams, `workerpb.WorkerStream` and
+  `producerpb.ProducerStream`, and the Go packages `pkg/api/workerpb` and
+  `pkg/api/producerpb`. Before you upgrade to it, build the programs that use
+  `pkg/workerclient` or `pkg/producerclient` with v0.9.0 or later, and generate every other
+  client from the `.proto` files of v1. Go tools report an import of the two packages as
+  deprecated. A server of v0.9.0 says which clients are left: it logs the warning
+  `codeq_deprecated_stream` once per start for each tenant with a client that uses an old
+  name
+  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- v1.0.0 does not start with `raft.topicCatalogProtocol` or
+  `raft.scheduleCatalogProtocol`, as a key or as a variable. Since v0.7.0 the cluster
+  version turns topics and schedules on by itself. Delete both settings once
+  `clusterVersion` on `GET /version` is 1 or above; `codeq-server --validate` names the
+  ones you have. v0.7.0 announced that v0.8.0 ignores them, but v0.8.0 and this release
+  still obey them
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Go packages lose in v1.0.0 the names that belong to what it removes:
+  `ContentBase64` and `ContentType` of `domain.ArtifactIn`, `LocalArtifactsDir` of
+  `config.Config`, `TopicCatalogProtocol` and `ScheduleCatalogProtocol` of
+  `config.RaftConfig`, and `config.DefaultIdentityServiceURL`. A program that uses one of
+  them does not build with v1.0.0
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Helm chart of v1.0.0 refuses the value `config.localArtifactsDir`, and it mounts no
+  volume for artifacts. Delete the value from your own values before you upgrade to it, and
+  do not upgrade with `--reuse-values`, which brings it back. If you installed the cluster
+  with `persistence.artifacts.enabled: true`, leave that as it is: Kubernetes lets no
+  upgrade take the volume away
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- From v1.0.0 the server has no identity service built in. Today a configuration that
+  names none takes the keys for the tokens of producers from `http://api.codecompany.ai`,
+  and so does the Helm chart. The server says so when it starts:
+  `identityServiceUrl is the built-in default`. If yours says that, and you have not named
+  another `producerAuthProvider`, set `identityServiceUrl`, or `identityJwksUrl` together
+  with `identityIssuer`, before you upgrade
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- From v1.0.0 a result no longer takes the content of a file: an entry of `artifacts`
+  with `contentBase64` gets `400 invalid_request`. Today the server writes the content to
+  the disk of the node that takes the result, and it has no route to read it back. Before
+  you upgrade, let your workers put files into a storage of your own and send the `url` of
+  each one with the result. That works with this release too and stays as it is. v1.0.0
+  does not start with `localArtifactsDir` (`LOCAL_ARTIFACTS_DIR`) either, and it does not
+  delete what is in that directory
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- v1.0.0 no longer finds a task by an idempotency key that v0.5.15 or an older release
+  has stored. A create that repeats such a key makes a new task then. This matters only
+  if a task from that time is still in the store, because a key lasts as long as its
+  task
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- Two settings have no effect, and v1.0.0 does not start with them:
+  `allowedClockSkewSeconds` (`ALLOWED_CLOCK_SKEW_SECONDS`) and `identityServiceApiKey`
+  (`IDENTITY_SERVICE_API_KEY`, and `secrets.identityServiceApiKey` in the values of the Helm
+  chart). A token is valid until its `exp` and not longer, whatever the first one says.
+  Delete both from your configuration before you upgrade to v1.0.0
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+- The Go package `pkg/domain` loses in v1.0.0 what only the server itself could use:
+  `WithConcurrency`, `WithMaxDeferrals`, `WithTaskExpiry`, `WithTaskMetadata`,
+  `WithTaskTraceContext`, `RequestedConcurrency`, `RequestedMaxDeferrals`,
+  `RequestedTaskExpiry`, `RequestedTaskMetadata` and `TaskTraceContext`. The constants
+  `CmdGenerateMaster` and `CmdGenerateCreative` go too: write the name of the command in
+  their place. `config.Config` loses the fields of the two settings above, and
+  `jwks.Config` loses `ClockSkew`, which has no effect
+  ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+
 ## [0.8.0] - 2026-12-29
 
 ### Security
