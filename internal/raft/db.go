@@ -16,7 +16,6 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
-	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
@@ -301,10 +300,6 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 		return nil, errors.New("raft: Path is required")
 	}
 	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20), FormatMajorVersion: datadir.PebbleFormat}
-	for i := range pOpts.Levels {
-		pOpts.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
-		pOpts.Levels[i].FilterType = pebbledb.TableFilter
-	}
 	statePath := cfg.Path + "/state"
 	if err := os.MkdirAll(statePath, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir state: %w", err)
