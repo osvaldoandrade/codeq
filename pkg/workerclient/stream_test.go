@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -291,10 +292,25 @@ func (r *recorder) take(p *party, event *workerv1.WorkerEvent) {
 			r.t.Fatalf("the server holds %d Readys of a worker with %d slots", p.readys, r.slots)
 		}
 	case event.GetResultBatch() != nil:
-		for _, result := range event.GetResultBatch().Results {
-			delete(r.held, result.TaskId)
+		if r.random.IntN(40) == 0 { // the server takes no more than one at a time
+			p.answer(event, domain.ErrInvalidRequest)
+			return
 		}
-		p.answer(event, nil)
+		// Each result of the batch is stored or refused by itself, as a single one is.
+		acks := &workerv1.ResultAckBatch{}
+		for _, result := range event.GetResultBatch().Results {
+			if !r.held[result.TaskId] {
+				acks.Acks = append(acks.Acks, &workerv1.ResultAck{TaskId: result.TaskId, Refusal: refusal(domain.ErrTaskNotInProgress)})
+				continue
+			}
+			delete(r.held, result.TaskId)
+			acks.Acks = append(acks.Acks, &workerv1.ResultAck{TaskId: result.TaskId, Ok: true})
+		}
+		if r.random.IntN(10) == 0 { // they are stored, and the answer lost
+			r.end(p)
+			return
+		}
+		p.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: acks}})
 	case !r.held[subject(event)]:
 		p.answer(event, domain.ErrTaskNotInProgress)
 	default:
@@ -358,16 +374,33 @@ func (r *recorder) handOut(p *party, tasks int) {
 	synctest.Wait()
 }
 
-// outcomes returns a handler whose time and result depend on the ID of the task.
+// outcomes is a handler whose time and result depend on the ID of the task. Half of the
+// tasks take no time, so that their results travel together, some take less than a result
+// waits for the next one, and the others much longer. Now and then it ends its goroutine,
+// or panics.
 func outcomes(_ context.Context, task Task) Result {
 	n := len(task.ID) + int(task.ID[len(task.ID)-1])
-	time.Sleep(time.Duration(n%7) * 300 * time.Millisecond)
+	var k int
+	_, _ = fmt.Sscanf(task.ID, "t-%d", &k)
+	switch k % 6 {
+	case 0, 1, 2:
+	case 3:
+		time.Sleep(time.Duration(k%5) * 400 * time.Microsecond)
+	default:
+		time.Sleep(time.Duration(n%7) * 300 * time.Millisecond)
+	}
+	switch k % 17 {
+	case 4:
+		runtime.Goexit()
+	case 9:
+		panic("boom")
+	}
 	return []Result{Completed(map[string]any{"ok": true}), Failed("broken"), Nack(1, "busy"), Defer(1, "no room"), NackWithBackoff("later")}[n%5]
 }
 
 func playedBy(st *stage, slots int, seed uint64) (*recorder, *worker) {
 	random := rand.New(rand.NewPCG(seed, 860))
-	r := &recorder{stage: st, random: random, slots: slots, batch: 1 + random.IntN(3), held: map[string]bool{}}
+	r := &recorder{stage: st, random: random, slots: slots, batch: 1 + random.IntN(6), held: map[string]bool{}}
 	return r, st.run(Config{Concurrency: slots, BatchSize: r.batch}, outcomes)
 }
 
@@ -385,16 +418,18 @@ func (r *recorder) play(turns int) {
 
 // TestNoReadyAndNoTaskIsLost plays a server that does all that a server can, at random:
 // it hands out tasks one by one and in batches, refuses Readys, ends streams, drains
-// them, and loses its answers. It never holds more Readys than the worker has slots, and
+// them, and loses its answers, those to several results at once too. It refuses the
+// results of tasks that it does not hold, each by itself, and now and then every message
+// with more than one. It never holds more Readys than the worker has slots, and
 // when the failures are over it holds one for each slot. Every task that it has handed
 // out was settled or given back.
 //
 // It goes on until a task has come that no place waited for, which is the case that is
-// easy to get wrong. That happens about eight times in 30 games, and now and then in none.
+// easy to get wrong. That happens in one game of four or so, and now and then in none of 30.
 func TestNoReadyAndNoTaskIsLost(t *testing.T) {
 	const slots = 4
 	noPlace := 0
-	for seed := uint64(0); seed < 30 || noPlace == 0 && seed < 300; seed++ {
+	for seed := uint64(0); seed < 100 || noPlace == 0 && seed < 300; seed++ {
 		onStage(t, nodes, func(st *stage) {
 			r, w := playedBy(st, slots, seed)
 			r.play(200)
@@ -427,7 +462,7 @@ func TestNoReadyAndNoTaskIsLost(t *testing.T) {
 // the server holds no task of it.
 func TestNoTaskIsLostAtTheStop(t *testing.T) {
 	late := 0
-	for seed := range uint64(100) {
+	for seed := range uint64(300) {
 		onStage(t, nodes, func(st *stage) {
 			r, w := playedBy(st, 4, seed)
 			r.strict = true
