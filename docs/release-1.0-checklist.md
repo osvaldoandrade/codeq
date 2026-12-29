@@ -140,7 +140,9 @@ harness damages a copy of what it recorded, and fails when the checker does not 
 A scenario that breaks only a rule with a known issue is skipped, and its run is green all
 the same. So look at the list `knownIssues` in
 [`scenario_test.go`](../internal/chaos/scenario_test.go) as well: it has to be empty for
-1.0.0, and it is.
+1.0.0, and it is. The one entry that it had after v0.9.0, a repeated publish that did
+not know the tasks of deleted subscriptions
+([#1005](https://github.com/osvaldoandrade/codeq/issues/1005)), went with the repair.
 
 A few faults are not tested, such as a slow disk and clocks that differ between the nodes.
 The list is in [Not covered](resilience.md#not-covered).

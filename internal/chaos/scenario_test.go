@@ -50,11 +50,7 @@ const unfair = "environment: "
 // explains, with that issue. A scenario whose only violations are known ones
 // is reported as skipped, with the issues, so that the scenario keeps running
 // and anything new still fails it. Remove an entry with the fix of its issue.
-var knownIssues = map[string]string{
-	// A repeated publish does not know the tasks of subscriptions that were deleted
-	// since.
-	ruleForgotten: "#1005",
-}
+var knownIssues = map[string]string{}
 
 // plan is what makes one scenario different from another.
 type plan struct {

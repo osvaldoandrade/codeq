@@ -189,7 +189,8 @@ repeat is answered once subscriptions that got the message have been deleted is
 reported under a rule of its own, `repeat-forgot-the-message`: the tasks of the first
 publish are still there, so the first answer is due, with the tasks of the
 subscriptions that are gone, and no subscription that came later may get the
-message.
+message. v0.9.0 broke it, because it looked for the tasks of a message under the
+subscriptions that were left (#1005).
 
 A cluster that was lost and restored has forgotten what happened after the backup,
 and so does the history before the checker sees it (`chaos.Loss`). What was
@@ -347,15 +348,21 @@ round:
   either.
 - The leader comes back. Once it or another node leads everything, every message of
   the round is sent once more, also those that were acknowledged: the answer has to
-  be the first one again. Then the subscriptions of the round are deleted.
+  be the first one again.
+- Then the subscriptions of the round are deleted, and the messages are sent a third
+  time. Their tasks are still there, so the answer is the first one once more, with
+  the task of a subscription that is gone, and no subscription that has come since
+  gets the message. This is the round that showed #1005.
 
 `TestChaos_FanOutShards` does the same with three shards. There the tasks of a
-message go to the shards that own their IDs, in one write for each, and one node has
-to lead the first shard and every shard that gets a task
+message go to the shards that own their IDs, in one write for each. A message with
+an ID of the publisher's needs one node that leads every shard, because a task of an
+earlier publish can be on any of them, and one that the server names needs the first
+shard and every shard that gets a task
 ([several shards](subscriptions.md#several-shards)). After a fault the shards elect
 their leaders one by one, on different nodes more often than not. The scenario looks
-for that moment and sends four messages into it. Each is refused as a whole, or
-acknowledged because one node happened to lead what it needed, or answered
+for that moment and sends four messages into it, two of either kind. Each is refused
+as a whole, or acknowledged because one node led what it needed by then, or answered
 `publish_incomplete` and completed by a repeat. The scenario logs how many arrived so
 and how they were answered. A run in which no fault left the leaders apart goes on
 for up to six more rounds, and fails as [no fair run](#when-a-nightly-run-is-red) if
@@ -620,9 +627,7 @@ duration to show again.
 A scenario that breaks only invariants with an open issue is reported as
 **skipped**, with the issue, and keeps its files; anything else fails it. The
 list is `knownIssues` in `internal/chaos/scenario_test.go`; an entry goes
-with the fix of its issue. It has one: a repeated publish does not know the tasks
-of subscriptions that were deleted since
-([#1005](https://github.com/osvaldoandrade/codeq/issues/1005)).
+with the fix of its issue. It is empty now.
 
 The report also carries **notes**: things worth a look that break no
 invariant. There is one kind, `stale-counter`: a queue counter that still
