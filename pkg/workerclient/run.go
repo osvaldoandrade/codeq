@@ -231,8 +231,7 @@ func (p *place) work() {
 				return
 			}
 		}
-		p.tell()
-		p.tasks, p.next = p.run.claim(p.gathers, concluded), 0
+		p.tasks, p.next = p.run.claim(p.gathers, concluded, p.tell()), 0
 		if len(p.tasks) == 0 {
 			p.leave()
 			return
@@ -398,15 +397,15 @@ func (p *place) lullOver() {
 // are in the queue of the writer when it returns.
 func (p *place) ahead(ended []*ending) {
 	told := &gathered{}
-	p.gathers.tell(told, ended)
+	p.gathers.tell(told, ended, time.Now())
 	p.settling.Go(func() { p.run.concludeAll(p.gathers, told, ended, &p.settling) })
 }
 
 // tell lets the server know how the tasks of a claim have ended, those that it does not
-// know of yet. The answers are for concluded.
-func (p *place) tell() {
+// know of yet. The answers are for concluded. It returns the time, if it has read it.
+func (p *place) tell() (now time.Time) {
 	if p.gathers == nil {
-		return
+		return now
 	}
 	p.mu.Lock()
 	if p.waits {
@@ -416,8 +415,10 @@ func (p *place) tell() {
 	p.mu.Unlock()
 	// Nobody else has the endings from here on.
 	if len(p.ended) > 0 {
-		p.gathers.tell(&p.told, p.ended)
+		now = time.Now()
+		p.gathers.tell(&p.told, p.ended, now)
 	}
+	return now
 }
 
 // concluded returns when the server has answered everything about the tasks of the place,
@@ -447,14 +448,17 @@ func (p *place) leave() {
 
 // claim returns the next tasks of a place, and none when the run stops. It calls
 // meanwhile once, when the first request is under way if the transport says when that is,
-// and returns after it.
-func (r *run) claim(gathers gatherer, meanwhile func()) []*holding {
+// and returns after it. now is the time, if the caller has just read it.
+func (r *run) claim(gathers gatherer, meanwhile func(), now time.Time) []*holding {
 	var pause remote.Backoff
 	failed := 0 // tries in a row
 	for r.stopping.Err() == nil {
 		var got []*holding
 		var err error
-		began := time.Now()
+		began := now
+		if now = (time.Time{}); began.IsZero() {
+			began = time.Now()
+		}
 		if gathers != nil {
 			got, err = gathers.claimWhile(r.stopping, meanwhile)
 		} else {
@@ -594,9 +598,9 @@ func (r *run) concluded(e *ending, err error) {
 
 // gatherer is a transport on which the endings of several tasks travel together.
 type gatherer interface {
-	// tell sends the server what became of tasks, in as few messages as that takes. It
-	// does not wait for the answers.
-	tell(told *gathered, ended []*ending)
+	// tell sends the server what became of tasks, at this time, in as few messages as
+	// that takes. It does not wait for the answers.
+	tell(told *gathered, ended []*ending, now time.Time)
 	// heard waits for these answers. Each is that of one try, as settle returns it.
 	heard(ctx context.Context, told *gathered)
 	// claimWhile is claim for a place that has something to do while it waits: it calls

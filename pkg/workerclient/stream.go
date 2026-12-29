@@ -378,8 +378,8 @@ type gathered struct {
 	about   []*message
 }
 
-func (t *overStream) tell(told *gathered, ended []*ending) {
-	told.began = time.Now()
+func (t *overStream) tell(told *gathered, ended []*ending, now time.Time) {
+	told.began = now
 	told.answers, told.about, told.batch.Messages = told.answers[:0], told.about[:0], told.batch.Messages[:0]
 	// What is sent is not used again: it is in one piece, and that is all.
 	wires := make([]wire, len(ended))

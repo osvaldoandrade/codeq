@@ -119,34 +119,43 @@ func (t *overStream) nodes() *remote.Addresses { return t.addresses }
 // closes says yes: a call at the stream ends with the life of the client.
 func (t *overStream) closes() bool { return true }
 
-// sending is one try of creates on the stream, in one piece of memory. first is the only
-// task of a message without a batch.
-type sending struct {
-	message message
-	event   producerv1.ProducerEvent
-	one     producerv1.ProducerEvent_Create
-	many    producerv1.ProducerEvent_CreateBatch
-	batch   producerv1.CreateTaskBatch
-	first   producerv1.CreateTask
-}
+// one and several are a try of a create on the stream, and one of more than that, each in
+// one piece of memory.
+type (
+	one struct {
+		message message
+		event   producerv1.ProducerEvent
+		is      producerv1.ProducerEvent_Create
+		task    producerv1.CreateTask
+	}
+	several struct {
+		message message
+		event   producerv1.ProducerEvent
+		is      producerv1.ProducerEvent_CreateBatch
+		batch   producerv1.CreateTaskBatch
+	}
+)
 
 func (t *overStream) create(ctx context.Context, creates []*create) error {
-	s := &sending{}
-	m := &s.message
-	// A create that has come this far has texts that are UTF-8: check has seen them.
-	m.Again, m.Sound, m.Body = true, true, &s.event
+	var m *message
 	if len(creates) == 1 {
-		creates[0].task(&s.first)
-		s.first.Seq = t.numbered.Add(1)
-		m.Key, s.one.Create, s.event.Event = s.first.Seq, &s.first, &s.one
+		s := &one{}
+		creates[0].task(&s.task)
+		s.task.Seq = t.numbered.Add(1)
+		s.is.Create, s.event.Event = &s.task, &s.is
+		m, s.message.Key, s.message.Body = &s.message, s.task.Seq, &s.event
 	} else {
-		all, tasks := make([]producerv1.CreateTask, len(creates)), make([]*producerv1.CreateTask, len(creates))
+		s, all := &several{}, make([]producerv1.CreateTask, len(creates))
+		s.batch.Tasks = make([]*producerv1.CreateTask, len(creates))
 		for i, r := range creates {
-			tasks[i] = r.task(&all[i])
-			tasks[i].Seq = t.numbered.Add(1)
+			s.batch.Tasks[i] = r.task(&all[i])
+			all[i].Seq = t.numbered.Add(1)
 		}
-		m.Key, s.batch.Tasks, s.many.CreateBatch, s.event.Event = tasks[0].Seq, tasks, &s.batch, &s.many
+		s.is.CreateBatch, s.event.Event = &s.batch, &s.is
+		m, s.message.Key, s.message.Body = &s.message, all[0].Seq, &s.event
 	}
+	// A create that has come this far has texts that are UTF-8: check has seen them.
+	m.Again, m.Sound = true, true
 	event, err := t.Call(ctx, m)
 	for _, r := range creates {
 		r.unclear = r.unclear || m.Unclear
