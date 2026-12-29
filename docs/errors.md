@@ -221,7 +221,9 @@ like are for you to decide about, so these errors come back at once.
   answers or leads, and while nobody knows whether the request was applied. The error
   then matches that of the context, such as `context.DeadlineExceeded`, and says why the
   last try failed. If the task may exist all the same, it matches
-  `domain.ErrOutcomeUnknown` too, and the same create makes no second task.
+  `domain.ErrOutcomeUnknown` too, and the same create makes no second task. The error of a
+  `Publish` matches it when some of the tasks may exist. The ID of the message comes next
+  to it then: a publish with that ID creates the tasks that are missing.
 - **`pkg/workerclient`** never gives up while it runs: `Run` returns an error only when
   the server refuses the token or a setting for good. `Config.OnSettled` hears for each
   task whether the server has stored what the handler returned.

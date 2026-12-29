@@ -36,50 +36,70 @@ func sent(r *http.Request, body string) string {
 	return strings.TrimSpace(r.Method + " " + r.URL.RequestURI() + " " + body)
 }
 
-// Every code of the server is the error that pkg/domain has for it. A create is sent again
-// when it may still be created, or may have been.
+// Every code of the server is the error that pkg/domain has for it. A create and a message are
+// sent again when something can still come of them, or may have. Only something that may exist
+// has an ID.
 func TestEveryCode(t *testing.T) {
-	again := []string{"leader_unavailable", "auth_unavailable", "internal", "outcome_unknown", "leader_forward_timeout", "leader_forward_interrupted"}
+	passes := []string{"leader_unavailable", "auth_unavailable"}
+	unclear := []string{"internal", "outcome_unknown", "leader_forward_timeout", "leader_forward_interrupted", "publish_incomplete"}
+	calls := map[string]func(context.Context, *Client) (id string, err error){
+		"Produce": func(ctx context.Context, c *Client) (string, error) {
+			return c.Produce(ctx, CreateRequest{Command: "WORK"})
+		},
+		"Publish": func(ctx context.Context, c *Client) (string, error) {
+			got, err := c.Publish(ctx, PublishRequest{Topic: "orders"})
+			return got.MessageID, err
+		},
+	}
 	for code, want := range apicodes.Errors(t) {
-		t.Run(code, func(t *testing.T) {
-			requests := 0
-			onAPI(t, func(r *http.Request, body string) (int, string) {
-				requests++
-				return http.StatusTeapot, fmt.Sprintf(`{"error":%q,"message":"because"}`, code)
-			}, func(t *testing.T, c *Client) {
-				t.Helper()
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-				_, err := c.Produce(ctx, CreateRequest{Command: "WORK"})
-				if !errors.Is(err, want) || !strings.Contains(err.Error(), code+": because") || requestOf(err) != scripted.RequestID {
-					t.Errorf("Produce returned %v over HTTP, for the request %q", err, requestOf(err))
-				}
-				if repeats := slices.Contains(again, code); (requests > 1) != repeats || errors.Is(err, context.DeadlineExceeded) != repeats {
-					t.Errorf("the create was sent %d times over HTTP: %v", requests, err)
-				}
-			})
-			onStage(t, 1, 1, func(st *stage) {
-				ctx, cancel := context.WithTimeout(st.t.Context(), 5*time.Second)
-				defer cancel()
+		for name, call := range calls {
+			t.Run(name+"/"+code, func(t *testing.T) {
 				requests := 0
-				go func() {
-					for s := range st.streams() {
-						for event := range s.Got {
-							requests++
-							s.answer(event.GetCreate(), &domain.Error{Code: code, Message: "because"})
-						}
+				check := func(t *testing.T, id string, err error) {
+					t.Helper()
+					if !errors.Is(err, want) || !strings.Contains(err.Error(), code+": because") {
+						t.Errorf("the error is %v", err)
 					}
-				}()
-				_, err := st.Produce(ctx, CreateRequest{Command: "WORK"})
-				if !errors.Is(err, want) || !strings.HasSuffix(err.Error(), code+": because") || requestOf(err) != "" {
-					t.Errorf("Produce returned %v over a stream, for the request %q", err, requestOf(err))
+					exists := slices.Contains(unclear, code)
+					if (id != "") != exists || errors.Is(err, domain.ErrOutcomeUnknown) != exists {
+						t.Errorf("the ID is %q, next to %v", id, err)
+					}
+					if repeats := exists || slices.Contains(passes, code); (requests > 1) != repeats || errors.Is(err, context.DeadlineExceeded) != repeats {
+						t.Errorf("sent %d times: %v", requests, err)
+					}
 				}
-				synctest.Wait()
-				if repeats := slices.Contains(again, code); (requests > 1) != repeats || errors.Is(err, context.DeadlineExceeded) != repeats {
-					t.Errorf("the create was sent %d times over a stream: %v", requests, err)
-				}
+				onAPI(t, func(r *http.Request, body string) (int, string) {
+					requests++
+					return http.StatusTeapot, fmt.Sprintf(`{"error":%q,"message":"because"}`, code)
+				}, func(t *testing.T, c *Client) {
+					t.Helper()
+					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					id, err := call(ctx, c)
+					if check(t, id, err); requestOf(err) != scripted.RequestID {
+						t.Errorf("the error over HTTP is of the request %q", requestOf(err))
+					}
+				})
+				requests = 0
+				onStage(t, 1, 1, func(st *stage) {
+					ctx, cancel := context.WithTimeout(st.t.Context(), 5*time.Second)
+					defer cancel()
+					go func() {
+						for s := range st.streams() {
+							for event := range s.Got {
+								requests++
+								s.refuse(event, &domain.Error{Code: code, Message: "because"})
+							}
+						}
+					}()
+					id, err := call(ctx, st.Client)
+					synctest.Wait()
+					if check(st.t, id, err); requestOf(err) != "" {
+						t.Errorf("the error over a stream is of the request %q", requestOf(err))
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

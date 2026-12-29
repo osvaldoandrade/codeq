@@ -29,6 +29,7 @@ func TestJudge(t *testing.T) {
 		"the forward timed out":   {err: domain.ErrLeaderForwardTimeout, want: Unclear},
 		"the forward broke":       {err: domain.ErrLeaderForwardInterrupted, want: Unclear},
 		"the server failed":       {err: domain.ErrInternal.Withf("oops"), want: Unclear},
+		"a part was applied":      {err: domain.ErrPublishIncomplete, want: Unclear},
 		"refused":                 {err: domain.ErrInvalidRequest, want: Refused},
 		"not offered":             {err: domain.ErrFeatureUnavailable, want: Refused},
 		"an error of the client":  {err: errors.New("cannot be encoded"), want: Refused},

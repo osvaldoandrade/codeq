@@ -143,6 +143,35 @@ func (s side) answerAll(tasks []*producerv1.CreateTask, why map[int]*domain.Erro
 	s.Send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_CreateAckBatch{CreateAckBatch: &producerv1.CreateAckBatch{Acks: acks}}})
 }
 
+// message returns the next message of the client, which has to be a publish.
+func (s side) message() *producerv1.Publish {
+	s.Node.T().Helper()
+	event := s.Next()
+	if event.GetPublish() == nil {
+		s.Node.T().Fatalf("the client sent %v, want a publish", event)
+	}
+	return event.GetPublish()
+}
+
+// stored says that a message has become so many tasks, or why not. A refusal names the
+// message as well.
+func (s side) stored(m *producerv1.Publish, tasks int32, why *domain.Error) {
+	ack := &producerv1.PublishAck{Seq: m.GetSeq(), MessageId: m.GetMessageId(), Ok: why == nil, TaskCount: tasks}
+	if why != nil {
+		ack.Refusal = refusalWith(why)
+	}
+	s.Send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_PublishAck{PublishAck: ack}})
+}
+
+// refuse answers a create or a publish.
+func (s side) refuse(event *producerv1.ProducerEvent, why *domain.Error) {
+	if m := event.GetPublish(); m != nil {
+		s.stored(m, 0, why)
+		return
+	}
+	s.answer(event.GetCreate(), why)
+}
+
 func refusalWith(why *domain.Error) *producerv1.Refusal {
 	r := &producerv1.Refusal{Code: why.Code, Message: why.Message}
 	if wait, passes := domain.RetryAfter(why); passes {

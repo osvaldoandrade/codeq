@@ -98,9 +98,32 @@ func (s *codeq) ends(id, result string) {
 // waiting returns how many tasks wait to be claimed.
 func (s *codeq) waiting() int {
 	s.t.Helper()
-	var queue domain.QueueStats
-	if status := s.Call(http.MethodGet, "/admin/queues/"+command, "", &queue); status != http.StatusOK {
-		s.t.Fatalf("read the queue: %d", status)
+	return s.waitingIn(command)
+}
+
+func (s *codeq) waitingIn(queue string) int {
+	s.t.Helper()
+	var stats domain.QueueStats
+	if status := s.Call(http.MethodGet, "/admin/queues/"+queue, "", &stats); status != http.StatusOK {
+		s.t.Fatalf("read the queue %s: %d", queue, status)
 	}
-	return int(queue.Ready)
+	return int(stats.Ready)
+}
+
+// orders is a topic with two subscriptions: billing gets every message, and eu those of its
+// region.
+const orders = "orders"
+
+func (s *codeq) makeOrders() {
+	s.t.Helper()
+	const policy = `{"priorityTiers":[0,3],"maxAttempts":7,"retentionSeconds":86400`
+	for _, put := range [][2]string{
+		{orders, policy + `}`},
+		{orders + "/subscriptions/billing", policy + `}`},
+		{orders + "/subscriptions/eu", policy + `,"filter":{"metadata":{"region":"eu"}}}`},
+	} {
+		if status := s.Call(http.MethodPut, "/admin/topics/"+put[0], put[1], nil); status != http.StatusCreated {
+			s.t.Fatalf("put %s: %d", put[0], status)
+		}
+	}
 }

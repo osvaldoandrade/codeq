@@ -11,6 +11,11 @@
   because the client gives an ID to a create that has no ID and no key. `Get`, `Result` and
   `WaitResult` read a task, and `Cancel` withdraws it
   ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `Publish` of `pkg/producerclient` gives a message to the subscriptions of a topic. The
+  client sends it again until each of them has its task, and none gets two. A worker finds
+  the message in `Task.MessageID` and `Task.Subscription`
+  ([Go SDK](https://github.com/osvaldoandrade/codeq/blob/main/README.md#publish-messages),
+  [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
 - `pkg/workerclient` keeps the lease of a task while its handler runs, so a handler can
   take as long as it needs. `Config.OnSettled` hears for each task whether the server has
   stored what the handler returned. `Task.ReportProgress` stores the progress of a task,

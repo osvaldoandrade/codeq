@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,6 +229,150 @@ func TestEachTaskIsCreatedOnce(t *testing.T) {
 			working.Wait()
 			if waiting := s.waiting(); waiting != len(ids) {
 				t.Errorf("%d tasks wait, and the producers have the IDs of %d", waiting, len(ids))
+			}
+		})
+	}
+}
+
+// A message becomes a task for every subscription that accepts it, and each of these has all
+// that the message has.
+func TestWhatAMessageBecomes(t *testing.T) {
+	const trace = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	eu := map[string]string{"region": "eu"}
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t)
+			s.makeOrders()
+			c := s.client(connect, producerclient.Config{})
+			message := producerclient.PublishRequest{
+				Topic: orders, MessageID: "order-1", Payload: []byte(`{"n":9007199254740993,"html":"<é>"}`), Metadata: eu, Priority: 3, Webhook: "https://example.com/hook",
+				MaxAttempts: 4, MaxDeferrals: 9, ConcurrencyKey: "k", ConcurrencyLimit: 2, TraceParent: trace, TraceState: "a=1",
+			}
+			for _, what := range []string{"the first time", "again"} {
+				if got, err := c.Publish(t.Context(), message); got != (producerclient.Published{MessageID: "order-1", Tasks: 2}) || err != nil {
+					t.Errorf("Publish returned %+v, %v %s", got, err, what)
+				}
+			}
+			for _, subscription := range []string{"billing", "eu"} {
+				got, err := c.Get(t.Context(), "order-1:"+subscription)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := domain.Task{
+					ID: "order-1:" + subscription, Command: domain.Command(orders + ":" + subscription), MessageID: "order-1", Subscription: subscription, Recipients: [][]string{{"billing", "eu"}}, Payload: got.Payload, Priority: 3,
+					Webhook: "https://example.com/hook", Metadata: eu, TraceParent: trace, TraceState: "a=1", Status: domain.StatusPending, MaxAttempts: 4, MaxDeferrals: 9, TenantID: "dev-tenant",
+					ConcurrencyKey: "k", ConcurrencyLimit: 2, CreatedAt: got.CreatedAt, UpdatedAt: got.UpdatedAt, LastKnownLocation: got.LastKnownLocation,
+				}
+				if !reflect.DeepEqual(*got, want) {
+					t.Errorf("the task is\n%+v, want\n%+v", *got, want)
+				}
+				if !sameJSON(got.Payload, string(message.Payload)) {
+					t.Errorf("the payload is %s", got.Payload)
+				}
+				if waiting := s.waitingIn(orders + ":" + subscription); waiting != 1 {
+					t.Errorf("%d tasks wait for %s", waiting, subscription)
+				}
+			}
+
+			// The rest is up to the server and the client: an ID, a payload, and how often each
+			// subscription delivers.
+			got, err := c.Publish(t.Context(), producerclient.PublishRequest{Topic: orders})
+			if err != nil || got.Tasks != 1 || !domain.ValidTaskID(got.MessageID) {
+				t.Fatalf("Publish returned %+v, %v", got, err)
+			}
+			if task := s.Task(got.MessageID + ":billing"); task.Payload != `{}` || task.MaxAttempts != 7 {
+				t.Errorf("the task is %+v", task)
+			}
+			for what, req := range map[string]producerclient.PublishRequest{
+				"in an hour": {Topic: orders, DelaySeconds: 3600}, "at a time": {Topic: orders, RunAt: time.Now().Add(time.Hour)},
+			} {
+				got, err := c.Publish(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if task := s.Task(got.MessageID + ":billing"); task.LastKnownLocation != domain.LocationDelayed {
+					t.Errorf("the task of a message %s is %s", what, task.LastKnownLocation)
+				}
+			}
+		})
+	}
+}
+
+// The server refuses a message as it refuses a create. Nothing is stored then, and there is
+// no ID to repeat it with.
+func TestAMessageThatIsRefused(t *testing.T) {
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, func(cfg *config.Config) { cfg.Limits.MaxQueuedPerQueue, cfg.Limits.MaxBodyBytes = 1, 1<<20 })
+			s.makeOrders()
+			if status := s.Call(http.MethodPut, "/admin/topics/nobody", `{"priorityTiers":[0],"maxAttempts":3,"retentionSeconds":86400}`, nil); status != http.StatusCreated {
+				t.Fatalf("put the topic: %d", status)
+			}
+			c := s.client(connect, producerclient.Config{})
+			if got, err := c.Publish(t.Context(), producerclient.PublishRequest{Topic: "nobody", MessageID: "a"}); got != (producerclient.Published{MessageID: "a"}) || err != nil {
+				t.Errorf("a message to nobody returned %+v, %v", got, err)
+			}
+			if got, err := c.Publish(t.Context(), producerclient.PublishRequest{Topic: orders, MessageID: "a"}); got.Tasks != 1 || err != nil {
+				t.Fatalf("Publish returned %+v, %v", got, err)
+			}
+			for what, tc := range map[string]struct {
+				req  producerclient.PublishRequest
+				want error
+				text string
+			}{
+				"no such topic":        {producerclient.PublishRequest{Topic: "unknown"}, domain.ErrNotFound, "topic"},
+				"another payload":      {producerclient.PublishRequest{Topic: orders, MessageID: "a", Payload: []byte(`[1]`)}, domain.ErrTaskIDConflict, "payload"},
+				"other metadata":       {producerclient.PublishRequest{Topic: orders, MessageID: "a", Metadata: map[string]string{"region": "us"}}, domain.ErrTaskIDConflict, "metadata"},
+				"a wrong ID":           {producerclient.PublishRequest{Topic: orders, MessageID: "a/b"}, domain.ErrInvalidRequest, "'messageId'"},
+				"no such priority":     {producerclient.PublishRequest{Topic: orders, Priority: 5}, domain.ErrInvalidRequest, "priority"},
+				"wrong metadata":       {producerclient.PublishRequest{Topic: orders, Metadata: map[string]string{"codeq.a": "b"}}, domain.ErrInvalidRequest, "metadata"},
+				"too much":             {producerclient.PublishRequest{Topic: orders, Payload: []byte(`"` + strings.Repeat("x", 1<<20) + `"`)}, domain.ErrPayloadTooLarge, ""},
+				"one queue is full":    {producerclient.PublishRequest{Topic: orders, Metadata: map[string]string{"region": "eu"}}, domain.ErrQueueFull, ""},
+				"a queue that is full": {producerclient.PublishRequest{Topic: orders}, domain.ErrQueueFull, ""},
+			} {
+				got, err := c.Publish(t.Context(), tc.req)
+				if got != (producerclient.Published{}) || !errors.Is(err, tc.want) || errors.Is(err, domain.ErrOutcomeUnknown) || !strings.Contains(fmt.Sprint(err), tc.text) {
+					t.Errorf("%s: Publish returned %+v, %v, want %v about %s", what, got, err, tc.want, tc.text)
+				}
+			}
+			if billing, eu := s.waitingIn(orders+":billing"), s.waitingIn(orders+":eu"); billing != 1 || eu != 0 {
+				t.Errorf("%d tasks wait for billing and %d for eu", billing, eu)
+			}
+		})
+	}
+}
+
+// However often the connection breaks, each subscription gets each message once.
+func TestEachMessageArrivesOnce(t *testing.T) {
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t)
+			s.makeOrders()
+			c := s.client(connect, producerclient.Config{})
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			const publishers, each = 8, 25
+			var stored atomic.Int64
+			var working sync.WaitGroup
+			for p := range publishers {
+				working.Go(func() {
+					for i := range each {
+						req := producerclient.PublishRequest{Topic: orders, Payload: fmt.Appendf(nil, `{"p":%d,"i":%d}`, p, i), Metadata: map[string]string{"region": "eu"}}
+						if got, err := c.Publish(ctx, req); err != nil || got.Tasks != 2 {
+							t.Errorf("Publish returned %+v, %v", got, err)
+						}
+						if stored.Add(1)%5 == 0 {
+							s.Net.Cut() // while the others publish theirs
+						}
+					}
+				})
+			}
+			working.Wait()
+			if billing, eu := s.waitingIn(orders+":billing"), s.waitingIn(orders+":eu"); billing != publishers*each || eu != publishers*each {
+				t.Errorf("%d tasks wait for billing and %d for eu, want %d for each", billing, eu, publishers*each)
 			}
 		})
 	}
@@ -459,6 +604,10 @@ func TestClose(t *testing.T) {
 				},
 				"ProduceBatch": func() error {
 					_, err := c.ProduceBatch(t.Context(), make([]producerclient.CreateRequest, 2))
+					return err
+				},
+				"Publish": func() error {
+					_, err := c.Publish(t.Context(), producerclient.PublishRequest{Topic: orders})
 					return err
 				},
 				"Cancel":     func() error { _, err := c.Cancel(t.Context(), waits, ""); return err },

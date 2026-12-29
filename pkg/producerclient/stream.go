@@ -34,7 +34,7 @@ type overStream struct {
 	*stream
 	addresses *remote.Addresses
 	log       *slog.Logger
-	// numbered counts the creates and the cancels.
+	// numbered counts the creates, the cancels and the messages.
 	numbered atomic.Uint64
 }
 
@@ -80,6 +80,8 @@ func (t *overStream) event(l *link, event *producerv1.ServerEvent) {
 		}
 	case *producerv1.ServerEvent_CancelAck:
 		l.Answered(e.CancelAck.GetSeq(), event)
+	case *producerv1.ServerEvent_PublishAck:
+		l.Answered(e.PublishAck.GetSeq(), event)
 	case *producerv1.ServerEvent_Drain:
 		t.MoveOn(l, e.Drain.GetLeaderAddr(), false)
 	case *producerv1.ServerEvent_Error:
@@ -146,26 +148,47 @@ func (t *overStream) create(ctx context.Context, creates []*create) error {
 }
 
 func (t *overStream) cancel(ctx context.Context, taskID, reason string) (domain.TaskStatus, error) {
+	ack, err := untilAnswered(ctx, t, (*producerv1.ServerEvent).GetCancelAck, func(seq uint64) *producerv1.ProducerEvent {
+		return &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Cancel{Cancel: &producerv1.CancelTask{Seq: seq, TaskId: taskID, Reason: reason}}}
+	})
+	return domain.TaskStatus(ack.GetStatus()), err
+}
+
+func (t *overStream) publish(ctx context.Context, m *PublishRequest) (tasks int, err error) {
+	ack, err := untilAnswered(ctx, t, (*producerv1.ServerEvent).GetPublishAck, func(seq uint64) *producerv1.ProducerEvent {
+		return &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Publish{Publish: messageOf(seq, m)}}
+	})
+	return int(ack.GetTaskCount()), err
+}
+
+// ack is what the answers to a cancel and to a publish have in common.
+type ack interface {
+	GetOk() bool
+	GetRefusal() *producerv1.Refusal
+}
+
+// untilAnswered sends a message until the server has answered it for good, each time under
+// another number, and returns the ack. of takes it out of its event.
+func untilAnswered[A ack](ctx context.Context, t *overStream, of func(*producerv1.ServerEvent) A, body func(seq uint64) *producerv1.ProducerEvent) (A, error) {
 	past, unclear := remote.NewTries(t.addresses), false
 	for {
 		seq := t.numbered.Add(1)
-		m := &message{Key: seq, Again: true, Body: &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Cancel{
-			Cancel: &producerv1.CancelTask{Seq: seq, TaskId: taskID, Reason: reason},
-		}}}
+		m := &message{Key: seq, Again: true, Body: body(seq)}
 		event, err := t.Call(ctx, m)
-		ack := event.GetCancelAck()
+		answer := of(event)
 		if err == nil {
-			err = remote.WhyNot(ack.GetOk(), ack.GetRefusal())
+			err = remote.WhyNot(answer.GetOk(), answer.GetRefusal())
 		}
 		if err == nil {
-			return domain.TaskStatus(ack.GetStatus()), nil
+			return answer, nil
 		}
 		unclear = unclear || m.Unclear || remote.MayBeApplied(err)
 		if errors.Is(err, domain.ErrLeaderUnavailable) {
 			t.moveOn(m)
 		}
 		if err := past.Next(ctx, err); err != nil {
-			return "", remote.Marked(err, unclear)
+			var none A
+			return none, remote.Marked(err, unclear)
 		}
 	}
 }
@@ -191,6 +214,26 @@ func taskOf(r *create) *producerv1.CreateTask {
 		Metadata:         r.Metadata,
 		TraceParent:      r.TraceParent,
 		TraceState:       r.TraceState,
+	}
+}
+
+func messageOf(seq uint64, m *PublishRequest) *producerv1.Publish {
+	return &producerv1.Publish{
+		Seq:              seq,
+		Topic:            m.Topic,
+		Payload:          m.Payload,
+		MessageId:        m.MessageID,
+		Metadata:         m.Metadata,
+		Priority:         wireInt32(m.Priority),
+		Webhook:          m.Webhook,
+		MaxAttempts:      wireInt32(m.MaxAttempts),
+		MaxDeferrals:     wireInt32(m.MaxDeferrals),
+		RunAt:            timeOf(m.RunAt),
+		DelaySeconds:     wireInt32(m.DelaySeconds),
+		ConcurrencyKey:   m.ConcurrencyKey,
+		ConcurrencyLimit: wireInt32(m.ConcurrencyLimit),
+		TraceParent:      m.TraceParent,
+		TraceState:       m.TraceState,
 	}
 }
 

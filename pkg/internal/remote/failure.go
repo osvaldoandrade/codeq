@@ -47,9 +47,11 @@ const (
 	Unclear
 )
 
-// maybeApplied are the codes of the server that leave the outcome open.
+// maybeApplied are the codes of the server that leave the outcome open, or say that a part
+// of the request was applied.
 var maybeApplied = []error{
 	domain.ErrOutcomeUnknown, domain.ErrLeaderForwardTimeout, domain.ErrLeaderForwardInterrupted, domain.ErrInternal,
+	domain.ErrPublishIncomplete,
 }
 
 // Judge returns the verdict on the error of one try. wait is how long the server

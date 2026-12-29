@@ -175,30 +175,32 @@ func newCreate(req CreateRequest) *create {
 	return r
 }
 
-// check refuses what would not reach the server as it is. Everything else is for the
-// server to judge.
+// check refuses what would not reach the server as it is.
 func (r *create) check() error {
-	if !json.Valid(r.Payload) {
+	return sendable(r.Payload, r.Metadata,
+		field{"command", r.Command}, field{"webhook", r.Webhook}, field{"task ID", r.TaskID},
+		field{"idempotency key", r.IdempotencyKey}, field{"deduplication key", r.DeduplicationKey}, field{"concurrency key", r.ConcurrencyKey},
+		field{"trace parent", r.TraceParent}, field{"trace state", r.TraceState})
+}
+
+// field is a text of a request.
+type field struct{ name, text string }
+
+// sendable returns why these parts of a request would not reach the server as they are.
+// Everything else is for the server to judge.
+func sendable(payload []byte, metadata map[string]string, texts ...field) error {
+	if !json.Valid(payload) {
 		return domain.ErrInvalidRequest.Withf("the payload is not JSON")
 	}
-	if string(bytes.TrimSpace(r.Payload)) == "null" {
+	if string(bytes.TrimSpace(payload)) == "null" {
 		return domain.ErrInvalidRequest.Withf("the payload is null")
 	}
-	for _, field := range [...]struct{ name, text string }{
-		{"command", r.Command},
-		{"webhook", r.Webhook},
-		{"task ID", r.TaskID},
-		{"idempotency key", r.IdempotencyKey},
-		{"deduplication key", r.DeduplicationKey},
-		{"concurrency key", r.ConcurrencyKey},
-		{"trace parent", r.TraceParent},
-		{"trace state", r.TraceState},
-	} {
-		if !utf8.ValidString(field.text) {
-			return domain.ErrInvalidRequest.Withf("the %s is not UTF-8", field.name)
+	for _, f := range texts {
+		if !utf8.ValidString(f.text) {
+			return domain.ErrInvalidRequest.Withf("the %s is not UTF-8", f.name)
 		}
 	}
-	for key, value := range r.Metadata {
+	for key, value := range metadata {
 		if !utf8.ValidString(key) || !utf8.ValidString(value) {
 			return domain.ErrInvalidRequest.Withf("the metadata %q is not UTF-8", key)
 		}

@@ -1,5 +1,5 @@
-// Package producerclient creates tasks on a codeQ server and reads what became of
-// them.
+// Package producerclient creates tasks on a codeQ server, publishes messages to its topics
+// and reads what became of the tasks.
 //
 //	client, err := producerclient.New(producerclient.Config{
 //		HTTPBaseURL: "https://codeq.example.com",
@@ -14,11 +14,14 @@
 //		Payload: []byte(`{"to":"ada@example.com"}`),
 //	})
 //
+// Produce creates one task for the workers of a command. Publish gives a message to the
+// subscriptions of a topic, and each of them gets a task of its own.
+//
 // # Outages
 //
 // A call goes on trying until its context ends while the server does not answer, no
-// node leads, or it is not known whether the request was applied. It sends a create
-// again under the same ID, so the server has the task once, however often the create
+// node leads, or it is not known whether the request was applied. It sends a create or a
+// message again under the same ID, so the server has each task once, however often it
 // was sent. Give the context a deadline: it is what bounds a call. The error then
 // matches the error of the context and says how the last try failed.
 //
@@ -49,8 +52,8 @@ import (
 // effect.
 type Config struct {
 	// Addr is the producer stream of the server (producerStreamAddr), as
-	// host:port. Creates and cancels go over it when it is set, which costs the
-	// server less than a request for each.
+	// host:port. Creates, messages and cancels go over it when it is set, which costs
+	// the server less than a request for each.
 	//
 	// The nodes of a cluster are separated by commas. The client uses one
 	// connection. It begins with any of the nodes, goes on to the next one when a
@@ -106,19 +109,19 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Client creates tasks. Its methods can be called from many goroutines at the same
-// time. Make one with New, and end it with Close.
+// Client creates tasks and publishes messages. Its methods can be called from many
+// goroutines at the same time. Make one with New, and end it with Close.
 type Client struct {
 	remote *remote.Remote
 	life   *remote.Life
-	// out is how creates and cancels reach the server.
+	// out is how creates, messages and cancels reach the server.
 	out transport
 	// api is the HTTP API, and nil without HTTPBaseURL.
 	api      *remote.HTTP
 	sessions sessions
 }
 
-// transport is how creates and cancels reach the server.
+// transport is how creates, messages and cancels reach the server.
 type transport interface {
 	// nodes returns the addresses.
 	nodes() *remote.Addresses
@@ -127,6 +130,9 @@ type transport interface {
 	create(ctx context.Context, creates []*create) error
 	// cancel sends the cancel of a task until it is answered.
 	cancel(ctx context.Context, taskID, reason string) (domain.TaskStatus, error)
+	// publish sends a message until it is answered, and returns how many tasks it has
+	// become.
+	publish(ctx context.Context, m *PublishRequest) (tasks int, err error)
 	// close ends the connections. No other method is called after it.
 	close()
 }
@@ -183,8 +189,8 @@ func (e *AddressError) Error() string { return e.err.Error() }
 func (e *AddressError) Unwrap() error { return e.err }
 
 // Close ends the calls that still wait, with an error, and closes the connections.
-// A create whose call ends this way may have been applied. Calling Close again does
-// nothing.
+// A create or a message whose call ends this way may have been applied. Calling Close
+// again does nothing.
 func (c *Client) Close() error {
 	c.life.End()
 	c.out.close()

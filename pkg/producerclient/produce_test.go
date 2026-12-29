@@ -75,10 +75,24 @@ func TestACreateThatIsNotSent(t *testing.T) {
 
 // Every field of a request has to reach the server, over both transports.
 func TestNoFieldIsForgotten(t *testing.T) {
-	base := newCreate(CreateRequest{TaskID: "t"})
-	fields := reflect.TypeFor[CreateRequest]()
+	everyField(t, CreateRequest{TaskID: "t", Payload: []byte(`{}`)}, func(req CreateRequest) (proto.Message, string) {
+		r := &create{CreateRequest: req}
+		return taskOf(r), string(encoded(bodyOf(r)))
+	})
+	everyField(t, PublishRequest{Topic: "t", Payload: []byte(`{}`)}, func(req PublishRequest) (proto.Message, string) {
+		r := messageRequest(&req)
+		return messageOf(1, &req), r.Path + string(r.Body)
+	})
+}
+
+// everyField gives one field after the other another value than base has, and wants to see that
+// in both forms in which the request is sent.
+func everyField[T any](t *testing.T, base T, forms func(T) (overStream proto.Message, overHTTP string)) {
+	t.Helper()
+	streamed, posted := forms(base)
+	fields := reflect.TypeFor[T]()
 	for i := range fields.NumField() {
-		req := CreateRequest{TaskID: "t"}
+		req := base
 		switch field := reflect.ValueOf(&req).Elem().Field(i).Addr().Interface().(type) {
 		case *string:
 			*field = "x"
@@ -93,13 +107,12 @@ func TestNoFieldIsForgotten(t *testing.T) {
 		default:
 			t.Fatalf("a request has a %T", field)
 		}
-		r := &create{CreateRequest: req}
-		if len(r.Payload) == 0 {
-			r.Payload = base.Payload
-		}
-		if name := fields.Field(i).Name; proto.Equal(taskOf(r), taskOf(base)) {
+		name := fields.Name() + "." + fields.Field(i).Name
+		gotStreamed, gotPosted := forms(req)
+		if proto.Equal(gotStreamed, streamed) {
 			t.Errorf("%s does not go over a stream", name)
-		} else if string(encoded(bodyOf(r))) == string(encoded(bodyOf(base))) {
+		}
+		if gotPosted == posted {
 			t.Errorf("%s does not go over HTTP", name)
 		}
 	}

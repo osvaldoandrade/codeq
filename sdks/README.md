@@ -4,7 +4,7 @@ codeq speaks HTTP and gRPC. There is a client library for Go, and it is part of 
 module:
 
 - [`pkg/producerclient`](../pkg/producerclient) creates tasks, waits for their results and
-  cancels them.
+  cancels them. It also publishes messages to topics.
 - [`pkg/workerclient`](../pkg/workerclient) claims tasks and runs your function for each of
   them. It keeps their leases while it does.
 - [`pkg/adminclient`](../pkg/adminclient) administers a server.

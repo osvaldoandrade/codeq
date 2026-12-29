@@ -1107,7 +1107,7 @@ The module has a client for each side of a queue:
 
 | Package | What it is for |
 |---|---|
-| `pkg/producerclient` | creates tasks, waits for their results and cancels them |
+| `pkg/producerclient` | creates tasks, waits for their results and cancels them, and publishes messages to topics |
 | `pkg/workerclient` | claims tasks and runs your function for each of them |
 | `pkg/adminclient` | administers a server: topics and their subscriptions, schedules, queues, dead letters, callbacks, the audit trail, the members of a cluster and backups |
 
@@ -1117,7 +1117,7 @@ go get github.com/osvaldoandrade/codeq/pkg/producerclient \
   github.com/osvaldoandrade/codeq/pkg/adminclient
 ```
 
-The code below comes from three small programs in [examples](examples/README.md),
+Most of the code below comes from three small programs in [examples](examples/README.md),
 which you can run as they are.
 
 ### Create tasks
@@ -1161,6 +1161,28 @@ if errors.Is(err, producerclient.ErrNotCompleted) {
 	return fmt.Errorf("the invoice was not sent: %s: %s", result.Status, result.Error)
 }
 ```
+
+### Publish messages
+
+`Publish` gives a message to every [subscription](docs/subscriptions.md) of a topic whose
+filter accepts it. Each of them gets a task of its own:
+
+```go
+// The number of the order is the ID of the message, so a second run of this
+// program creates no task twice.
+message, err := client.Publish(ctx, producerclient.PublishRequest{
+	Topic:     "orders",
+	MessageID: "order-1042",
+	Payload:   []byte(`{"order":1042,"total":12}`),
+	Metadata:  map[string]string{"region": "eu"},
+})
+```
+
+The client sends the message again until every subscription has its task or the context
+ends. `message.Tasks` is the number of these tasks. When no subscription accepts the
+message it is 0, which is no error. The workers of the subscription `billing` claim the
+command `orders:billing`, and find the ID of the message and the name of the subscription
+in `Task.MessageID` and `Task.Subscription`.
 
 ### Run tasks
 

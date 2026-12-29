@@ -28,19 +28,22 @@ func TestLinksOfTheRepository(t *testing.T) {
 	}
 }
 
-// TestTheGoCodeOfTheReadme holds the Go code in the README to the programs that it is
-// taken from. These have been compiled, and have tests of their own.
+// TestTheGoCodeOfTheReadme holds the Go code in the README to the files that it is taken
+// from, which are compiled with the tests.
 func TestTheGoCodeOfTheReadme(t *testing.T) {
 	indentation := regexp.MustCompile(`(?m)^\t+`) // a part of a program has less of it in the README
-	for heading, example := range map[string]string{"### Create tasks": "producer", "### Run tasks": "worker", "### Administer a server": "admin"} {
-		source, err := os.ReadFile(shipped.Path("examples", example, "main.go"))
+	for heading, file := range map[string]string{
+		"### Create tasks": "examples/producer/main.go", "### Publish messages": "pkg/producerclient/example_test.go",
+		"### Run tasks": "examples/worker/main.go", "### Administer a server": "examples/admin/main.go",
+	} {
+		source, err := os.ReadFile(shipped.Path(file))
 		if err != nil {
 			t.Fatal(err)
 		}
 		program := indentation.ReplaceAllString(string(source), "")
 		for _, code := range shipped.Blocks(t, shipped.Path("README.md"), heading, "go") {
 			if !strings.Contains(program, indentation.ReplaceAllString(code, "")) {
-				t.Errorf("README.md has this under %q, and examples/%s/main.go has not:\n%s", heading, example, code)
+				t.Errorf("README.md has this under %q, and %s has not:\n%s", heading, file, code)
 			}
 		}
 	}
