@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -104,39 +103,19 @@ func (b *block) fold() {
 	}
 }
 
-// laterRoutes are the routes that the OpenAPI document does not have yet, or not with all
-// of their parameters. They come with other changes, and a test fails when an entry is not
-// needed any more.
-var laterRoutes = []string{"GET /v1/codeq/whoami"}
-
 // The commands ask for nothing that the API does not have, and the answers of the server in
 // memory are ones that codeQ gives.
 func TestTheTranscriptFitsTheAPI(t *testing.T) {
 	document := openapi.API(t)
-	fitting := map[string]bool{}
 	for _, b := range readBlocks(t, transcripts) {
 		for i, answer := range b.answers {
 			if i == len(b.requests) {
 				t.Errorf("codeq has not asked for all of the answers to\n%s", &b)
 				break
 			}
-			route, err := fits(document, b.requests[i], answer)
-			later := slices.IndexFunc(laterRoutes, func(pattern string) bool {
-				same, _ := path.Match(pattern, route)
-				return same
-			})
-			switch {
-			case later < 0 && err != nil:
+			if err := fits(document, b.requests[i], answer); err != nil {
 				t.Errorf("%s\n%v", &b, err)
-			case later >= 0:
-				before, seen := fitting[laterRoutes[later]]
-				fitting[laterRoutes[later]] = err == nil && (before || !seen)
 			}
-		}
-	}
-	for _, route := range laterRoutes {
-		if fits, seen := fitting[route]; fits || !seen {
-			t.Errorf("%s fits the document (%v) or has no command (%v): take it out of laterRoutes", route, fits, !seen)
 		}
 	}
 }
@@ -158,18 +137,17 @@ const ofALaterRelease = `,"moonPhase":"full"`
 // breaks the rule for IDs.
 func named(text string) string { return strings.ReplaceAll(text, "{id}", "a-new-id") }
 
-// fits returns the route of a request, and what is wrong with it and with its answer by the
-// OpenAPI document. A request that the server refuses need not be right, an answer that is no
-// JSON is not one of codeQ, and a server that does not know the route has another document.
-func fits(document *openapi.Document, request, answer string) (route string, err error) {
+// fits returns what is wrong with a request and with its answer by the OpenAPI document. A
+// request that the server refuses need not be right, an answer that is no JSON is not one of
+// codeQ, and a server that does not know the route has another document.
+func fits(document *openapi.Document, request, answer string) error {
 	method, path, query, body := parts(named(request))
-	route = method + " " + path
 	o := document.Find(method, path)
 	if o == nil {
-		return route, fmt.Errorf("the document has no %s", route)
+		return fmt.Errorf("the document has no %s %s", method, path)
 	}
 	if strings.Contains(answer, "no such route") {
-		return route, nil
+		return nil
 	}
 	first, said, _ := strings.Cut(answer, " ")
 	said = strings.Replace(said, ofALaterRelease, "", 1)
@@ -188,7 +166,7 @@ func fits(document *openapi.Document, request, answer string) (route string, err
 		}
 		errs = append(errs, o.CheckResponse(status, header, []byte(said)))
 	}
-	return route, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 const (

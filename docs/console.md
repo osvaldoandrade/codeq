@@ -128,7 +128,7 @@ narrow screen, and everything in it can be reached with the keyboard.
 
 - **Changing the cluster.** `codeq cluster` adds, removes and replaces nodes
   ([Operating a cluster](cluster-operations.md)).
-- **Backups.** A backup stays with the command line: `codeq cluster backup` writes all
+- **Backups.** A backup stays with the command line: `codeq admin backup` writes all
   that the cluster stores to a file that has to be kept safe ([Recovery](recovery.md)).
 - **Creating and deleting.** Tasks and messages, new schedules, the deletion of a schedule
   or a topic and the cleanup of finished tasks are for the [API](api.md).

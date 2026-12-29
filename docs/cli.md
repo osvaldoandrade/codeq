@@ -1211,6 +1211,7 @@ each of them opens. With `--all-tenants` a list needs `codeq:operator`, and with
 | `codeq apply` | `PUT /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | `codeq:topics:manage` or `codeq:admin` |
 | `codeq apply` | `PUT /v1/codeq/admin/schedules/{name}` | `codeq:schedules:manage` or `codeq:admin` |
 | `codeq audit list` | `GET /v1/codeq/admin/audit` | `codeq:queues:read`, `codeq:admin` or `codeq:operator` |
+| `codeq auth whoami` | `GET /v1/codeq/whoami` | none |
 | `codeq callback list` | `GET /v1/codeq/admin/callbacks` | `codeq:dlq:manage` or `codeq:admin` |
 | `codeq callback redeliver` | `POST /v1/codeq/admin/callbacks/{id}/redeliver` | `codeq:dlq:manage` or `codeq:admin` |
 | `codeq cluster add` | `POST /v1/codeq/admin/cluster/members` | `codeq:operator` |
