@@ -1,0 +1,62 @@
+currentProfile: prod
+profiles:
+    dev:
+        baseUrl: http://localhost:8080
+        iamBaseUrl: ""
+        iamApiKey: ""
+        token: dev-token
+        producerToken: ""
+        workerToken: ""
+        auth:
+            login:
+                urlTemplate: ""
+                method: ""
+                headers: {}
+                bodyTemplate: ""
+                contentType: ""
+                tokenPath: ""
+            exchange:
+                urlTemplate: ""
+                method: ""
+                headers: {}
+                contentType: ""
+                tokenPath: ""
+                audience: ""
+                tenantId: ""
+                scopes: []
+        admin: false
+        tls:
+            insecure: true
+    prod:
+        baseUrl: https://codeq.example.com
+        iamBaseUrl: https://id.example.com/v1/accounts
+        iamApiKey: key-1
+        token: token-1
+        producerToken: producer-1
+        workerToken: worker-1
+        auth:
+            login:
+                urlTemplate: https://id.example.com/login?key={{apiKey}}
+                method: POST
+                headers:
+                    X-Client: codeq
+                bodyTemplate: '{"email":"{{email}}","password":"{{password}}"}'
+                contentType: application/json
+                tokenPath: idToken
+            exchange:
+                urlTemplate: https://id.example.com/exchange?key={{apiKey}}
+                method: PUT
+                headers:
+                    X-Tenant: acme
+                contentType: text/plain
+                tokenPath: accessToken
+                audience: codeq-producer
+                tenantId: acme
+                scopes:
+                    - codeq:claim
+                    - codeq:result
+        admin: true
+        tls:
+            caCert: /etc/codeq/ca.pem
+            clientCert: /etc/codeq/client.pem
+            clientKey: /etc/codeq/client.key
