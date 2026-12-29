@@ -101,11 +101,7 @@ func (p *purge) chunk(ctx context.Context, span keyRange, after []byte) ([]byte,
 		return nil, err
 	}
 	held := p.reserveFree(keys)
-	defer func() {
-		for id := range held {
-			p.release(id)
-		}
-	}()
+	defer p.releaseAll(held)
 	return keys[len(keys)-1], p.remove(keys, held)
 }
 

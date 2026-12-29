@@ -455,14 +455,20 @@ const (
 // it changes. Two things wait until the stripe is free: the retirement of the
 // tick, which the caller does, and the callback of a task that ended.
 func (r *Reaper) endExpiredLease(ctx context.Context, id string, now int64) (*domain.Task, leaseAction, error) {
+	t, action, err := r.settleExpiredLease(id, now)
+	if action == leaseRequeue && t.Status.Finished() {
+		r.dlqCallback.report(ctx, t)
+	}
+	return t, action, err
+}
+
+// settleExpiredLease is the part of endExpiredLease under the stripe of the task.
+func (r *Reaper) settleExpiredLease(id string, now int64) (*domain.Task, leaseAction, error) {
 	stripe := r.db.lockTask(id)
+	defer stripe.Unlock()
 	t, action, err := r.inspectExpiredLease(id, now)
 	if action == leaseRequeue && !r.requeueExpiredLease(id, t) {
 		action = leaseKept
-	}
-	stripe.Unlock()
-	if action == leaseRequeue && t.Status.Finished() {
-		r.dlqCallback.report(ctx, t)
 	}
 	return t, action, err
 }
