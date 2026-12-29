@@ -42,7 +42,7 @@ func isNotLeader(err error) bool {
 //   - Claim / ClaimMany: round-robin across shards each call; per-shard
 //     channels give the fast-path drain
 //   - MoveDueDelayed: fan-out per shard
-//   - AdminQueues / PendingLength / QueueStats: aggregate across shards
+//   - ListQueues / PendingLength / QueueStats: aggregate across shards
 //   - Idempotency: lookup goes to the shard hash(idempotency_key) % N;
 //     the original Enqueue wrote the idempo map into the same shard, so
 //     replays land back on the right entry
@@ -387,34 +387,6 @@ func (s *ShardedTaskRepository) PendingLength(ctx context.Context, cmd domain.Co
 
 func (s *ShardedTaskRepository) Get(ctx context.Context, taskID string) (*domain.Task, error) {
 	return s.shards[s.shardOf(taskID)].Get(ctx, taskID)
-}
-
-// AdminQueues sums the queue counts of one tenant across the shards.
-func (s *ShardedTaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueues(ctx, tenantID) })
-}
-
-// AdminQueuesAllTenants sums the queue counts of every tenant across the
-// shards.
-func (s *ShardedTaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
-	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueuesAllTenants(ctx) })
-}
-
-// sumQueues adds up, by label, the queue counts each shard gives.
-func (s *ShardedTaskRepository) sumQueues(counts func(*TaskRepository) (map[string]any, error)) (map[string]any, error) {
-	out := make(map[string]any)
-	for _, sh := range s.shards {
-		m, err := counts(sh)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range m {
-			n, _ := v.(int64)
-			prev, _ := out[k].(int64)
-			out[k] = prev + n
-		}
-	}
-	return out, nil
 }
 
 // QueueStats counts the tasks of a queue in all shards.

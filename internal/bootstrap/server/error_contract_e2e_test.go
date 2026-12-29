@@ -221,8 +221,7 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		},
 		"GET /v1/codeq/admin/queues": {
 			{name: "no administrator", path: pathAdminQueues, token: producer, code: domain.ErrForbidden},
-			{name: "unknown format", path: pathAdminQueues + "?format=table", token: admin, code: domain.ErrInvalidRequest},
-			{name: "malformed cursor", path: pathQueueList + "&cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: pathAdminQueues + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
 		},
 		"GET /v1/codeq/admin/queues/:command": {{name: "no administrator", path: pathAdminQueues + "/contract", token: producer, code: domain.ErrForbidden}},
 		"GET /v1/codeq/admin/queues/:command/tasks": {

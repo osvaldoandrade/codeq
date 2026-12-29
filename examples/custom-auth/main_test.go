@@ -211,8 +211,8 @@ func TestTheExampleServesAndAuthenticatesWithItsProvider(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(answer, task.ID) {
 		t.Fatalf("claim with the worker key: status %d, body %s; want 200 with task %s", status, answer, task.ID)
 	}
-	if status, answer := mustRequest(t, http.MethodPost, baseURL+"/v1/codeq/tasks/claim", producerKey, claim); status != http.StatusUnauthorized {
-		t.Errorf("claim with a producer key: status %d, body %s; want 401", status, answer)
+	if status, answer := mustRequest(t, http.MethodPost, baseURL+"/v1/codeq/tasks/claim", producerKey, claim); status != http.StatusForbidden {
+		t.Errorf("claim with a producer key: status %d, body %s; want 403", status, answer)
 	}
 
 	if err := stop(); err != nil {

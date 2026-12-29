@@ -316,14 +316,11 @@ func TestQueueListShowsEveryQueueOfATenant(t *testing.T) {
 	_, repo, queues := awkwardStore(t)
 	want, all := map[string]map[string]int64{}, map[string]int64{}
 	for _, q := range queues {
-		label := "codeq:q:" + string(q.cmd)
-		if q.tenant != "" {
-			label += ":" + q.tenant
-		}
+		label := queueLabel(string(q.cmd), q.tenant)
 		if want[q.tenant] == nil {
 			want[q.tenant] = map[string]int64{}
 		}
-		for _, state := range []string{":pending:3", ":delayed", ":inprog", ":dlq"} {
+		for _, state := range []string{":ready:3", ":delayed", ":inProgress", ":dlq"} {
 			want[q.tenant][label+state] = 1
 			all[label+state]++
 		}
@@ -376,12 +373,12 @@ func TestQueueListFindsOldCommandsInACrowd(t *testing.T) {
 	want := map[string]int64{}
 	for _, cmd := range []domain.Command{"a", "jobs", "jobs/eu", "jobs/eu/pending", "jobs/eu/delayed/x", "jobs/eu/inprog/t0200", "jobs/eu/dlq/t0150", "/jobs", "zz"} {
 		set(KeyDLQ(cmd, "acme", "a1"))
-		want["codeq:q:"+string(cmd)+":acme:dlq"] = 1
+		want[string(cmd)+":acme:dlq"] = 1
 	}
 	if got := queueCounts(t, repo, "acme"); !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if got := queueCounts(t, repo, "eu"); got["codeq:q:jobs:eu:dlq"] != crowd || got["codeq:q:jobs:eu:pending:9"] != crowd/10 || got["codeq:q:jobs:eu:delayed"] != crowd+4 || len(got) != 13 {
+	if got := queueCounts(t, repo, "eu"); got["jobs:eu:dlq"] != crowd || got["jobs:eu:ready:9"] != crowd/10 || got["jobs:eu:delayed"] != crowd+4 || len(got) != 13 {
 		t.Errorf("the crowd: %v", got)
 	}
 }
@@ -398,7 +395,7 @@ func TestQueueListLearnsOfOldCommandsAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.old.asOf = db.old.asOf.Add(-oldCommandsFor)
-	if got := queueCounts(t, repo, "acme"); got["codeq:q:jobs/daily:acme:dlq"] != 1 || len(got) != 1 {
+	if got := queueCounts(t, repo, "acme"); got["jobs/daily:acme:dlq"] != 1 || len(got) != 1 {
 		t.Errorf("got %v, want the queue of the old command", got)
 	}
 	// The last entry goes: the name is still known and has nothing to count.
@@ -443,14 +440,6 @@ func TestAMovingTaskIsCountedOnce(t *testing.T) {
 			}
 			if stats.Ready+stats.InProgress+stats.Delayed != 1 {
 				t.Errorf("%s: of one task, the statistics have %d ready, %d in progress and %d delayed", cmd, stats.Ready, stats.InProgress, stats.Delayed)
-				break
-			}
-			queues, err := f.repo.AdminQueues(t.Context(), countTenant)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(queues) != 1 {
-				t.Errorf("%s: the listing has the queues %v for one task", cmd, queues)
 				break
 			}
 			if listed := listedQueues(t, f.repo, domain.QueueQuery{TenantID: countTenant, Limit: 5}); len(listed) != 1 || listed[0].Ready+listed[0].InProgress+listed[0].Delayed != 1 {

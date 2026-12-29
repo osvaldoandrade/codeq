@@ -66,6 +66,7 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 	cfg := &config.Config{Env: "prod"}
 	refused := errValidator{err: errLeakyRefusal}
 	down := errValidator{err: unavailable(12300 * time.Millisecond)}
+	noGrant := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}}}
 
 	cases := []struct {
 		name       string
@@ -85,6 +86,8 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 		{"any refusal", AnyAuthMiddleware(refused, refused, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
 		{"any producer unavailable", AnyAuthMiddleware(refused, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any worker unavailable", AnyAuthMiddleware(down, nil, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
+		{"any, no grant", AnyAuthMiddleware(noGrant, refused, cfg), bearerX, http.StatusForbidden, errMissingEventTypes, ""},
+		{"any, no grant and producer unavailable", AnyAuthMiddleware(noGrant, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any without validators", AnyAuthMiddleware(nil, nil, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
 	}
 	for _, tc := range cases {

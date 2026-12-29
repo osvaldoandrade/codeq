@@ -32,6 +32,7 @@ ACTIONLINT_VERSION       := v1.7.12
 BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
+OASDIFF_VERSION          := v1.46.0
 KIND_VERSION             := v0.33.0
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
@@ -183,15 +184,21 @@ changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md, and
 	@test -n "$(VERSION)" || { echo "usage: make changelog-release VERSION=x.y.z" >&2; exit 2; }
 	@$(GO) run ./internal/tools/changelog release "$(VERSION)"
 
+# The tests come first: they show that the tool still finds what breaks a client.
+.PHONY: api-check
+api-check: $(TOOL_BIN)/oasdiff ## Check that the changelog announces what breaks clients of the HTTP API (needs the release tags).
+	@$(GO) test -count=1 ./internal/tools/changelog -oasdiff=$(TOOL_BIN)/oasdiff
+	@scripts/api-check.sh
+
 ##@ CI
 
 .PHONY: ci
-ci: tidy-check changelog-check vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check changelog-check api-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint ## Install all dev tools.
+tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint $(TOOL_BIN)/oasdiff ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
@@ -239,6 +246,10 @@ $(TOOL_BIN)/protoc-gen-go-grpc:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+
+$(TOOL_BIN)/oasdiff:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
 
 $(TOOL_BIN)/kind:
 	@mkdir -p $(TOOL_BIN)

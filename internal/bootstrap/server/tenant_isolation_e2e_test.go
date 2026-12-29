@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,20 +56,16 @@ func TestAdminQueueListIsTenantScopedE2E(t *testing.T) {
 	s.createTask(s.producerToken(isoTenantB), "iso-render")
 	s.createTask(s.producerToken(isoTenantB), "iso-billing")
 
-	a := s.call(http.MethodGet, pathAdminQueues, adminA, nil)
-	s.expect(a, http.StatusOK, "", "tenant A queue list")
-	if a.raw != `{"codeq:q:iso-render:tenant-a:pending:0":2}` {
-		t.Fatalf("tenant A sees %s, want only its own queue", a.raw)
+	if a := s.readyQueues(adminA, ""); !slices.Equal(a, []string{"iso-render 2"}) {
+		t.Fatalf("tenant A sees %q, want only its own queue", a)
 	}
-	b := s.call(http.MethodGet, pathAdminQueues, adminB, nil)
-	s.expect(b, http.StatusOK, "", "tenant B queue list")
-	if len(b.body) != 2 || b.body["codeq:q:iso-render:tenant-b:pending:0"] != float64(1) || b.body["codeq:q:iso-billing:tenant-b:pending:0"] != float64(1) {
-		t.Fatalf("tenant B sees %s, want only its own two queues", b.raw)
+	if b := s.readyQueues(adminB, ""); !slices.Equal(b, []string{"iso-billing 1", "iso-render 1"}) {
+		t.Fatalf("tenant B sees %q, want only its own two queues", b)
 	}
 	// A tenant without tasks gets the empty list, whatever the others hold.
 	empty := s.call(http.MethodGet, pathAdminQueues, s.adminToken("tenant-c"), nil)
 	s.expect(empty, http.StatusOK, "", "tenant C queue list")
-	if empty.raw != `{}` {
+	if empty.raw != noQueues {
 		t.Fatalf("a tenant without tasks sees %s", empty.raw)
 	}
 }
@@ -235,7 +232,7 @@ func TestRoleHeaderNeedsItsSettingE2E(t *testing.T) {
 		s.createTask(s.producerToken(isoTenantB), "iso-role")
 		queues := s.callWith(http.MethodGet, pathAdminQueues, producer, nil, header, admin)
 		s.expect(queues, http.StatusOK, "", "queue list through the shortcut")
-		if queues.raw != `{}` {
+		if queues.raw != noQueues {
 			t.Fatalf("the shortcut showed queues of another tenant: %s", queues.raw)
 		}
 	})

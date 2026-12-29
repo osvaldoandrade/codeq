@@ -39,6 +39,10 @@ info:
     [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md)
     lists all of them, and what the token of a worker needs next to its scopes.
 
+    `401` means that the request has no token, or one that is not valid: get a new
+    one. `403` means that a valid token does not allow the request. `message` says
+    what it lacks, and a new token of the same kind gets the same answer.
+
     A server that has a certificate answers on `https://` only. It can ask for a
     certificate of the client too, which opens the connection and does not take the
     place of the token:
@@ -987,20 +991,15 @@ paths:
       tags: [queues]
       summary: List the queues
       description: |
-        With `format=list` it returns one page of the queues of the tenant, in the
-        order of their names. Each one looks like the answer of
-        `GET /v1/codeq/admin/queues/{command}`, with the name in lower case. A queue
-        is in the list as long as it has a task that waits, runs or lies in the
-        dead-letter queue, and while it is paused. It needs the scope
-        `codeq:queues:read`.
+        Returns one page of the queues of the tenant, in the order of their names.
+        Each one looks like the answer of `GET /v1/codeq/admin/queues/{command}`,
+        with the name in lower case. A queue is in the list as long as it has a task
+        that waits, runs or lies in the dead-letter queue, and while it is paused. It
+        needs the scope `codeq:queues:read`.
 
         Send the `nextCursor` of a page as `cursor` to get the next one, until a
         page has none. The last page can be empty. A queue that is there all the
         time is on one page exactly, whatever else comes and goes.
-
-        Without `format` it answers with the number of tasks by queue and state, in
-        one object. From v0.9.0 on it always answers with the list, so use
-        `format=list` now.
 
         With `allTenants=true` it covers the queues of every tenant, in the order of
         their tenants and then of their names. That needs the scope
@@ -1011,22 +1010,15 @@ paths:
         - producer: ['codeq:admin']
         - producer: ['codeq:operator']
       parameters:
-        - name: format
-          in: query
-          description: What the answer looks like. `list` gives one entry for each queue.
-          schema: {type: string, enum: [list]}
-          example: list
         - name: limit
           in: query
-          description: |
-            The largest number of queues on the page. It is 100 if you leave it out.
-            Without `format=list` it is refused.
-          schema: {type: integer, minimum: 1, maximum: 500}
+          description: The largest number of queues on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
         - name: cursor
           in: query
           description: |
             The `nextCursor` of the page before. Leave the other parameters as they
-            were. Without `format=list` it is refused.
+            were.
           schema: {type: string}
         - name: allTenants
           in: query
@@ -1034,16 +1026,11 @@ paths:
           schema: {type: boolean, default: false}
       responses:
         '200':
-          description: The queues in the form that `format` asks for.
+          description: One page of queues.
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
-              schema:
-                oneOf:
-                  - title: With format=list
-                    $ref: '#/components/schemas/QueuePage'
-                  - title: Without format
-                    $ref: '#/components/schemas/QueueCounts'
+              schema: {$ref: '#/components/schemas/QueuePage'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -2332,11 +2319,7 @@ components:
           example: {error: invalid_request, message: '''expiresAt'' is required for this topic'}
     Unauthorized:
       description: |
-        `unauthorized`: the request has no token, or one that is not valid. An
-        operation for workers also answers this to a valid token without a
-        subject, without `eventTypes` or without any scope, and an operation that
-        takes the tokens of producers and of workers to a worker token without
-        `eventTypes`. From v0.9.0 these tokens get `403` with `forbidden`.
+        `unauthorized`: the request has no token, or one that is not valid.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         WWW-Authenticate: {$ref: '#/components/headers/WWW-Authenticate'}
@@ -2351,8 +2334,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it lacks the scope, or it is not a token for this
-          operation. The message says which.
+        - `forbidden`: it lacks the scope or something else that the operation asks
+          for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover
@@ -2369,8 +2352,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it is a token of the topic controller, or it does not name
-          exactly one tenant.
+        - `forbidden`: it is a worker token without `eventTypes` or a token of the
+          topic controller, or it does not name exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2465,8 +2448,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it lacks the scope, or it is not a token for this
-          operation. The message says which.
+        - `forbidden`: it lacks the scope or something else that the operation asks
+          for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover
@@ -2487,8 +2470,8 @@ components:
       description: |
         - `not_lease_owner`: another worker holds the task. A binding-scoped token
           gets this for every task it does not hold, also for an unknown one.
-        - `forbidden`: the token lacks the scope, or is not a token for this
-          operation. The message says which.
+        - `forbidden`: the token lacks the scope or something else that the operation
+          asks for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover
@@ -4022,20 +4005,6 @@ components:
 
     # ---------------------------------------------------------------- queues
 
-    QueueCounts:
-      description: |
-        The number of tasks in each queue. A key is
-        `codeq:q:<command>:<tenant>:<state>`, with the command in lower case. The
-        state is `pending:<priority>` for the tasks that can be claimed, `delayed`,
-        `inprog` or `dlq`. The key of tasks without a tenant has no `<tenant>`.
-
-        A key with the state `paused` is no number of tasks. It says that the queue
-        is paused, and its value is always 1. A queue that has no tasks and is not
-        paused is not listed.
-      type: object
-      additionalProperties: {type: integer, minimum: 1}
-      examples:
-        - {'codeq:q:generate_master:acme:pending:3': 12, 'codeq:q:generate_master:acme:dlq': 1, 'codeq:q:generate_master:acme:paused': 1}
     QueuePage:
       type: object
       required: [queues]

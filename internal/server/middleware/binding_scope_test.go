@@ -264,17 +264,20 @@ func TestInvalidBindingTokenDeniedOnEveryRoute(t *testing.T) {
 	}
 }
 
-// TestAProducerTokenIsNoWorker: a token that may create tasks, with a binding or
-// without one, does not reach the worker routes.
+// TestAProducerTokenIsNoWorker: a token that may create tasks does not reach the
+// worker routes. It is told what it lacks, unless a binding or the scope of one makes
+// it a token for producers only (ADR 0003): there it is not valid at all.
 func TestAProducerTokenIsNoWorker(t *testing.T) {
 	f := newBindingRouter(&config.Config{Env: envTest})
 	publishWithoutBinding := legacyProducerClaims()
 	publishWithoutBinding.Scopes = []string{authclaims.PublishScope}
 	f.producer["publish-without-binding"] = publishWithoutBinding
-	for _, token := range []string{tokPublish, "publish-without-binding", tokLegacyProducer} {
+	for token, want := range map[string]int{
+		tokPublish: http.StatusUnauthorized, "publish-without-binding": http.StatusUnauthorized, tokLegacyProducer: http.StatusForbidden,
+	} {
 		for _, path := range []string{routeTasksClaim, pathTask1 + "/result"} {
-			if code, body := f.do(t, http.MethodPost, path, token); code != http.StatusUnauthorized {
-				t.Fatalf("%s on %s: status %d body %v, want %d", token, path, code, body, http.StatusUnauthorized)
+			if code, body := f.do(t, http.MethodPost, path, token); code != want {
+				t.Fatalf("%s on %s: status %d body %v, want %d", token, path, code, body, want)
 			}
 		}
 	}

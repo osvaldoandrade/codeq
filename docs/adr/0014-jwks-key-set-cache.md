@@ -172,7 +172,8 @@ usable keys of the last successful fetch and its fetch time.
   several validators (worker, producer promotion, any-auth, `multi`) answers
   503 when any of them was unavailable and none accepted. Only the fixed
   sentinels `missing Authorization header`, `invalid Authorization format`,
-  `missing eventTypes` and `missing scope` keep their own 401 text.
+  `missing eventTypes` and `missing scope` keep their own text. The last two
+  are a 403 since v0.9.0 (#919): such a token is valid and lacks something.
 - **Observability** (fixed label values, no token data, no URL, no error
   text): `codeq_jwks_refresh_total{outcome=success|no_usable_keys|
   fetch_timeout|fetch_error|http_status|too_large|invalid_document|

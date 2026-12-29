@@ -72,7 +72,7 @@ out a change calls the others with the token of the request, so all nodes have t
 the same tokens.
 
 ```bash
-curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \
+curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
   -H 'Authorization: Bearer <operator-token>'
 ```
 
@@ -121,9 +121,9 @@ apart and does not protect them from each other: one that sends the name of anot
 worker of its tenant acts for it. Give a worker that must not be able to do so a
 [binding-scoped token](#binding-scoped-tokens).
 
-A token without a grant, without any worker scope or without a subject is
-refused on these routes, and a stream whose `Hello` and token name no worker
-does not open.
+These routes answer `403` with `forbidden` to a valid token without a grant,
+without any worker scope or without a subject. A stream whose `Hello` and token
+name no worker does not open.
 
 ### The commands of a claim
 

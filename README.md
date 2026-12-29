@@ -705,7 +705,7 @@ a create with a `concurrencyKey` answers `503` `feature_unavailable`.
 An admin, or a token with `codeq:queues:read`, can list the queues of its tenant:
 
 ```bash
-curl 'http://localhost:8080/v1/codeq/admin/queues?format=list' \
+curl http://localhost:8080/v1/codeq/admin/queues \
   -H 'Authorization: Bearer <admin-token>'
 ```
 
@@ -730,9 +730,6 @@ queues come in the order of their names, which are in lower case.
 all the time is on one page exactly, whatever else comes and goes meanwhile. For
 every page the server looks for all queues of the tenant, and counts the tasks of
 those on it.
-
-Without `format=list` the answer has a number for each queue and state, such as
-`{"codeq:q:generate_master:acme:pending:3": 12}`. v0.9.0 always answers with the list.
 
 ### List the tasks of a queue state
 

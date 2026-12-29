@@ -156,9 +156,7 @@ func TestWorkerAuthMissingScope(t *testing.T) {
 		Config: env.cfg.WorkerAuthConfig,
 	})
 	WorkerAuthMiddleware(validator, nil)(ctx)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized for missing scope, got %d", rec.Code)
-	}
+	expectRefusal(t, rec, errMissingScope)
 }
 
 func TestWorkerAuthInvalidAudience(t *testing.T) {
