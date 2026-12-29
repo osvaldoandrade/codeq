@@ -294,6 +294,29 @@ tests:
       - {expr: 'count(ALERTS{alertname="CodeqDiskSlow", alertstate="firing"})', eval_time: 10m, exp_samples: []}
       - {expr: 'count(ALERTS{alertname="CodeqDiskSlow", alertstate="firing"})', eval_time: 11m, exp_samples: [{labels: '{}', value: 1}]}
 
+  - name: a shard that does not remove its finished tasks in time
+    interval: 1m
+    input_series:
+      # Shard 0 gets further and further behind, and b takes it over after three hours. A node that does not lead says 0.
+      - {series: 'codeq_retention_behind_seconds{job="codeq", instance="a", shard="0"}', values: '0+60x180 0x60'}
+      - {series: 'codeq_retention_behind_seconds{job="codeq", instance="b", shard="0"}', values: '0x180 10860+60x60'}
+      # Shard 1 had much to remove twice, with less than an hour's worth in between. Shard 2 keeps up.
+      - {series: 'codeq_retention_behind_seconds{job="codeq", instance="a", shard="1"}', values: '7200x50 3600x5 7200x50 0x135'}
+      - {series: 'codeq_retention_behind_seconds{job="codeq", instance="a", shard="2"}', values: '30x240'}
+    alert_rule_test:
+      - {eval_time: 120m, alertname: CodeqRetentionBehind, exp_alerts: []}
+      - eval_time: 121m
+        alertname: CodeqRetentionBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, shard: "0"}
+            exp_annotations:
+              summary: "Shard 0 does not remove finished tasks in time"
+              description: "The oldest of them should have been gone for 2h 1m 0s. The volume grows until the shard catches up."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqretentionbehind
+    promql_expr_test:
+      - {expr: 'count_over_time(ALERTS{alertname="CodeqRetentionBehind", alertstate="firing", shard="0"}[2h])', eval_time: 240m, exp_samples: [{labels: '{alertname="CodeqRetentionBehind", alertstate="firing", job="codeq", severity="warning", shard="0"}', value: 120}]}
+      - {expr: 'count_over_time(ALERTS{alertname="CodeqRetentionBehind", alertstate="firing", shard!="0"}[4h])', eval_time: 240m, exp_samples: []}
+
   - name: rate limits, quotas, webhooks and commands
     interval: 1m
     input_series:

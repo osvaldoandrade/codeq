@@ -907,7 +907,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		CheckServing:  rt.checkServing,
 		Fatal:         rt.member.stopped,
 	}
-	app.Metrics.MustRegister(rt.startQueueGauges())
+	app.Metrics.MustRegister(rt.startQueueGauges(), metrics.NewRetentionCollector(rt.retentionBehind))
 	rt.attachRaft(app)
 	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
@@ -947,6 +947,16 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 	})
 	app.LeaderForward.ServeHere(app.Engine)
 	app.Members = rt.newMembersService(app.LeaderForward)
+}
+
+// retentionBehind is how long ago the oldest finished task of each shard should have been
+// removed.
+func (rt *pebbleRuntime) retentionBehind() []time.Duration {
+	behind := make([]time.Duration, len(rt.dbs))
+	for shard, db := range rt.dbs {
+		behind[shard] = db.RetentionBehind(time.Now())
+	}
+	return behind
 }
 
 // raftGroups is what this node knows of its Raft groups now, by shard.
