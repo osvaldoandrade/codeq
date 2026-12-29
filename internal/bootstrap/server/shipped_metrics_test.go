@@ -170,3 +170,40 @@ func TestEveryShippedAlertIsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// "make test-alerts" runs the tests of the alerts. It does not say that an alert has
+// none.
+func TestEveryShippedAlertIsTested(t *testing.T) {
+	var file struct {
+		Tests []struct {
+			Alerts []struct {
+				Name  string `yaml:"alertname"`
+				Fires []any  `yaml:"exp_alerts"`
+			} `yaml:"alert_rule_test"`
+			Queries []struct {
+				Expr string `yaml:"expr"`
+				Is   []any  `yaml:"exp_samples"`
+			} `yaml:"promql_expr_test"`
+		} `yaml:"tests"`
+	}
+	if err := yaml.Unmarshal(shippedFile(t, "deploy", "observability", "alerting-rules.test.yml"), &file); err != nil {
+		t.Fatal(err)
+	}
+	fires := make(map[string]bool)
+	asked := regexp.MustCompile(`ALERTS\{alertname="(\w+)"`)
+	for _, test := range file.Tests {
+		for _, alert := range test.Alerts {
+			fires[alert.Name] = fires[alert.Name] || len(alert.Fires) > 0
+		}
+		for _, query := range test.Queries {
+			if found := asked.FindStringSubmatch(query.Expr); found != nil {
+				fires[found[1]] = fires[found[1]] || len(query.Is) > 0
+			}
+		}
+	}
+	for _, alert := range shippedAlerts(t) {
+		if !fires[alert.Alert] {
+			t.Errorf("no test of deploy/observability/alerting-rules.test.yml sees %s fire", alert.Alert)
+		}
+	}
+}
