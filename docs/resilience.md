@@ -620,7 +620,9 @@ duration to show again.
 A scenario that breaks only invariants with an open issue is reported as
 **skipped**, with the issue, and keeps its files; anything else fails it. The
 list is `knownIssues` in `internal/chaos/scenario_test.go`; an entry goes
-with the fix of its issue. It is empty now.
+with the fix of its issue. It has one: a repeated publish does not know the tasks
+of subscriptions that were deleted since
+([#1005](https://github.com/osvaldoandrade/codeq/issues/1005)).
 
 The report also carries **notes**: things worth a look that break no
 invariant. There is one kind, `stale-counter`: a queue counter that still
