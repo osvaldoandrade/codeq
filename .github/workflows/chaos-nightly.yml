@@ -1,9 +1,10 @@
 name: Chaos (nightly)
 
-# The fault-injection scenarios of docs/resilience.md with five minutes of
-# faults each, once a day and on request. The seed is the run number unless
-# one is given, so every night explores another schedule of faults and any
-# failure names the seed that reproduces its choices.
+# What takes too long for a pull request, once a day and on request: the
+# fault-injection scenarios of docs/resilience.md with five minutes of faults
+# each, the soak, and every fuzz target for a minute. The seed is the run number
+# unless one is given, so every night explores another schedule of faults and
+# any failure names the seed that reproduces its choices.
 
 on:
   schedule:
@@ -19,6 +20,11 @@ on:
         required: false
         default: 5m
         type: string
+      soak:
+        description: Time the soak runs, in rounds of ten minutes of faults
+        required: false
+        default: 2h
+        type: string
 
 permissions: {}
 
@@ -30,7 +36,7 @@ jobs:
   chaos-long:
     name: chaos (long)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 210
     permissions:
       contents: read
     steps:
@@ -46,7 +52,13 @@ jobs:
         run: |
           [[ "$SEED" =~ ^[0-9]+$ ]]
           [[ "$DURATION" =~ ^[0-9]+(s|m|h)$ ]]
-          make test-chaos-long CHAOS_ARGS="-chaos.seed=${SEED} -chaos.duration=${DURATION} -chaos.artifacts=${RUNNER_TEMP}/chaos"
+          # The scenarios that fill a disk need a small volume for each node: one
+          # that holds what a node writes in the time, and leaves room to fill.
+          volumes="$(scripts/chaos-volumes.sh up "${RUNNER_TEMP}/chaos-volumes" 384)"
+          make test-chaos-long CHAOS_ARGS="-chaos.seed=${SEED} -chaos.duration=${DURATION} -chaos.artifacts=${RUNNER_TEMP}/chaos -chaos.report=${RUNNER_TEMP}/chaos/report.md -chaos.volumes=${volumes}"
+      - name: Report
+        if: always()
+        run: cat "${RUNNER_TEMP}/chaos/report.md" >> "${GITHUB_STEP_SUMMARY}" || true
       # A scenario that passes removes its files; what is left belongs to
       # scenarios that failed or hit a known issue.
       - name: Upload histories, final states and node logs
@@ -57,5 +69,109 @@ jobs:
           path: |
             ${{ runner.temp }}/chaos
             !${{ runner.temp }}/chaos/**/data
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The scenario that sets the clock of the machine. It has a runner to itself:
+  # nothing else should run on a machine whose clock is two hours off.
+  clock:
+    name: chaos (clock)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Steps of the clock
+        run: make test-chaos CHAOS_ARGS="-run TestChaos_ClockSteps -chaos.clock -chaos.artifacts=${RUNNER_TEMP}/chaos"
+      - name: Upload the node logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: chaos-clock
+          path: |
+            ${{ runner.temp }}/chaos
+            !${{ runner.temp }}/chaos/**/data
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Rounds of faults picked at random, ten minutes each on a new cluster, for
+  # two hours: long enough for snapshots, for the log to be cut and for the
+  # store to be compacted under faults.
+  soak:
+    name: chaos (soak)
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Soak
+        env:
+          SEED: ${{ inputs.seed || github.run_number }}
+          SOAK: ${{ inputs.soak || '2h' }}
+        run: |
+          [[ "$SEED" =~ ^[0-9]+$ ]]
+          [[ "$SOAK" =~ ^[0-9]+(s|m|h)$ ]]
+          # After a round of ten minutes a node with three shards has written
+          # about 100 MiB, and the guard closes at four fifths of the volume.
+          volumes="$(scripts/chaos-volumes.sh up "${RUNNER_TEMP}/chaos-volumes" 384)"
+          make test-chaos-soak SOAK="${SOAK}" CHAOS_ARGS="-chaos.seed=${SEED} -chaos.artifacts=${RUNNER_TEMP}/chaos -chaos.report=${RUNNER_TEMP}/chaos/report.md -chaos.volumes=${volumes}"
+      - name: Report
+        if: always()
+        run: cat "${RUNNER_TEMP}/chaos/report.md" >> "${GITHUB_STEP_SUMMARY}" || true
+      # A round that passes removes its files; what is left belongs to rounds
+      # that failed.
+      - name: Upload histories, final states and node logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: chaos-soak
+          path: |
+            ${{ runner.temp }}/chaos
+            !${{ runner.temp }}/chaos/**/data
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Every fuzz target of the module, for a minute each. CI runs them on their
+  # seed inputs only.
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Fuzz every target
+        run: make fuzz FUZZ_TIME=60s
+      # An input that fails is written beside the test. It is the regression
+      # test of the defect: commit it with the fix.
+      - name: Collect the inputs that failed
+        if: failure()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fuzz-failures"
+          git ls-files --others --exclude-standard -- '*testdata/fuzz/*' | while read -r file; do
+            mkdir -p "${RUNNER_TEMP}/fuzz-failures/$(dirname "$file")"
+            cp "$file" "${RUNNER_TEMP}/fuzz-failures/$file"
+          done
+      - name: Upload the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: fuzz-failures
+          path: ${{ runner.temp }}/fuzz-failures
           if-no-files-found: ignore
           retention-days: 30
