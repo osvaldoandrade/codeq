@@ -18,9 +18,8 @@ type Gate struct {
 }
 
 // NewGate returns a gate at Min. The early features are on from the start,
-// whatever the cluster version is. That is for a feature that had a switch of
-// its own before the cluster version existed, on a node whose operator has
-// turned that switch on.
+// whatever the cluster version is. That is for a feature that a node had before
+// the cluster version existed.
 func NewGate(early ...Feature) *Gate {
 	g := &Gate{early: early}
 	g.version.Store(int64(Min))

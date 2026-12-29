@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -162,6 +165,7 @@ func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap b
 
 // startRaftNodeAt starts one node over the store at path, which may be the
 // store of a node that was shut down. raft, when given, changes its Raft settings.
+// A cluster of such nodes is at version 0 until raiseVersion raises it.
 func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool, raft ...func(*config.RaftConfig)) *raftTestNode {
 	t.Helper()
 	cfg := &config.Config{
@@ -188,16 +192,13 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 		PersistenceProvider:             "pebble",
 		PersistenceConfig:               raftStorage(path, 1, fsync),
 		Raft: config.RaftConfig{
-			Enabled:              true,
-			SelfID:               id,
-			BindAddr:             peers[id],
-			Bootstrap:            bootstrap,
-			Peers:                peers,
-			CommitMS:             10,
-			ApplyTimeoutSeconds:  3,
-			TopicCatalogProtocol: "v1",
-
-			ScheduleCatalogProtocol: "v1",
+			Enabled:             true,
+			SelfID:              id,
+			BindAddr:            peers[id],
+			Bootstrap:           bootstrap,
+			Peers:               peers,
+			CommitMS:            10,
+			ApplyTimeoutSeconds: 3,
 		},
 	}
 	steadyTimeouts(&cfg.Raft)
@@ -221,6 +222,22 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 		server:   server,
 		bindAddr: peers[id],
 	}
+}
+
+// raiseVersion brings the cluster of the given nodes, all of them, to the newest
+// cluster version. It would not get there by itself: the nodes have no HTTP address
+// to ask each other for their build.
+func raiseVersion(t *testing.T, nodes []*raftTestNode) {
+	t.Helper()
+	newest := clusterversion.State{ID: "raised-by-the-test", Version: clusterversion.Build().Max}
+	wait.Until(t, wait.DefaultTimeout, "every node to be at the newest cluster version", func() bool {
+		for _, n := range nodes {
+			if group, _ := n.app.RaftGroups[0].(*raftpkg.DB); group.IsLeader() {
+				_ = group.SetGuarded(newest.Encode(), group.LeadershipEpoch())
+			}
+		}
+		return !slices.ContainsFunc(nodes, func(n *raftTestNode) bool { return n.app.ClusterReport().Current != newest.Version })
+	})
 }
 
 // waitForLeader polls each node's REST surface until a write succeeds.

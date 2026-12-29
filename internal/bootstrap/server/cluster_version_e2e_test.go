@@ -97,8 +97,7 @@ func newVersionCluster(t *testing.T) *versionCluster {
 	return c
 }
 
-// config is the configuration of one node: no catalog protocol is set, as in
-// a cluster that never used the catalogs.
+// config is the configuration of one node.
 func (c *versionCluster) config(n *versionNode) *config.Config {
 	cfg := newTopicPebbleConfig(c.t, n.dir)
 	cfg.Raft = config.RaftConfig{
@@ -480,64 +479,6 @@ func TestEveryShardIsMarkedWithTheCluster(t *testing.T) {
 			}
 		}
 		closePebbleDBs(stores)
-	}
-}
-
-// The settings that used to enable the catalogs still do, whatever the
-// cluster version is. Without them a held version keeps the catalogs closed.
-func TestTheCatalogProtocolSettingsAreStillHonored(t *testing.T) {
-	port := pickThreeFreePorts(t)[0]
-	app := func(change func(*config.RaftConfig)) *Application {
-		cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-		held := 0
-		cfg.Raft = config.RaftConfig{
-			Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + port, Bootstrap: true, MaxClusterVersion: &held,
-			HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
-		}
-		change(&cfg.Raft)
-		if err := cfg.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		a, err := NewApplication(cfg)
-		if err != nil {
-			t.Fatalf("NewApplication: %v", err)
-		}
-		SetupMappings(a)
-		wait.Until(t, 10*time.Second, "the single voter to lead", a.RaftGroups[0].IsLeader)
-		return a
-	}
-	put := func(a *Application) (topic, schedule int) {
-		srv := httptest.NewServer(openapi.Check(t, a.Engine))
-		defer srv.Close()
-		ctx := context.Background()
-		topic, _ = doJSON(t, ctx, http.MethodPut, srv.URL+topicAdminEndpoint, fwdToken, topicTestPolicy(20), nil)
-		var body string
-		schedule, body = doJSON(t, ctx, http.MethodPut, srv.URL+scheduleEndpoint, fwdToken, map[string]any{keyCron: "@hourly", keyCommand: scheduleCommand}, nil)
-		if schedule == http.StatusServiceUnavailable &&
-			(!strings.Contains(body, `"error":"feature_unavailable"`) || !strings.Contains(body, "raft.maxClusterVersion")) {
-			t.Errorf("the refusal has another code, or does not say what holds the version: %s", body)
-		}
-		return topic, schedule
-	}
-	cases := map[string]struct {
-		change          func(*config.RaftConfig)
-		topic, schedule int
-	}{
-		"neither":  {func(*config.RaftConfig) {}, http.StatusServiceUnavailable, http.StatusServiceUnavailable},
-		"topic":    {func(r *config.RaftConfig) { r.TopicCatalogProtocol = "v1" }, http.StatusCreated, http.StatusServiceUnavailable},
-		"schedule": {func(r *config.RaftConfig) { r.ScheduleCatalogProtocol = " v1 " }, http.StatusServiceUnavailable, http.StatusCreated},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			a := app(tc.change)
-			defer func() { _ = a.TracingShutdown(context.Background()) }()
-			if topic, schedule := put(a); topic != tc.topic || schedule != tc.schedule {
-				t.Fatalf("topic %d, schedule %d; want %d and %d", topic, schedule, tc.topic, tc.schedule)
-			}
-			if r := a.ClusterReport(); r.Current != 0 {
-				t.Fatalf("the setting raised the cluster version to %d", r.Current)
-			}
-		})
 	}
 }
 

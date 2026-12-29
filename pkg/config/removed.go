@@ -17,8 +17,9 @@ const upgradingDoc = "UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob
 // A load that meets several removed settings joins one RemovedKeyError per
 // setting, so errors.As finds the first and the message lists them all.
 type RemovedKeyError struct {
-	// Key is the top-level key of the configuration file, or the name of
-	// the environment variable when Env is true.
+	// Key is the key in the configuration file, such as raft.enabled for one
+	// that is not at the top, or the name of the environment variable when Env is
+	// true.
 	Key string
 	// Env reports that Key names an environment variable.
 	Env bool
@@ -55,7 +56,7 @@ const (
 	replacementRaft = "raft"
 )
 
-// The removed top-level keys of the configuration file.
+// The removed keys of the configuration file.
 const (
 	keyCluster                     = "cluster"
 	keySharding                    = "sharding"
@@ -65,6 +66,8 @@ const (
 	keySubscriptionMinInterval     = "subscriptionMinIntervalSeconds"
 	keySubscriptionCleanupInterval = "subscriptionCleanupIntervalSeconds"
 	keyLocalArtifactsDir           = "localArtifactsDir"
+	keyTopicCatalogProtocol        = "raft.topicCatalogProtocol"
+	keyScheduleCatalogProtocol     = "raft.scheduleCatalogProtocol"
 )
 
 // The removed environment variables.
@@ -77,10 +80,12 @@ const (
 	envSubscriptionMinInterval     = "SUBSCRIPTION_MIN_INTERVAL_SECONDS"
 	envSubscriptionCleanupInterval = "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
 	envLocalArtifactsDir           = "LOCAL_ARTIFACTS_DIR"
+	envTopicCatalogProtocol        = "RAFT_TOPIC_CATALOG_PROTOCOL"
+	envScheduleCatalogProtocol     = "RAFT_SCHEDULE_CATALOG_PROTOCOL"
 )
 
-// removedYAMLKeys are the top-level keys of the configuration file that no
-// longer exist. Their presence is refused whatever the value: "cluster:
+// removedYAMLKeys are the keys of the configuration file that no longer
+// exist. Their presence is refused whatever the value: "cluster:
 // {enabled: false}" still describes a mode the server no longer has. The
 // exception is allowProducerAsWorker; see dropProducerAsWorker.
 var removedYAMLKeys = map[string]removedSetting{
@@ -100,6 +105,8 @@ var removedYAMLKeys = map[string]removedSetting{
 	keySubscriptionMinInterval:     removedSubscriptionSetting,
 	keySubscriptionCleanupInterval: removedSubscriptionSetting,
 	keyLocalArtifactsDir:           removedArtifactsSetting,
+	keyTopicCatalogProtocol:        removedCatalogSetting,
+	keyScheduleCatalogProtocol:     removedCatalogSetting,
 }
 
 // removedRedisSetting is what the Redis connection keys report.
@@ -125,6 +132,15 @@ var removedArtifactsSetting = removedSetting{
 		"what is in the directory stays there; delete this setting",
 }
 
+// removedCatalogSetting is what the two switches of the replicated catalogs report,
+// as keys and as variables. A cluster that is at version 0 has topics and schedules
+// only because of them, so it says what to look at before they go.
+var removedCatalogSetting = removedSetting{
+	removedIn: releaseV100,
+	hint: "the cluster version turns topics and schedules on by itself; " +
+		"delete this setting once GET /version shows clusterVersion 1 or above on every node",
+}
+
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
@@ -140,6 +156,8 @@ var removedEnvVars = []struct {
 	{envSubscriptionMinInterval, removedSubscriptionSetting},
 	{envSubscriptionCleanupInterval, removedSubscriptionSetting},
 	{envLocalArtifactsDir, removedArtifactsSetting},
+	{envTopicCatalogProtocol, removedCatalogSetting},
+	{envScheduleCatalogProtocol, removedCatalogSetting},
 }
 
 // removedClusterVariable is what every variable of the static ring reports.

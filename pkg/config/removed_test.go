@@ -279,6 +279,8 @@ func TestLoadRefusesTheSettingsThatV1Removed(t *testing.T) {
 		says                 []string
 	}{
 		{"localArtifactsDir", "LOCAL_ARTIFACTS_DIR", "/tmp/codeq-artifacts", "localArtifactsDir: %s\n", []string{"stores no files", "url", "stays there"}},
+		{"raft.topicCatalogProtocol", "RAFT_TOPIC_CATALOG_PROTOCOL", "v1", "raft: {enabled: false, topicCatalogProtocol: %s}\n", []string{"clusterVersion 1"}},
+		{"raft.scheduleCatalogProtocol", "RAFT_SCHEDULE_CATALOG_PROTOCOL", "v1", "raft: {enabled: false, scheduleCatalogProtocol: %s}\n", []string{"clusterVersion 1"}},
 	} {
 		for name, tc := range map[string]struct {
 			file, env string

@@ -204,14 +204,6 @@ safe](https://github.com/osvaldoandrade/codeq/blob/v0.7.0/docs/storage-safety.md
 first. v0.7.0 refuses a directory in which a newer release has asked the other nodes or
 has waited to be added (`has data format 2`).
 
-### The catalog protocol settings
-
-`raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` turned the two
-catalogs on before the cluster version did. They still work in v0.9.0: a node that
-sets one to `v1` has the catalog on at any cluster version. It logs a warning for
-each, and `codeq-server --validate` names them too. v1.0.0 does not start with them, so
-delete them once `clusterVersion` is 1 or above.
-
 ## A node without Raft
 
 Stop the server and start the new release on the same data directory. There is
@@ -234,11 +226,9 @@ streams can [finish their tasks](cluster-operations.md#stop-a-node) too.
 back the way you came: stop one node, start the old release on the same data
 directory, wait until it serves, go on with the next. The new release has added
 a marker to each store and, from version 1 on, a record with the cluster
-version; releases before v0.7.0 read neither. Going back to such a release, set
-`raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` to `v1` if you
-use topics or schedules: it needs them. You can upgrade again later; the new
-release then logs `data directory marked again`, because the old one did not
-keep the marker.
+version; releases before v0.7.0 read neither. You can upgrade again later; the new
+release then logs `data directory marked again`, if the old one did not keep the
+marker.
 
 **Once it is above it**, the replicated state can hold records the old release
 does not know:
@@ -335,30 +325,26 @@ three-node cluster of real processes with producers, workers and a schedule
 invariants). CI runs it on every pull request, as the job `upgrade`:
 
 - **Upgrade**: one new node and two old, two new and one old, each with an old
-  node leading and then a new one; three new, then the raise. The audit trail
-  stays empty until the raise and has records after it. In a cluster from before
-  v0.7.0 the catalogs answer `503` until the raise.
+  node leading and then a new one; three new, then the raise. When the old release has
+  no audit trail, the trail stays empty until the raise and has records after it.
 - **Rollback**: every node goes to the new release with the version pinned, and
-  back to the old release on the marked directories. A cluster from before
-  v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
+  back to the old release on the same directories. Then every node goes to the
   new release without the pin, up to the raise.
 - **Back from the raise**: a backup is taken while the version is pinned, then the
   cluster is raised and all its nodes are lost. The backup is restored on one of
   them, which goes back to the old release and is upgraded again.
-- **A lost disk**, when the old release is v0.7.0 or newer: a node starts empty with the
-  new release while another one still runs the old one. The version rises although the
-  node waits. With the old release the node waits as well, or ends when that release does
-  not support the new version. v0.7.0 does not start. Then it is removed and added.
-- **The way back without data**, when the old release is v0.7.0 or newer: a node starts
-  empty with the new release, and once more while no other node answers. The old release
-  says the same on its directory as the new one, or that it does not support the version
-  of the cluster. v0.7.0 refuses the directory at the first of three stores and leaves the
-  others as they are. This one has no workload.
+- **A lost disk**: a node starts empty with the new release while another one still runs
+  the old one. The version rises although the node waits. With the old release the node
+  waits as well, or ends when that release does not support the new version. v0.7.0 does
+  not start. Then it is removed and added.
+- **The way back without data**: a node starts empty with the new release, and once more
+  while no other node answers. The old release says the same on its directory as the new
+  one, or that it does not support the version of the cluster. v0.7.0 refuses the
+  directory at the first of three stores and leaves the others as they are. This one has
+  no workload.
 
-Each of the others adds a schedule with `catchUp` once the cluster has the version that it asks
-for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer
-the topic exists from the start, and the old and the new nodes work on it together. An
-older release does not offer it, so it comes after the raise.
+The others have an ordered topic from the start, and the old and the new nodes work on
+it together. Each of them adds a schedule with `catchUp` on the way.
 
 After each of those runs no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, the concurrency keys must have held their
@@ -368,8 +354,8 @@ gone, as after every restore.
 
 The previous release is the newest `v*` tag before the checked-out commit. A tag
 on the commit itself does not count, and neither does a release candidate. To
-test an upgrade from another one:
-`make test-upgrade CHAOS_ARGS='-chaos.previous=v0.6.0'`.
+test an upgrade from another one, v0.7.0 or later:
+`make test-upgrade CHAOS_ARGS='-chaos.previous=v0.8.0'`.
 
 `make test-helm`, the job `helm-e2e`, takes the same step in Kubernetes. It installs a
 cluster with the chart and the image that the previous release has published, as the

@@ -183,32 +183,6 @@ func TestLoadConfigOptional_EnvOverridesEmptyFile(t *testing.T) {
 	}
 }
 
-func TestValidate_RaftTopicCatalogProtocol(t *testing.T) {
-	const nodeID = "node-1"
-	base := func(protocol string) *Config {
-		return &Config{
-			Env:                 "dev",
-			WorkerAudience:      "codeq-worker",
-			PersistenceProvider: "pebble",
-			Raft: RaftConfig{
-				Enabled:              true,
-				SelfID:               nodeID,
-				BindAddr:             "127.0.0.1:7000",
-				Peers:                map[string]string{nodeID: "127.0.0.1:7000"},
-				TopicCatalogProtocol: protocol,
-			},
-		}
-	}
-	for _, protocol := range []string{"", "v1", " v1 "} {
-		if err := base(protocol).Validate(); err != nil {
-			t.Fatalf("protocol %q rejected: %v", protocol, err)
-		}
-	}
-	if err := base("v2").Validate(); err == nil || !strings.Contains(err.Error(), "topicCatalogProtocol") {
-		t.Fatalf("unsupported protocol error = %v", err)
-	}
-}
-
 func TestLoadConfig(t *testing.T) {
 	t.Setenv("PORT", "")
 	t.Setenv("PERSISTENCE_PROVIDER", "")
@@ -340,10 +314,9 @@ func TestValidate_RaftSettings(t *testing.T) {
 		want   []string
 	}{
 		"valid":               {func(*RaftConfig) {}, nil},
-		"off":                 {func(r *RaftConfig) { *r = RaftConfig{TopicCatalogProtocol: "v9"} }, nil},
+		"off":                 {func(r *RaftConfig) { *r = RaftConfig{BindAddr: "nowhere"} }, nil},
 		"nothing but on":      {func(r *RaftConfig) { *r = RaftConfig{Enabled: true} }, []string{"raft.selfId", "raft.bindAddr"}},
 		"not among the peers": {func(r *RaftConfig) { r.SelfID = "b" }, []string{"raft.selfId"}},
-		"unknown protocols":   {func(r *RaftConfig) { r.TopicCatalogProtocol, r.ScheduleCatalogProtocol = "v2", "v3" }, []string{"raft.topicCatalogProtocol", "raft.scheduleCatalogProtocol"}},
 		"pinned at zero":      {func(r *RaftConfig) { r.MaxClusterVersion = &zero }, nil},
 		"pinned below zero":   {func(r *RaftConfig) { r.MaxClusterVersion = &below }, []string{"raft.maxClusterVersion"}},
 		// The pin holds back a node without Raft too.

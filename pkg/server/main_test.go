@@ -235,19 +235,6 @@ func TestValidateNamesTheDeprecatedSettings(t *testing.T) {
 	}
 }
 
-// The settings of the two catalogs still work, so the check accepts them, and
-// names them because they should go.
-func TestValidateNamesTheSettingsOfTheCatalogs(t *testing.T) {
-	file := writeFile(t, "identityAudience: codeq-producer\nraft: {topicCatalogProtocol: v1}\n")
-	_, stderr, status := run(t, map[string]string{"CODEQ_CONFIG_PATH": file, "RAFT_SCHEDULE_CATALOG_PROTOCOL": "v1"}, "--validate")
-	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
-	if status != 0 || len(lines) != 2 ||
-		!strings.HasPrefix(lines[0], `[WARN] configuration key "raft.topicCatalogProtocol" `) ||
-		!strings.HasPrefix(lines[1], `[WARN] configuration key "raft.scheduleCatalogProtocol" `) {
-		t.Errorf("exit status %d, standard error:\n%s\nwant 0 and one warning about each catalog", status, stderr)
-	}
-}
-
 // A rate limit without one of its numbers limits nothing. That is no error, and
 // the check says so.
 func TestValidateNamesARateLimitThatLimitsNothing(t *testing.T) {

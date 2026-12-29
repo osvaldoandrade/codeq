@@ -206,14 +206,6 @@ type RaftConfig struct {
 	// above it; 0 is a pin like any other. It never lowers a version, and it
 	// also holds back a node without Raft. Env RAFT_MAX_CLUSTER_VERSION.
 	MaxClusterVersion *int `yaml:"maxClusterVersion"`
-	// TopicCatalogProtocol "v1" enables the replicated topic catalog
-	// whatever the cluster version is. It is a deprecated setting, see
-	// Deprecations.
-	TopicCatalogProtocol string `yaml:"topicCatalogProtocol"`
-	// ScheduleCatalogProtocol "v1" enables replicated recurring schedules
-	// whatever the cluster version is. It is a deprecated setting, see
-	// Deprecations.
-	ScheduleCatalogProtocol string `yaml:"scheduleCatalogProtocol"`
 	// SnapshotRetain is how many FSM snapshots each voter keeps on disk.
 	// 0 (default) is auto: 1 on data volumes of at most 1 GiB, else 2.
 	// Env RAFT_SNAPSHOT_RETAIN.
@@ -413,8 +405,6 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.positive(&c.Raft.ApplyTimeoutSeconds, "RAFT_APPLY_TIMEOUT_SECONDS")
 	env.boolean(&c.Raft.MuxEnabled, "RAFT_MUX_ENABLED")
 	env.optionalInteger(&c.Raft.MaxClusterVersion, "RAFT_MAX_CLUSTER_VERSION")
-	env.text(&c.Raft.TopicCatalogProtocol, envTopicCatalogProtocol)
-	env.text(&c.Raft.ScheduleCatalogProtocol, envScheduleCatalogProtocol)
 	env.integer(&c.Raft.SnapshotRetain, "RAFT_SNAPSHOT_RETAIN")
 	env.integer(&c.Raft.TrailingLogs, "RAFT_TRAILING_LOGS")
 }
@@ -780,17 +770,7 @@ func validateRaft(c *Config) []error {
 		errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
 	}
 	errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
-	errs = append(errs, validateRaftJoin(c.Raft)...)
-	errs = append(errs, validateProtocol(keyTopicCatalogProtocol, c.Raft.TopicCatalogProtocol)...)
-	return append(errs, validateProtocol(keyScheduleCatalogProtocol, c.Raft.ScheduleCatalogProtocol)...)
-}
-
-// validateProtocol checks a setting that gates a replicated catalog.
-func validateProtocol(key, protocol string) []error {
-	if protocol = strings.TrimSpace(protocol); protocol == "" || protocol == "v1" {
-		return nil
-	}
-	return []error{&ValueError{Key: key, Problem: fmt.Sprintf("%q is unsupported (expected v1 or empty)", protocol)}}
+	return append(errs, validateRaftJoin(c.Raft)...)
 }
 
 // validateRaftPeerAddrs requires every voter of a multi-voter group to have

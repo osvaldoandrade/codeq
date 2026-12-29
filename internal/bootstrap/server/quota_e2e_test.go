@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -193,6 +194,7 @@ func TestTheNextLeaderAppliesTheQuotas(t *testing.T) {
 	putSchedule := func(node int, name string) fwdResp {
 		return c.call(node, http.MethodPut, pathSchedules+"/"+name, fwdToken, map[string]any{keyCron: "@yearly", keyCommand: "x"}, nil)
 	}
+	c.waitClusterVersion(clusterversion.ScheduleCatalog.Since())
 	old := c.waitLeaderOfAll(10 * time.Second)
 	c.create(old, fwdToken, fwdCommand)
 	c.create(c.others(old)[0], fwdToken, fwdCommand)

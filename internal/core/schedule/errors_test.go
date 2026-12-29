@@ -31,8 +31,8 @@ func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 			code: domain.ErrNotFound,
 		},
 		{
-			err:  &UnavailableError{Reason: "catalog protocol off"},
-			want: "schedules unavailable: catalog protocol off",
+			err:  &UnavailableError{Reason: "the cluster is at version 0"},
+			want: "schedules unavailable: the cluster is at version 0",
 			is:   func(err error) bool { var target *UnavailableError; return errors.As(err, &target) },
 			code: domain.ErrFeatureUnavailable,
 		},

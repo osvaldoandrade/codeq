@@ -381,8 +381,6 @@ func (c *Cluster) environment(id string, shards int) []string {
 		"RAFT_PEERS=" + strings.Join(peers, ","),
 		"RAFT_PEER_DIAL_ADDRS=" + strings.Join(dial, ","),
 		"RAFT_PEER_HTTP_ADDRS=" + strings.Join(peerHTTP, ","),
-		"RAFT_TOPIC_CATALOG_PROTOCOL=v1",
-		"RAFT_SCHEDULE_CATALOG_PROTOCOL=v1",
 		"RAFT_HEARTBEAT_MS=" + strconv.Itoa(raftHeartbeatMS),
 		"RAFT_ELECTION_MS=" + strconv.Itoa(raftElectionMS),
 		"RAFT_LEADER_LEASE_MS=" + strconv.Itoa(raftLeaderLeaseMS),
