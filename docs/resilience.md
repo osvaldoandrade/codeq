@@ -447,7 +447,7 @@ real Raft shows it every time: `TestAFormerLeaderAnswersNothingFromItsStore`
 in `internal/bootstrap/server` gives one node a lease that does not end, cuts
 it off, and asks it for everything its store would answer without a commit.
 
-The entry of such a write could also stay in the log of that node. hashicorp/raft
+The entry of such a write could also stay in the log of that node (#1007). hashicorp/raft
 handles a heartbeat beside its main loop, and gives an entry the term that the
 node knows when the entry is written. When the heartbeat of the new leader came
 first, the write went into the log under the term of the new leader, whose own
