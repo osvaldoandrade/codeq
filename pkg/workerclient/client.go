@@ -72,8 +72,8 @@ type Handler func(ctx context.Context, t Task) Result
 // HTTPBaseURL is required, and Token or TokenSource. New refuses a setting that
 // would have no effect.
 type Config struct {
-	// Addr is the worker stream of the server (workerStreamAddr), as host:port.
-	// Set either Addr or HTTPBaseURL.
+	// Addr is the worker stream of the server (workerStreamAddr), as host:port. It
+	// costs the server less than the long polls over HTTPBaseURL. Set one of the two.
 	//
 	// The nodes of a cluster are separated by commas. The client uses one
 	// connection. It begins with any of the nodes, goes on to the next one when a
@@ -83,11 +83,11 @@ type Config struct {
 	// for each node there.
 	Addr string
 
-	// HTTPBaseURL is the URL of the HTTP API, such as https://codeq.example.com.
-	// It is for a server whose streams are off, which they are by default. The
-	// client then waits for tasks with long polls, one for each free handler.
-	// Several nodes are separated by commas, and the client goes on to the next
-	// one when a node does not answer.
+	// HTTPBaseURL is the URL of the HTTP API, such as https://codeq.example.com, for
+	// a server whose worker stream is off or cannot be reached. The client then waits
+	// for tasks with long polls, one for each free handler. Several nodes are
+	// separated by commas, and the client goes on to the next one when a node does not
+	// answer.
 	HTTPBaseURL string
 
 	// Token goes with every request. Set either Token or TokenSource. The token of a
