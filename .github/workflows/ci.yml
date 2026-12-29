@@ -117,8 +117,11 @@ jobs:
         run: |
           # The first push of a branch has no commit before it, and neither has
           # a run that was started by hand: compare with the point where the
-          # branch left main.
-          if [[ "$BASE_SHA" =~ ^0*$ ]]; then
+          # branch left main. The same after a forced push: the commit before
+          # it is gone, or is no ancestor of the new one.
+          if [[ "$BASE_SHA" =~ ^0*$ ]] ||
+             ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
+             ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
             BASE_SHA=$(git merge-base refs/remotes/origin/main HEAD)
           fi
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
