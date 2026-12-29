@@ -484,3 +484,277 @@ No incompatible changes.
   the store, for the states `ready`, `delayed`, `in_progress` and `dlq`. v0.8.0
   has both; change your dashboards and alerts then
   ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+
+## 0.8.0
+
+### What breaks in this release
+
+- A Raft node that starts with an empty data directory takes no part in a cluster that
+  was there before, until it is removed and added with `codeq cluster remove` and
+  `codeq cluster add`. Until then it answers `503`, does not vote and confirms no
+  writes, like a node that is down. v0.7.0 let it take its old place, although it had
+  forgotten which writes it had confirmed, and an acknowledged write could be lost. If a
+  script of yours replaces nodes or empties their volumes, add the two commands to it
+  ([Replace a node](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#replace-a-node),
+  [#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- The first start of a new cluster needs every node that is named in
+  `raft.peerHTTPAddrs`. Until now a majority was enough. If you write your own manifests
+  for Kubernetes, set `podManagementPolicy: Parallel` in the StatefulSet and
+  `publishNotReadyAddresses: true` in its headless Service, because no node is ready
+  before it has reached the others
+  ([Start a new cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#start-a-new-cluster),
+  [#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- Set `raft.peerHTTPAddrs` on every node of a cluster. An empty node without it has
+  nobody to ask, takes part at once as before, and logs a warning
+  ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- `codeq cluster` works from cluster version 3 on. When a node loses its data while you
+  upgrade from v0.7, start it empty with the new release, finish the upgrade on the other
+  nodes, and then remove it and add it
+  ([the steps](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#a-node-that-loses-its-data-during-the-upgrade),
+  [#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- A server with `raft.enabled: true` syncs every commit to disk, unless
+  `fsyncOnCommit` in `persistenceConfig` is `false`. A cluster keeps every write it
+  has acknowledged, even when all of its nodes crash or lose their power at once,
+  and a node no longer forgets a vote it gave. Nothing changes for a server without
+  Raft, nor for one that sets `fsyncOnCommit`
+  ([what a crash can take](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk),
+  [#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- The slower the disks sync, the more this costs: where a sync took a little more
+  than 1 ms, a benchmark kept 71% of its throughput with hundreds of requests at
+  once, and 30% with 32 clients that wait for each answer
+  ([figures](https://github.com/osvaldoandrade/codeq/blob/main/docs/performance.md#a-cluster-with-and-without-the-syncs)).
+  To stay with the old behavior, set `fsyncOnCommit: false` on every node: when a
+  majority of the nodes crashes at once, the writes acknowledged since the last sync
+  can then be lost, as with v0.7.0, and the server logs a warning when it starts
+  (event `codeq_raft_unsynced`)
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- Before you upgrade a cluster, look at `codeq_storage_sync_duration_seconds` of
+  v0.7.0: it shows how long your disks take for a sync. A write waits for three
+  syncs, one after the other, and writes that arrive together share them. A node
+  also stores its vote before it gives it, so keep `raft.heartbeatMS` and
+  `raft.electionMS` (1000 each, unless you set them) far above that time
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- A configuration made from `deploy/config/codeq-pebble.example.yml` holds
+  `fsyncOnCommit: false`, which keeps the old behavior. Delete the line, on every
+  node, to have the cluster sync
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- During a rolling upgrade the nodes of both releases work together, and the
+  cluster is as safe as v0.7.0 is. From the start of the last node with this
+  release on it keeps what it acknowledges. The new nodes sync and the old ones do
+  not, so under load a new node can need a while to catch up. Wait until `GET
+  /readyz` of the new node answers `200` before you stop the next one
+  ([when it does not](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-a-new-node-does-not-catch-up)).
+  A node that goes back to v0.7.0 no longer syncs unless `fsyncOnCommit` is `true`,
+  and refuses the tasks of a topic with `absoluteExpiry`
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- The Helm chart installs a `StatefulSet` in place of the `Deployment`. It goes on
+  with the volume of the release, so the tasks stay, but the old server has to be
+  down before the new one starts, and the chart refuses the upgrade until it is.
+  Run v0.7.0 first. Then, for a release called `codeq`:
+
+  ```bash
+  # Only if you do not have the chart of v0.7.0:
+  kubectl annotate pvc codeq-pebble helm.sh/resource-policy=keep
+  kubectl scale deployment codeq --replicas=0
+  kubectl wait pod --for=delete --selector app.kubernetes.io/instance=codeq --timeout=2m
+  helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version 0.8.0 -f my-values.yaml
+  ```
+
+  Before that, delete `image.tag`, `autoscaling`, `secrets.enabled` and
+  `service.targetPort` from your values, and set `replicaCount: 1`: the chart
+  accepts 1, 3 and 5, and a single node does not become a cluster by an upgrade.
+  The objects now have the name of the release. The old chart called them `codeq`
+  in every release, so if yours has another name, add `fullnameOverride: codeq`.
+  The
+  [README of the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#moving-from-the-chart-of-v070)
+  has the way back too
+  ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
+
+### What the next release will change
+
+- From v0.9.0 a server whose Raft port listens off loopback without TLS refuses to
+  start. This release logs a warning at every start (`codeq_raft_plaintext`). Give
+  the nodes certificates before you upgrade
+  ([how](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/transport.md#move-a-running-cluster-to-tls)),
+  or set `raft.allowInsecure: true` (`RAFT_ALLOW_INSECURE`, in the Helm chart
+  `config.raft.allowInsecure`) if something else protects the port, such as a service
+  mesh or a network of its own. Nothing changes for a server without Raft
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
+- v0.9.0 removes the gauge `codeq_queue_depth`. Look for the name in your own
+  dashboards and alerts before you upgrade to it, because an alert on a metric that
+  does not exist never fires. `sum by (command) (codeq_queue_tasks{state="ready"})`
+  has the same numbers in this release already
+  ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+- From v0.9.0 a topic can have subscriptions
+  ([ADR 0025](https://github.com/osvaldoandrade/codeq/blob/main/docs/adr/0025-fan-out-topics.md)),
+  and `limits.maxSubscriptionsPerTopic` (`LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC`) bounds
+  how many. Today the setting does nothing. v0.9.0 does not start with a value over
+  100, and `0` means 16 there and no longer no limit. If you have set it, lower it to
+  100 or less before you upgrade, or delete it
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- From v0.9.0 the server no longer calls a worker when a queue has a task:
+  `POST /v1/codeq/workers/subscriptions` and
+  `POST /v1/codeq/workers/subscriptions/{id}/heartbeat` answer `404`. Before you
+  upgrade to it, let your workers claim with `waitSeconds` or open a worker
+  stream, as
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  shows. The metric `codeq_webhook_deliveries_total{kind="queue_ready"}` and the
+  warning `codeq_deprecated_route` tell whether a worker still subscribes. Tokens
+  may keep the scope `codeq:subscribe`, which then opens nothing. The `webhook` of
+  a task, which gets the result, stays
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- v0.9.0 does not start with `subscriptionMinIntervalSeconds` or
+  `subscriptionCleanupIntervalSeconds`, as a key or as a variable, whatever the
+  value. Delete them before you upgrade to it; `codeq-server --validate` names the
+  ones you have. The Helm charts before v0.8.0 always write both, so upgrade the
+  chart no later than the server
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- v0.9.0 removes `SubscriptionMinIntervalSeconds` and
+  `SubscriptionCleanupIntervalSeconds` of `config.Config`, `domain.Subscription`
+  and `auth.ScopeSubscribe`. A Go program that names one of them does not compile
+  with it: delete what uses them
+  ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
+- From v0.9.0 the callback to the `webhook` of a task or a schedule follows only the
+  redirects `307` and `308`. After a `301`, `302` or `303` the server sends a `GET`
+  without a body to the new URL today, and takes a `2xx` for a delivery. v0.9.0 counts
+  such an answer as a failed attempt. If a receiver of yours redirects, name the final
+  URL as the `webhook` before you upgrade
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 a task that has not ended by its
+  [absolute deadline](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md)
+  calls its `webhook`, with the new status `EXPIRED`. Today it calls nobody. The body
+  of every callback also gets new fields. Before you upgrade, let your receivers accept
+  a status and fields that they do not know
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 the server sends the callback to the `webhook` of a task or a schedule
+  until the receiver answers `2xx`, for up to 24 hours. Today it gives up after five
+  attempts, about half a minute after the end of the task. So a callback can arrive
+  hours later, and a receiver that keeps refusing one gets it about 70 times in a day:
+  answer `2xx` to a callback that you do not want. Without a setting of yours
+  `resultWebhookMaxAttempts` is `0` then, which means no limit, and
+  `resultWebhookMaxBackoffSeconds` is 1800 instead of 60. A value that you have set
+  stays, also one that came with `deploy/config/codeq.example.yml`. To keep five
+  attempts, set `resultWebhookMaxAttempts` to `5`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 a node has at most 64 callbacks on their way to one host and port at the
+  same time, and 256 in all. Today there is no limit. The others wait, so let a
+  receiver answer first and do its work afterwards
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 the field `artifacts` of a callback is always a list. Today it is `null`
+  for a single result without artifacts. And a callback that arrives after the absolute
+  deadline of its task has no `result`, `error`, `artifacts` or `metadata`, because
+  nothing of a task is kept past its deadline
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 `codeq_webhook_deliveries_total{kind="task_result",outcome="failure"}`
+  counts a callback when the server gives it up, which can be a day after the end of
+  the task. An alert on it, such as `CodeqWebhookFailureRate`, comes that late. v0.9.0
+  has a metric for the age of the oldest callback that has not arrived
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- From v0.9.0 `Run` of `pkg/workerclient` connects again by itself when the
+  connection breaks or its node goes away. Today it returns then. It ends when its
+  context does, and returns `nil` for that, not `context.Canceled`. It still returns an
+  error when the server refuses the token or a setting for good. If your program calls
+  `Run` in a loop, let the loop end once `ctx.Err() != nil`, which works with this
+  release too. A loop that waits for `context.Canceled` would never end
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- From v0.9.0 `Run` waits up to 25 seconds for its handlers once its context has ended,
+  and their contexts end only after that. Today they end at once. If something kills
+  your program less than 30 seconds after it has told it to stop, set the new
+  `Config.DrainTimeout` when you upgrade
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- From v0.9.0 the worker client renews the lease of a task for as long as its handler
+  runs. Today another worker gets the task when the lease ends. A handler that hangs
+  then keeps its task, so give the work in your handlers a time limit. The token of a
+  worker needs the scope `codeq:heartbeat` for this, and `codeq:nack` where
+  `workerclient.Abandon` needs `codeq:abandon` today. Add both before you upgrade
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- From v0.9.0 a worker client without a `WorkerID` makes a name of the host and a random
+  part. Today the server takes the subject of the token. Set `WorkerID` to that subject
+  if you look for it in the `workerId` of a task, or if you report over HTTP about tasks
+  that came on the stream
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- The Go clients of v0.9.0 speak only the new services on the worker stream and the
+  producer stream, which a server has from v0.9.0 on. Upgrade your servers first, and
+  then the programs that are built with `pkg/workerclient` or `pkg/producerclient`.
+  Programs that are built with this release keep working until your servers run v1.0.0
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- Four smaller changes come to the worker client with v0.9.0. A `WorkerID` has 1 to 255
+  printable ASCII characters and no space at either end, where today any text works. A
+  handler that returns the empty `workerclient.Result{}` gives its task back, where
+  today that completes the task. A client has one `Run` at a time and refuses a second
+  one, so make a client for each. `Config.IdleBackoff` has no effect any more, because
+  the client chooses its pauses itself
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- v1.0.0 removes some names of the Go clients, among them `Connect` and `Session` of
+  `pkg/producerclient`. v0.9.0 still has them, marks them as deprecated and says what
+  takes their place, so there is nothing to do before
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- From v0.9.0 the gRPC services are in versioned packages, `codeq.worker.v1` for
+  the worker stream and `codeq.producer.v1` for the producer stream. If you
+  generated a client of your own from `workerpb.proto` or `producerpb.proto`, it
+  calls `workerpb.WorkerStream` or `producerpb.ProducerStream`. v0.9.0 serves these
+  names next to the new ones, so your client keeps working; v1.0.0 removes them.
+  There is nothing to do now. Once all your servers run v0.9.0, generate the client
+  again from the `.proto` files of that release, and do so before you upgrade to
+  v1.0.0. A program that uses the Go clients (`pkg/workerclient`,
+  `pkg/producerclient`) has to be built with v0.9.0 or later by then
+  ([#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- v0.9.0 changes what the CLI prints when a command fails. Today that is the answer of
+  the server, twice: `error (404): {"error":"task_not_found","message":"no such task"}`.
+  v0.9.0 prints one line with the code, the message, the HTTP status and the ID of the
+  request and, where there is something to do about it, one more that says what. The exit
+  status stays `1`. If a script of yours takes the JSON out of the text, let it look for
+  the code alone (`task_not_found`), which is in both
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- From v0.9.0 `codeq worker start` needs the scope `codeq:nack` to give a task back,
+  where it needs `codeq:abandon` today. It gives tasks back with `--ack abandon`, which
+  is the default. Add the scope to the token before you upgrade the CLI
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- From v0.9.0 `codeq worker start` ends with the exit status `1` when the server refuses
+  its token or what it asks for, such as an event that the token does not allow. Today it
+  writes a warning, asks again for ever and ends with `0` when you stop it. If something
+  restarts the command when it fails, give that a pause and an alert
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- From v0.9.0 the CLI follows no redirect. If the address of your server begins with
+  `http://` and the server redirects to `https://`, set the `https://` address now, in
+  `--base-url`, in `CODEQ_BASE_URL` or in the profile (`codeq init`). With the redirect the
+  token travels unencrypted first
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- From v0.9.0 the CLI has no identity service built in. Today `codeq init` and
+  `codeq auth login` take `https://api.storifly.ai/v1/accounts` when you name no
+  other address. v0.9.0 asks for the address, and ends with an error when there is
+  nobody to ask. A profile that has one keeps it. If a script logs in on a new
+  machine, let it pass `--iam-base-url` or set `CODEQ_IAM_BASE_URL`, which works with
+  this release too ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- From v0.9.0 the worker routes answer `403` with `forbidden` to a valid token that
+  has no subject (`sub`), no `eventTypes` or no scope at all. A worker token without
+  `eventTypes` gets the same from `GET /v1/codeq/tasks/{id}`,
+  `GET /v1/codeq/tasks/{id}/result` and `GET /v1/codeq/raft/status`. v0.8.0 answers
+  `401` with `unauthorized`, as it does to a token that is not valid. The `message`
+  says what the token lacks. If your worker gets a new token after a `401`, see to it
+  that it reports a `403` as an error: a new token of the same kind does not help
+  ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- From v0.9.0 `GET /v1/codeq/admin/queues` always answers with a list that has one
+  entry for each queue. v0.8.0 does so when you ask for it with `format=list`, and
+  v0.9.0 takes that parameter too, so you can change your client now. Without it
+  v0.8.0 answers with a number for each queue and state, as v0.7.0 does:
+
+  ```json
+  {"codeq:q:generate_master:acme:pending:3": 12, "codeq:q:generate_master:acme:dlq": 1}
+  ```
+
+  In the list, `pending:<priority>` is in `ready` and in `readyByPriority`, `inprog`
+  is `inProgress`, and a pause is `paused: true`:
+
+  ```json
+  {"queues": [{"command": "generate_master", "ready": 12, "delayed": 0, "inProgress": 0, "dlq": 1, "readyByPriority": [{"priority": 3, "count": 12}], "paused": false}]}
+  ```
+
+  The list has pages of 100 queues, or of as many as you ask for with `limit`, up to
+  500: read the next one with `cursor=<nextCursor>` until an answer has no
+  `nextCursor` ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- From v0.9.0 `GET /v1/codeq/admin/schedules` takes `limit` and `cursor`, and with
+  either of them it answers one page. Today it ignores both and answers every schedule.
+  If a client of yours already sends one of them, delete it from the request, or let the
+  client follow `nextCursor` until an answer has none. Without them nothing changes
+  ([#887](https://github.com/osvaldoandrade/codeq/issues/887)).
