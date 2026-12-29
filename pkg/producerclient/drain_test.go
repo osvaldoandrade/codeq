@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/test/bufconn"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
+	"github.com/osvaldoandrade/codeq/internal/testutil/scripted"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -47,7 +47,7 @@ func (anyToken) Validate(string) (*auth.Claims, error) {
 func connectInMemory(t *testing.T) (*producerclient.Session, *drain.Notice) {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
-	streams, listener, server := producer.New(slowStore{}, anyToken{}, quiet), bufconn.Listen(1<<20), grpc.NewServer()
+	streams, listener, server := producer.New(slowStore{}, anyToken{}, quiet), scripted.Listen(), grpc.NewServer()
 	streams.Notice = drain.NewNotice()
 	streams.Register(server)
 	go func() { _ = server.Serve(listener) }()

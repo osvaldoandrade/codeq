@@ -20,7 +20,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/protoadapt"
 )
 
@@ -54,7 +53,7 @@ type Node[Out, In any] struct {
 	stage *Stage[Out, In]
 
 	mu       sync.Mutex
-	listener *bufconn.Listener
+	listener *Listener
 	server   *grpc.Server // nil while the node is down
 	tries    int
 }
@@ -126,7 +125,7 @@ func (n *Node[Out, In]) T() *testing.T { return n.t }
 func (n *Node[Out, In]) Start(services ...func(*grpc.Server)) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.listener = bufconn.Listen(1 << 20)
+	n.listener = Listen()
 	n.server = grpc.NewServer(grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second})) // as the server has it
 	if services == nil {
 		services = append(services, func(s *grpc.Server) { n.stage.service(s, n.serve) })
