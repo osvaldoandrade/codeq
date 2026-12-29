@@ -109,7 +109,9 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 	}
 	SetupMappings(app)
 	server := httptest.NewServer(openapi.Check(t, app.Engine))
-	t.Cleanup(server.Close)
+	// The application stops with the test. One that stays goes on writing the
+	// gauges of the process, which the tests after this one read.
+	t.Cleanup(func() { server.Close(); _ = app.TracingShutdown(context.Background()) })
 
 	workerToken := signWorkerJWT(t, privKey, kid, "codeq-test", "codeq-worker", "worker-1")
 	producerToken := signProducerJWT(t, privKey, kid, "codeq-test", "codeq-producer", "user-1")
@@ -483,7 +485,7 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 	checked := openapi.Check(t, app.Engine)
 	checked.Allow("webhook") // the server reads an empty one as none
 	server := httptest.NewServer(checked)
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { server.Close(); _ = app.TracingShutdown(context.Background()) })
 
 	workerToken := signWorkerJWT(t, privKey, kid, "codeq-test", "codeq-worker", "worker-1")
 	producerToken := signProducerJWT(t, privKey, kid, "codeq-test", "codeq-producer", "user-1")
