@@ -197,15 +197,16 @@ func groups(n int) string {
 // repeatAfter separates two requests for the same change of the cluster.
 const repeatAfter = time.Second
 
-// reshape asks for a change of the cluster until it is made. The cluster can stop in the
-// middle of one, when its leader changes for example, and the same request goes on from
-// there.
+// reshape asks for a change of the cluster until it is made. The client waits for a leader
+// and for a member that is not ready. It leaves open what to do when nobody knows whether
+// the change was made, and here that is to ask for it again: the cluster goes on from where
+// it is.
 func (c *conn) reshape(within time.Duration, ask func(ctx context.Context) (*adminclient.MemberChange, error)) (*adminclient.MemberChange, error) {
 	c.persistent = true
 	ctx := c.within(within)
 	for {
 		done, err := ask(ctx)
-		if err == nil || !passes(err) || ctx.Err() != nil {
+		if !errors.Is(err, domain.ErrOutcomeUnknown) || errors.Is(err, domain.ErrInternal) || ctx.Err() != nil {
 			return done, err
 		}
 		if !c.wire.last.refused() { // the next request tells about a refusal
@@ -218,18 +219,6 @@ func (c *conn) reshape(within time.Duration, ask func(ctx context.Context) (*adm
 		case <-time.After(c.pause):
 		}
 	}
-}
-
-// passes reports whether the reason why a change of the cluster has stopped goes away by
-// itself.
-func passes(err error) bool {
-	if errors.Is(err, domain.ErrInternal) {
-		return false
-	}
-	return slices.ContainsFunc([]error{
-		domain.ErrMemberNotReady, domain.ErrLeaderUnavailable,
-		domain.ErrOutcomeUnknown, domain.ErrLeaderForwardTimeout, domain.ErrLeaderForwardInterrupted,
-	}, func(reason error) bool { return errors.Is(err, reason) })
 }
 
 // printMembers writes one line for each member of each group. What keeps a member

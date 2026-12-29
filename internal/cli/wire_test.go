@@ -21,7 +21,7 @@ func TestWhatTheWireKeeps(t *testing.T) {
 		"a backup":  {http.StatusOK, contentTar, ""},
 	} {
 		w := &wire{next: roundTrip(func(r *http.Request) (*http.Response, error) {
-			header := http.Header{"Content-Type": {tc.header}, "X-Request-Id": {"r-1"}}
+			header := http.Header{"Content-Type": {tc.header}}
 			return &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(said)), Request: r}, nil
 		})}
 		w.begin(nil)

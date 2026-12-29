@@ -33,7 +33,7 @@ func (w *worker) RoundTrip(r *http.Request) (*http.Response, error) {
 	case err != nil:
 		w.warnOf(nil, fmt.Sprintf("claim error: Post %q: %v", r.URL, err))
 	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent:
-		e := &exchange{status: resp.StatusCode, id: resp.Header.Get("X-Request-Id"), moved: movedTo(r, resp)}
+		e := &exchange{status: resp.StatusCode, moved: movedTo(r, resp)}
 		_, _ = io.Copy(&e.body, io.LimitReader(resp.Body, longestRefusal))
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(e.body.Bytes()))

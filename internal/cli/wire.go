@@ -26,8 +26,7 @@ func (t asAdmin) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // wire carries the requests of a client to the server, one after the other. It keeps what
-// the client does not return: the answer byte for byte, its status, and the name of the
-// request in the log of the server.
+// the client does not return: the answer byte for byte, and its status.
 type wire struct {
 	next http.RoundTripper
 	// repeated is told about a refusal when the client sends the request again.
@@ -48,7 +47,6 @@ type exchange struct {
 	// node is the address that the request went to.
 	node   string
 	status int // 0 without an answer
-	id     string
 	// moved is the address that the server redirects to.
 	moved string
 	body  bytes.Buffer
@@ -75,7 +73,7 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	w.failed = 0
-	e.status, e.id, e.moved = resp.StatusCode, resp.Header.Get("X-Request-Id"), movedTo(r, resp)
+	e.status, e.moved = resp.StatusCode, movedTo(r, resp)
 	if resp.Header.Get("Content-Type") != contentTar {
 		resp.Body = &recorded{ReadCloser: resp.Body, wire: w, of: e}
 	}

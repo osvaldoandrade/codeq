@@ -49,7 +49,7 @@ func (c *conn) explain(err error) error {
 	if unknown := domain.ErrOutcomeUnknown; errors.Is(err, unknown) && !strings.Contains(text, unknown.Code+": ") && !c.wire.shutOut() {
 		text = unknown.Code + ": " + text
 	}
-	return &failure{text: printable(text) + last.reference(text), advice: c.advice(err), err: err}
+	return &failure{text: printable(text) + last.reference(err, text), advice: c.advice(err), err: err}
 }
 
 // about explains the error of one step of a command. what is the step, and state says how
@@ -78,18 +78,15 @@ func withoutPackage(err error) (text string, ofClient bool) {
 	return strings.ReplaceAll(text, "HTTPBaseURL", "--base-url"), ofClient
 }
 
-// reference returns where to look for a refusal: its status, and the request in the log
-// of the server. It leaves out what the text has.
-func (e *exchange) reference(text string) string {
-	if !e.refused() {
-		return ""
-	}
+// reference returns where to look for a refusal err: the status, if e is what it came with,
+// and the request in the log of the server. It leaves out what the text has.
+func (e *exchange) reference(err error, text string) string {
 	var parts []string
-	if status := strconv.Itoa(e.status); !strings.Contains(text, status) {
-		parts = append(parts, "HTTP "+status)
+	if e.refused() && !strings.Contains(text, strconv.Itoa(e.status)) {
+		parts = append(parts, "HTTP "+strconv.Itoa(e.status))
 	}
-	if e.id != "" && !strings.Contains(text, e.id) {
-		parts = append(parts, "request "+printable(e.id))
+	if refusal, ok := errors.AsType[*domain.Error](err); ok && !strings.Contains(text, refusal.RequestID) {
+		parts = append(parts, "request "+printable(refusal.RequestID))
 	}
 	if len(parts) == 0 {
 		return ""
