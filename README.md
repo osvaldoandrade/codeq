@@ -77,7 +77,10 @@ Ports and protocols:
   counted up from this one.
 
 Each of the four can speak TLS, and speaks plaintext until it is given a
-certificate. How to do that, and how a cluster that runs moves to TLS, is in
+certificate. Raft is the exception: on an address that other machines can reach,
+the server does not start with it in plaintext unless `raft.allowInsecure: true`
+says that this is meant. How to give the listeners certificates, and how a cluster
+that runs moves to TLS, is in
 [docs/security/transport.md](docs/security/transport.md).
 
 Health and version, on the HTTP port. They need no token and return no tenant

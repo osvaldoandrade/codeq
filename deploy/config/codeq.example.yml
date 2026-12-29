@@ -64,7 +64,8 @@ workerAuthConfig:
 # default is for every listener that has no block of its own: http,
 # workerStream, producerStream and raft, which also needs tls.raft.mode. New
 # files are used without a restart. docs/security/transport.md has the settings
-# and their variables.
+# and their variables. Raft does not start in plaintext on an address that other
+# machines can reach, unless raft.allowInsecure: true says that this is meant.
 # tls:
 #   default:
 #     certFile: /etc/codeq/tls/tls.crt

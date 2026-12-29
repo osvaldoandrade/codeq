@@ -39,6 +39,11 @@ helm pull oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z --untar
 cp codeq/values-raft.yaml my-values.yaml
 ```
 
+Its nodes replicate in plaintext, and the file says that this is meant
+(`config.raft.allowInsecure: true`). Decide before you install whether it is:
+[TLS](#tls) has the other way, and what the chart does with a cluster that has
+neither.
+
 | `replicaCount` | Goes on while |
 | --- | --- |
 | `1`, the default | its pod runs. A restart or an upgrade is a pause. |
@@ -218,10 +223,15 @@ them here and not into `config`, which the chart refuses, or into variables in
 - **New certificates.** Change the Secret. Kubernetes can take two minutes to update
   the files, and the server takes them over without a restart.
 
-Without a certificate for `raft` the nodes replicate in plaintext, and every start
-logs a warning. **From v0.9.0 the server refuses to start like that.** If something
-else protects the port, such as a service mesh, set
-`config.raft.allowInsecure: true`.
+Without a `mode` for `raft` the nodes of a cluster replicate in plaintext, on port
+7000, which every pod in Kubernetes can reach. **The server does not start like
+that, and the chart refuses to install or upgrade such a cluster**: it names both
+ways out and changes nothing. Give the nodes certificates, as above. Or, if
+something else keeps everyone but the nodes from the port, such as a service mesh or
+[`networkPolicy.enabled`](#metrics-and-network-policy) with a network plugin that
+enforces it, say that plaintext is meant with `config.raft.allowInsecure: true`,
+as `values-raft.yaml` does. The chart sets neither by itself, and it does not see
+`RAFT_ALLOW_INSECURE` in `extraEnv`. A single node has no such port.
 
 When cert-manager runs in Kubernetes it can write the Secrets, with the names from
 above in the certificates:
@@ -254,6 +264,7 @@ during each of them. Before the next one, wait until all pods are replaced, with
    still open plaintext.
 2. `dialTLS: true` comes in. The nodes open TLS.
 3. `mode: strict`, and `dialTLS` goes out. The nodes take nothing but TLS.
+   `config.raft.allowInsecure` can go out too.
 
 The way back is the same in the other direction. The chart refuses an upgrade that
 leaves a step out.
@@ -372,6 +383,11 @@ many entries it is behind. Under load that can take minutes, or not come to an e
   [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
   until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back
   open, goes into `extraEnv`. The way back is `helm rollback`.
+- A cluster from the chart of v0.8.0 whose values have neither `tls.raft.mode` nor
+  `config.raft.allowInsecure` is refused: its nodes replicate in plaintext, and
+  the server of v0.9.0 does not start like that. The upgrade changes nothing, and
+  the cluster goes on. Add one of the two to your values, as [TLS](#tls) says,
+  and upgrade again.
 - Give your values with `-f`. `--reuse-values` goes on with the defaults of the
   chart that you had, and a new chart can need values it did not have.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.

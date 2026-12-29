@@ -343,6 +343,16 @@ func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
 	if err := cfg.Validate(); err == nil || err.Error() != want {
 		t.Errorf("Validate:\n%v\nwant\n%s", err, want)
 	}
+
+	// The document shows the error as the server prints it.
+	doc, err := os.ReadFile("../../docs/security/transport.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Raft.BindAddr = ":7000"
+	if shown := "  [ERROR] " + cfg.Validate().Error() + "\n"; !strings.Contains(string(doc), shown) {
+		t.Errorf("docs/security/transport.md does not have the line\n%s", shown)
+	}
 }
 
 func TestTLSSettingsAsCryptoTLSHasThem(t *testing.T) {

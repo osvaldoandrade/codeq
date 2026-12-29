@@ -231,6 +231,11 @@ raft:
     codeq-0: codeq-0.internal:7000   # the address the others will reach it at
 ```
 
+The port of Raft needs what it has on every node of a cluster: certificates
+(`tls.raft`), or `raft.allowInsecure: true` where something else protects it.
+[Without one of them](security/transport.md#what-stays-plaintext) the server does
+not start on an address like this one.
+
 This node forms the cluster alone, whatever else `raft.peers` names. It serves
 tasks as soon as it leads. The first start writes the state once more, as the
 snapshot that the other nodes will get. This takes about as long as the restore,
