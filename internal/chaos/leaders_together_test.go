@@ -25,7 +25,8 @@ const gatherTimeout = time.Minute
 
 // One node leads every shard. It is killed, paused or shut down, and the shards elect
 // their new leaders one by one, often on different nodes. One node has to lead them all
-// again soon, and a shard must not move unless there was an election before.
+// again soon, and a shard must not move without a reason: an election before, or the
+// stop of the node that led it.
 func TestChaos_LeadersTogether(t *testing.T) {
 	const shards = 4
 	runPlan(t, plan{cluster: clusterSpec{shards: shards}, schedules: scheduleCommands, ordered: true, nemesis: func(s *scenario) {
@@ -202,8 +203,11 @@ func (c *Cluster) terms(id string) (string, error) {
 }
 
 // checkHandovers requires a reason for each shard that moved. A shard is handed over
-// because it or the first one has elected another leader, so there are at least as many
-// elections of the two. Shards that go to and fro have more handovers than that.
+// because it or the first one has elected another leader. A node that is told to stop
+// hands its shards over too, without an election (docs/cluster-operations.md, "Stop a
+// node"); the scenario stops a node in one round of three, and the two other rounds end
+// with an election of every shard. So there are still at least as many elections of the
+// two as handovers. Shards that go to and fro have more handovers than that.
 func (s *scenario) checkHandovers(shards int) {
 	moves, err := s.cluster.handovers(shards)
 	if err != nil {

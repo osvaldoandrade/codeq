@@ -56,9 +56,9 @@ const (
 	// writing anything: not found, not the lease holder, not in progress, not
 	// offered before the whole cluster is upgraded.
 	Rejected Outcome = "rejected"
-	// NotWritten is a 503 leader_unavailable. The server says that it wrote
-	// nothing and never will, so the client may send the operation again;
-	// the checker holds it to that (I9).
+	// NotWritten is a 503 leader_unavailable or a 429 storage_capacity. The
+	// server says that it wrote nothing and never will, so the client may
+	// send the operation again; the checker holds it to that (I9).
 	NotWritten Outcome = "not-written"
 	// Unknown is every other answer: another 5xx, a timeout, a connection
 	// error.

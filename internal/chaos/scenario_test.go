@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -38,6 +40,12 @@ const (
 	environmentAttempts = 3
 )
 
+// unfair begins what a scenario says when its run was not a fair one: the machine
+// or the harness kept it from its fault, and neither the server nor an injected
+// fault is the reason. A scenario that failed with it is run again with its seed
+// (docs/resilience.md, "When a nightly run is red").
+const unfair = "environment: "
+
 // knownIssues lists the checker rules whose violations an open issue
 // explains, with that issue. A scenario whose only violations are known ones
 // is reported as skipped, with the issues, so that the scenario keeps running
@@ -59,6 +67,10 @@ type plan struct {
 	// tags are the build tags of the scenario, for the line that says how to
 	// run it again: chaos when empty.
 	tags string
+	// seed is the seed of the run when it is not the one of -chaos.seed, and
+	// again how to run it again when the usual line does not.
+	seed  uint64
+	again string
 	// nemesis changes the cluster while the workload runs.
 	nemesis func(s *scenario)
 }
@@ -93,6 +105,9 @@ type scenario struct {
 	faults     int
 	// stalled is set when the cluster did not recover from a fault in time.
 	stalled bool
+	// installed and refused are how often the nodes installed a snapshot of a
+	// leader and refused entries, all nodes together.
+	installed, refused int
 	// loss is set when the cluster was lost and restored from a backup.
 	loss *Loss
 }
@@ -114,7 +129,9 @@ func scenarioDir(t *testing.T, seed uint64) string {
 	} else if work.err != nil {
 		t.Fatalf("working directory: %v", work.err)
 	}
-	base := filepath.Join(root, fmt.Sprintf("%s-seed%d", strings.TrimPrefix(t.Name(), "TestChaos_"), seed))
+	// A round of the soak is a subtest, whose name has a slash.
+	name := strings.ReplaceAll(strings.TrimPrefix(t.Name(), "TestChaos_"), "/", "-")
+	base := filepath.Join(root, fmt.Sprintf("%s-seed%d", name, seed))
 	dir := base
 	for n := 2; ; n++ {
 		if err := os.Mkdir(dir, 0o755); err == nil {
@@ -175,7 +192,7 @@ func runPlan(t *testing.T, p plan) {
 // the queues and checks the invariants.
 func attemptScenario(t *testing.T, p plan) verdict {
 	t.Helper()
-	seed := *flagSeed
+	seed := cmp.Or(p.seed, *flagSeed)
 	s := &scenario{
 		t: t, seed: seed, dir: scenarioDir(t, seed), env: newEnvironment(*flagRate),
 		history: &History{}, rng: stream(seed, "nemesis"), shards: p.cluster.shards,
@@ -185,8 +202,8 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	defer s.receiver.close()
 	t.Logf("seed %d, faults for %s, links delayed by %s, at most %d requests per second, working files in %s",
 		seed, *flagDuration, *flagLatency, *flagRate, s.dir)
-	t.Logf("to run this scenario again: go test -tags %s -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
-		p.tags, t.Name(), seed, *flagDuration)
+	t.Logf("to run this scenario again: %s", cmp.Or(p.again, fmt.Sprintf("go test -tags %s -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
+		p.tags, t.Name(), seed, *flagDuration)))
 
 	cluster, err := startCluster(p.cluster, s.dir, s.env, *flagLatency, t.Logf)
 	if err != nil {
@@ -280,6 +297,19 @@ func (s *scenario) logConnections() {
 		opened, links.Dialed, opened+links.Dialed, links.Accepted, refused+links.PortsExhausted)
 }
 
+// logLoad reports how busy the machine was, where the machine says so itself. A
+// bound that was missed while it had more to run than it has CPUs says little
+// about the server.
+func (s *scenario) logLoad() {
+	data, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return
+	}
+	if fields := strings.Fields(string(data)); len(fields) >= 3 {
+		s.t.Logf("load of the machine over the last 1, 5 and 15 minutes: %s, with %d CPUs", strings.Join(fields[:3], " "), runtime.NumCPU())
+	}
+}
+
 // createSchedule creates the schedule of a command. From then on the scenario
 // waits for a slot of it after the last fault, removes it before the drain and
 // checks what it did.
@@ -302,9 +332,11 @@ func (s *scenario) problem(format string, args ...any) {
 	s.t.Logf("PROBLEM: %s", msg)
 }
 
-// leader returns the node that leads now, or "" after recording a problem.
+// leader returns the node that leads now, or "" after recording a problem. With
+// several shards it is the node that leads them all, which the nodes take longer
+// to agree on.
 func (s *scenario) leader() string {
-	id, err := s.cluster.WaitLeader(leaderTimeout)
+	id, err := s.cluster.WaitLeader(max(leaderTimeout, s.electionBound()))
 	if err != nil {
 		s.problem("%v", err)
 	}
@@ -335,12 +367,73 @@ func (s *scenario) inject(name, target string, expectProgress bool, do func() er
 func (s *scenario) settle(after string) bool {
 	took, ok := s.work.Probe(fmt.Sprintf("probe%d", s.faults), *flagRecovery)
 	if !ok {
+		first := !s.stalled
 		s.stalled = true
 		s.t.Logf("no write was acknowledged within %s after %s; no further fault is injected", took.Round(time.Millisecond), after)
+		if full := s.cluster.outgrown(); first && len(full) > 0 {
+			s.problem(unfair+"the volumes are too small for this run: %s is full of what the node itself has written, and a leader there refuses new tasks as it should (scripts/chaos-volumes.sh takes a size)",
+				strings.Join(full, ", "))
+		}
 		return false
 	}
 	s.recoveries = append(s.recoveries, took)
 	return true
+}
+
+// probesPerShard is how many creates with names of their own ask each shard, on
+// average, whether it takes writes. The names decide the shards, and the harness
+// does not know how; with this many, a shard that gets none is one case in
+// tens of thousands.
+const probesPerShard = 8
+
+// settleShards is settle for a cluster with several shards: after the last
+// fault every shard has to acknowledge a write, not only the one that the probe
+// of settle happens to ask. It sends creates with names of their own, many for
+// each shard, to every node, and all of them have to be acknowledged in time.
+func (s *scenario) settleShards(after string) bool {
+	if !s.settle(after) {
+		return false
+	}
+	var (
+		started = time.Now()
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		open    []string
+	)
+	for n := range probesPerShard * s.cluster.shards {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			spec := createSpec{Logical: fmt.Sprintf("shards-%d-%d", s.faults, n), Command: commandMain, Timeout: probeTimeout}
+			spec.TaskID = "t-" + spec.Logical
+			client := s.work.probes[s.cluster.ids[n%len(s.cluster.ids)]]
+			for attempt := 0; time.Since(started) < *flagRecovery; attempt++ {
+				if client.Create("probe", s.cluster.ids[(n+attempt)%len(s.cluster.ids)], spec).Outcome == Ack {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			mu.Lock()
+			open = append(open, spec.TaskID)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if len(open) > 0 {
+		s.stalled = true
+		s.problem("%d of %d creates with names of their own were not acknowledged within %s after %s, for example %s: a shard takes no writes",
+			len(open), probesPerShard*s.cluster.shards, *flagRecovery, after, open[0])
+		return false
+	}
+	return true
+}
+
+// pauseUnderOneLeader waits, in a cluster with several shards, until one node
+// leads them all and the operator has paused a queue under it. The checker looks
+// at no other pause of such a cluster (I10), and the faults that follow leave the
+// shards with leaders on different nodes most of the time.
+func (s *scenario) pauseUnderOneLeader() bool {
+	return s.cluster.shards <= 1 || s.leaderThroughAPause("the start") != ""
 }
 
 // dwell leaves the cluster as it is for a random time in [low, high): the
@@ -391,6 +484,9 @@ func (s *scenario) finale() FinalState {
 // starts the ones that are down.
 func (s *scenario) undoEverything() error {
 	s.cluster.Heal()
+	if err := s.cluster.FreeAll(); err != nil {
+		return err
+	}
 	for _, id := range s.cluster.ids {
 		n := s.cluster.nodes[id]
 		switch {
@@ -513,6 +609,8 @@ func (s *scenario) conclude(final FinalState) verdict {
 		return s.discard()
 	}
 	s.logConnections()
+	s.logLoad()
+	s.logRaftCounts()
 	if err := s.cluster.Crashed(); err != nil {
 		s.problem("%v", err)
 	}
@@ -535,6 +633,11 @@ func (s *scenario) conclude(final FinalState) verdict {
 		case !t.Failed():
 			_ = os.RemoveAll(s.dir)
 		}
+		if t.Failed() {
+			s.reportRow(len(ops), countTasks(final), "**failed**: the run did not test what it is for")
+		} else {
+			s.reportRow(len(ops), countTasks(final), "passed")
+		}
 		return judged
 	}
 
@@ -542,12 +645,30 @@ func (s *scenario) conclude(final FinalState) verdict {
 	for _, v := range report.Violations {
 		t.Logf("VIOLATION: %s", v)
 	}
+	if why := s.unfairRun(); why != "" {
+		s.reportRow(len(ops), countTasks(final), "**failed**: no fair run")
+		t.Fatalf("%sseed %d had no fair run: %s\nRun it again with its seed. What it reported besides, of %d violations and %d problems, "+
+			"says something about the server only if it shows again. History, final state and node logs: %s",
+			unfair, s.seed, why, len(report.Violations), len(s.problems), s.dir)
+	}
 	if issues, onlyKnown := s.onlyKnownIssues(report); onlyKnown {
+		s.reportRow(len(ops), countTasks(final), "skipped: "+issues)
 		t.Skipf("seed %d broke only invariants with an open issue: %s. History, final state and node logs: %s", s.seed, issues, s.dir)
 	}
+	s.reportRow(len(ops), countTasks(final), fmt.Sprintf("**failed**: %d violations, %d problems", len(report.Violations), len(s.problems)))
 	t.Fatalf("seed %d: %d invariant violations, %d problems. History, final state and node logs: %s\n%s",
 		s.seed, len(report.Violations), len(s.problems), s.dir, strings.Join(s.problems, "\n"))
 	return judged
+}
+
+// unfairRun returns why the run was not a fair one, and "" when it was.
+func (s *scenario) unfairRun() string {
+	for _, problem := range s.problems {
+		if why, found := strings.CutPrefix(problem, unfair); found {
+			return why
+		}
+	}
+	return ""
 }
 
 // options are what the checker has to know of this run.
@@ -592,6 +713,47 @@ func (s *scenario) onlyKnownIssues(report Report) (string, bool) {
 		}
 	}
 	return strings.Join(sortedKeys(issues), ", "), true
+}
+
+// logRaftCounts logs how often each node installed a snapshot of a leader and how
+// often it refused entries, and keeps the sums for the report.
+func (s *scenario) logRaftCounts() {
+	installed, refused := s.cluster.raftCounts()
+	byNode := make([]string, len(s.cluster.ids))
+	for i, id := range s.cluster.ids {
+		byNode[i] = fmt.Sprintf("%s %d and %d", id, installed[i], refused[i])
+		s.installed, s.refused = s.installed+installed[i], s.refused+refused[i]
+	}
+	s.t.Logf("snapshots of a leader that a node installed, and entries that it refused for want of the one before them: %s", strings.Join(byNode, ", "))
+}
+
+// reportHeader is the head of the table that -chaos.report fills.
+const reportHeader = "| Scenario | Seed | Faults for | Operations | Tasks | Faults | A write was acknowledged again after (median, longest) | Snapshots installed | Entries refused | Result |\n|---|---|---|---|---|---|---|---|---|---|\n"
+
+// reportRow adds the row of this run to the file of -chaos.report.
+func (s *scenario) reportRow(ops, tasks int, result string) {
+	if *flagReport == "" {
+		return
+	}
+	recovered := "-"
+	if n := len(s.recoveries); n > 0 {
+		sorted := slices.Sorted(slices.Values(s.recoveries))
+		recovered = fmt.Sprintf("%s, %s", sorted[n/2].Round(time.Millisecond), sorted[n-1].Round(time.Millisecond))
+	}
+	row := fmt.Sprintf("| `%s` | %d | %s | %d | %d | %d | %s | %d | %d | %s |\n",
+		s.t.Name(), s.seed, *flagDuration, ops, tasks, s.faults, recovered, s.installed, s.refused, result)
+	if _, err := os.Stat(*flagReport); err != nil {
+		row = reportHeader + row
+	}
+	f, err := os.OpenFile(*flagReport, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		s.t.Logf("report: %v", err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString(row); err != nil {
+		s.t.Logf("report: %v", err)
+	}
 }
 
 func (s *scenario) recoverySummary() string {
