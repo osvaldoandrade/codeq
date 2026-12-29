@@ -291,17 +291,9 @@ func (p *batchTwins) aCreate() coretask.Create {
 func (p *batchTwins) createSome(t *testing.T) {
 	t.Helper()
 	creates := make([]coretask.Create, 1+p.r.IntN(14))
-	old := p.r.IntN(6) == 0
-	if old {
-		creates = creates[:1]
-	}
 	for i := range creates {
 		creates[i] = p.aCreate()
 		c := &creates[i]
-		if old {
-			// As releases up to v0.5.15 stored it: without the tenant.
-			c.TaskID, c.DeduplicationKey, c.IdempotencyKey = "", "", fmt.Sprint("key-", p.r.IntN(9))
-		}
 		key, limit := domain.RequestedConcurrency(c.Context)
 		p.note("create %s: %s of %q, id %q, idempotency %q, dedupe %q, line %q %d, priority %d, at %v, until %v",
 			domain.RequestedTaskMetadata(c.Context)[madeBy], c.Command, c.TenantID, c.TaskID, c.IdempotencyKey, c.DeduplicationKey, key, limit, c.Priority, c.RunAt, domain.RequestedTaskExpiry(c.Context))

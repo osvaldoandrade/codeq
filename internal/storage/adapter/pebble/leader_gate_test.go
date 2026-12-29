@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -396,13 +397,6 @@ func createCases() []gateCase {
 			name:  "create with an idempotency key",
 			acked: func(r *gateRun) { id = keyed(r, r.before, tenantKey("order-1"), "").ID },
 			act:   func(r *gateRun) { sameAs(r, id, keyed(r, r.after, tenantKey("order-1"), "")) },
-		},
-		{
-			// Releases up to v0.5.15 stored the client's key alone. During a
-			// rolling upgrade the previous leader can be one of them.
-			name:  "create with an idempotency key an older release stored",
-			acked: func(r *gateRun) { id = keyed(r, r.before, "order-2", "").ID },
-			act:   func(r *gateRun) { sameAs(r, id, keyed(r, r.after, tenantKey("order-2"), "")) },
 		},
 		{
 			name:  "create with a deduplication key",
@@ -936,106 +930,44 @@ func TestShardedCreateIsDecidedByTheKeysLeader(t *testing.T) {
 	}
 }
 
-// legacyKeyElsewhere returns a client key whose mapping an older release put
-// on another shard than the one the key hashes to in its tenant form.
-func (s *shardedFailover) legacyKeyElsewhere() (key string, legacyShard int) {
-	for i := 0; ; i++ {
-		key = "order-" + strconv.Itoa(i)
-		if legacyShard = s.after.shardOf(key); legacyShard != s.after.shardOf(tenantKey(key)) {
-			return key, legacyShard
-		}
-	}
-}
-
-// A key an older release stored is looked up on a second shard. If this node
-// leads that shard too, the second lookup waits for the shard's log like the
-// first one.
-func TestShardedCreateFindsAKeyOfAnOlderRelease(t *testing.T) {
-	s := newShardedFailover(t, 3)
-	key, _ := s.legacyKeyElsewhere()
-	want, err := createKeyed(s.before, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range s.groups {
-		f.elect()
-	}
-	if got, err := createKeyed(s.after, tenantKey(key)); err != nil || got.ID != want.ID {
-		t.Fatalf("got %+v err=%v, want task %s", got, err, want.ID)
-	}
-}
-
 // A shard that cannot catch up gives no answer, which is not the answer that
-// the key is unknown: the create fails and makes no second task.
-func TestShardedCreateFailsWhenItCannotReadTheKey(t *testing.T) {
+// the key is unknown: the create fails and makes no second task. The shard of
+// the key is the only one that counts.
+func TestShardedCreateNeedsOnlyTheShardOfItsKey(t *testing.T) {
 	noQuorum := errors.New("no quorum")
-	for _, behind := range []string{"the shard of the key", "the shard of the key's older form"} {
-		t.Run(behind, func(t *testing.T) {
+	const known, fresh = "order-1", "order-2"
+	for _, keyShardIsBehind := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the shard of the key is behind: %v", keyShardIsBehind), func(t *testing.T) {
 			s := newShardedFailover(t, 3)
-			key, shard := s.legacyKeyElsewhere()
-			if _, err := createKeyed(s.before, key); err != nil {
+			first, err := createKeyed(s.before, tenantKey(known))
+			if err != nil {
 				t.Fatal(err)
 			}
-			if behind == "the shard of the key" {
-				shard = s.after.shardOf(tenantKey(key))
-			}
-			s.groups[shard].after.repl.onBarrier = func() error { return noQuorum }
-			for _, f := range s.groups {
+			needed := []int{s.after.shardOf(tenantKey(known)), s.after.shardOf(tenantKey(fresh))}
+			for i, f := range s.groups {
+				if slices.Contains(needed, i) == keyShardIsBehind {
+					f.after.repl.onBarrier = func() error { return noQuorum }
+				}
 				f.elect()
 			}
 			written := s.written()
-			if got, err := createKeyed(s.after, tenantKey(key)); !errors.Is(err, noQuorum) {
-				t.Fatalf("the create answers %+v err=%v", got, err)
+			again, err := createKeyed(s.after, tenantKey(known))
+			if keyShardIsBehind {
+				if !errors.Is(err, noQuorum) {
+					t.Fatalf("the create answers %+v err=%v", again, err)
+				}
+				if n := s.written() - written; n != 0 {
+					t.Fatalf("a create that failed wrote %d entries", n)
+				}
+				return
 			}
-			if n := s.written() - written; n != 0 {
-				t.Fatalf("a create that failed wrote %d entries", n)
+			if err != nil || again.ID != first.ID {
+				t.Fatalf("the repeated create answers %+v err=%v, want task %s", again, err, first.ID)
+			}
+			if task, err := createKeyed(s.after, tenantKey(fresh)); err != nil || task.ID == first.ID {
+				t.Fatalf("a create with a new key answers %+v err=%v", task, err)
 			}
 		})
-	}
-}
-
-// mapAcross makes a task as releases up to v0.5.15 did, which put the key and the task on
-// taskShard. In the form of today, which it returns, the key belongs to keyShard.
-func (s *shardedFailover) mapAcross(t *testing.T, keyShard, taskShard int) (key, id string) {
-	t.Helper()
-	for i := range 1000 {
-		old := strconv.Itoa(i)
-		if key = tenantKey(old); s.before.shardOf(old) != taskShard || s.before.shardOf(key) != keyShard {
-			continue
-		}
-		task, err := createKeyed(s.before, old)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return key, task.ID
-	}
-	t.Fatalf("no key belongs to shard %d now and belonged to shard %d", keyShard, taskShard)
-	return "", ""
-}
-
-// A task whose creation still waits in the log of its shard is not a task that
-// is gone: a new leader of both shards answers with it and makes no second one.
-func TestReplayAcrossShardsWaitsForTheShardOfTheTask(t *testing.T) {
-	s := newShardedFailover(t, 3) // with two, both forms of a key have the same one
-	key, id := s.mapAcross(t, 0, 1)
-	for _, f := range s.groups {
-		f.elect()
-	}
-	if task, err := createKeyed(s.after, key); err != nil || task.ID != id {
-		t.Fatalf("replay = %+v err=%v, want task %s", task, err, id)
-	}
-}
-
-// This node need not lead the shard that has the task and the key of an older release: a
-// shard led elsewhere is read as it is.
-func TestReplayAcrossShardsNeedsOnlyTheKeysLeader(t *testing.T) {
-	s := newShardedFailover(t, 3)
-	key, id := s.mapAcross(t, 0, 1)
-	for _, leading := range []bool{true, false} {
-		s.groups[1].before.repl.leading.Store(leading)
-		if task, err := createKeyed(s.before, key); err != nil || task.ID != id {
-			t.Fatalf("task shard led here: %v; replay = %+v err=%v, want task %s", leading, task, err, id)
-		}
 	}
 }
 

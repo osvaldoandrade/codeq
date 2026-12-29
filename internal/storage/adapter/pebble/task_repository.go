@@ -32,10 +32,6 @@ type TaskRepository struct {
 
 	reconcile reconcileTracker
 
-	// store has all the shards, of which this is one. It is nil when there is no other:
-	// see shardWith.
-	store *ShardedTaskRepository
-
 	// leaseDeadLetter is told of the tasks a claim ends because it found their
 	// lease expired (SetDeadLetterCallback).
 	leaseDeadLetter DeadLetterCallback

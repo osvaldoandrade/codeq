@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -662,115 +662,40 @@ func TestIdempotencyKeysOfTwoTenantsDoNotMeet(t *testing.T) {
 	}
 }
 
-// TestLegacyIdempotencyMappingReplaysOnlyForItsTenant covers the release of
-// dual reads: a mapping stored under the client key alone, as releases up to
-// v0.5.15 wrote it, still replays for the tenant that owns its task, is a
-// miss for every other tenant, and is never written again.
-func TestLegacyIdempotencyMappingReplaysOnlyForItsTenant(t *testing.T) {
-	db := openTestDB(t)
-	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+// TestAKeyWithoutATenantNamesNoTask: releases up to v0.5.15 stored the key a client
+// chose and nothing else. A create that brings such a key makes a new task, also for the
+// tenant that owns the old one, and stores the key with the tenant in it.
+func TestAKeyWithoutATenantNamesNoTask(t *testing.T) {
 	const clientKey = "order-42"
-	keyA := coretask.TenantIdempotencyKey(scopeTenantA, clientKey)
-	keyB := coretask.TenantIdempotencyKey(scopeTenantB, clientKey)
-
-	// The old build stored the client key itself.
-	old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
-
-	// The owner's retry after the upgrade resolves to the task it created,
-	// and writes nothing.
-	if replay := enqueueKeyed(t, repo, keyA, scopeTenantA); replay.ID != old.ID {
-		t.Fatalf("the owner's retry created %s, want a replay of %s", replay.ID, old.ID)
-	}
-	if got := mappedTask(t, db, keyA); got != "" {
-		t.Fatalf("a replay stored the mapping %q -> %s", keyA, got)
-	}
-
-	// Another tenant with the same client key does not see the mapping: it
-	// gets its own task, stored under its own key.
-	mine := enqueueKeyed(t, repo, keyB, scopeTenantB)
-	if mine.ID == old.ID || mine.TenantID != scopeTenantB || mine.Payload == old.Payload {
-		t.Fatalf("tenant B got %+v; want its own task, not %s", mine, old.ID)
-	}
-	if replay := enqueueKeyed(t, repo, keyB, scopeTenantB); replay.ID != mine.ID {
-		t.Fatalf("tenant B retry created %s, want a replay of %s", replay.ID, mine.ID)
-	}
-	if got := mappedTask(t, db, keyB); got != mine.ID {
-		t.Fatalf("tenant B mapping -> %q, want %s", got, mine.ID)
-	}
-	// The old mapping is untouched and still serves its owner.
-	if got := mappedTask(t, db, clientKey); got != old.ID {
-		t.Fatalf("the old mapping -> %q, want %s", got, old.ID)
-	}
-	if replay := enqueueKeyed(t, repo, keyA, scopeTenantA); replay.ID != old.ID {
-		t.Fatalf("the owner's retry after tenant B's create = %s, want %s", replay.ID, old.ID)
-	}
-}
-
-// TestLegacyIdempotencyMappingOfADeletedTaskIsAMiss: the retry recreates the
-// task and stores it under the tenant form.
-func TestLegacyIdempotencyMappingOfADeletedTaskIsAMiss(t *testing.T) {
-	ctx := context.Background()
-	db := openTestDB(t)
-	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	const clientKey = "order-42"
-	key := coretask.TenantIdempotencyKey(scopeTenantA, clientKey)
-	old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
-	if err := repo.DeleteTask(ctx, old.ID); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	fresh := enqueueKeyed(t, repo, key, scopeTenantA)
-	if fresh.ID == old.ID || mappedTask(t, db, key) != fresh.ID {
-		t.Fatalf("retry after delete = %s (mapping -> %q); want a new task stored under the tenant form", fresh.ID, mappedTask(t, db, key))
-	}
-}
-
-// TestOnlyTheTenantFormReadsALegacyMapping: a binding key, a schedule key and
-// a key of another shape never fall back to the client key alone.
-func TestOnlyTheTenantFormReadsALegacyMapping(t *testing.T) {
-	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	const clientKey = "order-42"
-	old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
-	for name, stored := range map[string]string{
-		"binding form":  coretask.BindingIdempotencyKey(scopeTenantA, "keyed", clientKey),
-		"schedule form": schedule.SlotKey(scopeTenantA+".nightly", time.Unix(0, 0)),
-		"other prefix":  "tenant-a-2\x00" + clientKey,
-	} {
-		if got := enqueueKeyed(t, repo, stored, scopeTenantA); got.ID == old.ID {
-			t.Fatalf("%s %q replayed the task stored under the client key", name, stored)
-		}
-	}
-}
-
-// TestShardedLegacyIdempotencyMappingIsFoundOnItsOwnShard: the client key
-// alone and the tenant form hash to different shards; the retry still finds
-// the task the old build created, and another tenant still does not.
-func TestShardedLegacyIdempotencyMappingIsFoundOnItsOwnShard(t *testing.T) {
-	// Three shards: with a power of two, the shard of a key depends only on
-	// the low bits of the hash, which a common suffix keeps equal.
-	shards := make([]*TaskRepository, 3)
-	for i := range shards {
-		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	}
-	repo := mustShardedTasks(shards)
-	clientKey := ""
-	for i := 0; clientKey == "" && i < 1000; i++ {
-		candidate := "order-" + strconv.Itoa(i)
-		if repo.shardOf(candidate) != repo.shardOf(coretask.TenantIdempotencyKey(scopeTenantA, candidate)) {
-			clientKey = candidate
-		}
-	}
-	if clientKey == "" {
-		t.Fatal("no client key whose two forms hash to different shards")
-	}
-	old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
-	if replay := enqueueKeyed(t, repo, coretask.TenantIdempotencyKey(scopeTenantA, clientKey), scopeTenantA); replay.ID != old.ID {
-		t.Fatalf("the owner's retry created %s, want a replay of %s", replay.ID, old.ID)
-	}
-	mine := enqueueKeyed(t, repo, coretask.TenantIdempotencyKey(scopeTenantB, clientKey), scopeTenantB)
-	if mine.ID == old.ID || mine.TenantID != scopeTenantB {
-		t.Fatalf("tenant B got %+v; want its own task", mine)
-	}
-	if replay := enqueueKeyed(t, repo, coretask.TenantIdempotencyKey(scopeTenantB, clientKey), scopeTenantB); replay.ID != mine.ID {
-		t.Fatalf("tenant B retry created %s, want a replay of %s", replay.ID, mine.ID)
+	for _, shards := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
+			all := make([]*TaskRepository, shards)
+			for i := range all {
+				all[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
+			}
+			repo := mustShardedTasks(all)
+			old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
+			made := map[string]string{old.ID: "the old release"}
+			for name, create := range map[string]struct{ stored, tenant string }{
+				"its tenant":                          {coretask.TenantIdempotencyKey(scopeTenantA, clientKey), scopeTenantA},
+				"another tenant":                      {coretask.TenantIdempotencyKey(scopeTenantB, clientKey), scopeTenantB},
+				"a token of its tenant and one queue": {coretask.BindingIdempotencyKey(scopeTenantA, "keyed", clientKey), scopeTenantA},
+			} {
+				task := enqueueKeyed(t, repo, create.stored, create.tenant)
+				if other, taken := made[task.ID]; taken || task.TenantID != create.tenant {
+					t.Fatalf("%s got %+v, which is the task of %s", name, task, other)
+				}
+				made[task.ID] = name
+				if again := enqueueKeyed(t, repo, create.stored, create.tenant); again.ID != task.ID {
+					t.Fatalf("%s repeated the create and got %s, want %s", name, again.ID, task.ID)
+				}
+				if got := mappedTask(t, all[repo.shardOf(create.stored)].db, create.stored); got != task.ID {
+					t.Fatalf("the key of %s names the task %q, want %s", name, got, task.ID)
+				}
+			}
+			if task, err := repo.Get(context.Background(), old.ID); err != nil || task.Status != domain.StatusPending {
+				t.Fatalf("the task of the old release is %+v, %v; want it as it was", task, err)
+			}
+		})
 	}
 }

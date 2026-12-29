@@ -246,10 +246,7 @@ func TestAReadThatFailsForgetsNoDelayedTask(t *testing.T) {
 }
 
 // A create that is repeated with its idempotency key does not make a second task
-// because the first one could not be read. In a store of several shards the task and its
-// key lie on another one than the create looks at first: a release before v0.5.16 has
-// stored them, and its form of the key hashes to another shard than the one of today.
-// (With two shards the tenant alone decides whether both forms share one.)
+// because the first one could not be read.
 func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
 	const cmd = domain.CmdGenerateMaster
 	for _, shards := range []int{1, 3} {
@@ -268,20 +265,15 @@ func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
 				if shards == 1 {
 					enqueue = repos[0].Enqueue
 				}
-				create := func(key string) (*domain.Task, error) {
-					return enqueue(t.Context(), cmd, `{}`, 0, "", 5, key, "", "", time.Time{}, countTenant)
+				create := func() (*domain.Task, error) {
+					return enqueue(t.Context(), cmd, `{}`, 0, "", 5, coretask.TenantIdempotencyKey(countTenant, "once"), "", "", time.Time{}, countTenant)
 				}
-				var key, form string
-				for i := 0; form == "" || shards > 1 && tasks.shardOf(key) == tasks.shardOf(form); i++ {
-					key = fmt.Sprintf("once-%d", i)
-					form = coretask.TenantIdempotencyKey(countTenant, key)
-				}
-				first, err := create(key)
+				first, err := create()
 				if err != nil {
 					t.Fatal(err)
 				}
 				heal := failLook(n, dbs...)
-				again, err := create(form)
+				again, err := create()
 				failed = heal()
 				switch {
 				case err == nil && again.ID != first.ID:

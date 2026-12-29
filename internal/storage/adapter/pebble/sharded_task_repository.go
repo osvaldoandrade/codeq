@@ -60,7 +60,6 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 	}
 	s := &ShardedTaskRepository{shards: shards}
 	for i, shard := range shards {
-		shard.store = s
 		shard.db.owns = func(id string) bool { return s.shardOf(id) == i }
 		shard.db.unrouted = shards[0].db.unrouted
 	}
@@ -77,15 +76,6 @@ func shardOf(key string, shards int) int {
 }
 
 func (s *ShardedTaskRepository) shardOf(key string) int { return shardOf(key, len(s.shards)) }
-
-// shardWith returns the shard of the store that has name, the ID of a task or an
-// idempotency key: r itself, unless the store has several.
-func (r *TaskRepository) shardWith(name string) *TaskRepository {
-	if r.store == nil {
-		return r
-	}
-	return r.store.shards[r.store.shardOf(name)]
-}
 
 // nextStart returns the round-robin starting shard for fan-out scans.
 // Wrapping uint64 atomic — no need to worry about overflow.

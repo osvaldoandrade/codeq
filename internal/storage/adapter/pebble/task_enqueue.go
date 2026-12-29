@@ -125,11 +125,10 @@ func (r *TaskRepository) create(id string, c *coretask.Create, keys createKeys) 
 	case err != nil:
 		return nil, err
 	case existing != nil && existing.ExpiresAt != nil:
-		home := r.shardWith(existing.ID)
-		if err := home.fence(c.Context); err != nil {
+		if err := r.fence(c.Context); err != nil {
 			return nil, err
 		}
-		return home.receipt(c.Context, existing.ID)
+		return r.receipt(c.Context, existing.ID)
 	case existing != nil:
 		return existing, nil
 	}
@@ -301,39 +300,12 @@ func (r *TaskRepository) precheckCreate(c *coretask.Create, keys createKeys) (*d
 // none: a key that maps to a deleted task is free, and the caller recreates it. Only a
 // caller of the same tenant gets the task. One of another tenant gets
 // domain.ErrIdempotencyConflict.
-//
-// A key in the tenant form (internal/core/task) that is not found is looked
-// up once more in the form releases up to v0.5.15 stored it in, the client
-// key alone, which every tenant shared. That mapping is accepted only when
-// its task belongs to tenantID; a mapping of another tenant is a miss, so two
-// tenants can use the same key. Nothing is written under the old form: the
-// create that follows a miss stores the tenant form.
-//
-// The second read ends with v1.0.0. A store comes there through every release
-// since v0.6, and v0.8 forgets the mappings of tasks that are gone. One in the
-// old form is then left only for a task of v0.5.15 that has not gone since.
 func (r *TaskRepository) taskOfIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, error) {
 	task, err := r.idempotentTask(ctx, idempotencyKey)
-	if err != nil {
+	if err != nil || task == nil {
 		return nil, err
 	}
-	if task != nil {
-		return repository.ReplayIdempotent(task, tenantID)
-	}
-	legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
-	if !ok {
-		return nil, nil
-	}
-	// The old form hashes to another shard, which has the task as well.
-	home := r.shardWith(legacyKey)
-	if err := home.currentIfLeading(ctx); err != nil {
-		return nil, err
-	}
-	task, err = home.idempotentTask(ctx, legacyKey)
-	if err != nil || task == nil || task.TenantID != tenantID {
-		return nil, err
-	}
-	return task, nil
+	return repository.ReplayIdempotent(task, tenantID)
 }
 
 // idempotentTask returns the live task a stored idempotency key maps to, or
