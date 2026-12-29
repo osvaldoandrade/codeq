@@ -74,7 +74,7 @@ func (w *watch) moved(group int, to string) {
 func TestANodeHandsItsGroupsToTheLeaderOfTheFirst(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2", "n1", "n2")
 	for _, want := range []int{1, 3} {
-		if group := w.next(10, "n1"); group != want {
+		if group := w.next(3, "n1"); group != want {
 			t.Fatalf("group %d moves, want %d", group, want)
 		}
 		w.moved(want, "n1")
@@ -103,26 +103,26 @@ func TestNobodyElseHandsAGroupOver(t *testing.T) {
 // of the first group, and the one of the group itself.
 func TestTheWaitBeginsWithTheLastChange(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2", "n3")
-	w.quiet(5)
+	w.quiet(1)
 	w.elect(2, "n2")
-	if group := w.next(10, "n1"); group != 1 {
+	if group := w.next(3, "n1"); group != 1 {
 		t.Fatalf("group %d moves, want 1", group)
 	}
 	w.elect(0, "n3")
-	if group := w.next(20, "n3"); group != 1 {
+	if group := w.next(6, "n3"); group != 1 {
 		t.Fatalf("group %d moves, want 1", group)
 	}
 	// The same node, elected again, is a new leader.
 	w.elect(0, "n3")
-	w.next(30, "n3")
+	w.next(9, "n3")
 }
 
-// A group that its new leader loses again waits twice as long each time, whichever
-// node leads it in between, and moves at once to another node.
+// A group that its new leader loses again waits longer each time, whichever node leads
+// it in between, and does not wait longer for another node.
 func TestALostGroupWaitsLonger(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2")
 	begin := 0
-	for _, wait := range []int{10, 20, 40, 80, 160, 320, 600, 600} {
+	for _, wait := range []int{3, 24, 48, 96, 192, 384, 600, 600} {
 		group := w.next(begin+wait, "n1")
 		w.moved(group, "n1")
 		begin = w.second() + 3
@@ -134,28 +134,28 @@ func TestALostGroupWaitsLonger(t *testing.T) {
 	}
 	w.quiet(begin + 100)
 	w.elect(0, "n3")
-	w.next(begin+111, "n3")
+	w.next(begin+104, "n3")
 }
 
 func TestASetbackCountsForAnHour(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2")
-	group := w.next(10, "n1")
+	group := w.next(3, "n1")
 	w.moved(group, "n1")
 	w.quiet(20)
 	w.elect(group, "n2")
-	group = w.next(21+20, "n1")
+	group = w.next(21+24, "n1")
 	w.moved(group, "n1")
 	w.quiet(4_000)
 	w.elect(group, "n2")
 	// The setback of second 21 is forgotten, and the new one counts.
-	w.next(4_001+20, "n1")
+	w.next(4_001+24, "n1")
 }
 
 // A node that loses a group, and the first one much later, has lost both for
 // reasons of their own. It is still the node that could not keep the group.
 func TestASetbackOutlastsTheLeaderOfTheFirst(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2")
-	group := w.next(10, "n1")
+	group := w.next(3, "n1")
 	w.moved(group, "n1")
 	w.quiet(20)
 	w.elect(group, "n2")
@@ -163,7 +163,7 @@ func TestASetbackOutlastsTheLeaderOfTheFirst(t *testing.T) {
 	w.elect(0, "n3")
 	w.quiet(36)
 	w.elect(0, "n1")
-	w.next(37+20, "n1")
+	w.next(37+24, "n1")
 }
 
 // A node that dies loses the first group too, sooner or later than the others. When
@@ -181,7 +181,7 @@ func TestAFailoverIsNoSetback(t *testing.T) {
 				w.quiet(w.second())
 			}
 			w.elect(0, "n1")
-			w.next(w.second()+10, "n1")
+			w.next(w.second()+3, "n1")
 		})
 	}
 }
@@ -190,13 +190,13 @@ func TestAFailoverIsNoSetback(t *testing.T) {
 // longer. A node that was not fit to lead was not even tried.
 func TestATryThatFails(t *testing.T) {
 	w := newWatch(t, "n2", "n1", "n2")
-	for _, second := range []int{10, 20, 30} {
+	for _, second := range []int{3, 6, 9} {
 		w.Tried(w.now, w.next(second, "n1"), "n1", false)
 	}
-	w.Tried(w.now, w.next(40, "n1"), "n1", true)
-	w.Tried(w.now, w.next(60, "n1"), "n1", true)
-	w.Tried(w.now, w.next(100, "n1"), "n1", false)
-	w.next(140, "n1")
+	w.Tried(w.now, w.next(12, "n1"), "n1", true)
+	w.Tried(w.now, w.next(12+24, "n1"), "n1", true)
+	w.Tried(w.now, w.next(36+48, "n1"), "n1", false)
+	w.next(84+48, "n1")
 }
 
 // simulated is a cluster in which every node decides for itself, once a second.
@@ -280,8 +280,8 @@ func (s *simulated) together() bool {
 	return true
 }
 
-// Whatever nodes come and go, the leaders are together eleven seconds after the
-// last of them, and no group has moved more often than its leader or the one of the
+// Whatever nodes come and go, the leaders are together four seconds after the last
+// of them, and no group has moved more often than its leader or the one of the
 // first group has changed.
 func TestNodesComeAndGo(t *testing.T) {
 	for seed := range uint64(200) {
@@ -302,7 +302,7 @@ func TestNodesComeAndGo(t *testing.T) {
 				s.second()
 			}
 		}
-		for range 11 {
+		for range 4 {
 			s.second()
 		}
 		if !s.together() {

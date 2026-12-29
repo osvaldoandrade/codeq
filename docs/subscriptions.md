@@ -225,8 +225,9 @@ than 16 MiB of payload together.
   from a repeat. One that was deleted in the meantime does not.
 - In Raft mode one node has to lead the first shard, which has the subscriptions, and
   every shard that gets a task of the message. The nodes
-  [see to that](cluster-operations.md#one-leader-for-every-shard) some seconds after an
-  election. Until then the answer is `503 leader_unavailable`, and nothing is stored.
+  [see to that](cluster-operations.md#one-leader-for-every-shard) within about 8 seconds
+  after a failure. Until then the answer is `503 leader_unavailable`, and nothing is
+  stored.
   With `raft.keepLeadersTogether: false` the leaders stay apart, and most messages are
   refused: do not turn it off when you publish to topics.
 - A task that was finished, and removed by the retention of its subscription, looks

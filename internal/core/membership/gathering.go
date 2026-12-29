@@ -6,12 +6,15 @@ import (
 )
 
 const (
-	// GatherAfter is how long the leaders of the groups have to stay as they
-	// are before a node hands a group over. The groups of a node that died
-	// elect their leaders within a few seconds of each other, and a node that
-	// stops needs a moment to hand all of its groups over.
-	GatherAfter = 10 * time.Second
-	// gatherAtLatest is as far as that wait grows.
+	// GatherAfter is how long the first group and another one have to keep
+	// their leaders before a node hands the other one over. An election that
+	// has just ended can be followed by the next, and a node that stops needs a
+	// moment to hand all of its groups over. Nobody can publish to a topic
+	// until one node leads all groups, so the wait is short.
+	GatherAfter = 3 * time.Second
+	// firstSetback is by how much the first setback makes that wait longer.
+	firstSetback = 8
+	// gatherAtLatest is as far as the wait grows.
 	gatherAtLatest = 10 * time.Minute
 	// setbackCounts is how long a setback makes the wait longer.
 	setbackCounts = time.Hour
@@ -34,10 +37,10 @@ type Leadership struct {
 // for each change of that leader.
 //
 // A move does harm when it fails, because the group takes no writes meanwhile, and
-// when the new leader loses the group again. Each such setback doubles the wait
-// before the group moves to the same node another time. The nodes that only watch
-// see that a group is lost and count it too, so the wait holds for whoever leads
-// the group next.
+// when the new leader loses the group again. After such a setback the wait before
+// the group moves to the same node another time is firstSetback times as long, and
+// each further one doubles it. The nodes that only watch see that a group is lost
+// and count it too, so the wait holds for whoever leads the group next.
 //
 // A Gathering is not safe for concurrent use.
 type Gathering struct {
@@ -148,10 +151,10 @@ func (g *Gathering) Tried(now time.Time, group int, to string, failed bool) {
 // wait returns how long the leaders have to stay as they are before the group moves
 // to a node.
 func (g *Gathering) wait(known gathered, to string, now time.Time) time.Duration {
-	wait := g.after
+	wait, longer := g.after, time.Duration(firstSetback)
 	for _, s := range known.setbacks {
 		if s.node == to && s.counts(now) {
-			wait = min(2*wait, gatherAtLatest)
+			wait, longer = min(longer*wait, gatherAtLatest), 2
 		}
 	}
 	return wait

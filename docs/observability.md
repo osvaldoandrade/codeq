@@ -274,7 +274,7 @@ The leader of a shard changed more than three times within half an hour. Each el
 holds up the queues of the shard for some seconds. A rolling upgrade of three nodes
 changes the leader three times at most, and without an election: a node that leads
 [hands its shards over](cluster-operations.md#stop-a-node) before it ends. In a cluster
-with several shards a failure can count twice: an election and, ten seconds later, the
+with several shards a failure can count twice: an election and, some seconds later, the
 handover to
 [the node that leads them all](cluster-operations.md#one-leader-for-every-shard).
 `codeq_raft_handovers_total` has the handovers. Otherwise the leader is too slow to
