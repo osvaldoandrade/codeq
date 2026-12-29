@@ -42,15 +42,18 @@ type CreateRequest struct {
 	ExpiresAt time.Time
 
 	// TaskID is the ID of the task. The client chooses one when the request has no
-	// key either. A create with the ID of a task that exists returns that task and
-	// makes no other one, so with an ID of your own, such as the number of an
-	// order, a create can be repeated at any time, also by another process.
+	// key either. A create with the ID of a task that the server has returns that task
+	// and makes no other one. So with an ID of your own, such as the number of an
+	// order, a create can be repeated, also by another process, for as long as the
+	// server keeps the task: until it has finished, and then for the retention of its
+	// topic. That is 24 hours by default, and longer for a dead letter.
 	//
 	// TaskID excludes the other three keys. With ConcurrencyKey only a server with
 	// a single shard takes it.
 	TaskID string
-	// IdempotencyKey does the same for a producer that does not want to choose the
-	// ID: a create with a key that was used returns the task of the first one.
+	// IdempotencyKey does the same, and for as long, for a producer that does not want
+	// to choose the ID: a create with a key that was used returns the task of the first
+	// one.
 	IdempotencyKey string
 	// DeduplicationKey collapses the create into a task with the same command and
 	// key that still waits to be claimed. It is the one key under which a create
