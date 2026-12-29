@@ -318,10 +318,16 @@ func (s *scenario) loseAndRestore(b *backup, env ...string) string {
 	if !s.inject("lose-every-node", "", false, s.cluster.Lose) {
 		return ""
 	}
+	// A callback that a node had sent before it was gone may not have been read yet.
+	s.dwell(200*time.Millisecond, 400*time.Millisecond)
 	s.loss = &Loss{Asked: b.asked, Begun: b.begun, Ended: time.Now()}
 	node := s.pick(s.cluster.ids)
 	if !s.inject("restore", node, true, func() error { return s.cluster.Restore(node, b.path, env...) }) || !s.settle("restore "+node) {
 		return ""
+	}
+	if _, refused, err := s.api.CallbacksOwed(node); refused || err != nil {
+		// The backup is from a time when the cluster did not keep its callbacks yet.
+		s.work.callbacks.Store(&outbox{ask: []string{node}})
 	}
 	s.createAgain()
 	s.dwell(1*time.Second, 2*time.Second)

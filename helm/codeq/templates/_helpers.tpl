@@ -69,15 +69,48 @@ app.kubernetes.io/component: server
 {{- end -}}
 
 {{/*
+The address of a stream, or nothing when the stream is closed. One that the operator
+gives always counts. Without it the stream has its usual port, unless it would be less
+protected than HTTP. The one of the workers also needs somebody who issues their tokens:
+the server does not start with a stream that lets nobody in. Called with a dict: root,
+stream (workerStream or producerStream, as in the values under tls).
+*/}}
+{{- define "codeq.streamAddr" -}}
+{{- $config := .root.Values.config -}}
+{{- $addr := index $config (printf "%sAddr" .stream) -}}
+{{- if not (kindIs "invalid" $addr) -}}
+{{ $addr }}
+{{- else if not (include "codeq.heldBack" .) -}}
+{{- if eq .stream "producerStream" -}}
+:9092
+{{- else if or $config.workerAuthProvider $config.workerJwksUrl -}}
+:9091
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" for a stream that nobody has opened or closed and that would speak plaintext next
+to an HTTPS listener, or nothing. An operator who gave HTTP a certificate expects no
+tokens in plaintext. Called like codeq.streamAddr.
+*/}}
+{{- define "codeq.heldBack" -}}
+{{- $tls := include "codeq.tlsConfig" .root | fromYaml -}}
+{{- $block := index $tls (hasKey $tls .stream | ternary .stream "default") | default dict -}}
+{{- $https := eq (include "codeq.http" .root | fromYaml).scheme "https" -}}
+{{- if and $https (not $block.certFile) (kindIs "invalid" (index .root.Values.config (printf "%sAddr" .stream))) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 The ports that clients use, by name, as YAML. The settings of the server are the
 one place that decides them.
 */}}
 {{- define "codeq.clientPorts" -}}
 http: {{ .Values.config.port | default 8080 | int }}
-{{- with .Values.config.producerStreamAddr }}
+{{- with include "codeq.streamAddr" (dict "root" . "stream" "producerStream") }}
 grpc-producer: {{ splitList ":" . | last | int }}
 {{- end }}
-{{- with .Values.config.workerStreamAddr }}
+{{- with include "codeq.streamAddr" (dict "root" . "stream" "workerStream") }}
 grpc-worker: {{ splitList ":" . | last | int }}
 {{- end }}
 {{- end -}}
@@ -121,15 +154,19 @@ storageClassName: {{ . }}
 {{- end -}}
 
 {{/*
-The settings that every pod shares, as YAML: config, the certificates of the
-listeners, and where the volume is mounted. allowProducerAsWorker is gone; only
-false gets here (codeq.checkValues), which is what the server does anyway.
+The settings that every pod shares, as YAML: config, the addresses of the streams,
+the certificates of the listeners, and where the volume is mounted.
+allowProducerAsWorker is gone; only false gets here (codeq.checkValues), which is
+what the server does anyway.
 */}}
 {{- define "codeq.sharedConfig" -}}
 {{- $config := omit (deepCopy .Values.config) "allowProducerAsWorker" -}}
 {{- $persistence := $config.persistenceConfig | default dict -}}
 {{- $_ := set $persistence "path" .Values.persistence.pebble.path -}}
 {{- $_ := set $config "persistenceConfig" $persistence -}}
+{{- range $stream := list "workerStream" "producerStream" -}}
+{{- $_ := set $config (printf "%sAddr" $stream) (include "codeq.streamAddr" (dict "root" $ "stream" $stream)) -}}
+{{- end -}}
 {{- with include "codeq.tlsConfig" . -}}
 {{- $_ := set $config "tls" (fromYaml .) -}}
 {{- end -}}

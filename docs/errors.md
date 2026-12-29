@@ -38,10 +38,10 @@ may add codes.
 | `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
-| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
+| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. |
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
-| `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
+| `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. If that node runs, it may only have been slow: [repeat the request](cluster-operations.md#remove-a-node) a few seconds later. |
 | `backup_in_progress` | 409 | The node is taking a [backup](recovery.md) already. It takes one at a time. |
 | `leadership_split` | 409 | Raft: a [backup](recovery.md) needs one node that leads every shard, and several lead them. `leaders` has the node of each shard. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
@@ -55,6 +55,7 @@ may add codes.
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
 | `leader_unavailable` | 503 | Raft: no leader can take the request now, the node that got it could not confirm with a majority that it still leads, or it has no tasks to answer from: it is empty and does not know yet whether it is new, waits to be added to the cluster, was removed, or is loading a snapshot of the shard. The write was not applied. Below cluster version 3 only the leader takes a [backup](recovery.md#which-node-takes-it), and the message names it. |
+| `not_leader` | 503 | Streams only: the node leads no shard of the Raft cluster, so it has no tasks to hand out and takes none. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
@@ -66,8 +67,8 @@ may add codes.
 
 | Answer | Send it again? |
 |---|---|
-| `leader_unavailable`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
-| `member_not_ready` | Yes, the same request. It goes on where the last one stopped. |
+| `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`, or in `retry_after` on a [stream](#streams). Nothing was written. After `not_leader` another node can take it at once. |
+| `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
 | `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
@@ -142,37 +143,46 @@ that it still leads. Nothing was written for that item.
 
 ## Streams
 
-The producer and the worker stream use the same codes. `CreateAck`,
-`ResultAck`, `HeartbeatAck`, `NackAck`, `DeferAck` and `AbandonAck` have a
-`code` when `ok` is false. `error_message` holds `<code>: <message>`, for
-clients that predate the field. A failure that belongs to no ack, such as a
-refused `Ready`, arrives as a `ServerError` with the same `code`.
+[The streams](streams.md) use the same codes. When the server does not do what a message
+asks for, its answer has a `Refusal`:
 
-The server forgets a `Ready` that it refuses. After `invalid_request`,
-`event_type_not_allowed` and `forbidden` the next one would be refused as well.
-After any other code the worker sends another one, or it gets no more tasks. Wait
-a little before that, and longer each time: a node that does not lead answers
-`leader_unavailable` for as long as another one does. The Go client does all of
-this.
+- `code` is a code from the table above, and `message` says the same in words.
+- `retry_after` is how long to wait before the same message can succeed, like
+  `Retry-After` over HTTP. It is there when nothing was written and the reason passes by
+  itself.
 
-A node that stops, or was removed from its cluster, sends a `Drain` once on every
-stream. When it stops, the producers get it after the last worker has left. The node
-gives a worker no more tasks then, and answers no `Ready`. It takes and
-answers everything else, so finish what you have, close your side of the stream when
-the last ack has come, and open another one, which goes to another node behind a load
-balancer. The node ends the stream when nothing is open any more, and at the latest
-after `grace_seconds`. The Go clients leave by themselves, see [below](#go).
+The refusal is in the `refusal` of the ack, whose `ok` is false then, in the
+`ReadyRefused` that answers a `Ready`, or in a `ServerError` when the failure belongs to
+no message of the client.
 
-A stream has no `Retry-After`. The message of a create that was refused with
-`rate_limited` has the seconds to wait. After `queue_full` wait five seconds, as
-over HTTP.
+The server forgets a `Ready` that it refuses. A worker sends another one when
+`retry_after` is over, or it gets no more tasks. Without a `retry_after`, wait a little,
+and longer each time. After `invalid_request`, `event_type_not_allowed` and `forbidden`
+the next one is refused as well, so the worker needs another setting or another token.
 
-The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
-`PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
-could not be checked or the node has ended the stream after a `Drain`,
-`DEADLINE_EXCEEDED` when `Hello` did not come in time, and
-`RESOURCE_EXHAUSTED` when a message was larger than the listener accepts (see
-[limits](limits.md#on-the-streams)).
+When the server ends a stream, the client gets a gRPC status. If the server has refused
+the `Hello`, or the node leads no shard, the status has the same `Refusal` in its details:
+
+| Status | Code | What it means |
+|---|---|---|
+| `UNAUTHENTICATED` | `unauthorized` | The token is missing or not valid. Get another one |
+| `PERMISSION_DENIED` | `forbidden`, `route_not_allowed` | The token is valid and does not allow the stream. The text says what is missing. Another token of the same kind does not help |
+| `INVALID_ARGUMENT` | `invalid_request` | The `worker_id` is not a name that the server takes |
+| `FAILED_PRECONDITION` | `invalid_request` | The first message was not `Hello` |
+| `UNAVAILABLE` | `not_leader` | The node leads no shard. The `ServerError` before the end says where the leader is ([in a cluster](streams.md#in-a-cluster)) |
+| `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
+| `DEADLINE_EXCEEDED` | none | `Hello` did not come within 10 seconds. The same one can succeed on another stream |
+| `RESOURCE_EXHAUSTED` | none | A message was larger than the listener takes ([limits](limits.md#on-the-streams)). Send smaller ones |
+| `UNAVAILABLE` | none | The node has ended the stream after a `Drain`, it is no member of its cluster, or it is gone. Open a new connection, to another node if there is one, and wait longer each time. A stream on the old connection [comes to the same node again](streams.md#when-a-stream-ends) |
+| Any other | none | The connection is broken. Do the same |
+
+A node that stops, or was removed from its cluster, tells the client with a `Drain` first.
+[In a cluster](streams.md#in-a-cluster) says what the client does then.
+
+A client that uses the names from before v0.9.0 gets the code and the text of a refusal
+in other fields, and no `retry_after`
+([what is different](streams.md#from-the-names-before-v090)). With `rate_limited` the
+text has the seconds to wait. After `queue_full` it waits five seconds.
 
 ## Go
 

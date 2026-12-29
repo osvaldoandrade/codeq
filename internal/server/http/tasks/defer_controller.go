@@ -54,9 +54,5 @@ func (h *deferController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	resp := deferResp{Status: returnedStatus(returned), DelaySeconds: returned.DelaySeconds, Deferrals: returned.Deferrals()}
-	if returned.Deferred {
-		resp.Status = "deferred"
-	}
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, deferResp{Status: returned.DeferStatus(), DelaySeconds: returned.DelaySeconds, Deferrals: returned.Deferrals()})
 }

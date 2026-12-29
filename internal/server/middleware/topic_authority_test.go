@@ -90,8 +90,8 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 }
 
 // TestAConfirmedTopicControllerReachesItsRoutesAndNoOther: the authority
-// confirms the controller, and it still opens the topic routes and the counters
-// of a queue only (docs/platform-topic-authority.md).
+// confirms the controller, and it still opens the topic routes, their list and the
+// counters of a queue only (docs/platform-topic-authority.md).
 func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 	const token = "controller"
 	epoch := strings.Repeat("a", 64)
@@ -111,7 +111,7 @@ func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 
 	its := map[string]bool{
 		"PUT " + pathTopic: true, "GET " + pathTopic: true, "DELETE " + pathTopic: true,
-		"GET " + pathAdminQueues + "/cflow-executar": true,
+		"GET " + pathAdminTopics: true, "GET " + pathAdminQueues + "/cflow-executar": true,
 	}
 	routes := append(slices.Clone(bindingRouteMatrix), routeCase{method: http.MethodGet, path: pathAdminQueues + "?allTenants=true"})
 	f := newBindingRouter(&config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority"})

@@ -46,10 +46,11 @@ func finishAs(t *testing.T, results *ResultRepository, workerID, tenant, id stri
 // and the replicator of db.
 func expireLeaseOf(t *testing.T, db *DB, id string) {
 	t.Helper()
-	body, err := db.Get(KeyTask(id))
+	body, stored, err := db.Raw().Get(KeyTask(id))
 	if err != nil {
 		t.Fatalf("read %s: %v", id, err)
 	}
+	defer stored.Close()
 	task, decoded := decodeTask(body)
 	if !decoded {
 		t.Fatalf("task %s does not decode", id)

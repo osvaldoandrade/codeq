@@ -55,6 +55,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `worker-names` | The header `X-Worker-Id`, with which [workers that share a token](security/scopes.md#working-on-tasks) name themselves over HTTP | the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token |
 | 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
 | 4 | `worker-subscription-sweep` | What the [worker subscriptions](worker-subscriptions.md) of earlier releases have stored is deleted | what worker subscriptions have stored stays, because a node of v0.8.0 still uses it |
+| 4 | `callback-outbox` | [Result callbacks](callbacks.md) are stored before they are sent, their body is an event, and an administrator can list and redeliver the ones that were given up | callbacks are kept in memory and have the body of v0.8, and `/v1/codeq/admin/callbacks` answers 503 |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
@@ -82,6 +83,7 @@ version never goes down.
 | `nodeId` | `raft.selfId`; absent without Raft |
 | `empty` | `true` on a node that holds nothing of a cluster: it starts for the first time, or it has [lost its data directory](storage-safety.md#a-node-that-starts-with-an-empty-data-directory); absent without Raft |
 | `losses`, `stayed` | The nodes that the cluster has [gone on without](cluster-operations.md#when-the-quorum-is-lost-for-good) after it had lost its quorum for good, and those it went on with the last time; absent if that never happened |
+| `workerStreamAddr`, `producerStreamAddr` | Where clients reach the [streams](../deploy/config/README.md#streams) of the node. A port alone goes with the host at which you reach the node. Absent while the listener is off |
 
 ## Rolling upgrade of a Raft cluster
 

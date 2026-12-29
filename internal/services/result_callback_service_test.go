@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -29,12 +31,44 @@ func TestNewResultCallbackServiceDefaults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := NewResultCallbackService(slog.Default(), "secret", tt.maxAttempts, tt.baseDelaySeconds, tt.maxDelaySeconds, nil, ratelimit.Bucket{}, nil)
-			if svc == nil {
-				t.Fatal("Expected service to be non-nil")
+			svc := NewResultCallbackService(slog.Default(), "secret", tt.maxAttempts, tt.baseDelaySeconds, tt.maxDelaySeconds, nil, ratelimit.Bucket{}, nil).(*resultCallbackService)
+			if svc.maxAttempts != 5 || svc.baseDelay != 2*time.Second || svc.maxDelay != time.Minute {
+				t.Fatalf("%d attempts with pauses from %s to %s, want 5 from 2s to 1m", svc.maxAttempts, svc.baseDelay, svc.maxDelay)
 			}
 		})
 	}
+}
+
+// refusing answers every request with 503 and counts them.
+type refusing struct{ requests int }
+
+func (r *refusing) RoundTrip(*http.Request) (*http.Response, error) {
+	r.requests++
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+}
+
+// TestACallbackInMemoryHasFiveAttempts: with the default settings a callback in the
+// outbox has a day to arrive. One that a restart loses is given up as fast as
+// before there was an outbox.
+func TestACallbackInMemoryHasFiveAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, err := config.LoadConfigOptional("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		receiver := &refusing{}
+		svc := NewResultCallbackService(slog.New(slog.DiscardHandler), "", cfg.ResultWebhookMaxAttempts,
+			cfg.ResultWebhookBaseBackoffSeconds, cfg.ResultWebhookMaxBackoffSeconds, nil, ratelimit.Bucket{}, &http.Client{Transport: receiver})
+		svc.Send(t.Context(), domain.Task{ID: "t-1", Webhook: "https://receiver.example/ended"}, domain.ResultRecord{TaskID: "t-1"})
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		early := receiver.requests
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		if early != 5 || receiver.requests != 5 {
+			t.Fatalf("%d attempts in half a minute and %d in a day, want 5", early, receiver.requests)
+		}
+	})
 }
 
 func TestResultCallbackServiceSendNoWebhook(t *testing.T) {

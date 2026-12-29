@@ -151,7 +151,9 @@ func memberOf(n *versionNode) membership.Member {
 }
 
 // change asks a node for a change until it is made. On a busy machine a
-// leadership can end at any moment, and then the answer is to ask again.
+// leadership can end at any moment, and a voter can be too slow for the change.
+// Then the answer is to ask again. A voter that is too slow to be handed the
+// leadership is refused with a code that other refusals have as well.
 func (c *memberCluster) change(through *versionNode, method, path string, body any) membership.Outcome {
 	c.t.Helper()
 	var (
@@ -161,11 +163,19 @@ func (c *memberCluster) change(through *versionNode, method, path string, body a
 	)
 	if !wait.Poll(90*time.Second, func() bool {
 		status, answer = c.operate(through, method, path, body, &outcome)
-		return status != http.StatusServiceUnavailable
+		return status != http.StatusServiceUnavailable && !tooSlow(status, answer) && !strings.Contains(answer, " cannot lead group ")
 	}) || status != http.StatusOK || outcome.Groups != c.shards {
 		c.t.Fatalf("%s %s through %s = %d %s", method, path, through.id, status, answer)
 	}
 	return outcome
+}
+
+// tooSlow reports whether a change was refused because voters that it needs have not
+// confirmed the newest entry of a group in time. The leader gives them one second, or its
+// heartbeat timeout if that is longer, and on a busy machine one that is well can take
+// more. The answer is the same when a voter is down, and only time tells the two apart.
+func tooSlow(status int, answer string) bool {
+	return status == http.StatusConflict && strings.Contains(answer, `"error":"quorum_at_risk"`)
 }
 
 func (c *memberCluster) add(through, n *versionNode) membership.Outcome {
@@ -307,6 +317,19 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 		if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("a stream ends with %v, want Unavailable and %q", err, reason)
 		}
+		expectNotServing(t, addr)
+	}
+}
+
+// expectNotServing checks that the port of a stream tells a probe and a load balancer
+// that the node must not serve, and a tool which services it has.
+func expectNotServing(t *testing.T, addr string) {
+	t.Helper()
+	port := workerPort(t.Context(), t, addr, insecure.NewCredentials())
+	port.becomes("", notServing)
+	port.told(port.watch(""), notServing)
+	if len(port.services()) == 0 {
+		t.Fatalf("%s names no services", addr)
 	}
 }
 

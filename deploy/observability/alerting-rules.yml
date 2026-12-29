@@ -243,6 +243,18 @@ groups:
           description: "{{ $value | humanizePercentage }} of the deliveries of the kind {{ $labels.kind }} fail."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqwebhookfailurerate
 
+      # The alert above sees a result callback only when it is given up, after a day by
+      # default.
+      - alert: CodeqCallbacksLate
+        expr: max by (job, shard) (codeq_callback_oldest_pending_age_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A callback of shard {{ $labels.shard }} does not arrive"
+          description: "Its task ended {{ $value | humanizeDuration }} ago, and the producer has not heard of it yet."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcallbackslate
+
       # After an outage all its slots are counted at once, often by a process that did
       # not have the series before. increase() needs an earlier value, so a series that
       # began within the hour counts as it is.

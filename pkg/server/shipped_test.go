@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -49,6 +51,11 @@ func expectOutboundPolicy(t *testing.T, got map[string]any, denyPrivate bool) {
 	expect(t, webhooks, map[string]any{"denyPrivateNetworks": denyPrivate})
 }
 
+// callbacksHaveADay are the settings with which a result callback is sent for 24
+// hours. A file that people start from and that limits the attempts takes that away
+// from them without a word.
+var callbacksHaveADay = map[string]any{"resultWebhookMaxAttempts": 0, "resultWebhookMaxBackoffSeconds": 1800, "resultWebhookWindowSeconds": 86400}
+
 func exampleFiles(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob(shipped.Path("deploy", "config", "*.y*ml"))
@@ -67,6 +74,7 @@ func TestEveryExampleConfigurationIsValid(t *testing.T) {
 				t.Errorf("persistenceConfig = %v, want the data directory of the example", block)
 			}
 			expectOutboundPolicy(t, got, got["env"] == "prod")
+			expect(t, got, callbacksHaveADay)
 		})
 	}
 }
@@ -87,7 +95,7 @@ func TestEveryExampleConfigurationWorks(t *testing.T) {
 
 // passesATask runs a server with the fixed tokens of a configuration, creates a
 // task with the one and claims it with the other. Only what cannot be the same
-// in a test is changed: the port, the directories, and the guard that refuses
+// in a test is changed: the ports, the directories, and the guard that refuses
 // tasks when the disk is nearly full.
 func passesATask(t *testing.T, cfg *config.Config) {
 	t.Helper()
@@ -101,6 +109,11 @@ func passesATask(t *testing.T, cfg *config.Config) {
 		return provider.Token
 	}
 	cfg.Port = 0
+	for _, addr := range []*string{&cfg.WorkerStreamAddr, &cfg.ProducerStreamAddr} {
+		if *addr != "" {
+			*addr = "127.0.0.1:0"
+		}
+	}
 	cfg.LocalArtifactsDir = t.TempDir()
 	cfg.PersistenceConfig = testConfig(t).PersistenceConfig
 	cfg.Storage = config.StorageConfig{}
@@ -127,6 +140,16 @@ func composeFile(t *testing.T, stack, name string) string {
 	return string(data)
 }
 
+// expectStreams fails the test unless the server of a stack listens for HTTP and for both
+// streams, and Docker publishes just these ports, at the wanted ones of the machine.
+func expectStreams(t *testing.T, got map[string]any, stack, service string, published map[string]string) {
+	t.Helper()
+	expect(t, got, map[string]any{"port": 8080, "workerStreamAddr": ":9091", "producerStreamAddr": ":9092"})
+	if ports := shipped.Published(t, composeFile(t, stack, "compose.yaml"), service, nil); !maps.Equal(ports, published) {
+		t.Errorf("%s publishes the ports %v of %s, want %v", stack, ports, service, published)
+	}
+}
+
 func TestTheProductionComposeFileIsValid(t *testing.T) {
 	vars := shipped.DotEnv(composeFile(t, "production", ".env.example"))
 	got := validated(t, shipped.Compose(t, composeFile(t, "production", "compose.yaml"), "codeq", vars))
@@ -135,6 +158,7 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 		"identityAudience": "codeq-producer", "workerAudience": "codeq-worker", "webhookHmacSecret": "***",
 		"producerAuthProvider": "jwks", "workerAuthProvider": "jwks",
 	})
+	expectStreams(t, got, "production", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, true)
 
 	// The variables an operator sets for the stack reach the server.
@@ -154,6 +178,7 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	got := validated(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", nil))
 	expect(t, got, map[string]any{"env": "dev", "logLevel": "debug", "logFormat": "text", "producerAuthProvider": "static"})
+	expectStreams(t, got, "local-dev", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, false)
 
 	// The override that .env.example of the repository is for.
@@ -164,9 +189,19 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	got = validated(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", shipped.DotEnv(string(example))))
 	expect(t, got, map[string]any{"env": "dev", "tracingEnabled": true})
 
-	for _, node := range []string{"node-a", "node-b", "node-c"} {
+	for node, published := range map[string]map[string]string{
+		"node-a": {"8080": "8080", "9091": "9091", "9092": "9092"},
+		"node-b": {"8080": "8081", "9091": "9191", "9092": "9192"},
+		"node-c": {"8080": "8082", "9091": "9291", "9092": "9292"},
+	} {
 		got := validated(t, shipped.Compose(t, composeFile(t, "raft-cluster", "compose.yaml"), node, nil))
 		expect(t, got, map[string]any{"env": "dev", "logLevel": "warn", "defaultLeaseSeconds": 60})
+		expectStreams(t, got, "raft-cluster", node, published)
+		// A node that does not lead sends clients to the leader, and they are on this machine.
+		expect(t, got, map[string]any{
+			"workerStreamAdvertiseAddr":   "localhost:" + published["9091"],
+			"producerStreamAdvertiseAddr": "localhost:" + published["9092"],
+		})
 		expectOutboundPolicy(t, got, false)
 		raft, _ := got["raft"].(map[string]any)
 		peers, _ := raft["peers"].(map[string]any)
@@ -312,6 +347,11 @@ func TestTheDevelopmentStackLoadsTheRulesAndTheDashboard(t *testing.T) {
 // look like one that passes.
 func render(t *testing.T, release string, args []string) (manifests, refusal string) {
 	t.Helper()
+	return renderChart(t, release, shipped.Path("helm", "codeq"), args)
+}
+
+func renderChart(t *testing.T, release, chart string, args []string) (manifests, refusal string) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -319,7 +359,7 @@ func render(t *testing.T, release string, args []string) (manifests, refusal str
 		}
 		t.Skip("helm is not installed; the chart is not checked")
 	}
-	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, shipped.Path("helm", "codeq")}, args...)...).Output()
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, chart}, args...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
@@ -328,6 +368,28 @@ func render(t *testing.T, release string, args []string) (manifests, refusal str
 		t.Fatalf("helm template: %v", err)
 	}
 	return string(rendered), ""
+}
+
+// notesOf returns what helm install says at the end. helm template leaves that out, so
+// this renders a copy of the chart that has the text in a ConfigMap too.
+func notesOf(t *testing.T, args ...string) string {
+	t.Helper()
+	chart := t.TempDir()
+	if err := os.CopyFS(chart, os.DirFS(shipped.Path("helm", "codeq"))); err != nil {
+		t.Fatal(err)
+	}
+	const object = `{"kind": "ConfigMap", "metadata": {"name": "notes"}, "data": {"text": {{ tpl (.Files.Get "notes.txt") . | toJson }}}}`
+	if err := errors.Join(
+		os.Rename(filepath.Join(chart, "templates", "NOTES.txt"), filepath.Join(chart, "notes.txt")),
+		os.WriteFile(filepath.Join(chart, "templates", "notes.yaml"), []byte(object), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	manifests, refusal := renderChart(t, "codeq", chart, args)
+	if refusal != "" {
+		t.Fatalf("the notes for %v: %s", args, refusal)
+	}
+	return fmt.Sprint(at(chartObjects(t, manifests)["ConfigMap/notes"], "data", "text"))
 }
 
 // manifestsOf returns the manifests of a release of the chart.
@@ -383,6 +445,7 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 		t.Fatalf("values.yaml: %v, %v", values, err)
 	}
 	expect(t, got, values.Config)
+	expect(t, got, callbacksHaveADay)
 	block, _ := got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": values.Persistence.Pebble.Path})
 

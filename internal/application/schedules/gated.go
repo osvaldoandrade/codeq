@@ -60,6 +60,14 @@ func (s *gatedStore) List(ctx context.Context, tenantID string) ([]schedule.Sche
 	return s.store.List(ctx, tenantID)
 }
 
+// ListPage reads a page of schedules once the catalog is available.
+func (s *gatedStore) ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error) {
+	if err := s.check(); err != nil {
+		return schedule.Page{}, err
+	}
+	return s.store.ListPage(ctx, tenantID, limit, cursor)
+}
+
 // Delete removes a schedule once the catalog is available.
 func (s *gatedStore) Delete(ctx context.Context, tenantID, name string) error {
 	if err := s.check(); err != nil {

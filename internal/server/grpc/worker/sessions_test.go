@@ -6,7 +6,7 @@ import (
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -23,7 +23,7 @@ func cancelled(tenantID, workerID string) *domain.Task {
 // listening adds a session to sessions that has no writer: what it is told
 // stays in its buffer, which has room for that many events.
 func listening(sessions *Sessions, tenantID, workerID string, room int) *streamSession {
-	sess := &streamSession{tenantID: tenantID, workerID: workerID, sendCh: make(chan *workerpb.ServerEvent, room)}
+	sess := &streamSession{tenantID: tenantID, workerID: workerID, sendCh: make(chan *workerv1.ServerEvent, room)}
 	sessions.add(sess)
 	return sess
 }
@@ -69,10 +69,10 @@ func TestAStreamIsToldWhileItIsOpen(t *testing.T) {
 	srv := New(failingBackend{}, failingBackend{}, mapValidator{readyToken: claims}, nil, 60)
 	srv.Sessions = NewSessions()
 	for range 20 {
-		stream := &readyStream{ctx: context.Background(), in: make(chan *workerpb.WorkerEvent, 1), sent: make(chan *workerpb.ServerEvent, 512)}
+		stream := &readyStream{ctx: context.Background(), in: make(chan *workerv1.WorkerEvent, 1), sent: make(chan *workerv1.ServerEvent, 512)}
 		ended := make(chan error, 1)
 		go func() { ended <- srv.Stream(stream) }()
-		stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: readyToken}}}
+		stream.in <- &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: readyToken}}}
 		if ack := stream.next(t).GetHelloAck(); ack == nil {
 			t.Fatal("no HelloAck")
 		}
@@ -124,19 +124,16 @@ func (b *withdrawnBackend) BatchSubmit(_ context.Context, items []domain.BatchSu
 // TestAWorkerHearsWithItsHeartbeatAndStops: the ack of a heartbeat carries the
 // request, and the stream takes a CANCELLED result, alone and in a batch.
 func TestAWorkerHearsWithItsHeartbeatAndStops(t *testing.T) {
-	ctx, sess, backend := context.Background(), scopedSession(t), &withdrawnBackend{}
+	sess, backend := scopedSession(t), &withdrawnBackend{}
 	srv := &Server{Scheduler: backend, Results: backend}
-	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask})
-	if ack := sent(t, sess).GetHeartbeatAck(); !ack.GetOk() || !ack.GetCancelRequested() {
+	if ack := ask(t, srv, sess, &workerv1.Heartbeat{TaskId: scopeTask}).GetHeartbeatAck(); !ack.GetOk() || !ack.GetCancelRequested() {
 		t.Fatalf("heartbeat ack %+v; want ok and cancel_requested", ack)
 	}
-	stopped := &workerpb.Result{TaskId: scopeTask, Status: string(domain.StatusCancelled)}
-	srv.handleResult(ctx, sess, stopped)
-	if ack := sent(t, sess).GetResultAck(); !ack.GetOk() {
+	stopped := &workerv1.Result{TaskId: scopeTask, Status: string(domain.StatusCancelled)}
+	if ack := ask(t, srv, sess, stopped).GetResultAck(); !ack.GetOk() {
 		t.Fatalf("result ack %+v", ack)
 	}
-	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{stopped}})
-	if acks := sent(t, sess).GetResultAckBatch().GetAcks(); len(acks) != 1 || !acks[0].GetOk() {
+	if acks := ask(t, srv, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{stopped}}).GetResultAckBatch().GetAcks(); len(acks) != 1 || !acks[0].GetOk() {
 		t.Fatalf("result batch acks %+v", acks)
 	}
 	if len(backend.results) != 2 || backend.results[0] != domain.StatusCancelled || backend.results[1] != domain.StatusCancelled {

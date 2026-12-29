@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 )
 
 // openDrainable opens a stream on a node whose streams a notice ends.
@@ -16,11 +16,11 @@ func openDrainable(t *testing.T, creator singleCreator) (stream *liveStream, not
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	stream = &liveStream{ctx: ctx, in: make(chan *producerpb.ProducerEvent), sent: make(chan *producerpb.ServerEvent)}
+	stream = &liveStream{ctx: ctx, in: make(chan *producerv1.ProducerEvent), sent: make(chan *producerv1.ServerEvent)}
 	srv, done := boundedServer(creator), make(chan error, 1)
 	srv.Notice = drain.NewNotice()
 	go func() { done <- srv.Stream(stream) }()
-	stream.in <- &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}
+	stream.in <- &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "tok"}}}
 	if first := <-stream.sent; first.GetHelloAck() == nil {
 		t.Fatalf("Hello is answered with %v", first)
 	}

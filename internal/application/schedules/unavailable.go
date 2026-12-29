@@ -39,6 +39,11 @@ func (s *unavailableStore) List(context.Context, string) ([]schedule.Schedule, e
 	return nil, s.err()
 }
 
+// ListPage fails closed.
+func (s *unavailableStore) ListPage(context.Context, string, int, string) (schedule.Page, error) {
+	return schedule.Page{}, s.err()
+}
+
 // Delete fails closed.
 func (s *unavailableStore) Delete(context.Context, string, string) error { return s.err() }
 

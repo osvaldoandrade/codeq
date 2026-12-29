@@ -10,10 +10,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // giveAway hands every shard of a node over at the same time, as a node that stops
-// does, and returns what became of each.
+// does, and returns what became of each. It tries again while the other node cannot
+// take a shard: on a busy machine one that is well can be too slow for a moment.
 func (c *fwdCluster) giveAway(from, to int, within time.Duration) []error {
 	c.t.Helper()
 	groups := c.nodes[from].app.Members.(*membersapp.Service).Groups.(shardGroups)
@@ -22,7 +24,13 @@ func (c *fwdCluster) giveAway(from, to int, within time.Duration) []error {
 	failed := make([]error, groups.Count())
 	var gives sync.WaitGroup
 	for shard := range failed {
-		gives.Go(func() { failed[shard] = groups.rt.handover().Give(ctx, shard, c.nodes[to].id, "for_a_test") })
+		gives.Go(func() {
+			wait.Poll(within, func() bool {
+				failed[shard] = groups.rt.handover().Give(ctx, shard, c.nodes[to].id, "for_a_test")
+				var unfit *membersapp.UnfitError
+				return !errors.As(failed[shard], &unfit)
+			})
+		})
 	}
 	gives.Wait()
 	return failed

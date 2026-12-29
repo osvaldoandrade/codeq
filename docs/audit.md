@@ -2,8 +2,9 @@
 
 codeQ records what administrators do: who changed a topic, who changed or ran a
 schedule, who paused or purged a queue, who requeued, cancelled or deleted tasks,
-who added or removed a node of the cluster, when, and what came of it. The records
-are replicated like the tasks, so they survive a restart and a change of leader.
+who had a callback sent again, who added or removed a node of the cluster, when, and
+what came of it. The records are replicated like the tasks, so they survive a restart
+and a change of leader.
 
 ## Reading it
 
@@ -64,7 +65,7 @@ leader, as in every other read.
 | `at` | When the action was done or refused, by the clock of the leader |
 | `tenantId`, `actor` | The tenant of the token and its subject, the claim `sub` |
 | `action`, `target` | What was done, and to what |
-| `requestId` | The `X-Request-Id` of the request. The log lines of the request have it too |
+| `requestId` | The `X-Request-Id` of the request. The log lines of the request have it too. Empty for a message on a gRPC stream |
 | `outcome` | `succeeded`, `refused`, `partial` or `unknown`, [see below](#what-leaves-a-record) |
 | `code` | The [error code](errors.md) that the client got. A success has none |
 | `versionBefore`, `versionAfter` | The versions of a topic or a schedule. One that did not exist before, or is gone after, has none |
@@ -93,15 +94,16 @@ there.
 | `queue.purge` | `POST /v1/codeq/admin/queues/{command}/purge` | The command | The `state`, `purged`, the number of tasks, and whether there are any `remaining` |
 | `task.requeue` | `POST /v1/codeq/admin/tasks/{id}/requeue` | The task | `command` |
 | `task.delete` | `DELETE /v1/codeq/admin/tasks/{id}` | The task | `command`, and the `status` that the task had |
-| `task.cancel` | `POST /v1/codeq/tasks/{id}/cancel` | The task | `command`, the `status` that the task had, and the `reason`, when the client gave one |
+| `task.cancel` | `POST /v1/codeq/tasks/{id}/cancel`, or a `CancelTask` on a producer stream | The task | `command`, the `status` that the task had, and the `reason`, when the client gave one |
 | `task.cleanup` | `POST /v1/codeq/admin/tasks/cleanup` | Empty: it is for the whole tenant | `before`, the cutoff, and `deleted`, the number of tasks |
 | `dlq.requeue` | `POST /v1/codeq/admin/queues/{command}/dlq/requeue` | The command | `requeued`, the number of tasks, and whether there are any `remaining` |
+| `callback.redeliver` | `POST /v1/codeq/admin/callbacks/{id}/redeliver` | The ID of the event | `taskId`, the task that the callback tells of |
 | `cluster.member_add` | `POST /v1/codeq/admin/cluster/members` | The node | Its `raftAddr`, and `groups`, the number of shard groups in which the request changed something |
 | `cluster.member_remove` | `DELETE /v1/codeq/admin/cluster/members/{id}` | The node | `force`, `groups` as above, and `planned` when the node that was asked goes on without the member [at its next start](cluster-operations.md#when-the-quorum-is-lost-for-good) |
 | `cluster.transfer` | `POST /v1/codeq/admin/cluster/transfer` | The node that leads now | `groups` as above |
 | `cluster.backup` | `POST /v1/codeq/admin/cluster/backup` | Empty: it is for every tenant | `bytes` and `shards`, how much of the [backup](recovery.md) was sent |
 
-Producers cancel their own tasks with the same request, and that leaves no record.
+Producers cancel their own tasks in the same two ways, and that leaves no record.
 Only a cancel by an administrator, or by a token with `codeq:tasks:cancel`, is an
 action here. A `status` of `IN_PROGRESS` means that a worker had the task: it was
 told, and [decides how the task ends](../README.md#cancel-a-task).
@@ -125,8 +127,9 @@ These leave none:
 
 - An action that changed nothing: a `PUT` of what is there already, a `DELETE`
   of a topic or a schedule that does not exist, a pause of a queue that is
-  paused already, a second cancel of a task, a bulk action that found no task. A
-  controller that repeats its writes does not fill the trail.
+  paused already, a second cancel of a task, a redelivery of a callback that the
+  server is still sending, a bulk action that found no task. A controller that
+  repeats its writes does not fill the trail.
 - A request that never reached the action, because its token was not valid or
   lacked the scope, codeQ could not accept it as it was (`invalid_request`), or
   no leader could take it.
@@ -138,8 +141,9 @@ and the request ID that the follower saw.
 
 ## How far you can rely on it
 
-A change of a topic, a schedule or a single task, a pause and a resume are one
-replicated write together with their record: either both are there or neither is.
+A change of a topic, a schedule or a single task, a pause, a resume and the
+redelivery of a callback are one replicated write together with their record: either
+both are there or neither is.
 If a client got `outcome_unknown` for such a request, the trail tells whether it
 took effect.
 

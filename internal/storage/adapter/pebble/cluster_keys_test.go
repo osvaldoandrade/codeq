@@ -38,6 +38,10 @@ var stateKeys = map[string]string{
 	"codeq/sub_event/":       "the worker subscriptions of a command, as above",
 	"codeq/sub_throttle/":    "when a worker was called, as above",
 	"codeq/sub_rr/":          "whose turn it is among workers, as above",
+	"codeq/outbox/body/":     "what a callback says",
+	"codeq/outbox/content/":  "what a callback says until the deadline of its task",
+	"codeq/outbox/due/":      "a callback that has to be sent",
+	"codeq/outbox/failed/":   "a callback that was given up",
 	"codeq/q0":               "the end of the queues",
 	statestream.Prefix:       "the beginning of the state",
 }

@@ -31,6 +31,10 @@ type Options struct {
 	// queue is held to deliver nothing only while one node leads them all
 	// (KindOneLeader). Zero means one.
 	Shards int
+	// CallbacksSince is when every node had said that the cluster keeps the
+	// callbacks it owes. I13 is about the tasks that ended later. With the zero
+	// time it is not checked: the cluster does not keep them.
+	CallbacksSince time.Time
 }
 
 // DefaultOptions are the tolerances the scenarios use.
@@ -44,7 +48,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I12, as docs/resilience.md numbers them.
+	// Invariant is I1 to I13, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -113,6 +117,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkPauses()       // I10
 	c.checkCancels()      // I11
 	c.checkKeys()         // I12
+	c.checkCallbacks()    // I13
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -135,6 +140,10 @@ type checker struct {
 	results map[string][]*Op
 	// cancels maps a task to every cancel sent for it.
 	cancels map[string][]*Op
+	// callbacks maps a task to every callback its receiver got. Those that are in
+	// doubt are not among them: maybeTold has their tasks.
+	callbacks map[string][]*Op
+	maybeTold map[string]bool
 	// views maps a task to every view of it: create, claim and cancel
 	// answers, then one per node of the final state.
 	views map[string][]Task
@@ -152,6 +161,8 @@ func newChecker(ops []Op, final FinalState, opt Options) *checker {
 		followups:  map[string][]*Op{},
 		results:    map[string][]*Op{},
 		cancels:    map[string][]*Op{},
+		callbacks:  map[string][]*Op{},
+		maybeTold:  map[string]bool{},
 		views:      map[string][]Task{},
 	}
 	for i := range ops {
@@ -181,6 +192,12 @@ func (c *checker) index(op *Op) {
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
 	case KindCancel:
 		c.indexCancel(op)
+	case KindCallback:
+		if op.InDoubt {
+			c.maybeTold[op.TaskID] = true
+			return
+		}
+		c.callbacks[op.TaskID] = append(c.callbacks[op.TaskID], op)
 	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader:
 	}
 }

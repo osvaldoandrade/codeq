@@ -32,6 +32,10 @@ const (
 	// KindResumeQueue one of /resume.
 	KindPauseQueue  Kind = "pause-queue"
 	KindResumeQueue Kind = "resume-queue"
+	// KindCallback is a POST of the server to the webhook of a task, as the
+	// receiver recorded it. The outcome is the answer of the receiver, and
+	// Unknown when it has given none.
+	KindCallback Kind = "callback"
 	// KindFault is a change the nemesis made to the cluster.
 	KindFault Kind = "fault"
 	// KindOneLeader is a time in which Node led every shard, from Start to End. No
@@ -99,6 +103,7 @@ type Task struct {
 	Deferrals   int       `json:"deferrals,omitempty"`
 	MaxAttempts int       `json:"maxAttempts,omitempty"`
 	DedupKey    string    `json:"deduplicationKey,omitempty"`
+	Webhook     string    `json:"webhook,omitempty"`
 	Location    string    `json:"lastKnownLocation,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -134,6 +139,20 @@ type Result struct {
 	// and a client in the reason of its cancel.
 	Token string `json:"token,omitempty"`
 	Error string `json:"error,omitempty"`
+}
+
+// Event is what a callback says of the end of its task.
+type Event struct {
+	// ID and Attempt come from the headers. A cluster that does not keep the
+	// callbacks it owes sends neither.
+	ID      string `json:"id,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
+	Type    string `json:"type,omitempty"`
+	// Result is how the event says that the task ended.
+	Result Result `json:"result"`
+	// Digest stands for the body: two callbacks have the same one if every byte
+	// is the same.
+	Digest string `json:"digest"`
 }
 
 // ScheduleView is the firing state of a schedule at one read.
@@ -204,6 +223,13 @@ type Op struct {
 	Schedule *ScheduleView `json:"schedule,omitempty"`
 	// PausedAt is when the pause began that the server returned for a pause.
 	PausedAt *time.Time `json:"pausedAt,omitempty"`
+	// Event is what a callback said.
+	Event *Event `json:"event,omitempty"`
+	// InDoubt marks a callback that was accepted while a backup was taken from which
+	// the cluster was restored later (Loss.After). Nobody can say what the cluster
+	// knows of it: that it has arrived, that it is owed, or not even that its task
+	// had ended.
+	InDoubt bool `json:"inDoubt,omitempty"`
 
 	// Fault names what the nemesis did and Target to what.
 	Fault  string `json:"fault,omitempty"`

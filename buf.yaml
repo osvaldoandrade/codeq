@@ -1,4 +1,12 @@
 version: v2
 modules:
+  - path: api/proto
+  # The packages of before v0.9.0. The release after it removes them.
   - path: pkg/api/producerpb
   - path: pkg/api/workerpb
+# What a release must not do to the files of the one before it, which
+# scripts/proto-breaking.sh compares. FILE is the strictest set of rules. It keeps the
+# names too, because the code that clients generate is made of them.
+breaking:
+  use:
+    - FILE

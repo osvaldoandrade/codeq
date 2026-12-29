@@ -5,10 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -25,11 +26,11 @@ func TestStreamCreatesDrawOnTheRateOfTheTenant(t *testing.T) {
 
 	send := func(tenantID string, commands ...string) []string {
 		sess := &streamSession{tenantID: tenantID}
-		tasks := make([]*producerpb.CreateTask, len(commands))
+		tasks := make([]*producerv1.CreateTask, len(commands))
 		for i, command := range commands {
-			tasks[i] = &producerpb.CreateTask{Seq: uint64(i), Command: command}
+			tasks[i] = &producerv1.CreateTask{Seq: uint64(i), Command: command}
 		}
-		var acks []*producerpb.CreateAck
+		var acks []*producerv1.CreateAck
 		if len(tasks) == 1 {
 			acks = append(acks, srv.processCreate(context.Background(), sess, tasks[0]))
 		} else {
@@ -37,11 +38,16 @@ func TestStreamCreatesDrawOnTheRateOfTheTenant(t *testing.T) {
 		}
 		codes := make([]string, len(acks))
 		for i, ack := range acks {
-			if codes[i] = ack.Code; ack.Ok != (ack.Code == "") || ack.Seq != uint64(i) {
+			why := ack.GetRefusal()
+			if codes[i] = why.GetCode(); ack.Ok != (why == nil) || ack.Seq != uint64(i) {
 				t.Errorf("ack %d of %q: %+v", i, commands, ack)
 			}
-			if ack.Code == domain.ErrRateLimited.Code && !strings.Contains(ack.ErrorMessage, "rateLimit.producer") {
-				t.Errorf("the refusal does not name its setting: %q", ack.ErrorMessage)
+			if codes[i] != domain.ErrRateLimited.Code {
+				continue
+			}
+			// The bucket fills with one token a minute.
+			if wait := why.GetRetryAfter().AsDuration(); !strings.Contains(why.GetMessage(), "rateLimit.producer") || wait < time.Second || wait > time.Minute {
+				t.Errorf("the refusal does not name its setting and the time until there is a token: %v", why)
 			}
 		}
 		return codes

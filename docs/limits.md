@@ -130,8 +130,8 @@ What happens over the rate depends on the request:
   message has the seconds to wait.
 - A `Ready` on a worker stream is not refused. The server holds it until the
   tenant may claim again, so the workers get their tasks more slowly.
-- A webhook that says that a queue has tasks is dropped. The one with the result
-  of a task waits.
+- A webhook that says that a queue has tasks is dropped. The one that says how a
+  task has [ended](callbacks.md) waits.
 
 Nothing else is limited. A worker can always send a heartbeat, a nack or a
 result for a task that it holds. Reads and the tasks that a schedule creates by
@@ -152,22 +152,21 @@ A `Ready` that has to wait counts once.
 
 ## On the streams
 
-The same limits hold on the producer and the worker stream, and the refusal
-arrives as the `code` of the ack ([errors](errors.md#streams)):
+The same limits hold on the producer and the worker [stream](streams.md), and the
+refusal has the same code ([errors](errors.md#streams)):
 
 - `maxBodyBytes` bounds the payload of one message: `payload` of a create,
   `result_json` and `error` of a result. The payloads of a batch count
   together, as in the body of an HTTP batch.
-- A batch over a limit is refused as a whole, with the code on every ack.
-- A `Ready` for more tasks than `maxClaimBatch` is answered with a
-  `ServerError`, and `workerclient.Client.Run` returns the error. A worker whose
-  `BatchSize` is larger needs a higher limit or a smaller batch.
+- A batch over a limit is refused as a whole, with the refusal in every ack.
+- A `Ready` for more tasks than `maxClaimBatch` is refused, and
+  `workerclient.Client.Run` returns the error. A worker whose `BatchSize` is larger
+  needs a higher limit or a smaller batch.
 - A `Ready` is open until the server answers it, and a worker has one open for
   each free slot. `maxReadyPerStream` bounds the open ones, so that a faulty
   worker cannot make the server hold any number of them. The default is far above
   the slots of a usual worker. Raise it for a worker with a larger `Concurrency`:
-  a `Ready` beyond the limit is answered with a `ServerError` that has the code
-  `rate_limited`, and is dropped, so the slot has to
+  a `Ready` beyond the limit is refused with `rate_limited`, so the slot has to
   [ask again](errors.md#streams). `codeq_rate_limit_hits_total` counts it with the
   operation `open_ready`.
 - The server works on at most 1024 messages of a stream at a time, besides the
@@ -176,7 +175,8 @@ arrives as the `code` of the ack ([errors](errors.md#streams)):
   when that many of its messages are unanswered.
 - Both listeners receive messages of up to four times `maxBodyBytes`, and at
   least 1 MiB, so that a message somewhat over the limit is still answered. A
-  larger one ends the stream with `RESOURCE_EXHAUSTED`.
+  larger one ends the stream with `RESOURCE_EXHAUSTED`. `max_message_bytes` of the
+  `HelloAck` has the size.
 - A connection and a stream have [limits without a setting](#limits-without-a-setting)
   as well. If you write a client, send `Hello` as soon as the stream is open. The
   gRPC library answers the pings of the server.
@@ -213,14 +213,18 @@ refused like any other create.
 | The header `X-Request-Id` | 128 bytes. The server gives the request another ID if it is longer | none |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | A page of the list of the queues | 500 queues | `400 invalid_request` |
+| A page of the [callbacks](callbacks.md#callbacks-that-did-not-arrive) | 500 callbacks | `400 invalid_request` |
+| [Result callbacks](callbacks.md#many-receivers-and-slow-ones) that a node delivers at the same time | 256, and 64 to one host and port. Each holds its event in memory, which is as large as the result | none: the others wait in the store |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
 | What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |
+| A page of the [topics](../README.md#list-the-topics) or the [schedules](schedules.md#list-the-schedules) of a tenant | 500 topics or schedules | `400 invalid_request` |
 | A page of the [audit trail](audit.md) | 500 records | `400 invalid_request` |
 | What a listing of the audit trail reads with a filter for the action, the actor or the target | The page ends after 5,000 records, however few of them match, and has a `nextCursor` | none |
 | A requeue of a dead-letter queue | 1000 tasks per call | `400 invalid_request` |
 | `waitSeconds` of a claim and of a result | Longer waits end after 30 and 60 seconds | none |
 | `delaySeconds` of a nack or a defer | A longer delay is `backoffMaxSeconds`; the answer says which delay was applied | none |
 | `Hello`, the first message of a stream | Within 10 seconds | The stream ends with `DEADLINE_EXCEEDED` |
+| `worker_id` of a `Hello` | 255 printable ASCII characters, with no space at either end | The stream ends with `INVALID_ARGUMENT` |
 | The streams of one connection | 1000 | The client waits until one of them ends, or uses another connection |
 | The handshakes of a connection to a stream listener | 10 seconds | The connection ends |
 | A connection to a stream listener from which nothing comes | After 30 seconds the server sends a ping, and waits 10 seconds for the answer | The connection ends, and its streams with it |

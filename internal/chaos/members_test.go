@@ -33,7 +33,9 @@ const (
 )
 
 // changeMembers asks the given nodes in turn for a change of the members until
-// one of them says that it is made.
+// one of them says that it is made. That the quorum is at risk is no final answer:
+// the leader gives the voters one second to confirm an entry, and on a busy machine
+// one that is well can take longer.
 func (a *api) changeMembers(through []string, method, path string, body any) error {
 	deadline := time.Now().Add(changeTimeout)
 	for n := 0; ; n++ {
@@ -43,10 +45,10 @@ func (a *api) changeMembers(through []string, method, path string, body any) err
 		switch {
 		case got.outcome() == Ack:
 			return nil
-		case got.outcome() == Rejected:
+		case got.outcome() == Rejected && got.reason() != quorumAtRisk:
 			return &refusedChange{fmt.Sprintf("%s refuses %s %s: %d %s", id, method, path, got.status, got.body)}
 		case time.Now().After(deadline):
-			return fmt.Errorf("%s %s was not done within %s; the last answer, of %s: %d %s", method, path, changeTimeout, id, got.status, got.reason())
+			return fmt.Errorf("%s %s was not done within %s; the last answer, of %s: %d %s %s", method, path, changeTimeout, id, got.status, got.reason(), got.body)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

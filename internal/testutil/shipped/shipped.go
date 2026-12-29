@@ -155,6 +155,30 @@ func StopGracePeriod(tb testing.TB, data, service string) time.Duration {
 	return period
 }
 
+// Published returns the ports that docker compose opens on the machine for a service of
+// the compose file data, by the port in the container that each one leads to, with vars
+// as the variables it substitutes.
+func Published(tb testing.TB, data, service string, vars map[string]string) map[string]string {
+	tb.Helper()
+	var file struct {
+		Services map[string]struct {
+			Ports []string `yaml:"ports"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &file); err != nil {
+		tb.Fatalf("compose file: %v", err)
+	}
+	published := make(map[string]string)
+	for _, port := range file.Services[service].Ports {
+		host, container, ok := strings.Cut(substitute(tb, port, vars), ":")
+		if !ok {
+			tb.Fatalf("service %q does not say which port of the machine leads to its port %s", service, port)
+		}
+		published[container] = host
+	}
+	return published
+}
+
 // substitute replaces ${NAME}, ${NAME:-default} and ${NAME:?message}.
 func substitute(tb testing.TB, value string, vars map[string]string) string {
 	tb.Helper()

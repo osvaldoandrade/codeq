@@ -16,7 +16,7 @@ validator to claim resolver, and resolved tenant to storage/provider keys.
 | Denial of service | oversized or unexpected claim types trigger parser failure | bounded JWT parsing plus type checks; resolver never reflects raw values | fuzz tests |
 | Denial of service | unauthenticated tokens with random `kid`s, or many requests at cache expiry, drive JWKS fetches to the identity provider | whole-set cache; one shared refresh at a time; at most one refresh attempt per 30 s per key-set URL for any cause (the producer and worker validators of a process share one cache); unknown `kid`s negatively cached until the next permitted attempt; refresh-ahead in the background; JWKS body ≤ 1 MiB, token ≤ 64 KiB; JWKS redirects ≤ 3 and only within the configured origin (scheme, host, port); a token whose unverified `iss`/`aud` name another issuer or audience is 401 before any key lookup, on every path, and starts or waits for no refresh; otherwise unverified claims only turn an unknown-`kid` 401 into 503, and only with an `iat` from the key set's fetch time minus 5 s to now plus 5 s; they never start a fetch (ADR 0014) | `TestConcurrentUnknownKidsFetchAtMostOncePerInterval`, `TestColdStartFailureIs503WithoutLeakingDetails`, `TestUnknownKidIssuedAfterFetchIsRetryable`, `TestUnknownKidForeignIssuerOrAudienceIsRefused`, `TestForeignTokenIsRefusedOnEveryUnavailablePath`, `TestForeignTokenStartsNoRefresh`, `TestScopedValidatorsShareOneKeySetCachePerURL`, `TestJWKSRedirectsStayOnTheConfiguredOrigin` |
 | Spoofing (residual) | a signing key removed upstream keeps verifying after its removal | only keys from a successfully fetched set are trusted; a well-formed refresh replaces the whole set at once, even when empty. Identity provider answering: the key verifies for < 6 min after the last fetch that listed it, busy or idle (a set ≥ 6 min old is used only after a refresh attempt failed). Identity provider unreachable: at most 15 min after that fetch, then 503 until a refresh succeeds. RSA ≥ 2048 bits, RS256/384/512 only, `exp` required with zero leeway | `TestIdleValidatorRefusesRemovedKeyPastGrace`, `TestRemovedKeyRefusedAtEveryAgePastGrace`, `TestPastGraceStaleSetOnlyAfterFailedRefresh`, `TestRotationAcceptsNewKidAndDropsRemovedKid`, `TestAuthoritativeEmptySetRevokesEveryKey`, `TestStallKeepsLastGoodSetWithinBoundThen503`; outage window is an accepted residual, ADR 0014 |
-| Information disclosure | a 401 body or gRPC status echoes validator errors (JWKS URL, dial errors, issuer values) | fixed bodies: `unauthorized` with a fixed message (401) or `auth_unavailable` (503 + `Retry-After`); gRPC `Unauthenticated` / `Unavailable` with fixed messages; refresh logs and metrics carry only fixed outcomes and ages | `TestAuthFailuresUseFixedBodiesAndDistinctStatuses`, `authstatus` tests |
+| Information disclosure | a 401 body or gRPC status echoes validator errors (JWKS URL, dial errors, issuer values) | fixed bodies: `unauthorized` with a fixed message (401) or `auth_unavailable` (503 + `Retry-After`); gRPC `Unauthenticated`, `PermissionDenied` and `Unavailable` with fixed messages; refresh logs and metrics carry only fixed outcomes and ages | `TestAuthFailuresUseFixedBodiesAndDistinctStatuses`, `TestAWorkerIsToldWhatItsTokenLacks`, `internal/server/grpc/ending` tests |
 | Elevation of privilege | subject fallback overrides a bad alias | fallback only when every supported alias is absent | blank/non-string tests |
 | Information disclosure | any token reads another tenant's task or result by ID | task reads require `task.tenantId` equal to the resolved tenant; foreign and missing tasks answer identically | binding-scope e2e and controller tests |
 | Elevation of privilege | a binding-scoped workload token reaches admin, another topic, webhooks, gRPC streams or worker promotion | ADR 0003 claim contract and route allow-list | binding-scope unit, middleware and e2e tests |
@@ -72,6 +72,15 @@ connection is made, so a name that resolves to a loopback, private,
 link-local or unspecified address is not called. `deploy/config/README.md`
 describes the settings and their defaults. Evidence: `internal/webhookpolicy`
 tests and the webhook-policy e2e.
+
+A [result callback](../callbacks.md) is stored until its receiver has it, and the
+policy is applied on every attempt. A stricter policy therefore holds for the
+callbacks that are stored already: the ones it refuses are given up. The URL can
+hold credentials. No log line, metric or trace has it, and the listing of the
+callbacks shows it as the task does, to a token with `codeq:dlq:manage` and for the
+tenant of the token only. Evidence:
+`TestTheOutboundPolicyHoldsForAStoredCallbackE2E`, the tests of
+`internal/application/callbacks` and the tenant isolation conformance suite.
 
 Tenant resolution occurs only after the configured validator accepts the token.
 It does not weaken route scopes, worker event types, admin scope, or

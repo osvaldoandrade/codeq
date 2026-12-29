@@ -8,6 +8,13 @@
 #   node-b: HTTP :8081 host, raft :7000 inside (different container)
 #   node-c: HTTP :8082 host, raft :7000 inside (different container)
 #
+# The gRPC streams of workers and of producers have the host ports 9091 and 9092 on
+# node-a, 9191 and 9192 on node-b, 9291 and 9292 on node-c. Only the node that leads
+# takes streams. The others end one and name the address of the leader, which is the
+# WORKER_STREAM_ADVERTISE_ADDR or PRODUCER_STREAM_ADVERTISE_ADDR of that node: an address
+# for clients on this machine. Without the two variables it is node-a:9091 and so on,
+# for clients in the network of this stack.
+#
 # Only node-a is `RAFT_BOOTSTRAP=true`. After the first run raft has
 # persisted state and ignores the flag on subsequent restarts. Set the
 # others to false during initial cluster formation — they'll receive
@@ -39,8 +46,12 @@ services:
     stop_grace_period: 40s
     ports:
       - "8080:8080"
+      - "9091:9091"
+      - "9092:9092"
     environment: &raft_env
       PORT: "8080"
+      WORKER_STREAM_ADDR: ":9091"
+      PRODUCER_STREAM_ADDR: ":9092"
       CODEQ_ENV: dev
       LOG_LEVEL: ${CODEQ_LOG_LEVEL:-warn}
       LOG_FORMAT: json
@@ -93,6 +104,8 @@ services:
       RAFT_SELF_ID: node-a
       RAFT_BIND_ADDR: ":7000"
       RAFT_BOOTSTRAP: "true"
+      WORKER_STREAM_ADVERTISE_ADDR: localhost:9091
+      PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9092
     volumes:
       - node-a-data:/var/lib/codeq/pebble
       - node-a-art:/var/lib/codeq/artifacts
@@ -107,11 +120,15 @@ services:
     stop_grace_period: 40s
     ports:
       - "8081:8080"
+      - "9191:9091"
+      - "9192:9092"
     environment:
       <<: *raft_env
       RAFT_SELF_ID: node-b
       RAFT_BIND_ADDR: ":7000"
       RAFT_BOOTSTRAP: "false"
+      WORKER_STREAM_ADVERTISE_ADDR: localhost:9191
+      PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9192
     volumes:
       - node-b-data:/var/lib/codeq/pebble
       - node-b-art:/var/lib/codeq/artifacts
@@ -131,11 +148,15 @@ services:
     stop_grace_period: 40s
     ports:
       - "8082:8080"
+      - "9291:9091"
+      - "9292:9092"
     environment:
       <<: *raft_env
       RAFT_SELF_ID: node-c
       RAFT_BIND_ADDR: ":7000"
       RAFT_BOOTSTRAP: "false"
+      WORKER_STREAM_ADVERTISE_ADDR: localhost:9291
+      PRODUCER_STREAM_ADVERTISE_ADDR: localhost:9292
     volumes:
       - node-c-data:/var/lib/codeq/pebble
       - node-c-art:/var/lib/codeq/artifacts

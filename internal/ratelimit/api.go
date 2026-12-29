@@ -57,7 +57,9 @@ type Refusal struct {
 
 // Err returns what the client is told: an error with the code rate_limited.
 func (r *Refusal) Err() *domain.Error {
-	return domain.ErrRateLimited.Withf("the tenant sends more requests than it may (rateLimit.%s); try again in %d seconds", r.Operation.Scope, r.RetryAfterSeconds)
+	err := domain.ErrRateLimited.Withf("the tenant sends more requests than it may (rateLimit.%s); try again in %d seconds", r.Operation.Scope, r.RetryAfterSeconds)
+	err.RetryAfter = time.Duration(r.RetryAfterSeconds) * time.Second
+	return err
 }
 
 // Take takes a token for one request of the tenant and returns nil, or refuses

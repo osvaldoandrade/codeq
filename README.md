@@ -69,6 +69,8 @@ Ports and protocols:
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
   It is off until `workerStreamAddr` (`WORKER_STREAM_ADDR`) names the address.
+  `codeq install`, the Compose files and the Helm chart set both, and
+  [docs/streams.md](docs/streams.md) describes the two streams.
 - `:7000` — Raft transport, with `raft.enabled` only. With `raft.muxEnabled` the
   shards share the port, told apart by a 4-byte big-endian group-ID prefix
   (`internal/raft/mux_transport.go`). Without it each shard has a port of its own,
@@ -99,9 +101,10 @@ data:
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running
-  binary, and its [cluster version](docs/upgrading.md#the-cluster-version). The
-  metric `codeq_build_info{version,commit,go_version}` reports the same build,
-  and `codeq version` prints the build of the CLI.
+  binary, its [cluster version](docs/upgrading.md#the-cluster-version), and where it
+  takes [streams](deploy/config/README.md#streams). The metric
+  `codeq_build_info{version,commit,go_version}` reports the same build, and
+  `codeq version` prints the build of the CLI.
 
 Do not point a liveness probe at `/readyz` or `/healthz`: a Raft node without a
 leader answers `503`, and restarting it does not give it one. In Raft mode a
@@ -111,6 +114,22 @@ Service with `publishNotReadyAddresses: true`, which the
 [Helm chart](helm/codeq/README.md) has). `GET /readyz/raft` is a
 different, stricter probe: only a leader that has verified its quorum answers
 `200` (see [docs/platform-topic-authority.md](docs/platform-topic-authority.md)).
+
+The ports of the streams answer the
+[health checks of gRPC](https://grpc.io/docs/guides/health-checking/), without a
+token as well. A client asks about the node or about one service:
+
+- Without a name the answer is about the node. It is `SERVING` while `/readyz` answers
+  `200`. A node that is told to stop says `NOT_SERVING` at once, also to a client that
+  watches.
+- `codeq.worker.v1.WorkerStream` on `:9091` and `codeq.producer.v1.ProducerStream` on
+  `:9092` are `SERVING` while a stream can work on this node. In a cluster the node has
+  to lead a shard for that, so a load balancer that asks for the service sends its
+  clients to the leader. **Do not name the service in a probe of a pod**: a follower
+  would never be ready.
+
+Both ports also have the reflection of gRPC. With it a tool such as `grpcurl` can list
+the services and their messages.
 
 Every write is committed to Pebble. The leases of the tasks in progress are also
 in a table in memory, which a server reads back from Pebble after a restart.
@@ -228,8 +247,10 @@ codeq install --execute
 `codeq install` writes a Docker bundle (defaulting to the prebuilt
 `ghcr.io/osvaldoandrade/codeq-service` image), and `--execute` runs
 `docker compose up` for you. The server comes up on `http://localhost:8080` and
-keeps its data in a Docker volume. This is a development stack: the producer
-token and the worker token are both `dev-token`.
+keeps its data in a Docker volume. It takes the [gRPC streams](docs/streams.md) of
+workers on port 9091 and those of producers on 9092. If another program has one of
+these ports, name a free one in `codeq-install/.env`. This is a development stack:
+the producer token and the worker token are both `dev-token`.
 
 Create a task over HTTP:
 
@@ -398,7 +419,8 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/cancel \
   -d '{"reason":"the user closed the export"}'
 ```
 
-The answer is `200` with the task. The `reason` is optional.
+The answer is `200` with the task. The `reason` is optional. A producer with a gRPC
+stream sends a `CancelTask` on it, and the ack has the `status` of the task.
 
 A task that waits, ready or delayed, ends at once. Its status is `CANCELLED`, its
 `error` is the reason, its result says the same, and the result callback is sent.
@@ -466,6 +488,40 @@ ended in `finishedAt`. All of this starts at
 [cluster version](docs/upgrading.md#the-cluster-version) 2, when every node runs
 v0.7.0; an attempt that was claimed before has no `claimedAt`.
 
+### Hear how a task ended
+
+A producer that does not want to wait for the result names a `webhook` on the
+create. When the task ends, codeQ posts an event to it:
+
+```json
+{"id": "evt-9f2c51d07a3be846-4f0c…", "type": "task.completed",
+ "occurredAt": "2026-12-25T10:00:21.4Z", "tenantId": "acme",
+ "task": {"id": "4f0c…", "command": "GENERATE_MASTER", "status": "COMPLETED",
+          "attempts": 1, "deferrals": 0, "metadata": {}},
+ "result": {"ok": true}, "error": "", "artifacts": []}
+```
+
+`type` is `task.completed`, `task.failed`, `task.dead_lettered`, `task.cancelled`
+or `task.expired`. The commit that ends the task stores the callback too, so a
+restart or a change of the leader does not lose it. codeQ sends it until the receiver
+answers `2xx`, for 24 hours at most. It can arrive more than once, always with the
+same `id`. An admin, or a token with `codeq:dlq:manage`, can list the callbacks that
+were given up, and have one sent again:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/callbacks?state=failed' \
+  -H 'Authorization: Bearer <admin-token>'
+
+curl -X POST http://localhost:8080/v1/codeq/admin/callbacks/<event-id>/redeliver \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+In a Raft cluster this turns on by itself at
+[cluster version](docs/upgrading.md#the-cluster-version) 4, when no node runs a
+release before v0.9.0 any more. Until then the callbacks are kept in memory, and
+their body is the one of v0.8. [docs/callbacks.md](docs/callbacks.md) has the
+headers, how to check the signature, and the settings for the attempts.
+
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a
@@ -475,7 +531,7 @@ text for people:
 {"error": "task_not_in_progress", "message": "this task is not in progress"}
 ```
 
-The gRPC streams answer with the same codes, in the `code` field of each ack.
+The gRPC streams refuse with the same codes.
 [docs/errors.md](docs/errors.md) lists the codes, with their status and which
 requests are safe to send again.
 
@@ -650,9 +706,9 @@ with `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`, `maxInFlightPerKey`
 
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
-`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy. Destructive
-removal requires `DELETE ...?deletionPolicy=Delete`; omitting the explicit
-policy returns `400`.
+`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy, also for a token
+with `codeq:queues:read`. Destructive removal requires
+`DELETE ...?deletionPolicy=Delete`; omitting the explicit policy returns `400`.
 
 The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes
@@ -664,6 +720,32 @@ in-process to the leader, at its address in `RAFT_PEER_HTTP_ADDRS` or the one it
 node of the cluster still runs a release before v0.7.0, topic operations answer
 `503` `feature_unavailable`; they turn on by themselves at
 [cluster version](docs/upgrading.md#the-cluster-version) 1.
+
+#### List the topics
+
+An admin, or a token with `codeq:queues:read`, can page through the topics of its
+tenant in the order of their names:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/topics?limit=50' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+The response is `{"topics":[…],"nextCursor":"…"}`, with every topic as `GET` of it
+returns it, `version` included. Pass `cursor=<nextCursor>` to get the next page
+until `nextCursor` is absent. `limit` defaults to 100 (max 500). Another parameter,
+or one that is given twice, answers `400` `invalid_request`.
+
+You can create and delete topics while a client goes from page to page. A topic that
+is there all the time is on exactly one page.
+
+A node of a cluster answers with its own copy of the catalog. That of a follower is
+a moment behind the leader, and further behind for as long as the two are cut off
+from each other. The listing of a follower can therefore miss a topic that was just
+created, still have one that was deleted, and show the policy before a change. When
+that matters, ask the leader of the first shard: `GET /v1/codeq/raft/status` names it
+under `shardIdx` 0. A node that has to load a snapshot first, because it was away for
+long, answers `503` `leader_unavailable` until it has the whole catalog.
 
 ### Limit how much of a queue runs at once
 
@@ -950,8 +1032,8 @@ leaves no record.
 
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. The
-[Go SDK](#go-sdk) has a client for each side, and the protocol is in the proto files
-under [`pkg/api`](pkg/api).
+[Go SDK](#go-sdk) has a client for each side, and [docs/streams.md](docs/streams.md)
+is for clients in other languages.
 
 ## Configuration
 
@@ -1108,6 +1190,7 @@ and topology, not throughput — measure each candidate on your own workload.
 
 ```text
 api/openapi/          the HTTP API as an OpenAPI 3.1 document
+api/proto/            the protocols of the gRPC streams
 cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
@@ -1116,19 +1199,19 @@ internal/             unexported packages
   certs/              loads the certificates of the listeners and follows their files
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics, the audit trail, the members of a cluster, raising the cluster version)
+  application/        use-cases (schedules, topics, callbacks, the audit trail, the members of a cluster, raising the cluster version)
   leaderforward/      sends a request to the leader, and says who is asking
   peerversion/        asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, topics, schedules, audit, cluster, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, topics, schedules, callbacks, audit, cluster, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks
-  storage/adapter/pebble/  Pebble persistence: tasks, results, topics, schedules, audit records
+  storage/adapter/pebble/  Pebble persistence: tasks, results, callbacks, topics, schedules, audit records
   storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
@@ -1217,7 +1300,8 @@ has 43 pages across six sections:
   harness.
 
 The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
-server to: [docs/api.md](docs/api.md) says where to get it and how to read it.
+server to: [docs/api.md](docs/api.md) says where to get it and how to read it. The
+gRPC streams are in [docs/streams.md](docs/streams.md).
 
 The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as

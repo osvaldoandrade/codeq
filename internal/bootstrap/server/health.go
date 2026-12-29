@@ -40,7 +40,7 @@ func registerHealth(app *Application) {
 
 // version is the body of GET /version.
 func (app *Application) version() healthhttp.Version {
-	v := healthhttp.Version{Info: buildinfo.Get()}
+	v := healthhttp.Version{Info: buildinfo.Get(), Streams: app.Streams}
 	if app.ClusterReport != nil {
 		// An Application assembled by hand belongs to no cluster.
 		v.Report = app.ClusterReport()

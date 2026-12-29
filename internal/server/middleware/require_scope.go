@@ -5,15 +5,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
-	// adminRole is the role of a token that administers its tenant.
-	adminRole = "ADMIN"
-
 	// allTenantsParam is the query parameter that asks a route to answer for
 	// every tenant.
 	allTenantsParam = "allTenants"
@@ -117,7 +115,7 @@ func holdsScope(c *gin.Context, scope string) bool {
 // isAdmin reports whether the caller administers its tenant: by the scope
 // codeq:admin or by its role, as AuthMiddleware resolved it.
 func isAdmin(c *gin.Context) bool {
-	return producerClaims(c).HasScope(auth.ScopeAdmin) || c.GetString("userRole") == adminRole
+	return producerClaims(c).HasScope(auth.ScopeAdmin) || c.GetString("userRole") == authclaims.AdminRole
 }
 
 // producerClaims returns the claims AuthMiddleware accepted, or nil. A nil

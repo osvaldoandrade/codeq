@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -23,9 +23,11 @@ type claimingBackend struct {
 
 func (b *claimingBackend) AwaitTask(_, _ context.Context, workerID string, commands []domain.Command, _ int, tenantID string) (*domain.Task, error) {
 	n := len(b.claimed) + 1
+	// Every other lease ends within a second, as the one of a task with a deadline.
+	leases := []string{"2026-01-01T00:00:%02d.000000001Z", "2026-01-01T00:00:%02dZ"}
 	task := &domain.Task{
 		ID: fmt.Sprintf("t%d", n), Command: commands[0], TenantID: tenantID, WorkerID: workerID,
-		LeaseUntil: fmt.Sprintf("2026-01-01T00:00:%02dZ", n), Attempts: n, Deferrals: n + 1,
+		LeaseUntil: fmt.Sprintf(leases[n%2], n), Attempts: n, Deferrals: n + 1,
 	}
 	b.claimed = append(b.claimed, task)
 	b.onClaim()
@@ -50,9 +52,9 @@ func (b *claimingBackend) ReleaseClaims(_ context.Context, claimed []*domain.Tas
 func claimOverStream(ctx context.Context, t *testing.T, backend *claimingBackend, count int32, refuse error) *scriptedStream {
 	t.Helper()
 	claims := &auth.Claims{Subject: "w", Scopes: []string{"codeq:claim"}, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "local-tenant"}}
-	stream := &scriptedStream{ctx: ctx, refuse: refuse, events: []*workerpb.WorkerEvent{
-		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"render"}, Count: count}}},
+	stream := &scriptedStream{ctx: ctx, refuse: refuse, events: []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "tok"}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"render"}, Count: count}}},
 	}}
 	err := New(backend, nil, mapValidator{"tok": claims}, nil, 60).Stream(stream)
 	if err != nil && !errors.Is(err, context.Canceled) {

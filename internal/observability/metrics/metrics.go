@@ -16,6 +16,10 @@ const labelOutcome = "outcome"
 
 const labelReason = "reason"
 
+// stateLabel is the bounded state label shared by several vectors; each vector
+// documents its fixed value set.
+const stateLabel = "state"
+
 var (
 	// AbsoluteIdentityUsage tracks accepted tasks and their no-payload replay metadata.
 	AbsoluteIdentityUsage = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "absolute_identity_usage", Help: "Accepted absolute task identities and replay tombstones held per shard."}, []string{shardLabel})

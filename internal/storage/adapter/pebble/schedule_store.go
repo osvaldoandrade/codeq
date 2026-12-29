@@ -133,6 +133,12 @@ func (s *ScheduleStore) List(ctx context.Context, tenantID string) ([]schedule.S
 	return s.scan([]byte(scheduleKeyPrefix+tenantID+"."), func([]byte) bool { return true })
 }
 
+// ListPage returns one page of the schedules of a tenant (catalogPage).
+func (s *ScheduleStore) ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error) {
+	schedules, next, err := catalogPage(ctx, s.db, scheduleKeyPrefix, tenantID, limit, cursor, decodeStored)
+	return schedule.Page{Schedules: schedules, NextCursor: next}, err
+}
+
 // Delete removes a schedule idempotently. Followers are rejected even when
 // the key is absent so they never acknowledge a local write.
 func (s *ScheduleStore) Delete(ctx context.Context, tenantID, name string) error {
@@ -256,14 +262,20 @@ func (s *ScheduleStore) read(id string) (schedule.Schedule, bool, error) {
 	if err != nil {
 		return schedule.Schedule{}, false, fmt.Errorf("read schedule %q: %w", id, err)
 	}
-	sc, err := decodeSchedule(payload)
+	sc, err := decodeStored(id, payload)
+	return sc, err == nil, err
+}
+
+// decodeStored decodes the record that is stored for the schedule with id.
+func decodeStored(id string, record []byte) (schedule.Schedule, error) {
+	sc, err := decodeSchedule(record)
 	if err != nil {
-		return schedule.Schedule{}, false, fmt.Errorf("decode schedule %q: %w", id, err)
+		return schedule.Schedule{}, fmt.Errorf("decode schedule %q: %w", id, err)
 	}
 	if sc.ScheduleID != id {
-		return schedule.Schedule{}, false, fmt.Errorf("decode schedule %q: stored identity does not match key", id)
+		return schedule.Schedule{}, fmt.Errorf("decode schedule %q: stored identity does not match key", id)
 	}
-	return sc, true, nil
+	return sc, nil
 }
 
 // scan decodes the schedules under prefix whose stored record is wanted.

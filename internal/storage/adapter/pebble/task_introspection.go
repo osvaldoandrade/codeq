@@ -217,7 +217,7 @@ func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 		if !task.Status.Finished() || task.FinishedAt != nil && db.indexesRetention() {
 			continue // it goes on, or it goes by the finished index (retention.go)
 		}
-		if err := stageRemoval(b, &task); err != nil {
+		if err := db.stageRemoval(b, &task); err != nil {
 			return 0, err
 		}
 		dropped = append(dropped, hit.id)

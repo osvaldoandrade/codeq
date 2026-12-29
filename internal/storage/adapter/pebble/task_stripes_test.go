@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -75,7 +77,12 @@ type changeFixture struct {
 
 func newChangeFixture(t *testing.T) *changeFixture {
 	t.Helper()
-	counted := newCountFixture(t)
+	return changeFixtureOn(t, openTestDB(t))
+}
+
+func changeFixtureOn(t *testing.T, db *DB) *changeFixture {
+	t.Helper()
+	counted := countFixtureOn(db)
 	counted.reaper.now = counted.repo.clock
 	results := NewResultRepository(counted.db, time.UTC)
 	results.clock = counted.repo.clock
@@ -238,10 +245,11 @@ var (
 	}}
 )
 
-// retention returns the retention entries of a task.
+// retention returns the retention entries of a task, also while the state of the
+// store is being replaced.
 func (f *changeFixture) retention(id string) [][]byte {
 	lower, upper := PrefixTTL()
-	it, err := f.db.Iter(lower, upper)
+	it, err := f.db.Raw().NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
 	if err != nil {
 		panic(err)
 	}
@@ -279,13 +287,14 @@ func (f *changeFixture) overdue(task *domain.Task) []byte {
 	return KeyDelayed(task.Command, countTenant, unixSeconds(f.repo.now())-1, task.ID)
 }
 
-// taskStates are the states a task is changed from, and what can happen to it
-// there.
-var taskStates = []struct {
+// taskState is a state a task is changed from, and what can happen to it there.
+type taskState struct {
 	name    string
 	enter   func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task
 	changes []change
-}{
+}
+
+var taskStates = []taskState{
 	{
 		"its lease has run out",
 		func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task {
@@ -386,6 +395,10 @@ var givesWay = map[string]func(*changeFixture, changed) error{
 	purgeReady.name:   doNothing,
 	purgeDelayed.name: doNothing,
 	purgeDead.name:    doNothing,
+	// Of two attempts to deliver the same callback one counts.
+	deliverIt.name:  doNothing,
+	postponeIt.name: doNothing,
+	giveUpIt.name:   doNothing,
 }
 
 func doNothing(*changeFixture, changed) error { return nil }
@@ -431,8 +444,14 @@ func (f *changeFixture) entries(t *testing.T, task changed) []string {
 }
 
 // describe tells the state of a task and what the store and the lease table
-// keep about it, and whether a task that waits can be claimed.
+// keep about it, whether a task that waits can be claimed, and what the outbox
+// holds, which is empty then.
 func (f *changeFixture) describe(t *testing.T, task changed) string {
+	t.Helper()
+	return fmt.Sprintf("%s, callbacks %q", f.describeTask(t, task), takeCallbacks(t, f.db))
+}
+
+func (f *changeFixture) describeTask(t *testing.T, task changed) string {
 	t.Helper()
 	_, leased := f.db.Leases.Get(task.id)
 	routed, err := f.repo.QueueStats(context.Background(), deadLettersOf(task.cmd), countTenant)
@@ -464,38 +483,45 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 // state in which both are possible. Task, index entries, lease and answers must
 // come out as if one had run after the other, in either order. It does so while
 // the store keeps the finished index and the attempt logs, and while it does not
-// yet, and also where every queue has a dead-letter topic.
+// yet, and also where every queue has a dead-letter topic and every task a
+// webhook. The end of a task has one callback then, whoever brings it about.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	t.Parallel()
-	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t)) })
+	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t), taskStates) })
 	t.Run("with the finished index", func(t *testing.T) {
 		f := newFinishFixture(t)
-		testTwoChangesOfATask(t, f)
+		testTwoChangesOfATask(t, f, taskStates)
 		checkFinishedIndex(t, f.db)
 	})
-	t.Run("with dead-letter topics", func(t *testing.T) {
-		f := newFinishFixture(t)
-		enforcePolicies(f.db)
-		f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
-			topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
-			if !strings.HasSuffix(name, string(deadLettersOf(""))) {
-				topic.Policy.DeadLetterTopicRef = string(deadLettersOf(domain.Command(name)))
-			}
-			return topic, nil
-		}))
-		testTwoChangesOfATask(t, f)
-		checkFinishedIndex(t, f.db)
-	})
+	// A store for each state, because whoever looks for the callbacks of a task reads
+	// past the ones of all tasks before it.
+	for _, state := range append(callbackStates, taskStates...) {
+		t.Run("with dead-letter topics and callbacks, "+state.name, func(t *testing.T) {
+			f := newFinishFixture(t)
+			enforcePolicies(f.db)
+			f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
+				topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
+				if !strings.HasSuffix(name, string(deadLettersOf(""))) {
+					topic.Policy.DeadLetterTopicRef = string(deadLettersOf(domain.Command(name)))
+				}
+				return topic, nil
+			}))
+			f.webhook = endingHook
+			f.db.SetCallbackOutbox(func() bool { return true })
+			testTwoChangesOfATask(t, f, []taskState{state})
+			checkFinishedIndex(t, f.db)
+		})
+	}
 }
 
 // deadLettersOf is the queue that gets the dead letters of cmd.
 func deadLettersOf(cmd domain.Command) domain.Command { return cmd + "-dlq" }
 
-func testTwoChangesOfATask(t *testing.T, f *changeFixture) {
+func testTwoChangesOfATask(t *testing.T, f *changeFixture, states []taskState) {
 	t.Helper()
 	t.Parallel()
 	f.stopTime()
-	for _, from := range taskStates {
+	for _, from := range states {
 		t.Run(from.name, func(t *testing.T) {
 			// run brings a new task into the state and changes it twice.
 			run := func(first, second change, how func(db *DB, first, second func() error) (error, error)) outcome {

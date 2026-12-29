@@ -99,6 +99,28 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
 
+## Callbacks
+
+A [callback](callbacks.md) tells the producer of a task how it has ended.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_callbacks{shard,state}` | How many callbacks are `pending`, which are still being sent, and `failed`, which were given up |
+| `codeq_callback_oldest_pending_age_seconds{shard}` | How long ago the task ended whose callback has waited longest, 0 when none is pending |
+| `codeq_callback_attempts_total{outcome}` | The attempts: `delivered`, `rejected` when the receiver answered with another status than `2xx`, `unanswered` when there was no answer, and `refused` when the outbound policy does not allow the destination |
+| `codeq_webhook_deliveries_total{kind="task_result",command,outcome}` | The callbacks that ended: `success` when they have arrived, `failure` when they were given up |
+
+Only the node that leads a shard reports the first two. It counts the callbacks every
+15 seconds.
+
+- An attempt that fails is repeated, for a day by default, so it says little on its
+  own. When a receiver is down, the age grows, and the callbacks to others go out as
+  before.
+- A `failure` comes at the end of that day. `failed` is the number of callbacks that
+  somebody can [have sent again](callbacks.md#callbacks-that-did-not-arrive).
+- Below [cluster version](upgrading.md#the-cluster-version) 4 the callbacks are kept in
+  memory, and only the last of these metrics has them.
+
 ## What the server removes by itself
 
 `codeq_reaper_ticks_total{sweep,outcome}` counts the runs of the loops that clean up
@@ -107,8 +129,8 @@ behind the tasks. Only the node that leads a shard cleans it up.
 | `sweep` | What it removes |
 |---|---|
 | `lease` | Leases that have run out. Their tasks go back to the queue or to the dead letters |
-| `ttl` | Tasks that are past their [deadline](absolute-expiry.md), and those that a release before v0.7.0 has finished |
-| `retention` | Finished tasks and their results, once their [retention](../README.md#queue-topic-administration) is over |
+| `ttl` | Tasks that are past their [deadline](absolute-expiry.md), with what their [callbacks](callbacks.md) say about them, and those that a release before v0.7.0 has finished |
+| `retention` | Finished tasks with their results and the callbacks that were given up, once their [retention](../README.md#queue-topic-administration) is over |
 | `idempotency` | The [idempotency keys](../README.md#repeat-a-create-safely) of tasks that are gone |
 | `audit` | Records of the [audit trail](audit.md) that are old enough |
 
@@ -347,6 +369,22 @@ queue is paused.
 
 More than a fifth of the callbacks that tell producers of a command about finished
 tasks fail. The receiver is down, too slow, or refuses them.
+
+A `task_result` counts when the server gives it up, up to a day after the first
+attempt. The log then has a line with the event `codeq_callback_given_up`, and you can
+[have the callback sent again](callbacks.md#callbacks-that-did-not-arrive).
+
+### CodeqCallbacksLate
+
+The producer of a task still does not know how it has ended, more than 15 minutes later.
+The receiver of its callback is down, or refuses it, or more callbacks come than it takes.
+Nothing is lost yet: the server goes on [for a day](callbacks.md#attempts) by default.
+`GET /v1/codeq/admin/callbacks?state=pending` lists the callbacks of a tenant that wait,
+with the reason of the last attempt. A receiver that is back has all of them within half
+an hour.
+
+If the receivers belong to others, one that is gone for good keeps this alert on. Raise
+the threshold then.
 
 ### CodeqSchedulesMissed
 

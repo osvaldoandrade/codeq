@@ -415,6 +415,7 @@ func (r *TaskRepository) stageDelete(b *pebbledb.Batch, task *domain.Task) error
 		b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil),
 		b.Delete(KeyInprog(task.Command, task.TenantID, task.ID), nil),
 		stageUnlist(b, task),
+		r.db.stageForgetCallbacks(b, task),
 		// A waiting task that holds its deduplication key (ADR 0004)
 		// releases it here. A create would already treat the key as free
 		// once the body is gone, but nothing else ever removes the mapping.

@@ -1,0 +1,262 @@
+// Package codeq.producer.v1 is the stream on which producers create tasks.
+//
+// A producer opens one long-lived stream and says Hello. From then on it creates
+// tasks on that stream, so its token is checked once and not with every request.
+// It need not wait for an answer before it sends the next create: each one has a
+// number, and the server answers with that number.
+//
+// A release adds messages and fields to this package and changes none (ADR
+// 0017). A producer therefore ignores an event and a field it does not know.
+//
+// The reserved numbers are those of fields of producerpb, which was the name of
+// this package before v0.9.0.
+syntax = "proto3";
+
+package codeq.producer.v1;
+
+option go_package = "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1;producerv1";
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// ---------------- Service ----------------
+
+service ProducerStream {
+  // Stream is one long-lived connection of a producer. The first message is a
+  // Hello, which has to come within 10 seconds. The server answers it with a
+  // HelloAck. After that the producer sends its creates, and the server answers
+  // each one once its task is stored or refused.
+  //
+  // The answers can come in another order than the creates; seq tells which one an
+  // answer belongs to. The producer has to read while it sends. The server works
+  // on a limited number of its messages at a time, and takes no more of them while
+  // their answers wait to be read.
+  //
+  // When a stream ends, a create without an answer may have been stored or not.
+  // Repeat it on the next stream only with the same task_id or idempotency_key,
+  // which gives back the task that exists.
+  //
+  // When the server refuses the Hello, or its node leads no shard, it ends the
+  // stream with a status that has a Refusal in its details. Any other end has none:
+  // the node stops (UNAVAILABLE, after a Drain) or is no member of its cluster
+  // (UNAVAILABLE), the Hello came too late (DEADLINE_EXCEEDED), a message is larger
+  // than the server takes (RESOURCE_EXHAUSTED), or the connection broke. The producer
+  // opens another stream then. After UNAVAILABLE it does so on a new connection: a
+  // stream on the old one comes to the same node again, and a node that was removed
+  // from its cluster refuses it for as long as it runs.
+  rpc Stream(stream ProducerEvent) returns (stream ServerEvent);
+}
+
+// ProducerEvent is a message from the producer to the server.
+message ProducerEvent {
+  oneof event {
+    Hello hello = 1;
+    CreateTask create = 2;
+    CreateTaskBatch create_batch = 3;
+    CancelTask cancel = 5;
+  }
+}
+
+// ServerEvent is a message from the server to the producer.
+message ServerEvent {
+  oneof event {
+    HelloAck hello_ack = 1;
+    CreateAck create_ack = 2;
+    ServerError error = 3;
+    CreateAckBatch create_ack_batch = 4;
+    Drain drain = 5;
+    CancelAck cancel_ack = 7;
+  }
+}
+
+// ---------------- Producer to server ----------------
+
+// Hello is the first message of every stream, and only the first. The server
+// checks the token and answers with a HelloAck, or it ends the stream:
+//
+//   - with UNAUTHENTICATED when the token is not valid;
+//   - with PERMISSION_DENIED when it is valid and does not allow a producer stream.
+//     The message says why. Another token of the same kind does not help;
+//   - with UNAVAILABLE when the server cannot check it at the moment;
+//   - with DEADLINE_EXCEEDED when no Hello has come for ten seconds. That is about
+//     the time and not about the message: the same Hello can succeed on another
+//     stream.
+//
+// Every task of the stream belongs to the tenant of the token.
+message Hello {
+  string token = 1;
+}
+
+// CreateTask creates one task.
+message CreateTask {
+  // seq is a number the producer chooses, another one for each create and each
+  // cancel of the stream. The ack has it.
+  uint64 seq = 1;
+  string command = 2;
+  // payload is the JSON value the worker gets. The server stores it as it is.
+  bytes payload = 3;
+  int32 priority = 4;
+  // webhook is the URL that gets the result of the task.
+  string webhook = 5;
+  // max_attempts is how many times the task is delivered at most. 0 means the
+  // default of the server.
+  int32 max_attempts = 6;
+  // idempotency_key makes a repeated create return the task of the first one.
+  string idempotency_key = 7;
+  // run_at and delay_seconds say when the task can be claimed: at a time, or that
+  // long after its creation. Set at most one. Without either it is at once.
+  google.protobuf.Timestamp run_at = 8;
+  int32 delay_seconds = 9;
+  // trace_parent and trace_state are the W3C trace context the task belongs to,
+  // spelled like the headers traceparent and tracestate. The worker and the
+  // result callback continue that trace. A trace_parent that is not valid counts
+  // as absent, and so does a trace_state without one.
+  string trace_parent = 10;
+  string trace_state = 11;
+  // deduplication_key collapses this create into a task of the same tenant,
+  // command and key that still waits to be claimed (ADR 0004). Exclusive
+  // with idempotency_key.
+  string deduplication_key = 12;
+  // task_id, when set, is the ID the client chose for this task (ADR 0008).
+  // Exclusive with idempotency_key and deduplication_key.
+  string task_id = 13;
+  // expires_at is the absolute deadline of the task. Only a topic with such
+  // deadlines takes one (docs/absolute-expiry.md).
+  google.protobuf.Timestamp expires_at = 14;
+  // max_deferrals bounds how often the task may be given back unused before
+  // giving it back counts as a delivery. 0 means the default of the server.
+  int32 max_deferrals = 15;
+  // metadata is stored with the task and returned to every reader and worker:
+  // at most 16 entries, keys of 1 to 64 characters from [A-Za-z0-9._:@+-] and
+  // values of at most 256 bytes. Keys that start with "codeq." are reserved for
+  // the server.
+  map<string, string> metadata = 16;
+  // concurrency_key is what the task has in common with other tasks of the tenant
+  // and the command, of which only so many may be in progress at once (ADR 0021):
+  // 1 to 128 characters, by the rule for task_id. idempotency_key and
+  // deduplication_key count within it.
+  string concurrency_key = 17;
+  // concurrency_limit is how many that are, from 1 to 10000. 0 means what the
+  // topic says, or 1. It needs a concurrency_key.
+  int32 concurrency_limit = 18;
+}
+
+// CreateTaskBatch creates several tasks with one message, in their order. The
+// server writes them together, with one write for each shard, so a batch takes
+// about as long as a single create. It answers all of them with one
+// CreateAckBatch. A create that is refused does not affect the others. When a
+// write fails, all the creates in it get the same answer.
+message CreateTaskBatch {
+  repeated CreateTask tasks = 1;
+}
+
+// CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
+// task that waits ends CANCELLED at once. The worker of one that is in progress is
+// told and decides how it ends. A task that has ended is refused with the code
+// task_already_finished. Whoever may create a task may cancel it, and so may a token
+// with the scope codeq:tasks:cancel.
+//
+// Send the cancel of a task after the ack of its create: the server works on
+// several messages at a time.
+message CancelTask {
+  uint64 seq = 1; // see CreateTask
+  string task_id = 2;
+  // reason is for the worker and for whoever reads the task, in at most 1024 bytes.
+  string reason = 3;
+}
+
+// ---------------- Server to producer ----------------
+
+// Refusal says why a message did not do what it asked for.
+message Refusal {
+  // code is the error code that the HTTP API has for the same failure
+  // (docs/errors.md), for example task_id_conflict. It keeps its spelling and its
+  // meaning, so match on it.
+  string code = 1;
+  // message says the same in words, for people. It may change in any release.
+  string message = 2;
+  // retry_after is how long to wait before the same message may succeed. It is
+  // there when the server has done nothing and the reason passes by itself, like
+  // the header Retry-After of the HTTP API.
+  google.protobuf.Duration retry_after = 3;
+}
+
+// HelloAck says who the producer is for the server.
+message HelloAck {
+  string tenant_id = 1;
+  string subject = 2;
+  // max_message_bytes is the size of the largest message that the server takes. A
+  // larger one ends the stream with the status RESOURCE_EXHAUSTED.
+  int64 max_message_bytes = 3;
+}
+
+// CreateAck answers the CreateTask with the same seq. ok=false comes with the
+// refusal that says why, as in every ack.
+message CreateAck {
+  reserved 4, 5;
+  uint64 seq = 1;
+  bool ok = 2;
+  // task_id is the ID of the task, also of one that existed already.
+  string task_id = 3;
+  Refusal refusal = 15;
+}
+
+// CreateAckBatch answers one CreateTaskBatch, with an ack for each create in the
+// same order.
+message CreateAckBatch {
+  repeated CreateAck acks = 1;
+}
+
+// CancelAck answers the CancelTask with the same seq and says how the task is then.
+message CancelAck {
+  uint64 seq = 1;
+  bool ok = 2;
+  string task_id = 3;
+  // status is CANCELLED, or IN_PROGRESS when a worker holds the task and decides
+  // how it ends.
+  string status = 4;
+  // cancel_requested_at is when somebody first asked to cancel the task while a
+  // worker held it. A task that waited has none.
+  google.protobuf.Timestamp cancel_requested_at = 5;
+  Refusal refusal = 15; // see CreateAck
+}
+
+// Drain says that this node wants no more messages from the stream: it stops soon,
+// or it no longer serves this cluster. A node that stops says it to the producers
+// only when its workers have left: until then no other node takes new tasks. The
+// server sends it once for a stream, and takes and answers what comes until the
+// stream ends.
+//
+// The producer closes its side when it has the answers to what it has sent, and
+// sends what comes next on a stream to another node. The server ends the stream too,
+// with the status UNAVAILABLE: when every message has its answer and the producer
+// has been silent for a second, and otherwise when grace_seconds are over.
+message Drain {
+  // grace_seconds is how long the server keeps the stream open at most.
+  int32 grace_seconds = 1;
+  // leader_addr is there when another node leads already: where that one takes the
+  // streams of producers, like the one of ServerError. The producer goes there at
+  // once. A node that stops gives its lead away only when its streams have ended, so
+  // the field is empty then.
+  string leader_addr = 2;
+}
+
+// ServerError is a failure that no other event reports. The code of its refusal
+// tells which one:
+//   - "invalid_request": the server does not know the event it got, or that was a
+//     second Hello. The stream goes on.
+//   - "not_leader": this node of the cluster stores no tasks, because it leads none
+//     of its shards. The event comes in place of a HelloAck, or later when the node
+//     has lost its last shard, and the stream ends with the status UNAVAILABLE.
+//     Another node takes the tasks. What the producer has sent and got no answer to
+//     was not done.
+message ServerError {
+  reserved 1, 2;
+  // leader_addr comes with "not_leader" when this node knows it: the address,
+  // host:port, at which the leader takes the streams of producers. The producer need
+  // not wait before it goes there. It is a hint: a producer that gets none, or that
+  // cannot reach it, tries the addresses that it was given, and waits for the
+  // retry_after of the refusal before it comes back to one that has sent it away.
+  string leader_addr = 3;
+  Refusal refusal = 15;
+}

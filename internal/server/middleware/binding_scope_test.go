@@ -35,7 +35,8 @@ const (
 	tokLegacyProducer = "legacy-producer"
 	tokLegacyWorker   = "legacy-worker"
 	pathTask1         = routeTasks + "/t1"
-	pathTopic         = "/v1/codeq/admin/topics/cflow-executar"
+	pathAdminTopics   = "/v1/codeq/admin/topics"
+	pathTopic         = pathAdminTopics + "/cflow-executar"
 )
 
 const (
@@ -120,11 +121,13 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	anyAuth.GET("/raft/status", ok)
 	admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
 	admin(OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))).GET("/queues", ok)
-	admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage)).GET("/queues/:command", ok)
+	topicReads := admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
+	topicReads.GET("/topics", ok)
+	topicReads.GET("/topics/:topicName", ok)
+	topicReads.GET("/queues/:command", ok)
 	admin(RequireScope(auth.ScopeDLQManage)).POST("/tasks/cleanup", ok)
 	topics := admin(RequireScope(auth.ScopeTopicsManage))
 	topics.PUT("/topics/:topicName", ok)
-	topics.GET("/topics/:topicName", ok)
 	topics.DELETE("/topics/:topicName", ok)
 	return f
 }
@@ -170,6 +173,7 @@ var bindingRouteMatrix = []routeCase{
 	{http.MethodGet, "/v1/codeq/admin/queues", http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodPost, "/v1/codeq/admin/tasks/cleanup", http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodGet, "/v1/codeq/admin/queues/cflow-executar", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodGet, pathAdminTopics, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodPut, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodGet, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodDelete, pathTopic, http.StatusForbidden, http.StatusUnauthorized},

@@ -232,7 +232,7 @@ func (o *Operation) CheckResponse(status int, header http.Header, body []byte) e
 	if response == nil {
 		return fmt.Errorf("%s has no answer with the status %d", o.ID, status)
 	}
-	errs := response.checkHeaders(header)
+	errs := checkHeaders(response.Headers, header, response.mediaType())
 	switch {
 	case response.Body != nil:
 		errs = append(errs, response.Body.check(body))
@@ -244,12 +244,27 @@ func (o *Operation) CheckResponse(status int, header http.Header, body []byte) e
 	return errors.Join(errs...)
 }
 
-// checkHeaders reports each header that is missing, malformed or not described.
-func (r *Response) checkHeaders(header http.Header) []error {
+// CheckDelivery returns what is wrong with a request that the server has sent to a
+// webhook, or nil when it fits.
+func (o *Operation) CheckDelivery(header http.Header, body []byte) error {
+	headers := slices.DeleteFunc(slices.Clone(o.Parameters), func(p *Parameter) bool { return p.In != "header" })
+	also := []string{"Accept-Encoding", "User-Agent"} // the client of Go sends those
+	if slices.ContainsFunc(o.Security, func(kinds map[string][]string) bool { return len(kinds) > 0 }) {
+		also = append(also, "Authorization") // in OpenAPI a kind of token is no parameter
+	}
+	errs := checkHeaders(headers, header, mediaType, also...)
+	return errors.Join(append(errs, o.Request.check(body))...)
+}
+
+// checkHeaders reports each header that is missing, malformed or not described. want
+// is the media type of the body, or "", and also names headers that need no mention.
+func checkHeaders(headers []*Parameter, header http.Header, want string, also ...string) []error {
 	var errs []error
-	want := r.mediaType()
 	described := map[string]bool{"Content-Length": true, contentType: want != "", "Connection": true}
-	for _, h := range r.Headers {
+	for _, name := range also {
+		described[name] = true
+	}
+	for _, h := range headers {
 		described[http.CanonicalHeaderKey(h.Name)] = true
 		if value := header.Get(h.Name); value != "" {
 			errs = append(errs, h.check(value))

@@ -12,12 +12,14 @@ import (
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
+	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
@@ -45,6 +47,7 @@ type Application struct {
 	Scheduler         services.SchedulerService
 	Results           services.ResultsService
 	Queues            *queuesapp.Service
+	Callbacks         *callbacksapp.Service
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service
 	Audit             *auditapp.Trail
@@ -91,6 +94,8 @@ type Application struct {
 	// on with it.
 	CheckMember  func() error
 	CheckServing func() error
+	// Streams is what GET /version says about where this node takes streams.
+	Streams peerversion.Streams
 	// Fatal receives an error when the node can no longer run and the
 	// process has to stop: it met the state of another cluster, or its build
 	// cannot apply what the cluster has moved on to.

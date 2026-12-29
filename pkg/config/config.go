@@ -77,6 +77,7 @@ type Config struct {
 	ResultWebhookMaxAttempts        int             `yaml:"resultWebhookMaxAttempts"`
 	ResultWebhookBaseBackoffSeconds int             `yaml:"resultWebhookBaseBackoffSeconds"`
 	ResultWebhookMaxBackoffSeconds  int             `yaml:"resultWebhookMaxBackoffSeconds"`
+	ResultWebhookWindowSeconds      int             `yaml:"resultWebhookWindowSeconds"`
 	RateLimit                       RateLimitConfig `yaml:"rateLimit"`
 	Raft                            RaftConfig      `yaml:"raft"`
 	TLS                             TLSConfig       `yaml:"tls"`
@@ -100,6 +101,15 @@ type Config struct {
 	// events, server acks asynchronously by seq. Phase 3 of the
 	// throughput refactor.
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
+
+	// WorkerStreamAdvertiseAddr and ProducerStreamAdvertiseAddr are the
+	// addresses, host:port, at which clients reach the streams of this node when
+	// something stands in between, such as a proxy. While this node leads a Raft
+	// cluster the other ones send the clients of their own streams there. Without
+	// them they name the host at which they reach this node over HTTP, and the port
+	// it listens on.
+	WorkerStreamAdvertiseAddr   string `yaml:"workerStreamAdvertiseAddr"`
+	ProducerStreamAdvertiseAddr string `yaml:"producerStreamAdvertiseAddr"`
 
 	// superfluous are the settings to delete that only the loader can see: the
 	// removed ones that it found and ignored, and the deprecated ones that go
@@ -371,6 +381,8 @@ func applyServerEnv(env *environment, c *Config) {
 	env.boolean(&c.DevAllowRoleHeader, "DEV_ALLOW_ROLE_HEADER")
 	env.text(&c.WorkerStreamAddr, "WORKER_STREAM_ADDR")
 	env.text(&c.ProducerStreamAddr, "PRODUCER_STREAM_ADDR")
+	env.text(&c.WorkerStreamAdvertiseAddr, "WORKER_STREAM_ADVERTISE_ADDR")
+	env.text(&c.ProducerStreamAdvertiseAddr, "PRODUCER_STREAM_ADVERTISE_ADDR")
 }
 
 // LeadersTogether resolves KeepLeadersTogether: true while it is not set.
@@ -447,6 +459,7 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
 	env.integer(&c.ResultWebhookMaxBackoffSeconds, "RESULT_WEBHOOK_MAX_BACKOFF_SECONDS")
+	env.integer(&c.ResultWebhookWindowSeconds, "RESULT_WEBHOOK_WINDOW_SECONDS")
 }
 
 // applyDefaults fills every setting the file and the environment left empty.
@@ -523,16 +536,24 @@ func applyDefaults(c *Config) {
 	if c.AbsoluteIdentityBudget == 0 {
 		c.AbsoluteIdentityBudget = 1_000_000
 	}
-	if c.ResultWebhookMaxAttempts <= 0 {
-		c.ResultWebhookMaxAttempts = 5
-	}
+	applyCallbackDefaults(c)
+	applyRateLimitDefaults(c)
+}
+
+// applyCallbackDefaults gives a callback a day to arrive (ADR 0026). The attempts
+// have no limit of their own then, which 0 says, and the longest pause keeps them
+// below a hundred.
+func applyCallbackDefaults(c *Config) {
+	c.ResultWebhookMaxAttempts = max(c.ResultWebhookMaxAttempts, 0)
 	if c.ResultWebhookBaseBackoffSeconds <= 0 {
 		c.ResultWebhookBaseBackoffSeconds = 2
 	}
 	if c.ResultWebhookMaxBackoffSeconds <= 0 {
-		c.ResultWebhookMaxBackoffSeconds = 60
+		c.ResultWebhookMaxBackoffSeconds = 1800
 	}
-	applyRateLimitDefaults(c)
+	if c.ResultWebhookWindowSeconds <= 0 {
+		c.ResultWebhookWindowSeconds = 86_400
+	}
 }
 
 // Validate reports every setting the server cannot run with, joined in one
@@ -596,7 +617,44 @@ func validateListeners(c *Config) []error {
 			errs = append(errs, &ValueError{Key: a.key, Problem: fmt.Sprintf("%q %s", a.addr, problem)})
 		}
 	}
+	return append(errs, validateAdvertised(c)...)
+}
+
+// validateAdvertised checks the addresses that clients are sent to. They dial them
+// as they are, from machines that may know no names of ports.
+func validateAdvertised(c *Config) []error {
+	var errs []error
+	for _, s := range []struct{ key, addr, listener, listens string }{
+		{"workerStreamAdvertiseAddr", c.WorkerStreamAdvertiseAddr, "workerStreamAddr", c.WorkerStreamAddr},
+		{"producerStreamAdvertiseAddr", c.ProducerStreamAdvertiseAddr, "producerStreamAddr", c.ProducerStreamAddr},
+	} {
+		addr := strings.TrimSpace(s.addr)
+		if addr == "" {
+			continue
+		}
+		if problem := advertisedProblem(addr); problem != "" {
+			errs = append(errs, &ValueError{Key: s.key, Problem: fmt.Sprintf("%q %s", addr, problem)})
+		}
+		if strings.TrimSpace(s.listens) == "" {
+			errs = append(errs, &ValueError{Key: s.key, Problem: "needs " + s.listener + ": without it this node takes no such streams"})
+		}
+	}
 	return errs
+}
+
+// advertisedProblem says why no client can connect to addr.
+func advertisedProblem(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.TrimSpace(host) != host {
+		return "is not host:port"
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		return "is a wildcard address, which leads clients nowhere"
+	}
+	if number, err := strconv.Atoi(port); err != nil || number < 1 || number > maxPort {
+		return "has an invalid port"
+	}
+	return ""
 }
 
 // listenerProblem says why no server can listen on addr. Whether this one can,
@@ -653,7 +711,7 @@ func missingInProd(c *Config) []error {
 	)
 	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
 	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
-	webhooks := c.ResultWebhookMaxAttempts > 0
+	webhooks := c.ResultWebhookWindowSeconds > 0
 	var errs []error
 	for _, setting := range []struct {
 		needed     bool

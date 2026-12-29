@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -96,11 +97,11 @@ func TestProgressControllerRejectsInvalidBodies(t *testing.T) {
 
 func TestProgressControllerSizeLimit(t *testing.T) {
 	svc := &progressScheduler{}
-	if status, body := postProgress(t, svc, stringProgressBody(maxProgressBytes), true); status != http.StatusOK {
+	if status, body := postProgress(t, svc, stringProgressBody(coretask.MaxProgress), true); status != http.StatusOK {
 		t.Fatalf("value at the limit: status %d body %s", status, body)
 	}
 	for name, body := range map[string]string{
-		"value over the limit":   stringProgressBody(maxProgressBytes + 1),
+		"value over the limit":   stringProgressBody(coretask.MaxProgress + 1),
 		"body over the read cap": stringProgressBody(maxProgressRequestBytes + 1),
 	} {
 		status, resp := postProgress(t, svc, body, true)
@@ -109,7 +110,7 @@ func TestProgressControllerSizeLimit(t *testing.T) {
 		}
 	}
 	// The limit applies after compaction: whitespace does not count.
-	padded := `{"progress":[` + strings.Repeat(" ", maxProgressBytes) + `1]}`
+	padded := `{"progress":[` + strings.Repeat(" ", coretask.MaxProgress) + `1]}`
 	if status, body := postProgress(t, svc, padded, true); status != http.StatusOK {
 		t.Fatalf("padded small value: status %d body %s", status, body)
 	}

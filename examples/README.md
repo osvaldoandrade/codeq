@@ -22,5 +22,5 @@ is now:
   [README](../README.md#go-sdk) shows a producer and the handler of a worker.
 - The HTTP API for everything else (any language with an HTTP client). The
   [quick start](../README.md#quick-start) shows its requests.
-- The gRPC streams, for a client you generate from the proto files under
-  [`pkg/api`](../pkg/api).
+- [The gRPC streams](../docs/streams.md), for a client you generate from the proto
+  files under [`api/proto`](../api/proto).

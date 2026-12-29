@@ -49,8 +49,9 @@ var routeScopes = map[string][]string{
 	"POST /v1/codeq/tasks/:id/result":    {auth.ScopeResult},
 	"POST /v1/codeq/tasks/batch/results": {auth.ScopeResult},
 
+	"GET /v1/codeq/admin/topics":               {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
 	"PUT /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
-	"GET /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
+	"GET /v1/codeq/admin/topics/:topicName":    {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
 	"DELETE /v1/codeq/admin/topics/:topicName": {auth.ScopeTopicsManage},
 
 	"PUT /v1/codeq/admin/schedules/:name":      {auth.ScopeSchedulesManage},
@@ -75,6 +76,9 @@ var routeScopes = map[string][]string{
 	"POST /v1/codeq/admin/tasks/:id/requeue":           {auth.ScopeDLQManage},
 	"DELETE /v1/codeq/admin/tasks/:id":                 {auth.ScopeDLQManage},
 	"POST /v1/codeq/admin/tasks/cleanup":               {auth.ScopeDLQManage},
+
+	"GET /v1/codeq/admin/callbacks":                {auth.ScopeDLQManage},
+	"POST /v1/codeq/admin/callbacks/:id/redeliver": {auth.ScopeDLQManage},
 
 	takesBackup:                                       {auth.ScopeOperator},
 	"GET /v1/codeq/admin/cluster/members":             {auth.ScopeOperator},

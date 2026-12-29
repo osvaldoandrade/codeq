@@ -138,7 +138,7 @@ func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
 			t.Errorf("the pod has the ports %v, want %v", open, headless)
 		}
 	}
-	expectPorts(t, chartObjects(t, manifestsOf(t, "codeq", "--set", "config.port=8181")),
+	expectPorts(t, chartObjects(t, manifestsOf(t, "codeq", "--set", "config.port=8181,config.producerStreamAddr=")),
 		map[string]any{"http": 80}, map[string]any{"http": 8181})
 
 	args := []string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "config.workerStreamAddr=0.0.0.0:9191"}
@@ -146,6 +146,35 @@ func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
 		map[string]any{"http": 80, "grpc-producer": 9092, "grpc-worker": 9191},
 		map[string]any{"http": 8080, "grpc-producer": 9092, "grpc-worker": 9191, "raft": 7000})
 	expect(t, validated(t, chart(t, args...)), map[string]any{"producerStreamAddr": ":9092", "workerStreamAddr": "0.0.0.0:9191"})
+}
+
+// The streams of the chart are open. But a server that is told to take workers and not who
+// issues their tokens does not start, and the default values do not say it.
+func TestWhichStreamsTheChartOpens(t *testing.T) {
+	const worker = `secrets.workerAuthConfig={"token":"w-t0ken","subject":"w"}`
+	for name, c := range map[string]struct {
+		args               []string
+		workers, producers any
+	}{
+		"the default values":         {nil, "", ":9092"},
+		"a key set for workers":      {[]string{"--set", "config.workerJwksUrl=https://issuer.example.com/jwks,config.workerIssuer=https://issuer.example.com"}, ":9091", ":9092"},
+		"a provider for workers":     {[]string{"--set", "config.workerAuthProvider=static", "--set-json", worker}, ":9091", ":9092"},
+		"streams that are closed":    {[]string{"--set", "config.workerAuthProvider=static,config.workerStreamAddr=,config.producerStreamAddr=", "--set-json", worker}, "", ""},
+		"an address of the operator": {[]string{"--set", "config.workerAuthProvider=static,config.workerStreamAddr=0.0.0.0:9191", "--set-json", worker}, "0.0.0.0:9191", ":9092"},
+		// The chart does not see this provider, and takes the word of the operator for it.
+		"a provider in a variable": {[]string{"--set", "config.workerStreamAddr=:9091,extraEnv[0].name=WORKER_AUTH_PROVIDER,extraEnv[0].value=static", "--set-json", worker}, ":9091", ":9092"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifests := manifestsOf(t, "codeq", c.args...)
+			expect(t, validated(t, shipped.Pods(t, manifests)["codeq-0"]), map[string]any{"workerStreamAddr": c.workers, "producerStreamAddr": c.producers})
+			ports := servicePorts(chartObjects(t, manifests)["Service/codeq"])
+			for port, addr := range map[string]any{"grpc-worker": c.workers, "grpc-producer": c.producers} {
+				if _, open := ports[port]; open != (addr != "") {
+					t.Errorf("the Service has the ports %v, and the server listens on %q for %s", ports, addr, port)
+				}
+			}
+		})
+	}
 }
 
 // Kubernetes replaces the pods one after another when their template changes.

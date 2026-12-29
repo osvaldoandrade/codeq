@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"strconv"
 	"sync/atomic"
@@ -63,19 +62,31 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 	}
 	s := &ShardedTaskRepository{shards: shards}
 	for i, shard := range shards {
+		shard.store = s
 		shard.db.owns = func(id string) bool { return s.shardOf(id) == i }
 		shard.db.unrouted = shards[0].db.unrouted
 	}
 	return s, nil
 }
 
-// shardOf returns the shard index for the given key (task ID or any
+// shardOf returns which of the shards has the given key (task ID or any
 // stable string). FNV-1a 64-bit is cheap and uniform — task IDs are
 // UUID v4 strings, so any decent hash gives near-uniform balance.
-func (s *ShardedTaskRepository) shardOf(key string) int {
+func shardOf(key string, shards int) int {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key))
-	return int(h.Sum64() % uint64(len(s.shards))) // #nosec G115 -- modulo bounds the shard index.
+	return int(h.Sum64() % uint64(shards)) // #nosec G115 -- modulo bounds the shard index.
+}
+
+func (s *ShardedTaskRepository) shardOf(key string) int { return shardOf(key, len(s.shards)) }
+
+// shardWith returns the shard of the store that has name, the ID of a task or an
+// idempotency key: r itself, unless the store has several.
+func (r *TaskRepository) shardWith(name string) *TaskRepository {
+	if r.store == nil {
+		return r
+	}
+	return r.store.shards[r.store.shardOf(name)]
 }
 
 // nextStart returns the round-robin starting shard for fan-out scans.
@@ -92,9 +103,6 @@ func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command,
 	c := coretask.Create{Context: ctx, Command: cmd, IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, TaskID: taskID, TenantID: tenantID}
 	if err := s.checkKeys(&c); err != nil {
 		return nil, err
-	}
-	if replay, err := s.replayOf(&c); replay != nil || err != nil {
-		return replay, err
 	}
 	if taskID != "" {
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
@@ -165,86 +173,6 @@ func (s *ShardedTaskRepository) routeOf(c *coretask.Create) (createRoute, error)
 	}
 	route.shard = s.shardOf(route.id)
 	return route, nil
-}
-
-// replayOf returns the task of the idempotency key of c, or nil when there is none, for
-// a key that only the store as a whole can look up: see replayIdempotent.
-func (s *ShardedTaskRepository) replayOf(c *coretask.Create) (*domain.Task, error) {
-	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
-	if c.IdempotencyKey == "" || concurrencyKey != "" || len(s.shards) == 1 {
-		return nil, nil
-	}
-	replay, _, err := s.replayIdempotent(c.Context, c.IdempotencyKey, c.TenantID)
-	return replay, err
-}
-
-// replayIdempotent resolves a stored idempotency key to its task. A key that
-// is indexed replays to a caller of the task's tenant only; any other caller
-// gets domain.ErrIdempotencyConflict and no task.
-//
-// The new task and its mapping go to the key's shard, so that shard's leader
-// decides, behind the leader gate: a follower answers not-leader, and a new
-// leader first applies what its predecessor committed.
-//
-// A key in the tenant form that is not indexed is looked up once more in the
-// form releases up to v0.5.15 stored it in (see
-// TaskRepository.replayIdempotencyKey). That form hashes to its own shard,
-// which is why the lookup happens here, across the shards, and not only on
-// the shard of the new key. Such a mapping is accepted only for a task of
-// tenantID; a mapping of another tenant is a miss.
-func (s *ShardedTaskRepository) replayIdempotent(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
-	if err := s.shards[s.shardOf(idempotencyKey)].ensureLeaderDispatch(ctx); err != nil {
-		return nil, false, err
-	}
-	task, err := s.idempotentTask(ctx, idempotencyKey)
-	if err != nil {
-		return nil, false, err
-	}
-	if task != nil {
-		replay, err := repository.ReplayIdempotent(task, tenantID)
-		return replay, true, err
-	}
-	legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
-	if !ok {
-		return nil, false, nil
-	}
-	task, err = s.idempotentTask(ctx, legacyKey)
-	if err != nil || task == nil || task.TenantID != tenantID {
-		return nil, false, err
-	}
-	return task, true, nil
-}
-
-// idempotentTask returns the live task a stored idempotency key maps to, on
-// whichever shards hold the mapping and the task. It returns nil when the key
-// is not indexed or its task is gone, and an error when that cannot be told.
-// Each shard this node leads is read behind the leader gate (see
-// currentIfLeading).
-func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
-	index := s.shards[s.shardOf(storedKey)]
-	if err := index.currentIfLeading(ctx); err != nil {
-		return nil, err
-	}
-	id, err := index.db.Get(KeyIdempo(storedKey))
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("idempo lookup: %w", err)
-	}
-	owner := s.shards[s.shardOf(string(id))]
-	if err := owner.currentIfLeading(ctx); err != nil {
-		return nil, err
-	}
-	switch task, err := owner.Get(ctx, string(id)); {
-	case err == nil:
-		return task, nil
-	case errors.Is(err, domain.ErrLeaderUnavailable): // the store holds no state now
-		return nil, fmt.Errorf("idempo task lookup: %w", err)
-	}
-	// The key points at a task that no longer exists: the caller recreates
-	// it.
-	return nil, nil
 }
 
 // shardOfKey returns the shard that holds the tasks of a concurrency key, for a
@@ -409,14 +337,19 @@ func (s *ShardedTaskRepository) listTasks(ctx context.Context, cmd domain.Comman
 	if status, finished := state.FinishedStatus(); finished {
 		return s.listFinished(cmd, tenantID, status, metadata, limit, cursor, reads)
 	}
-	partitions := make([]string, len(s.shards))
-	for i := range s.shards {
-		partitions[i] = strconv.Itoa(i)
-	}
-	return repository.ListAcrossPartitions(ctx, partitions, limit, cursor, func(_ context.Context, partition string, limit int, cursor string) (*domain.TaskPage, error) {
-		idx, _ := strconv.Atoi(partition) // partition names come from the slice above
+	return repository.ListAcrossPartitions(ctx, shardNames(len(s.shards)), limit, cursor, func(_ context.Context, partition string, limit int, cursor string) (*domain.TaskPage, error) {
+		idx, _ := strconv.Atoi(partition) // one of shardNames
 		return s.shards[idx].listTasks(cmd, tenantID, state, metadata, limit, cursor, reads)
 	})
+}
+
+// shardNames are the names of the shards in the cursor of a listing across them.
+func shardNames(shards int) []string {
+	names := make([]string, shards)
+	for i := range names {
+		names[i] = strconv.Itoa(i)
+	}
+	return names
 }
 
 // CleanupExpired runs the retention sweep across tenants on every shard this

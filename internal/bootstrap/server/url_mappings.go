@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/download"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
 	backuphttp "github.com/osvaldoandrade/codeq/internal/server/http/backup"
+	callbackshttp "github.com/osvaldoandrade/codeq/internal/server/http/callbacks"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
@@ -96,7 +97,6 @@ func SetupMappings(app *Application) {
 		}
 		topicHandler := topicshttp.NewHandler(topicService)
 		topics.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
-		topics.GET("/topics/:topicName", topicHandler.Get)
 		topics.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
 
 		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
@@ -114,9 +114,12 @@ func SetupMappings(app *Application) {
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
-		// The topic controller reads the counters of the topics it manages.
-		counters := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
-		counters.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
+		// The topic controller reads the topics that it manages, and the counters of
+		// their queues.
+		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
+		topicReads.GET("/topics", topicHandler.List)
+		topicReads.GET("/topics/:topicName", topicHandler.Get)
+		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
 		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
@@ -140,6 +143,13 @@ func SetupMappings(app *Application) {
 		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+
+		// The callbacks that have not arrived (ADR 0026).
+		callbacks := admin(middleware.RequireScope(auth.ScopeDLQManage))
+		callbacks.Use(middleware.RequireAvailable(app.Callbacks.Available))
+		callbackHandler := callbackshttp.NewHandler(app.Callbacks)
+		callbacks.GET("/callbacks", callbackHandler.List)
+		callbacks.POST("/callbacks/:id/redeliver", control, fwd.Single(), callbackHandler.Redeliver)
 
 		// A copy of everything the cluster stores, of every tenant, sent by the
 		// node that leads every shard. That one takes it at every cluster version: a

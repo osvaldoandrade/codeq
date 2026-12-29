@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -23,11 +23,11 @@ func (r *deferralRecorder) CreateTask(ctx context.Context, _ domain.Command, _ s
 func TestStreamCreatePassesMaxDeferrals(t *testing.T) {
 	rec := &deferralRecorder{}
 	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
-	create := func(maxDeferrals int32) *producerpb.CreateTask {
-		return &producerpb.CreateTask{Command: "render", Payload: []byte(`1`), MaxDeferrals: maxDeferrals}
+	create := func(maxDeferrals int32) *producerv1.CreateTask {
+		return &producerv1.CreateTask{Command: "render", Payload: []byte(`1`), MaxDeferrals: maxDeferrals}
 	}
 	ctx := context.Background()
-	acks := append(srv.processBatch(ctx, sess, []*producerpb.CreateTask{create(3), create(0)}), srv.processCreate(ctx, sess, create(7)))
+	acks := append(srv.processBatch(ctx, sess, []*producerv1.CreateTask{create(3), create(0)}), srv.processCreate(ctx, sess, create(7)))
 	for i, ack := range acks {
 		if !ack.Ok {
 			t.Fatalf("create %d: %+v", i, ack)

@@ -68,16 +68,17 @@ func (s *interruptedClaims) lose(ctx context.Context, claimed int) {
 	}
 }
 
-// TestUndeliveredClaimsAreTakenBack: the tasks are claimable again long before
-// their lease of 60 seconds ends, and none of them shows a delivery.
-func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
+// newSuiteThatLosesClaims builds a suite whose claims can be lost, and returns a client
+// of its worker stream too.
+func newSuiteThatLosesClaims(t *testing.T, prepare func(*config.Config)) (*bindingSuite, *interruptedClaims, workerpb.WorkerStreamClient) {
+	t.Helper()
 	claims := &interruptedClaims{}
 	streams := freeAddr(t)
-	s := newBindingSuiteWith(t, func(*config.Config) {}, func(app *Application) {
+	s := newBindingSuiteWith(t, prepare, func(app *Application) {
 		claims.SchedulerService, app.Scheduler = app.Scheduler, claims
 		cfg := *app.Config
 		cfg.WorkerStreamAddr = streams
-		srv, err := startWorkerStreamServer(&cfg, claims, app.Results, nil, app.WorkerValidator, app.ProducerValidator, worker.NewSessions(), nil, nil, app.Logger)
+		srv, err := startWorkerStreamServer(&cfg, claims, app.Results, nil, app.WorkerValidator, app.ProducerValidator, worker.NewSessions(), nil, app.Readiness, nil, nil, app.Logger)
 		if err != nil {
 			t.Fatalf("worker stream: %v", err)
 		}
@@ -86,7 +87,40 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 	wait.Listening(t, streams)
 	conn := s.dialStreams(streams)
 	t.Cleanup(func() { _ = conn.Close() })
-	client := workerpb.NewWorkerStreamClient(conn)
+	return s, claims, workerpb.NewWorkerStreamClient(conn)
+}
+
+// claimAndLose asks for count tasks of command on a stream that ends before the server
+// can send them.
+func claimAndLose(ctx context.Context, t *testing.T, client workerpb.WorkerStreamClient, command string, count int32) {
+	t.Helper()
+	stream, err := client.Stream(ctx)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	for _, ev := range []*workerpb.WorkerEvent{
+		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}},
+		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: count}}},
+	} {
+		if err := stream.Send(ev); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	for {
+		ev, err := stream.Recv()
+		if err != nil {
+			return
+		}
+		if ev.GetHelloAck() == nil {
+			t.Fatalf("the worker was sent %v", ev)
+		}
+	}
+}
+
+// TestUndeliveredClaimsAreTakenBack: the tasks are claimable again long before
+// their lease of 60 seconds ends, and none of them shows a delivery.
+func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
+	s, claims, client := newSuiteThatLosesClaims(t, func(*config.Config) {})
 
 	claimHTTP := func(path string, body map[string]any) func(*testing.T, context.Context) {
 		return func(t *testing.T, ctx context.Context) {
@@ -115,27 +149,7 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 	claimStream := func(command string, count int32) func(*testing.T, context.Context) {
 		return func(t *testing.T, ctx context.Context) {
 			t.Helper()
-			stream, err := client.Stream(ctx)
-			if err != nil {
-				t.Fatalf("stream: %v", err)
-			}
-			for _, ev := range []*workerpb.WorkerEvent{
-				{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}},
-				{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: count}}},
-			} {
-				if err := stream.Send(ev); err != nil {
-					t.Fatalf("send: %v", err)
-				}
-			}
-			for {
-				ev, err := stream.Recv()
-				if err != nil {
-					return
-				}
-				if ev.GetHelloAck() == nil {
-					t.Fatalf("the worker was sent %v", ev)
-				}
-			}
+			claimAndLose(ctx, t, client, command, count)
 		}
 	}
 	for command, tc := range map[string]struct {
@@ -174,4 +188,23 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAnUndeliveredTaskWithADeadlineIsTakenBack: the lease of such a task does not end at
+// a whole second, and the stream has to name exactly that lease to give the task back.
+func TestAnUndeliveredTaskWithADeadlineIsTakenBack(t *testing.T) {
+	const command = "lost-deadline"
+	s, claims, client := newSuiteThatLosesClaims(t, durable)
+	id := s.accountedTask(command, map[string]any{logsExpiryKey: s.queueWithDeadlines(command)})
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	claims.tasks, claims.hangUp = 1, hangUp
+	claimAndLose(ctx, t, client, command, 1)
+
+	again := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}, "waitSeconds": 20})
+	s.expect(again, http.StatusOK, "", "claim after the lost one")
+	if again.body[keyID] != id {
+		t.Errorf("claimed %v, want %s", again.body[keyID], id)
+	}
+	s.expectCounters(again.body, 1, 1, "task claimed again")
 }

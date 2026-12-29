@@ -21,13 +21,15 @@ func (p *Policy) HTTPClient(timeout time.Duration) *http.Client {
 		KeepAlive: 30 * time.Second,
 		Control:   p.DialControl,
 	}
-	// The settings of http.DefaultTransport, which the callbacks used
-	// before, with the checked dialer.
+	// The settings of http.DefaultTransport with the checked dialer, and with
+	// more idle connections to one host: a busy receiver would get a new
+	// connection for almost every callback otherwise.
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,

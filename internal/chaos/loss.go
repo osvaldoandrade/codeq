@@ -23,6 +23,9 @@ type Loss struct {
 // the lost cluster did not refuse, nobody can say whether the backup has it, so its
 // outcome is unknown.
 //
+// A callback that was accepted then is in doubt for the same reason. One that was not
+// is left out: a cluster that owes it sends it again.
+//
 // The faults of the lost cluster stay in the history, but the write that followed
 // one may be among what is lost. So they expect no progress any more.
 func (l Loss) After(ops []Op) []Op {
@@ -33,8 +36,10 @@ func (l Loss) After(ops []Op) []Op {
 		case op.Kind == KindFault:
 			op.ExpectProgress = false
 		case op.End.Before(l.Asked):
-		case l.Has(&op):
+		case l.Has(&op), op.Kind == KindCallback && op.Outcome != Ack:
 			continue
+		case op.Kind == KindCallback:
+			op.InDoubt = true
 		case !op.Outcome.refused():
 			op.Outcome = Unknown
 		}

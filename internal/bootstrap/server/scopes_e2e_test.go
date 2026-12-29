@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -185,7 +186,29 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 		if _, err := s.streamClaim(token, command); status.Code(err) != codes.Unauthenticated {
 			t.Errorf("%s on the stream: %v, want %s", name, err, codes.Unauthenticated)
 		}
+		// The stream of v1 says what the token lacks, in the words of the worker routes.
+		if end, says := s.refusedV1(token), claim(token).body["message"]; end.Code() != codes.PermissionDenied || end.Message() != says {
+			t.Errorf("%s on the stream of v1: %v, want %s: %s", name, end, codes.PermissionDenied, says)
+		}
 	}
+}
+
+// refusedV1 opens a worker stream of v1 with a token that it refuses, and returns how it
+// ended.
+func (s *bindingSuite) refusedV1(token string) *status.Status {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}})
+	event, err := stream.Recv()
+	if err == nil {
+		s.t.Fatalf("the stream took the token and answered %v", event)
+	}
+	return status.Convert(err)
 }
 
 // streamClaim opens a worker stream with token, asks for one task of command

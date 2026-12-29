@@ -50,10 +50,13 @@ resurrect existing records.
 
 `POST /v1/codeq/tasks` and each item of `/tasks/batch` accept `expiresAt` as a
 nonzero RFC3339Nano string. An absolute topic requires it. For a new task it must
-be after creation and no later than creation plus the topic retention. A stable
-named task ID retries the same command and payload, returning the original
+be after creation and no later than creation plus the topic retention. A create
+that names an earlier task, by its ID, its `idempotencyKey` or its
+`deduplicationKey`, retries the same command and payload: it returns the original
 `createdAt` and `expiresAt` even if the retry proposes a later deadline. Changed
-content or a conflicting tenant returns 409 (`task_id_conflict`).
+content or a conflicting tenant returns 409 (`task_id_conflict`). The answer to a
+retry is as durable as the first one: it waits for a commit that proves that the
+task lasts. The retries of a batch share one such commit for each shard.
 Missing/malformed/beyond-policy deadlines return 400 (`invalid_request`); an
 expired task identity returns 410 (`task_expired`). A storage member without
 `fsyncOnCommit` refuses the create with 503 (`feature_unavailable`). To every
@@ -66,8 +69,16 @@ A task that ends `CANCELLED` ([ADR 0019](adr/0019-task-cancellation.md)) is
 removed at once, as an acknowledged one is ([ADR 0012](adr/0012-acknowledged-absolute-tasks-leave-nothing.md)):
 body, result, queue entries and identity, without a tombstone. The answer to the
 cancel is the last that is seen of it. After that a read and a repeated cancel
-answer 404 (`task_not_found`), and the ID can be used again. The result callback
-is sent as for any other task.
+answer 404 (`task_not_found`), and the ID can be used again.
+
+The [result callback](callbacks.md) is sent as for any other task, also when nothing
+else is left of it. A task that has not ended by its deadline sends `task.expired`.
+A callback that has not arrived by the deadline is still sent, without anything that
+was in the task: `result`, `error`, `artifacts` and `metadata` are empty in it, and
+`contentExpired` says so. The sweep removes them from the store, usually within half
+a minute. What stays is which task it was, its tenant and `webhook`, and how and when
+it has ended. That goes when the callback has arrived or is given up, after
+`resultWebhookWindowSeconds` at the latest, which is 24 hours by default.
 
 Claims, heartbeat, result, retry, defer, abandon and DLQ requeue never extend expiry.
 Leases are capped at the effective deadline. Reads/listing/claims hide expired

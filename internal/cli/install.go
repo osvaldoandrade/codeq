@@ -389,8 +389,13 @@ services:
     image: ${CODEQ_IMAGE}
     ports:
       - "${CODEQ_PORT:-8080}:8080"
+      # The gRPC streams of workers and of producers.
+      - "${CODEQ_WORKER_STREAM_PORT:-9091}:9091"
+      - "${CODEQ_PRODUCER_STREAM_PORT:-9092}:9092"
     environment:
       PORT: "8080"
+      WORKER_STREAM_ADDR: ":9091"
+      PRODUCER_STREAM_ADDR: ":9092"
       CODEQ_ENV: ${CODEQ_ENV}
       LOG_LEVEL: ${CODEQ_LOG_LEVEL}
       LOG_FORMAT: json
@@ -467,6 +472,8 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	lines := []string{
 		envKV("CODEQ_IMAGE", emptyOr(opts.Image, publishedImage)),
 		envKV("CODEQ_PORT", "8080"),
+		envKV("CODEQ_WORKER_STREAM_PORT", "9091"),
+		envKV("CODEQ_PRODUCER_STREAM_PORT", "9092"),
 		envKV("CODEQ_ENV", envMode),
 		envKV("CODEQ_LOG_LEVEL", logLevel),
 		envKV("PERSISTENCE_PROVIDER", "pebble"),

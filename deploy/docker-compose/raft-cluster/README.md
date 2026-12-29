@@ -8,9 +8,9 @@ on the disks of two of them, so it survives a crash of all three.
 says what that costs and how to turn it off.
 
 The template uses the **mux transport** (`RAFT_MUX_ENABLED=true`) so
-every shard's raft group shares one TCP port per node — only port
-8080 (HTTP) and 7000 (raft) are exposed on each container, regardless
-of how many shards are configured.
+every shard's raft group shares one TCP port per node: a container has
+the ports 8080 (HTTP), 9091 and 9092 (the gRPC streams of workers and of
+producers) and 7000 (raft), regardless of how many shards are configured.
 
 It also wires `RAFT_PEER_HTTP_ADDRS` so a write that lands on a follower
 is forwarded in-process to the leader and the client gets the leader's
@@ -67,6 +67,11 @@ curl -s http://localhost:8081/v1/codeq/tasks/<id> \
 
 A follower forwards the write to the leader, so the client does not have to
 know which node leads.
+
+A [gRPC stream](../../../docs/streams.md#in-a-cluster) is not forwarded. A node that
+does not lead ends it with `not_leader` and names the address of the leader, for a
+client on this machine: `localhost:9091` when it is node-a, `localhost:9191` for node-b
+and `localhost:9291` for node-c. Producers use 9092, 9192 and 9292.
 
 ## Testing failover
 

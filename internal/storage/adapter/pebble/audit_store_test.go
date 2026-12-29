@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -33,7 +35,7 @@ func actAs(t *testing.T, tenant string, action audit.Action) (context.Context, *
 // wholeTrail returns every record of the shards, the newest first.
 func wholeTrail(t *testing.T, shards ...*DB) []audit.Record {
 	t.Helper()
-	page, err := NewAuditStore(shards...).List(t.Context(), audit.Query{AllTenants: true, Limit: audit.MaxPageSize})
+	page, err := NewAuditStore(shards...).List(t.Context(), audit.Query{AllTenants: true, Limit: paging.MaxSize})
 	if err != nil || page.NextCursor != "" {
 		t.Fatalf("read the trail: %v, cursor %q", err, page.NextCursor)
 	}
@@ -150,6 +152,11 @@ func oneBatchActions() []oneBatchAction {
 			}
 			return func(ctx context.Context) error { _, err := states.Resume(ctx, dlqCmd, dlqTenant); return err }
 		}, 0, 0, ""},
+		{"send a callback again", audit.CallbackRedeliver, func(t *testing.T, db *DB) func(context.Context) error {
+			t.Helper()
+			outbox, given := aCallbackGivenUp(t, db)
+			return func(ctx context.Context) error { return outbox.Redeliver(ctx, dlqTenant, given.ID) }
+		}, 0, 0, `{"taskId":"t-unheard"}`},
 		{"requeue a task", audit.TaskRequeue, onTask(aDeadLetter, doRequeue), 0, 0, `{"command":"GENERATE_MASTER"}`},
 		{"delete a ready task", audit.TaskDelete, onTask(aReadyTask, doDelete), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
 		{"delete a delayed task", audit.TaskDelete, onTask(aDelayedTask, doDelete), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
@@ -170,6 +177,17 @@ func onTask(create func(*testing.T, *TaskRepository) *domain.Task, act func(cont
 		task := create(t, repo)
 		return func(ctx context.Context) error { return act(ctx, repo, task) }
 	}
+}
+
+// aCallbackGivenUp is the callback of a task, which nobody has heard.
+func aCallbackGivenUp(t *testing.T, db *DB) (*Outbox, callback.Delivery) {
+	t.Helper()
+	f := &outboxFixture{db: db, outbox: NewOutbox(db)}
+	owed := f.owe(t, dlqTenant, "t-unheard", outboxHook, outboxEpoch)
+	if _, kept, err := f.outbox.GiveUp(t.Context(), owed, owed); err != nil || !kept {
+		t.Fatalf("give up: %v, %v", kept, err)
+	}
+	return f.outbox, owed
 }
 
 func aReadyTask(t *testing.T, repo *TaskRepository) *domain.Task {
@@ -340,9 +358,13 @@ func TestARepeatedWriteLeavesNoRecord(t *testing.T) {
 	asked, cancelled := aHeldTask(t, repo), aReadyTask(t, repo)
 	must(t, cancel(asked))
 	must(t, cancel(cancelled))
+	outbox, given := aCallbackGivenUp(t, db)
+	redeliver := func(ctx context.Context) error { return outbox.Redeliver(ctx, dlqTenant, given.ID) }
+	must(t, redeliver)
 	for name, act := range map[string]func(context.Context) error{
 		"cancel a cancelled task":     cancel(cancelled),
 		"ask again for a cancel":      cancel(asked),
+		"redeliver what is pending":   redeliver,
 		"put a topic again":           putTopic(t, db, 1),
 		"put a schedule again":        putSchedule(t, db, schedule.Spec{}),
 		"delete a topic that is gone": func(ctx context.Context) error { return NewTopicStore(db).Delete(ctx, dlqTenant, "gone") },

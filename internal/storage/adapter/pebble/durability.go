@@ -7,25 +7,31 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// confirmAbsoluteReplay flushes an opaque WAL fence (or commits it through
-// Raft) without rewriting task state. A previous failed Sync may have left a
-// task in memory; presence alone is not a durable receipt.
-func (r *TaskRepository) confirmAbsoluteReplay(ctx context.Context, task *domain.Task) (*domain.Task, error) {
+// A repeated create gets the task of the first one as a receipt. For a task with an
+// absolute deadline that has to be a durable one, and that the store has the task does
+// not say so: a commit whose sync has failed may have left it in the memory of this node
+// only. A later commit that succeeds proves that everything before it lasts.
+
+// fence makes such a commit, on the disk or through Raft. It changes nothing.
+func (r *TaskRepository) fence(ctx context.Context) error {
 	if !r.db.DurableWrites() {
-		return nil, errExpiryNotDurable
+		return errExpiryNotDurable
 	}
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	b := r.db.Batch()
 	defer b.Close()
 	if err := b.LogData([]byte("codeq:absolute-expiry-replay"), nil); err != nil {
-		return nil, err
+		return err
 	}
-	if err := r.db.CommitBatch(b); err != nil {
-		return nil, err
-	}
-	current, err := r.Get(ctx, task.ID)
+	return r.db.CommitBatch(b)
+}
+
+// receipt returns a task for a repeated create, after a commit has proved that it lasts.
+// The first create has told no worker of the task if its commit failed, so receipt does.
+func (r *TaskRepository) receipt(ctx context.Context, id string) (*domain.Task, error) {
+	current, err := r.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}

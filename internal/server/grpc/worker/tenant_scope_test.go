@@ -2,11 +2,15 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -34,6 +38,11 @@ func (b *recordingBackend) note(op, taskID, workerID, tenantID string) {
 func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (coretask.Extended, error) {
 	b.note("heartbeat", taskID, workerID, tenantID)
 	return coretask.Extended{}, domain.ErrTaskNotFound
+}
+
+func (b *recordingBackend) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) (bool, error) {
+	b.note("progress", taskID, workerID, tenantID)
+	return false, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
@@ -65,19 +74,20 @@ func (b *recordingBackend) BatchSubmit(_ context.Context, items []domain.BatchSu
 	return out, nil
 }
 
-// scopedSession is a session of scopeWorker in scopeTenant whose outgoing
-// events stay in its buffer for the test to read.
+// scopedSession is a session of scopeWorker in scopeTenant that may send every
+// message. Its outgoing events stay in its buffer for the test to read.
 func scopedSession(t *testing.T) *streamSession {
 	t.Helper()
 	return &streamSession{
 		workerID: scopeWorker,
 		tenantID: scopeTenant,
+		claims:   &auth.Claims{Scopes: allScopes},
 		ctx:      context.Background(),
-		sendCh:   make(chan *workerpb.ServerEvent, 8),
+		sendCh:   make(chan *workerv1.ServerEvent, 8),
 	}
 }
 
-func sent(t *testing.T, sess *streamSession) *workerpb.ServerEvent {
+func sent(t *testing.T, sess *streamSession) *workerv1.ServerEvent {
 	t.Helper()
 	select {
 	case ev := <-sess.sendCh:
@@ -92,37 +102,29 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	backend := &recordingBackend{}
 	srv := &Server{Scheduler: backend, Results: backend}
 	sess := scopedSession(t)
-	ctx := context.Background()
-	completed := &workerpb.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
+	completed := &workerv1.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 
-	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
-	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code || ack.TaskId != scopeTask {
-		t.Fatalf("heartbeat ack %+v", ack)
-	}
-	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: scopeTask})
-	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
-		t.Fatalf("abandon ack %+v", ack)
-	}
-	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: scopeTask})
-	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code {
-		t.Fatalf("nack ack %+v", ack)
-	}
-	srv.handleDefer(ctx, sess, &workerpb.Defer{TaskId: scopeTask})
-	if ack := sent(t, sess).GetDeferAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
-		t.Fatalf("defer ack %+v", ack)
-	}
-	srv.handleResult(ctx, sess, completed)
-	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
-		t.Fatalf("result ack %+v", ack)
-	}
-	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed, completed}})
-	batch := sent(t, sess).GetResultAckBatch()
-	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[0].Code != domain.ErrTaskNotFound.Code || batch.Acks[1].Code != domain.ErrTaskNotFound.Code {
-		t.Fatalf("result batch ack %+v", batch)
+	why := &workerv1.Refusal{Code: domain.ErrTaskNotFound.Code, Message: domain.ErrTaskNotFound.Message}
+	result := &workerv1.ResultAck{TaskId: scopeTask, Refusal: why}
+	for _, tc := range []struct {
+		message proto.Message
+		want    *workerv1.ServerEvent
+	}{
+		{&workerv1.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: scopeTask, Refusal: why}}}},
+		{&workerv1.Progress{TaskId: scopeTask, Value: []byte("1")}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_ProgressAck{ProgressAck: &workerv1.ProgressAck{TaskId: scopeTask, Refusal: why}}}},
+		{&workerv1.Abandon{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_AbandonAck{AbandonAck: &workerv1.AbandonAck{TaskId: scopeTask, Refusal: why}}}},
+		{&workerv1.Nack{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: scopeTask, Refusal: why}}}},
+		{&workerv1.Defer{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_DeferAck{DeferAck: &workerv1.DeferAck{TaskId: scopeTask, Refusal: why}}}},
+		{completed, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAck{ResultAck: result}}},
+		{&workerv1.ResultBatch{Results: []*workerv1.Result{completed, completed}}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: &workerv1.ResultAckBatch{Acks: []*workerv1.ResultAck{result, result}}}}},
+	} {
+		if got := ask(t, srv, sess, tc.message); !proto.Equal(got, tc.want) {
+			t.Fatalf("%T is answered with %v, want %v", tc.message, got, tc.want)
+		}
 	}
 
 	who := "|" + scopeTask + "|" + scopeWorker + "|" + scopeTenant
-	want := []string{"heartbeat" + who, "abandon" + who, "nack" + who, "defer" + who, "result" + who, "result-batch" + who, "result-batch" + who}
+	want := []string{"heartbeat" + who, "progress" + who, "abandon" + who, "nack" + who, "defer" + who, "result" + who, "result-batch" + who, "result-batch" + who}
 	if strings.Join(backend.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("backend calls:\n%s\nwant:\n%s", strings.Join(backend.calls, "\n"), strings.Join(want, "\n"))
 	}

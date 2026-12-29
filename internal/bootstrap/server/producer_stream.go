@@ -12,10 +12,11 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -30,7 +31,10 @@ func startProducerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
 	rates *ratelimit.API,
+	trail producer.Trail,
 	producerValidator auth.Validator,
+	guide *leaders.Guide,
+	node *readiness.State,
 	security *tls.Config,
 	groups []leadership.Group,
 	logger *slog.Logger,
@@ -50,10 +54,12 @@ func startProducerStreamServer(
 	}
 
 	server := producer.New(scheduler, producerValidator, logger)
-	server.Limits, server.RateLimits = declaredLimits(cfg), rates
-	server.Groups, server.Notice = groups, drain.NewNotice()
+	server.Limits, server.RateLimits, server.Audit = declaredLimits(cfg), rates, trail
+	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
+	server.Groups, server.Notice, server.Leaders = groups, drain.NewNotice(), guide
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
-	producerpb.RegisterProducerStreamServer(grpcSrv, server)
+	server.Register(grpcSrv)
+	checks := answerAnybody(grpcSrv, node, guide)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)
@@ -61,5 +67,5 @@ func startProducerStreamServer(
 	}()
 	logger.Info("producer streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
-	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice}, nil
+	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice, health: checks}, nil
 }

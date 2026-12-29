@@ -22,8 +22,15 @@ func TestGatedStoreIsClosedUntilTheCatalogIsAvailable(t *testing.T) {
 		"Get":     func() error { _, err := store.Get(ctx, "tenant-a", "sync"); return err },
 		"Current": func() error { _, err := store.Current(ctx, "tenant-a", "sync"); return err },
 		"List":    func() error { _, err := store.List(ctx, "tenant-a"); return err },
-		"Delete":  func() error { return store.Delete(ctx, "tenant-a", "sync") },
-		"Due":     func() error { _, err := store.Due(ctx, slot); return err },
+		"ListPage": func() error {
+			page, err := store.ListPage(ctx, "tenant-a", 1, "")
+			if err == nil && len(page.Schedules) != 1 {
+				t.Errorf("ListPage on the open catalog = %+v", page)
+			}
+			return err
+		},
+		"Delete": func() error { return store.Delete(ctx, "tenant-a", "sync") },
+		"Due":    func() error { _, err := store.Due(ctx, slot); return err },
 		"Advance": func() error {
 			_, _, err := store.Advance(ctx, "tenant-a.sync", schedule.Step{Version: 1, Slot: slot, TaskID: "task-1", Next: slot.Add(time.Minute)})
 			return err

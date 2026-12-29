@@ -348,7 +348,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), catalogCases(), queueStateCases()} {
+	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), callbackCases(), catalogCases(), queueStateCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)
@@ -952,27 +952,29 @@ func TestShardedCreateFailsWhenItCannotReadTheKey(t *testing.T) {
 	}
 }
 
-// mapAcross makes a task on one shard and the mapping of a key that names it on
-// another, as releases did that did not place a task on the shard of its key.
+// mapAcross makes a task as releases up to v0.5.15 did, which put the key and the task on
+// taskShard. In the form of today, which it returns, the key belongs to keyShard.
 func (s *shardedFailover) mapAcross(t *testing.T, keyShard, taskShard int) (key, id string) {
 	t.Helper()
-	for i := 0; key == ""; i++ {
-		if k := tenantKey(strconv.Itoa(i)); s.before.shardOf(k) == keyShard {
-			key = k
+	for i := range 1000 {
+		old := strconv.Itoa(i)
+		if key = tenantKey(old); s.before.shardOf(old) != taskShard || s.before.shardOf(key) != keyShard {
+			continue
 		}
+		task, err := createKeyed(s.before, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key, task.ID
 	}
-	id = s.before.idOnShard(taskShard)
-	s.groups[taskShard].before.create(t, id)
-	if err := s.groups[keyShard].before.db.Set(KeyIdempo(key), []byte(id)); err != nil {
-		t.Fatal(err)
-	}
-	return key, id
+	t.Fatalf("no key belongs to shard %d now and belonged to shard %d", keyShard, taskShard)
+	return "", ""
 }
 
 // A task whose creation still waits in the log of its shard is not a task that
 // is gone: a new leader of both shards answers with it and makes no second one.
 func TestReplayAcrossShardsWaitsForTheShardOfTheTask(t *testing.T) {
-	s := newShardedFailover(t, 2)
+	s := newShardedFailover(t, 3) // with two, both forms of a key have the same one
 	key, id := s.mapAcross(t, 0, 1)
 	for _, f := range s.groups {
 		f.elect()
@@ -982,10 +984,10 @@ func TestReplayAcrossShardsWaitsForTheShardOfTheTask(t *testing.T) {
 	}
 }
 
-// This node need not lead the shard of the task, nor the one of the mapping of
-// an older release: a shard led elsewhere is read as it is.
+// This node need not lead the shard that has the task and the key of an older release: a
+// shard led elsewhere is read as it is.
 func TestReplayAcrossShardsNeedsOnlyTheKeysLeader(t *testing.T) {
-	s := newShardedFailover(t, 2)
+	s := newShardedFailover(t, 3)
 	key, id := s.mapAcross(t, 0, 1)
 	for _, leading := range []bool{true, false} {
 		s.groups[1].before.repl.leading.Store(leading)

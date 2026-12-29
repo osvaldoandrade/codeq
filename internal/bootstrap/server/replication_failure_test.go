@@ -16,11 +16,13 @@ import (
 	"github.com/gin-gonic/gin"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
@@ -209,6 +211,8 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	must(err)
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
+	db.SetCallbackOutbox(func() bool { return true })
+	outbox := pebblestore.NewOutbox(db)
 	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
 	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
@@ -222,6 +226,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
 		Members:       newFailingMembers(db, broken, discard),
+		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, func() error { return nil }),
 		Logger:        discard,
 		LeaderForward: forwarder,
 		ProducerValidator: claimsByToken{
@@ -238,7 +243,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	// Every state a write needs exists before the replication breaks.
 	create := func() *domain.Task {
 		t.Helper()
-		task, err := app.Scheduler.CreateTask(ctx, command, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, tenant)
+		task, err := app.Scheduler.CreateTask(ctx, command, `{}`, 0, "https://example.com/ended", 1, "", "", "", time.Time{}, 0, tenant)
 		must(err)
 		return task
 	}
@@ -257,6 +262,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	if !returned.DeadLettered {
 		t.Fatal("the last attempt did not dead-letter the task")
 	}
+	undelivered := giveUpCallback(t, outbox)
 	finished := claim(create())
 	_, err = app.Results.Submit(ctx, finished, domain.SubmitResultRequest{WorkerID: worker, TenantID: tenant, Status: domain.StatusCompleted, Result: map[string]any{}})
 	must(err)
@@ -299,6 +305,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		"POST /v1/codeq/admin/queues/:command/resume":      {pathAdminQueues + "/" + halted + "/" + endOfPause, "admin", nil},
 		"POST /v1/codeq/admin/queues/:command/purge":       {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
 		"POST /v1/codeq/admin/tasks/cleanup":               {pathCleanup, "admin", nil},
+		"POST /v1/codeq/admin/callbacks/:id/redeliver":     {pathCallbacks + "/" + undelivered + "/redeliver", "admin", nil},
 
 		addsMember:    {pathAdmin + "/cluster/members", "operator", membership.Member{ID: "node-4", RaftAddr: "node-4:7000", HTTPAddr: "http://node-4"}},
 		removesMember: {pathAdmin + "/cluster/members/node-3", "operator", nil},
@@ -306,6 +313,24 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		takesStep:     {pathAdmin + "/cluster/node/groups/0", "operator", membership.Step{Action: membership.Demote, ID: "node-3", Cluster: failingCluster, After: failingFence}},
 	}
 	return out
+}
+
+// giveUpCallback gives up the only callback that an outbox has pending, and returns
+// its ID.
+func giveUpCallback(t *testing.T, outbox *pebblestore.Outbox) string {
+	t.Helper()
+	lanes, _, err := outbox.Lanes(callback.Lane{}, 2)
+	if err != nil || len(lanes) != 1 {
+		t.Fatalf("callbacks are pending for %+v, %v", lanes, err)
+	}
+	owed, _, err := outbox.Due(lanes[0].Lane, time.Time{}, time.Now(), 2, func(string) bool { return false })
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("pending callbacks: %+v, %v", owed, err)
+	}
+	if _, kept, err := outbox.GiveUp(context.Background(), owed[0].Delivery, owed[0].Delivery); err != nil || !kept {
+		t.Fatalf("give up %s: kept %v, %v", owed[0].ID, kept, err)
+	}
+	return owed[0].ID
 }
 
 func (a *replicatedApp) send(t *testing.T, method string, w writeRequest) *httptest.ResponseRecorder {

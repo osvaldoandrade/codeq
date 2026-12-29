@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"google.golang.org/protobuf/proto"
+
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -25,8 +27,8 @@ func TestStreamCreateScopesTheIdempotencyKeyByTenant(t *testing.T) {
 	rec := &keyRecorder{}
 	srv := New(oneByOne{rec}, nil, nil)
 	ctx := context.Background()
-	create := func(seq uint64, key string) *producerpb.CreateTask {
-		return &producerpb.CreateTask{Seq: seq, Command: "render", Payload: []byte(`1`), IdempotencyKey: key}
+	create := func(seq uint64, key string) *producerv1.CreateTask {
+		return &producerv1.CreateTask{Seq: seq, Command: "render", Payload: []byte(`1`), IdempotencyKey: key}
 	}
 
 	for _, tenant := range []string{"tenant-a", "tenant-b"} {
@@ -34,13 +36,13 @@ func TestStreamCreateScopesTheIdempotencyKeyByTenant(t *testing.T) {
 		if ack := srv.processCreate(ctx, sess, create(1, "order-42")); !ack.Ok {
 			t.Fatalf("%s single: %+v", tenant, ack)
 		}
-		for _, ack := range srv.processBatch(ctx, sess, []*producerpb.CreateTask{create(2, "order-42"), create(3, "")}) {
+		for _, ack := range srv.processBatch(ctx, sess, []*producerv1.CreateTask{create(2, "order-42"), create(3, "")}) {
 			if !ack.Ok {
 				t.Fatalf("%s batch: %+v", tenant, ack)
 			}
 		}
 		// NUL would write a component boundary: refused before any create.
-		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || ack.Code != errInvalidIdempotency.Code || ack.ErrorMessage != errInvalidIdempotency.Error() {
+		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || !proto.Equal(ack.GetRefusal(), refusalOf(errInvalidIdempotency)) {
 			t.Fatalf("%s NUL key: %+v", tenant, ack)
 		}
 	}

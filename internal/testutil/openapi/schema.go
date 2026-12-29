@@ -38,15 +38,15 @@ func (d *Document) CheckTypes(tb testing.TB, types map[string]any) {
 			tb.Errorf("the document has no schema %s for %T", name, value)
 			continue
 		}
-		if got, want := fieldsOf(schema), fieldsOfType(reflect.TypeOf(value)); !maps.Equal(got, want) {
+		if got, want := Fields(schema), fieldsOfType(reflect.TypeOf(value)); !maps.Equal(got, want) {
 			tb.Errorf("the schema %s has the fields (true for a required one)\n  %v\n%T has\n  %v", name, got, value, want)
 		}
 	}
 }
 
-// fieldsOf returns the fields that a schema mentions for an object, and whether
+// Fields returns the fields that a schema mentions for an object, and whether
 // it requires each of them in any case.
-func fieldsOf(schema *jsonschema.Schema) map[string]bool {
+func Fields(schema *jsonschema.Schema) map[string]bool {
 	fields := map[string]bool{}
 	for _, part := range partsOf([]*jsonschema.Schema{schema}) {
 		for name := range part.Properties {

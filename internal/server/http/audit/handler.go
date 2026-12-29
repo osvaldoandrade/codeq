@@ -1,11 +1,9 @@
 package audit
 
 import (
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/server/http/query"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -23,20 +22,15 @@ const (
 	paramAction     = "action"
 	paramActor      = "actor"
 	paramTarget     = "target"
-	paramLimit      = "limit"
-	paramCursor     = "cursor"
 	paramAllTenants = "allTenants" // the middleware reads it
 )
 
 // parameters are the ones of the listing, in the order of docs/audit.md.
 var parameters = []string{
-	paramSince, paramUntil, paramAction, paramActor, paramTarget, paramLimit, paramCursor, paramAllTenants,
+	paramSince, paramUntil, paramAction, paramActor, paramTarget, query.Limit, query.Cursor, paramAllTenants,
 }
 
-var (
-	errInvalidQuery  = domain.ErrInvalidRequest.Withf("invalid query string (percent-encode the values)")
-	errUnknownAction = domain.ErrInvalidRequest.Withf("unknown 'action' (use one of %s)", knownActions())
-)
+var errUnknownAction = domain.ErrInvalidRequest.Withf("unknown 'action' (use one of %s)", knownActions())
 
 func knownActions() string {
 	names := make([]string, 0, len(audit.Actions()))
@@ -56,13 +50,13 @@ func NewHandler(trail Trail) *Handler { return &Handler{trail: trail} }
 // tenant, the newest first. It covers every tenant only for a request that the
 // middleware let through for all of them.
 func (h *Handler) List(c *gin.Context) {
-	query, err := queryOf(c.Request.URL.RawQuery)
+	wanted, err := queryOf(c.Request.URL.RawQuery)
 	if err != nil {
 		leaderforward.WriteError(c, err)
 		return
 	}
-	query.TenantID, query.AllTenants = middleware.GetTenantID(c), middleware.AllTenants(c)
-	page, err := h.trail.List(c.Request.Context(), query)
+	wanted.TenantID, wanted.AllTenants = middleware.GetTenantID(c), middleware.AllTenants(c)
+	page, err := h.trail.List(c.Request.Context(), wanted)
 	if err != nil {
 		leaderforward.WriteError(c, err)
 		return
@@ -71,50 +65,27 @@ func (h *Handler) List(c *gin.Context) {
 }
 
 // queryOf reads which records a request asks for. What would silently select
-// others is refused: a query that does not decode, whose bad parameter would be
-// dropped, what checkParameters finds, and an action that does not exist.
+// others is refused: what query.Only finds, and an action that does not exist.
 func queryOf(rawQuery string) (audit.Query, error) {
-	params, err := url.ParseQuery(rawQuery)
+	params, err := query.Only(rawQuery, parameters...)
 	if err != nil {
-		return audit.Query{}, errInvalidQuery
-	}
-	if err := checkParameters(params); err != nil {
 		return audit.Query{}, err
 	}
-	query := audit.Query{
+	wanted := audit.Query{
 		Action: audit.Action(params.Get(paramAction)), Actor: params.Get(paramActor), Target: params.Get(paramTarget),
-		Cursor: params.Get(paramCursor),
+		Cursor: params.Get(query.Cursor),
 	}
-	if query.Action != "" && !slices.Contains(audit.Actions(), query.Action) {
+	if wanted.Action != "" && !slices.Contains(audit.Actions(), wanted.Action) {
 		return audit.Query{}, errUnknownAction
 	}
-	if query.Since, err = timeParam(params, paramSince); err != nil {
+	if wanted.Since, err = timeParam(params, paramSince); err != nil {
 		return audit.Query{}, err
 	}
-	if query.Until, err = timeParam(params, paramUntil); err != nil {
+	if wanted.Until, err = timeParam(params, paramUntil); err != nil {
 		return audit.Query{}, err
 	}
-	if raw := params.Get(paramLimit); raw != "" {
-		if query.Limit, err = strconv.Atoi(raw); err != nil {
-			return audit.Query{}, domain.ErrInvalidListLimit
-		}
-	}
-	return query, nil
-}
-
-// checkParameters refuses a parameter that is given twice and one that the
-// listing does not have, such as a misspelled filter: the answer would hold
-// everybody's records and look like a filtered one.
-func checkParameters(params url.Values) error {
-	for _, name := range slices.Sorted(maps.Keys(params)) {
-		if !slices.Contains(parameters, name) {
-			return domain.ErrInvalidRequest.Withf("unknown parameter '%.64s' (use one of %s)", name, strings.Join(parameters, ", "))
-		}
-		if len(params[name]) > 1 {
-			return domain.ErrInvalidRequest.Withf("'%s' is given more than once", name)
-		}
-	}
-	return nil
+	wanted.Limit, err = query.PageLimit(params)
+	return wanted, err
 }
 
 // timeParam reads a time, or the zero time when the parameter is not given.

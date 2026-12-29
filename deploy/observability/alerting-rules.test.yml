@@ -287,6 +287,36 @@ tests:
       - {expr: 'count by (label) (ALERTS{alertname="CodeqTooManyCommands", alertstate="firing"})', eval_time: 13m, exp_samples: [{labels: '{label="command"}', value: 1}]}
       - {expr: 'count by (label) (ALERTS{alertname="CodeqTooManyCommands", alertstate="firing"})', eval_time: 80m, exp_samples: []}
 
+  - name: callbacks that do not arrive, also when the leader of their shard changes
+    interval: 1m
+    input_series:
+      # A receiver that stays down, one that is back after 18 minutes, one that takes 15
+      # minutes each time, and one whose shard gets another leader.
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="a", shard="0"}', values: '0+60x40'}
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="b", shard="0"}', values: '0x40'}
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="a", shard="1"}', values: '0+60x18 0x21'}
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="a", shard="2"}', values: '900x40'}
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="a", shard="3"}', values: '0+60x18 0x21'}
+      - {series: 'codeq_callback_oldest_pending_age_seconds{job="codeq", instance="b", shard="3"}', values: '0x18 1140+60x21'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertname="CodeqCallbacksLate", alertstate="firing"})', eval_time: 20m, exp_samples: []}
+      - {expr: 'count by (shard) (ALERTS{alertname="CodeqCallbacksLate", alertstate="firing"})', eval_time: 21m, exp_samples: [{labels: '{shard="0"}', value: 1}, {labels: '{shard="3"}', value: 1}]}
+      - {expr: 'count by (shard) (count_over_time(ALERTS{alertname="CodeqCallbacksLate", alertstate="firing"}[40m]))', eval_time: 40m, exp_samples: [{labels: '{shard="0"}', value: 1}, {labels: '{shard="3"}', value: 1}]}
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CodeqCallbacksLate
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, shard: "0"}
+            exp_annotations:
+              summary: "A callback of shard 0 does not arrive"
+              description: "Its task ended 25m 0s ago, and the producer has not heard of it yet."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcallbackslate
+          - exp_labels: {severity: warning, job: codeq, shard: "3"}
+            exp_annotations:
+              summary: "A callback of shard 3 does not arrive"
+              description: "Its task ended 25m 0s ago, and the producer has not heard of it yet."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcallbackslate
+
   - name: a node that has run for long takes over and gives up four slots at once
     interval: 1m
     input_series:

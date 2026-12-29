@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -53,14 +54,14 @@ func (r *recordingCreator) created() []string {
 type fakeStream struct {
 	grpc.ServerStream
 	ctx    context.Context
-	events []*producerpb.ProducerEvent
+	events []*producerv1.ProducerEvent
 	mu     sync.Mutex
-	sent   []*producerpb.ServerEvent
+	sent   []*producerv1.ServerEvent
 }
 
 func (f *fakeStream) Context() context.Context { return f.ctx }
 
-func (f *fakeStream) Recv() (*producerpb.ProducerEvent, error) {
+func (f *fakeStream) Recv() (*producerv1.ProducerEvent, error) {
 	if len(f.events) == 0 {
 		return nil, io.EOF
 	}
@@ -69,33 +70,42 @@ func (f *fakeStream) Recv() (*producerpb.ProducerEvent, error) {
 	return ev, nil
 }
 
-func (f *fakeStream) Send(ev *producerpb.ServerEvent) error {
+func (f *fakeStream) Send(ev *producerv1.ServerEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, ev)
 	return nil
 }
 
-func (f *fakeStream) acks() []*producerpb.CreateAck {
+func (f *fakeStream) acks() []*producerv1.CreateAck {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []*producerpb.CreateAck
+	var out []*producerv1.CreateAck
 	for _, ev := range f.sent {
 		switch e := ev.Event.(type) {
-		case *producerpb.ServerEvent_CreateAck:
+		case *producerv1.ServerEvent_CreateAck:
 			out = append(out, e.CreateAck)
-		case *producerpb.ServerEvent_CreateAckBatch:
+		case *producerv1.ServerEvent_CreateAckBatch:
 			out = append(out, e.CreateAckBatch.Acks...)
 		}
 	}
 	return out
 }
 
-func runStream(t *testing.T, claims *auth.Claims, events ...*producerpb.ProducerEvent) (*recordingCreator, *fakeStream) {
+// codesOf returns the code of each ack, "" for a task that was created.
+func codesOf(acks []*producerv1.CreateAck) []string {
+	codes := make([]string, len(acks))
+	for i, ack := range acks {
+		codes[i] = ack.GetRefusal().GetCode()
+	}
+	return codes
+}
+
+func runStream(t *testing.T, claims *auth.Claims, events ...*producerv1.ProducerEvent) (*recordingCreator, *fakeStream) {
 	t.Helper()
 	creator := &recordingCreator{}
 	s := New(oneByOne{creator}, tokenValidator{"tok": claims}, nil)
-	all := append([]*producerpb.ProducerEvent{{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}}, events...)
+	all := append([]*producerv1.ProducerEvent{{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "tok"}}}}, events...)
 	stream := &fakeStream{ctx: context.Background(), events: all}
 	if err := s.Stream(stream); err != nil {
 		t.Fatalf("Stream: %v", err)
@@ -103,16 +113,16 @@ func runStream(t *testing.T, claims *auth.Claims, events ...*producerpb.Producer
 	return creator, stream
 }
 
-func create(seq uint64, cmd string) *producerpb.ProducerEvent {
-	return &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: &producerpb.CreateTask{Seq: seq, Command: cmd, Payload: []byte(`1`)}}}
+func create(seq uint64, cmd string) *producerv1.ProducerEvent {
+	return &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{Seq: seq, Command: cmd, Payload: []byte(`1`)}}}
 }
 
-func batch(cmds ...string) *producerpb.ProducerEvent {
-	tasks := make([]*producerpb.CreateTask, len(cmds))
+func batch(cmds ...string) *producerv1.ProducerEvent {
+	tasks := make([]*producerv1.CreateTask, len(cmds))
 	for i, cmd := range cmds {
-		tasks[i] = &producerpb.CreateTask{Seq: uint64(100 + i), Command: cmd, Payload: []byte(`1`), DelaySeconds: 5}
+		tasks[i] = &producerv1.CreateTask{Seq: uint64(100 + i), Command: cmd, Payload: []byte(`1`), DelaySeconds: 5}
 	}
-	return &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: &producerpb.CreateTaskBatch{Tasks: tasks}}}
+	return &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: &producerv1.CreateTaskBatch{Tasks: tasks}}}
 }
 
 func nonNamingGrants() map[string]*auth.Claims {
@@ -131,7 +141,7 @@ func TestStream_NonNamingGrantCannotCreateReservedCommand(t *testing.T) {
 			t.Fatalf("%s: created %v, want only GENERATE_MASTER", name, got)
 		}
 		for _, ack := range stream.acks() {
-			if ack.Seq != 3 && (ack.Ok || ack.Code != "event_type_not_allowed") {
+			if ack.Seq != 3 && (ack.Ok || ack.GetRefusal().GetCode() != "event_type_not_allowed") {
 				t.Fatalf("%s: ack %+v, want event_type_not_allowed", name, ack)
 			}
 		}
@@ -153,7 +163,7 @@ func TestStream_BatchWithReservedCommandRefusedWhole(t *testing.T) {
 				t.Fatalf("%s: ack %+v accepted", name, ack)
 			}
 		}
-		if acks[0].Code != "batch_refused" || acks[1].Code != "batch_refused" || acks[2].Code != "event_type_not_allowed" {
+		if codes := codesOf(acks); !slices.Equal(codes, []string{"batch_refused", "batch_refused", "event_type_not_allowed"}) {
 			t.Fatalf("%s: acks %+v; want batch_refused twice and event_type_not_allowed for the reserved item", name, acks)
 		}
 	}

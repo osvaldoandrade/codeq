@@ -20,15 +20,16 @@ func TestGatedStoreIsClosedUntilTheCatalogIsAvailable(t *testing.T) {
 
 	_, _, _, upsertErr := service.Upsert(ctx, "payments", "events", policy)
 	_, getErr := service.Get(ctx, "payments", "events")
+	_, listErr := service.List(ctx, "payments", 0, "")
 	deleteErr := service.Delete(ctx, "payments", "events")
-	for _, err := range []error{upsertErr, getErr, deleteErr} {
+	for _, err := range []error{upsertErr, getErr, listErr, deleteErr} {
 		var unavailable *queuetopic.UnavailableError
 		if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "the cluster is at version 0") {
 			t.Fatalf("error = %v, want an UnavailableError with the reason", err)
 		}
 	}
-	if inner.topic.TopicName != "" {
-		t.Fatalf("a closed catalog was written: %+v", inner.topic)
+	if inner.topic.TopicName != "" || inner.listed != "" {
+		t.Fatalf("a closed catalog was used: %+v, listed %s", inner.topic, inner.listed)
 	}
 	// What is wrong with the request itself is still reported first.
 	var invalid *queuetopic.ValidationError
@@ -42,6 +43,9 @@ func TestGatedStoreIsClosedUntilTheCatalogIsAvailable(t *testing.T) {
 	}
 	if got, err := service.Get(ctx, "payments", "events"); err != nil || got.TopicName != "events" {
 		t.Fatalf("Get = %+v, %v", got, err)
+	}
+	if page, err := service.List(ctx, "payments", 0, ""); err != nil || len(page.Topics) != 1 {
+		t.Fatalf("List = %+v, %v", page, err)
 	}
 	if err := service.Delete(ctx, "payments", "events"); err != nil {
 		t.Fatalf("Delete = %v", err)

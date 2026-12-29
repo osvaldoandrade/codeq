@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -50,32 +52,79 @@ func (d *DB) noteClaim(t *domain.Task, at time.Time) {
 	}
 }
 
-// stageFinish adds to b the end of the task t, whose last attempt was ended:
-// its status, with failure as its error. Nothing else gives a task a finished
-// status, whatever ended it: a result, a nack, a cancel, the reaper or the lease
-// repair of a claim. So every finished task can be listed, and every failed one,
-// and no other, is dead-lettered and can be requeued (ADR 0016). ended is the
-// zero Attempt for a task that ends while it waits; the caller removes its entry
-// from the queue.
+// ending is how a task ends.
+type ending struct {
+	status domain.TaskStatus
+	// failure is the error of the task. reason is why it has failed, as one of
+	// the reasons of internal/core/task, and empty for a task that has not.
+	failure, reason string
+	// attempt is the delivery that ends with the task. It is the zero Attempt
+	// for a task that ends while it waits.
+	attempt domain.Attempt
+	// submission is the result the task ends with. It has no status when there
+	// is none.
+	submission coretask.Submission
+}
+
+// endingBy is how the task t ends with the result s, which its worker submitted
+// or which says that the task was cancelled. The attempt log has the delivery with
+// why as its error, or with the error of the result if why is empty.
+func endingBy(t *domain.Task, s coretask.Submission, why string) ending {
+	s.Result = coretask.SettledResult(t, s.Result)
+	end := ending{
+		status: s.Result.Status, failure: s.Result.Error, submission: s,
+		attempt: coretask.EndAttempt(t, coretask.OutcomeOf(s.Result.Status), cmp.Or(why, s.Result.Error)),
+	}
+	if end.status == domain.StatusFailed {
+		end.reason = coretask.ReasonFailedResult
+	}
+	return end
+}
+
+// followUp is what the batch that ends a task adds besides that: a task for a
+// dead-letter topic, and the callback for whoever wants to hear of the end.
+type followUp struct {
+	route deadLetterRoute
+	// owed is nil when there is no callback in the outbox.
+	owed *callback.Delivery
+}
+
+// announce tells the rest of the node of what ended tasks have added, once that is
+// committed.
+func (d *DB) announce(added ...followUp) {
+	for _, a := range added {
+		d.announceRoute(a.route)
+		d.noteOwed(a.owed)
+	}
+}
+
+// stageFinish adds to b the end of the task t. Nothing else gives a task a
+// finished status, whatever ended it: a result, a nack, a cancel, the reaper or
+// the lease repair of a claim. So every finished task can be listed, and every
+// failed one, and no other, is dead-lettered and can be requeued (ADR 0016). The
+// caller removes the entry of a task that ends while it waits from the queue.
 //
-// A failed task can lead to a new one for the dead-letter topic of its queue.
-// The caller passes the route to announceRoute once b is committed.
-func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, status domain.TaskStatus, failure string, ended domain.Attempt, now time.Time) (deadLetterRoute, error) {
-	t.Status, t.LastKnownLocation, t.Error = status, domain.LocationNone, failure
-	var route deadLetterRoute
+// A failed task can lead to a new one for the dead-letter topic of its queue, and
+// any task to a callback. The caller passes them to announce once b is committed.
+func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, end ending, now time.Time) (followUp, error) {
+	eventID := d.eventOf(t)
+	t.Status, t.LastKnownLocation, t.Error = end.status, domain.LocationNone, end.failure
+	var added followUp
 	var entries error
-	if status == domain.StatusFailed {
+	if end.status == domain.StatusFailed {
 		t.LastKnownLocation = domain.LocationDLQ
-		if route, entries = d.stageRoute(b, t, now); entries != nil {
-			return deadLetterRoute{}, entries
+		if added.route, entries = d.stageRoute(b, t, now); entries != nil {
+			return followUp{}, entries
 		}
 		entries = b.Set(KeyDLQ(t.Command, t.TenantID, t.ID), nil, nil)
 	}
 	if d.keepsFinished() {
 		t.FinishedAt = &now
-		entries = errors.Join(entries, b.Set(doneKey(t), []byte(status), nil))
+		entries = errors.Join(entries, b.Set(doneKey(t), []byte(end.status), nil))
 	}
-	return route, errors.Join(entries, d.stageAttemptEnd(b, t, ended, now))
+	var err error
+	added.owed, err = d.stageCallback(b, eventID, t, end, now, now)
+	return added, errors.Join(entries, err, d.stageAttemptEnd(b, t, end.attempt, now))
 }
 
 // stageReady adds to b the move of t, which is in progress, to the place seq
@@ -128,12 +177,14 @@ func stageUnlist(b *pebbledb.Batch, t *domain.Task) error {
 // stageRemoval adds to b the removal of the finished task t with everything
 // that belongs to it. A result that stayed would be handed to a later task that
 // takes the ID (ADR 0008). An index entry that stayed would point at nothing,
-// and the dead-letter count would include it for good.
-func stageRemoval(b *pebbledb.Batch, t *domain.Task) error {
+// and the dead-letter count would include it for good. Of a callback that stayed
+// nobody would ever get rid.
+func (d *DB) stageRemoval(b *pebbledb.Batch, t *domain.Task) error {
 	return errors.Join(
 		b.Delete(KeyTask(t.ID), nil),
 		b.Delete(KeyResult(t.ID), nil),
 		stageUnlist(b, t),
 		dropDeadLetterEntry(b, t),
+		d.stageForgetCallbacks(b, t),
 	)
 }

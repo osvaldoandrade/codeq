@@ -30,6 +30,8 @@ type fakeService struct {
 	spec    schedule.Spec
 	created bool
 	err     error
+	listed  []schedule.Schedule
+	asked   string // the last listing that was asked for
 	// command is the one of the schedule a run finds.
 	command domain.Command
 	ran     string
@@ -44,8 +46,14 @@ func (f *fakeService) Get(_ context.Context, tenant, name string) (schedule.Sche
 	return schedule.Schedule{ScheduleID: tenant + "." + name}, f.err
 }
 
-func (f *fakeService) List(context.Context, string) ([]schedule.Schedule, error) {
-	return []schedule.Schedule{}, f.err
+func (f *fakeService) List(_ context.Context, tenant string) ([]schedule.Schedule, error) {
+	f.asked = "every one of " + tenant
+	return append([]schedule.Schedule{}, f.listed...), f.err
+}
+
+func (f *fakeService) ListPage(_ context.Context, tenant string, limit int, cursor string) (schedule.Page, error) {
+	f.asked = fmt.Sprintf("%d of %s behind %q", limit, tenant, cursor)
+	return schedule.Page{Schedules: append([]schedule.Schedule{}, f.listed...), NextCursor: "next"}, f.err
 }
 
 func (f *fakeService) Delete(context.Context, string, string) error { return f.err }
@@ -63,6 +71,18 @@ func (f *fakeService) Run(_ context.Context, tenant, name string, grant schedule
 
 func serve(t *testing.T, svc Service, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	path := "/schedules/nightly"
+	switch method {
+	case methodList:
+		method, path = http.MethodGet, "/schedules"
+	case methodRun:
+		method, path = http.MethodPost, path+"/run"
+	}
+	return serveAt(t, svc, method, path, body)
+}
+
+func serveAt(t *testing.T, svc Service, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	h := NewHandler(svc)
 	r := gin.New()
@@ -72,13 +92,6 @@ func serve(t *testing.T, svc Service, method, body string) *httptest.ResponseRec
 	r.GET("/schedules", h.List)
 	r.DELETE("/schedules/:name", h.Delete)
 	r.POST("/schedules/:name/run", h.Run)
-	path := "/schedules/nightly"
-	switch method {
-	case methodList:
-		method, path = http.MethodGet, "/schedules"
-	case methodRun:
-		method, path = http.MethodPost, path+"/run"
-	}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -148,6 +161,60 @@ func TestListAndDeleteShapes(t *testing.T) {
 	}
 	if rec := serve(t, &fakeService{}, http.MethodDelete, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d", rec.Code)
+	}
+}
+
+// A client from before the pages names neither a limit nor a cursor. It gets every
+// schedule, in the answer that it knows.
+func TestListWithoutAPageIsWhatItWas(t *testing.T) {
+	svc := &fakeService{listed: []schedule.Schedule{{ScheduleID: "acme.a", Spec: schedule.Spec{Payload: []byte(`"<&>"`)}}, {ScheduleID: "acme.b"}}}
+	before, err := json.Marshal(gin.H{"schedules": svc.listed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "?", "?limit=&cursor=", "?page=2", "?page=2&page=3", "?Limit=1", "?page=%zz", "?page=1;limit=1"} {
+		svc.asked = ""
+		if rec := serveAt(t, svc, http.MethodGet, "/schedules"+query, ""); rec.Code != http.StatusOK || rec.Body.String() != string(before) || svc.asked != "every one of acme" {
+			t.Errorf("%q: %d %s (asked for %s), want %s", query, rec.Code, rec.Body, svc.asked, before)
+		}
+	}
+}
+
+func TestListWithALimitOrACursorAnswersOnePage(t *testing.T) {
+	svc := &fakeService{listed: []schedule.Schedule{{ScheduleID: "acme.a", Version: 2}}}
+	for query, asked := range map[string]string{
+		"limit=2":              `2 of acme behind ""`,
+		"limit=0":              `0 of acme behind ""`,
+		"cursor=bGFzdA":        `0 of acme behind "bGFzdA"`,
+		"limit=1&cursor=bGF":   `1 of acme behind "bGF"`,
+		"limit=1&page=2&page=": `1 of acme behind ""`,
+		"page=%zz&limit=1":     `1 of acme behind ""`,
+	} {
+		rec := serveAt(t, svc, http.MethodGet, "/schedules?"+query, "")
+		var page schedule.Page
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK || svc.asked != asked {
+			t.Fatalf("%s: %d %s (asked for %s), %v; want %s", query, rec.Code, rec.Body, svc.asked, err, asked)
+		}
+		if len(page.Schedules) != 1 || page.Schedules[0].Version != 2 || page.NextCursor != "next" {
+			t.Errorf("%s: %s, want the page", query, rec.Body)
+		}
+	}
+	// A limit or a cursor that was dropped would answer with other schedules.
+	for query, hint := range map[string]string{
+		"limit=ten":         "invalid 'limit' (use 1 to 500)",
+		"limit=1&limit=2":   "'limit' is given more than once",
+		"cursor=a&cursor=b": "'cursor' is given more than once",
+		"cursor=%zz":        "percent-encode",
+	} {
+		svc.asked = ""
+		rec := serveAt(t, svc, http.MethodGet, "/schedules?"+query, "")
+		if rec.Code != http.StatusBadRequest || codeOf(t, rec) != "invalid_request" || !strings.Contains(rec.Body.String(), hint) || svc.asked != "" {
+			t.Errorf("%s: %d %s (asked for %q), want 400 with %q", query, rec.Code, rec.Body, svc.asked, hint)
+		}
+	}
+	svc.err = domain.ErrInvalidCursor
+	if rec := serveAt(t, svc, http.MethodGet, "/schedules?cursor=a", ""); rec.Code != http.StatusBadRequest || codeOf(t, rec) != "invalid_request" {
+		t.Errorf("a cursor that the store refuses: %d %s", rec.Code, rec.Body)
 	}
 }
 

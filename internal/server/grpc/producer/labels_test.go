@@ -8,7 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -33,11 +33,11 @@ func TestStreamCreatePassesMetadataAndTraceContext(t *testing.T) {
 	rec := &labelRecorder{}
 	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	owner := map[string]string{"owner": "billing"}
-	create := func(metadata map[string]string, parent, state string) *producerpb.CreateTask {
-		return &producerpb.CreateTask{Command: "render", Payload: []byte(`1`), Metadata: metadata, TraceParent: parent, TraceState: state}
+	create := func(metadata map[string]string, parent, state string) *producerv1.CreateTask {
+		return &producerv1.CreateTask{Command: "render", Payload: []byte(`1`), Metadata: metadata, TraceParent: parent, TraceState: state}
 	}
 	ctx := context.Background()
-	acks := srv.processBatch(ctx, sess, []*producerpb.CreateTask{
+	acks := srv.processBatch(ctx, sess, []*producerv1.CreateTask{
 		create(owner, spans.TraceParent, spans.TraceState),
 		create(nil, "", ""),
 		create(nil, "garbage", spans.TraceState),

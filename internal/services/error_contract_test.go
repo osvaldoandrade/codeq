@@ -107,7 +107,7 @@ func (r *failingResults) FinishMany(ctx context.Context, submissions []coretask.
 			out[i].Err = err
 			continue
 		}
-		out[i].Task, out[i].Err = r.Finish(ctx, submission)
+		out[i], _ = r.Finish(ctx, submission)
 	}
 	return out
 }

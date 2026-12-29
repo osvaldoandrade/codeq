@@ -1,6 +1,10 @@
 package task
 
-import "github.com/osvaldoandrade/codeq/pkg/domain"
+import (
+	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
 
 // This file holds the rules of delivery accounting (ADR 0016).
 //
@@ -98,6 +102,10 @@ type Returned struct {
 	// Cancelled reports that somebody had asked to cancel the task: it has
 	// ended CANCELLED and does not go back (ADR 0019).
 	Cancelled bool
+	// CallbackStored reports that the task has ended and that its callback is
+	// in the outbox (ADR 0026). When a task with a webhook has ended without
+	// that, the caller sends the callback.
+	CallbackStored bool
 }
 
 // Deferrals is how many deliveries of the task have been undone so far.
@@ -108,6 +116,28 @@ func (r Returned) Deferrals() int {
 	return r.Task.Deferrals
 }
 
+// Status names where the task is now: "requeued", "dlq" when it was dead-lettered,
+// or "cancelled" when somebody had asked to cancel it and it has ended.
+func (r Returned) Status() string {
+	switch {
+	case r.DeadLettered:
+		return "dlq"
+	case r.Cancelled:
+		return "cancelled"
+	default:
+		return "requeued"
+	}
+}
+
+// DeferStatus is the Status after a defer, or "deferred" when the delivery was
+// undone.
+func (r Returned) DeferStatus() string {
+	if r.Deferred {
+		return "deferred"
+	}
+	return r.Status()
+}
+
 // Submission is the result a worker submits for a task it holds. Finishing the
 // task with it ends the delivery.
 type Submission struct {
@@ -115,13 +145,18 @@ type Submission struct {
 	TenantID string
 	// Result names the task and is stored as it is.
 	Result domain.ResultRecord
+	// TraceParent and TraceState are the W3C trace context of the request, which
+	// the callback of the task continues.
+	TraceParent, TraceState string
 }
 
 // Finished is what became of a Submission: the task as it ended, or the reason
 // that nothing happened to it.
 type Finished struct {
 	Task *domain.Task
-	Err  error
+	// CallbackStored is as in Returned.
+	CallbackStored bool
+	Err            error
 }
 
 // SubmitterMay reports why workerID may not finish t, a task of its tenant. The
@@ -156,6 +191,12 @@ func UndoDelivery(t *domain.Task, limits Limits) bool {
 	t.Deferrals++
 	return true
 }
+
+// LeaseText is how a task says when the lease of its worker ends: in UTC, and with a
+// fraction of a second only when there is one. A text that was read into a time gives
+// the same text again. A worker stream names the lease of a claim in this way, and
+// SameDelivery compares the texts.
+func LeaseText(until time.Time) string { return until.UTC().Format(time.RFC3339Nano) }
 
 // SameDelivery reports whether stored, a task in progress, is still in the
 // delivery that claimed shows: the task as its claim returned it. The worker is

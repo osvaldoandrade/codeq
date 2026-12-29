@@ -71,6 +71,7 @@ type scenario struct {
 	env      *environment
 	cluster  *Cluster
 	history  *History
+	receiver *receiver
 	api      *api
 	work     *workload
 	rng      *rand.Rand
@@ -179,6 +180,9 @@ func attemptScenario(t *testing.T, p plan) verdict {
 		t: t, seed: seed, dir: scenarioDir(t, seed), env: newEnvironment(*flagRate),
 		history: &History{}, rng: stream(seed, "nemesis"), shards: p.cluster.shards,
 	}
+	// It outlives the cluster, whose nodes call it until they are killed.
+	s.receiver = newReceiver(s.history)
+	defer s.receiver.close()
 	t.Logf("seed %d, faults for %s, links delayed by %s, at most %d requests per second, working files in %s",
 		seed, *flagDuration, *flagLatency, *flagRate, s.dir)
 	t.Logf("to run this scenario again: go test -tags %s -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
@@ -193,7 +197,7 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	}
 	s.cluster = cluster
 	defer cluster.Close()
-	s.api = newAPI(cluster, s.history, s.env)
+	s.api = newAPI(cluster, s.history, s.receiver, s.env)
 	defer s.api.close()
 	for _, command := range p.schedules {
 		if err := s.createSchedule(command); err != nil {
@@ -374,6 +378,7 @@ func (s *scenario) finale() FinalState {
 		s.t.Logf("queues drained in %s", took.Round(time.Millisecond))
 	}
 	s.work.StopWorking()
+	s.awaitCallbacks()
 
 	final, err := s.collect()
 	if err != nil {
@@ -470,6 +475,24 @@ func (s *scenario) nothingListed() bool {
 	return true
 }
 
+// awaitCallbacks waits until no node owes a callback. The checker decides whether
+// all of them arrived; this only gives them the time to.
+func (s *scenario) awaitCallbacks() {
+	if s.work.callbacks.Load().since.IsZero() {
+		return
+	}
+	owes := func(node string) bool {
+		owed, _, err := s.api.CallbacksOwed(node)
+		return owed || err != nil
+	}
+	for started := time.Now(); slices.ContainsFunc(s.cluster.ids, owes); time.Sleep(250 * time.Millisecond) {
+		if time.Since(started) > drainTimeout {
+			s.t.Logf("callbacks are still owed after %s; the checker reports the tasks", drainTimeout)
+			return
+		}
+	}
+}
+
 // conclude checks the invariants and reports. A run fails on any violation
 // and on any problem; its working files are then kept. A run during which
 // the machine ran out of local ports is void whatever it observed.
@@ -505,6 +528,7 @@ func (s *scenario) conclude(final FinalState) verdict {
 		s.checkForgedClaimIsDetected(ops, final, opt)
 		s.checkCrowdedKeyIsDetected(ops, final, opt)
 		s.checkBrokenOrderIsDetected(ops, final, opt)
+		s.checkLostCallbackIsDetected(ops, final, opt)
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)
@@ -530,6 +554,7 @@ func (s *scenario) conclude(final FinalState) verdict {
 func (s *scenario) options() Options {
 	opt := DefaultOptions()
 	opt.Recovery, opt.Shards = *flagRecovery, s.shards
+	opt.CallbacksSince = s.work.callbacks.Load().since
 	for _, command := range s.schedules {
 		if command == commandCatchUp {
 			opt.CatchUpCommand = command
@@ -805,6 +830,34 @@ func (s *scenario) checkBrokenOrderIsDetected(ops []Op, final FinalState, opt Op
 		}
 	}
 	s.t.Errorf("no two tasks of a key of the ordered queue were delivered one after the other; the sequencers did nothing")
+}
+
+// checkLostCallbackIsDetected takes the callbacks that were accepted for one task
+// out of the history, and requires the checker to notice. A run without one has not
+// tested I13, which only a cluster that keeps no callbacks to the end may cause.
+func (s *scenario) checkLostCallbackIsDetected(ops []Op, final FinalState, opt Options) {
+	if opt.CallbacksSince.IsZero() {
+		if s.work.callbacks.Load().refused {
+			s.t.Logf("the cluster does not keep the callbacks it owes; the run says nothing about I13")
+		} else {
+			s.t.Errorf("the nodes never said which callbacks they owe")
+		}
+		return
+	}
+	accepted := func(op Op) bool { return op.Kind == KindCallback && op.Outcome == Ack }
+	told := slices.IndexFunc(ops, func(op Op) bool {
+		t, ok := final.view(op.TaskID)
+		return accepted(op) && ok && owesCallback(t, opt)
+	})
+	if told < 0 {
+		s.t.Errorf("no receiver was told of the end of a task; the server sent nothing")
+		return
+	}
+	victim := ops[told].TaskID
+	lost := slices.DeleteFunc(slices.Clone(ops), func(op Op) bool { return accepted(op) && op.TaskID == victim })
+	if !hasRule(Check(lost, final, opt), "callback-lost", victim) {
+		s.t.Errorf("the checker did not notice that no callback was accepted for task %s", victim)
+	}
 }
 
 // refuses reports whether the server refused the last request of a kind because

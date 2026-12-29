@@ -162,6 +162,27 @@ startup while it is on.
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token
 that carries the `ADMIN` role or the `codeq:admin` scope.
 
+## Streams
+
+The gRPC streams of workers and producers are off until `workerStreamAddr` and
+`producerStreamAddr` name an address to listen on, such as `:9091` and `:9092`.
+
+In a cluster a node serves streams while it leads a shard. A node that leads none
+ends a stream with the error `not_leader` and names the address of the leader. That is
+the host of the leader's
+[HTTP address](../../docs/cluster-operations.md#the-addresses-of-the-nodes), with the
+port of its listener. If your clients cannot use this address, because they come
+through a proxy or from a network with other names, give each node its own:
+
+| Setting | Environment | What it is |
+|---|---|---|
+| `workerStreamAdvertiseAddr` | `WORKER_STREAM_ADVERTISE_ADDR` | `host:port` at which workers reach the listener of this node |
+| `producerStreamAdvertiseAddr` | `PRODUCER_STREAM_ADVERTISE_ADDR` | `host:port` at which producers reach the listener of this node |
+
+With TLS on a stream, its [certificate](#certificates) has to be good for the host
+that clients are sent to. `GET /version` shows what a node tells the others. A server
+older than v0.9.0 refuses to start with the two settings, and ignores the variables.
+
 ## Certificates
 
 A listener speaks TLS once the `tls` block has a certificate for it. The block
@@ -240,7 +261,8 @@ Three things to know:
 - A URL whose host is a name is accepted when it is registered even if the
   name resolves to a private address; the call is then refused, counted in
   `codeq_webhook_deliveries_total{outcome="failure"}` and logged. A result
-  callback that is refused is not retried.
+  callback that is refused is given up at once. Once you have allowed its
+  destination you can [have it sent again](../../docs/callbacks.md#callbacks-that-did-not-arrive).
 - Redirects are held to the same rules as the first request.
 - The address check sees what the server connects to. If the server reaches
   the internet through an HTTP proxy (`HTTP_PROXY`, `HTTPS_PROXY`), that is

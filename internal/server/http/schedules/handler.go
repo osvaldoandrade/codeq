@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/http/query"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -28,6 +29,7 @@ type Service interface {
 	Upsert(context.Context, string, string, schedule.Spec) (schedule.Schedule, bool, error)
 	Get(context.Context, string, string) (schedule.Schedule, error)
 	List(context.Context, string) ([]schedule.Schedule, error)
+	ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error)
 	Delete(context.Context, string, string) error
 	Run(context.Context, string, string, schedule.CommandGrant) (*domain.Task, error)
 }
@@ -78,14 +80,34 @@ func (h *Handler) Get(c *gin.Context) {
 	c.JSON(http.StatusOK, sc)
 }
 
-// List handles GET of every schedule of the tenant.
+// List handles GET of the tenant's schedules, in the order of their names: one page
+// for a request with a limit or a cursor, and every schedule for one with neither,
+// which is what the route answered before it had pages.
 func (h *Handler) List(c *gin.Context) {
-	all, err := h.service.List(c.Request.Context(), middleware.GetTenantID(c))
+	page, err := h.page(c)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"schedules": all})
+	c.JSON(http.StatusOK, page)
+}
+
+func (h *Handler) page(c *gin.Context) (schedule.Page, error) {
+	ctx, tenantID := c.Request.Context(), middleware.GetTenantID(c)
+	params, err := query.Known(c.Request.URL.RawQuery, query.Limit, query.Cursor)
+	if err != nil {
+		return schedule.Page{}, err
+	}
+	cursor := params.Get(query.Cursor)
+	if cursor == "" && params.Get(query.Limit) == "" {
+		all, err := h.service.List(ctx, tenantID)
+		return schedule.Page{Schedules: all}, err
+	}
+	limit, err := query.PageLimit(params)
+	if err != nil {
+		return schedule.Page{}, err
+	}
+	return h.service.ListPage(ctx, tenantID, limit, cursor)
 }
 
 // Delete removes a schedule; deleting an absent one also answers 204.

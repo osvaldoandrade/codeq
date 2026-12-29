@@ -15,7 +15,7 @@ import (
 const Timeout = 10 * time.Second
 
 // First returns the first message that recv, the Recv of a stream, gets. It waits
-// for Timeout, or until call tells the stream to end, and then returns the status
+// for Timeout, or until call tells the stream to end, and then returns the error
 // that the stream has to end with. A Recv can only be ended together with its
 // stream, so this one runs in a goroutine of its own, which is gone when the
 // handler of the stream has returned.
@@ -38,6 +38,8 @@ func First[M any](recv func() (M, error), call *drain.Call) (M, error) {
 	case <-call.Given():
 		return none, drain.ErrEnded
 	case <-timeout.C:
+		// No refusal: its code would tell the client not to repeat a Hello that can
+		// succeed on the next stream.
 		return none, status.Errorf(codes.DeadlineExceeded, "the first message, Hello, did not come within %s", Timeout)
 	}
 }

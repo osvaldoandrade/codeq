@@ -121,10 +121,7 @@ func setProducerContext(c *gin.Context, cfg *config.Config, claims *auth.Claims,
 	}
 	c.Set("userEmail", email)
 
-	role := ""
-	if v, ok := claims.Raw["role"].(string); ok {
-		role = strings.ToUpper(strings.TrimSpace(v))
-	}
+	role := authclaims.Role(claims)
 	// A request header names the role only when the operator turned the
 	// development shortcut on (ADR 0018 rule 7): nothing that widens access
 	// follows from a default, the environment name included. Binding-scoped

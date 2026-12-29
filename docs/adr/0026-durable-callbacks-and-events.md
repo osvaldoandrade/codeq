@@ -4,6 +4,8 @@
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item M3
+- **Amends**: ADR 0012, for a task with a `webhook`: its callback stays until it
+  has arrived or is given up (question 9 at the end)
 
 Code references are to `main` at `095589c`.
 
@@ -153,8 +155,108 @@ ADR changes them.
 
    *Answer*: One release.
 
+## Settled while it was built
+
+Settled on 2026-12-25, with the implementation (#793).
+
+1. Does the outbox entry hold the event, or does it point at the task?
+
+   *Answer*: It holds the event, as the bytes that every attempt sends. The
+   task can be deleted, purged, requeued or cleaned up while its callback is
+   pending, and one with an absolute deadline leaves nothing behind when it
+   is completed (ADR 0012). With the bytes in the entry none of this loses
+   the callback or changes it. Only an absolute deadline does (question 9).
+   The price is one more copy of the result while the callback is owed. A
+   callback that was given up belongs to its task and goes with it; when the
+   task is gone by then, the log and the metrics are what is left.
+
+2. What is the ID of an event made of?
+
+   *Answer*: Of the ID of the task and a hash over when the task was
+   created, when the delivery began that ended it, and its `attempts` and
+   `deferrals`. A commit that is repeated because its outcome was unknown
+   makes the same ID, so one end never looks like two events. A dead letter
+   that is requeued ends in another delivery, and its next event has another
+   ID.
+
+3. Which clock says that a callback is due, and what does a leader do that
+   has lost its leadership and does not know yet?
+
+   *Answer*: The clock of the leader. A due time is absolute, so clocks that
+   differ move the attempts after a change of leader and lose none. A node
+   looks whether it leads before every attempt, and only the leader can
+   store an outcome. So the deliveries in progress at the change are the
+   ones that can be repeated, and those the old leader begins before its
+   lease ends (`raft.leaderLeaseMS`, half a second by default). A node that is
+   told to stop begins none, and waits for the answers while it still leads,
+   for three seconds at most. So a planned stop repeats only the callbacks
+   whose receivers take longer.
+
+4. How does one receiver that is down not hold back the others?
+
+   *Answer*: By limits on the deliveries in progress: 256 on a node, 64 to
+   one host and port, and half of the 256 for all the receivers together
+   that do not answer. A receiver starts with 8, gets twice as many with an
+   answer and half as many without one. Entries are keyed by tenant and
+   receiver before they are keyed by when they are due, so the leader finds
+   the next one of any receiver without reading past those of another, and
+   it reads an entry only when it can send it. A backlog of any length stays
+   on the disk.
+
+5. What happens when the receiver answers with a redirect?
+
+   *Answer*: `307` and `308` are followed, and the outbound policy is
+   applied to each step. After any other redirect the request would be a
+   `GET` without the event, whose answer says nothing about it, so the
+   attempt counts as failed.
+
+6. Which fields go when the compatibility fields go?
+
+   *Answer*: `taskId`, `eventType`, `status` and `completedAt`. `result` and
+   `error` are part of the event, and so is `artifacts`: the event may be
+   the only place where the artifacts of a task with an absolute deadline
+   are left.
+
+7. What happens to callbacks at an upgrade, on the way back, and after a
+   restore?
+
+   *Answer*: Below its cluster version nothing is written to the outbox, and
+   the callbacks are sent from memory as before: a node that restarts for
+   the upgrade loses the ones in its memory, and a node that goes back finds
+   nothing it does not know. After the raise the rules of ADR 0024 hold. A
+   backup has the entries that were pending, and a cluster restored from it
+   sends them again, with the same IDs.
+
+8. How many attempts does a callback get within its window?
+
+   *Answer* (2026-12-28): As many as fit. The defaults of before, five
+   attempts with a minute between two of them at most, would give a stored
+   callback up after half a minute, and a receiver that is deployed anew
+   takes longer than that. So `resultWebhookMaxAttempts` has no limit by
+   default (`0`), and the window ends the attempts. The default of
+   `resultWebhookMaxBackoffSeconds` is 1800 instead of 60, which makes about
+   70 attempts of a day and not thousands. Who has set one of them keeps
+   what is set. Below the cluster version a callback lives in memory, where
+   a longer life only loses more of them at a restart, so those keep their
+   five attempts.
+
+9. What does a stored callback keep of a task whose absolute deadline has
+   passed?
+
+   *Answer* (2026-12-28): Nothing that was in the task. ADR 0010 has a task
+   gone at its deadline, and a callback that waits for its receiver must not
+   be where its result stays. The entry of such a task holds the event
+   without `result`, `error`, `artifacts` and `metadata`. The whole event is
+   a record of its own, keyed by the deadline, which attempts read until
+   then and which the sweep of the expired tasks removes. An attempt after
+   the deadline sends the other one, and `contentExpired` in it says why the
+   rest is missing. Giving the callback up at the deadline would keep as
+   little, but the producer would not hear how its task has ended. So what
+   is left for as long as the window lasts is which task it was, how and
+   when it has ended, and where to send that.
+
 ## References
 
-- ADR 0010 (absolute expiry), ADR 0016 (failures), ADR 0019
-  (cancellation).
+- ADR 0010 (absolute expiry), ADR 0012 (acknowledged absolute tasks), ADR
+  0016 (failures), ADR 0019 (cancellation).
 - ADR 0018 (`codeq:dlq:manage`), ADR 0024 (cluster version).

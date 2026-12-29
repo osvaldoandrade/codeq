@@ -155,12 +155,15 @@ bench: ## Run benchmarks.
 
 ##@ Protobuf
 
-.PHONY: proto proto-check
+.PHONY: proto proto-check proto-breaking
 proto: tools-proto ## Regenerate the gRPC stubs from the .proto files.
 	@buf generate
 
 proto-check: proto ## Fail when the checked-in stubs differ from the .proto files.
 	@git diff --exit-code -- '*.pb.go'
+
+proto-breaking: $(TOOL_BIN)/buf ## Fail when the .proto files break a client of the last release (needs the release tags).
+	@scripts/proto-breaking.sh
 
 ##@ Security
 

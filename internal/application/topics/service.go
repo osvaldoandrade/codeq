@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 )
 
@@ -12,6 +13,10 @@ import (
 type Store interface {
 	Upsert(context.Context, queuetopic.Topic) (topic queuetopic.Topic, created bool, changed bool, err error)
 	Get(context.Context, string, string) (queuetopic.Topic, error)
+	// List returns one page of the topics of a tenant, in the order of their
+	// names. A cursor that no page of this tenant returned fails with
+	// domain.ErrInvalidCursor.
+	List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error)
 	Delete(context.Context, string, string) error
 }
 
@@ -102,6 +107,19 @@ func (s *Service) Get(ctx context.Context, tenantID, topicName string) (queuetop
 		return queuetopic.Topic{}, err
 	}
 	return s.store.Get(ctx, tenantID, topicName)
+}
+
+// List returns one page of the topics of a tenant, in the order of their names.
+// The limit is 0 for a page of the default size.
+func (s *Service) List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
+	if err := queuetopic.ValidateTenant(tenantID); err != nil {
+		return queuetopic.Page{}, err
+	}
+	size, err := paging.Size(limit)
+	if err != nil {
+		return queuetopic.Page{}, err
+	}
+	return s.store.List(ctx, tenantID, size, cursor)
 }
 
 // Delete removes the provider catalog entry. The HTTP boundary requires an

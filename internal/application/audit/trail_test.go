@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -221,12 +222,12 @@ func TestTheTrailIsSettledOnceEveryActionHasItsRecord(t *testing.T) {
 func TestListBoundsThePage(t *testing.T) {
 	store := &fakeStore{}
 	trail, _ := newTestTrail(store, true)
-	for limit, want := range map[int]int{0: audit.DefaultPageSize, 1: 1, audit.MaxPageSize: audit.MaxPageSize} {
+	for limit, want := range map[int]int{0: paging.DefaultSize, 1: 1, paging.MaxSize: paging.MaxSize} {
 		if _, err := trail.List(t.Context(), audit.Query{TenantID: "acme", Limit: limit}); err != nil || store.query.Limit != want || store.query.TenantID != "acme" {
 			t.Errorf("limit %d: asked the store for %+v, %v; want %d", limit, store.query, err, want)
 		}
 	}
-	for _, limit := range []int{-1, audit.MaxPageSize + 1} {
+	for _, limit := range []int{-1, paging.MaxSize + 1} {
 		if _, err := trail.List(t.Context(), audit.Query{Limit: limit}); !errors.Is(err, domain.ErrInvalidRequest) {
 			t.Errorf("limit %d: %v, want invalid_request", limit, err)
 		}

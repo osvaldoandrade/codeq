@@ -5,10 +5,11 @@ import "sync"
 // lockTask takes the stripe of one task. The caller unlocks what it returns.
 //
 // Stripes make the changes of one task happen one after the other (ADR
-// 0028). Whoever changes a stored task, or an index entry or the lease of one,
-// from what it read holds the stripe of the task from that read until the
-// change is committed. Without it two of them can read the same state, and the
-// second one to commit undoes the first although that was acknowledged (#818).
+// 0028). Whoever changes a stored task, or an index entry, the lease or the
+// callback of one, from what it read holds the stripe of the task from that read
+// until the change is committed. Without it two of them can read the same state,
+// and the second one to commit undoes the first although that was acknowledged
+// (#818).
 //
 // The order is always the same:
 //

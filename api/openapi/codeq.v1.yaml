@@ -2,8 +2,9 @@
 #
 # It is written by hand, and the tests in internal/bootstrap/server hold the
 # server to it: they fail for a route that is not described here, for a
-# description without a route, and for an answer that does not fit. A pull
-# request that changes the API changes this file, and CONTRIBUTING.md says how.
+# description without a route, and for an answer or a callback that does not fit.
+# A pull request that changes the API changes this file, and CONTRIBUTING.md says
+# how.
 # docs/api.md says how to render it and what the tests check.
 openapi: 3.1.0
 
@@ -20,8 +21,9 @@ info:
     submits a result or gives the task back.
 
     This document describes every HTTP route of the server except `/metrics`,
-    which answers in the text format of Prometheus. Producers and workers can
-    also use gRPC streams; their protocol is in
+    which answers in the text format of Prometheus. Its webhook `taskEnded` is the
+    request that the server sends to the `webhook` of a task. Producers and workers
+    can also use gRPC streams; their protocol is in
     [pkg/api](https://github.com/osvaldoandrade/codeq/tree/main/pkg/api).
 
     ## Tokens
@@ -63,14 +65,14 @@ info:
 
     ## Fields and values you do not know
 
-    A later release may add fields to an answer, and values to an `enum` in one:
-    ignore a field that you do not know, and accept such a value. A limit can rise
-    in a later release: a length, a number of items, a largest number. Do not check
-    answers against it.
+    A later release may add fields to an answer or to the body of a webhook, and
+    values to an `enum` in one: ignore a field that you do not know, and accept such
+    a value. A limit can rise in a later release: a length, a number of items, a
+    largest number. Do not check answers against it.
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
-    parameter, except in the list of the audit records.
+    parameter, except in the list of the topics and in that of the audit records.
 
     ## Clusters
 
@@ -116,9 +118,14 @@ tags:
       Give a queue a policy: attempts, retries, priorities, retention, limits. The
       scope `codeq:topics:manage` is reserved for the
       [topic controller](https://github.com/osvaldoandrade/codeq/blob/main/docs/platform-topic-authority.md)
-      of a platform. Any other token needs `codeq:admin` here.
+      of a platform. Any other token needs `codeq:admin` here, or
+      `codeq:queues:read` for what only reads.
   - name: schedules
     description: Create a task at every slot of a cron rule.
+  - name: callbacks
+    description: >-
+      Hear how a task has ended. See which webhooks have not heard it yet, and tell
+      them again.
   - name: audit
     description: See what administrators did, when, and what came of it.
   - name: cluster
@@ -1328,6 +1335,52 @@ paths:
 
   # ------------------------------------------------------------------ topics
 
+  /v1/codeq/admin/topics:
+    get:
+      operationId: listTopics
+      tags: [topics]
+      summary: List the topics
+      description: |
+        Returns one page of the topics of the tenant with their policies, ordered
+        by name. It needs the scope `codeq:queues:read`, or `codeq:topics:manage`
+        in the token of a topic controller.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A topic that is there all the time is on exactly one page,
+        also when others are created and deleted meanwhile.
+
+        A follower answers with its own copy of the topics, which can be behind
+        that of the leader.
+        [List the topics](https://github.com/osvaldoandrade/codeq/blob/main/README.md#list-the-topics)
+        says what it can miss.
+
+        A parameter that is not in this list, or that is there twice, is refused.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: The largest number of topics on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of topics.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
   /v1/codeq/admin/topics/{topicName}:
     parameters:
       - $ref: '#/components/parameters/TopicName'
@@ -1428,9 +1481,11 @@ paths:
       tags: [topics]
       summary: Read a topic
       description: |
-        Returns the topic with its policy. It needs the scope `codeq:admin`, or
-        `codeq:topics:manage` in the token of a topic controller.
+        Returns the topic with its policy. It needs the scope
+        `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
+        controller.
       security:
+        - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
       responses:
@@ -1488,18 +1543,36 @@ paths:
       tags: [schedules]
       summary: List the schedules
       description: |
-        Returns every schedule of the tenant in one answer, ordered by name and
-        without `recentRuns`. It needs the scope `codeq:schedules:manage`.
+        Returns the schedules of the tenant, ordered by name and without
+        `recentRuns`: one page of them when the request has a `limit` or a
+        `cursor`, and all of them when it has neither. It needs the scope
+        `codeq:schedules:manage`.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A schedule that is there all the time is on exactly one
+        page, also when others are created and deleted meanwhile.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: |
+            The largest number of schedules on the page. A request with a `cursor`
+            and no `limit` gets at most 100.
+          schema: {type: integer, minimum: 1, maximum: 500}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before.
+          schema: {type: string}
       responses:
         '200':
-          description: The schedules.
+          description: All schedules, or one page of them.
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Schedules'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -1681,6 +1754,99 @@ paths:
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '429': {$ref: '#/components/responses/RunLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # --------------------------------------------------------------- callbacks
+
+  /v1/codeq/admin/callbacks:
+    get:
+      operationId: listCallbacks
+      tags: [callbacks]
+      summary: List the callbacks that have not arrived
+      description: |
+        Returns one page of the callbacks of the tenant that are in one state. It
+        needs the scope `codeq:dlq:manage`.
+
+        A callback tells the `webhook` of a task how the task ended. One that has
+        arrived is not listed any more.
+        [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
+        says what the server sends, and how long it tries.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: state
+          in: query
+          required: true
+          description: |
+            - `pending`: the callbacks that the server still tries to deliver.
+            - `failed`: the ones that were given up, because their time ran out or
+              because the server may not call the webhook.
+          schema: {$ref: '#/components/schemas/CallbackState'}
+          example: failed
+        - name: limit
+          in: query
+          description: The largest number of callbacks on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before, from the same state.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of callbacks.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CallbackPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  /v1/codeq/admin/callbacks/{id}/redeliver:
+    parameters:
+      - $ref: '#/components/parameters/CallbackID'
+    post:
+      operationId: redeliverCallback
+      tags: [callbacks]
+      summary: Send a callback again
+      description: |
+        Has a callback that was given up sent again, under the same `id`. The server
+        tries as long as it did before, and it answers this request before the first
+        attempt. A callback that is `pending` goes on as it was. It needs the scope
+        `codeq:dlq:manage`.
+
+        A callback that has arrived, or whose task is gone, is answered with `404`.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '202':
+          description: The server sends the callback.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RedeliveredCallback'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '500': {$ref: '#/components/responses/Internal'}
         '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
         '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
@@ -2140,19 +2306,147 @@ paths:
       tags: [health]
       summary: Read the version
       description: |
-        Returns the build of the server, and the
+        Returns the build of the server, the
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
-        which says which features every node of the cluster can use.
+        which says which features every node of the cluster can use, and where
+        the node takes gRPC streams.
       security: []
       responses:
         '200':
-          description: The build and the cluster version.
+          description: The build, the cluster version and the addresses of the streams.
           headers:
             X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
             Cache-Control: {$ref: '#/components/headers/Cache-Control'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Version'}
+
+webhooks:
+  # What the server sends to a subscription is not here, because subscriptions are
+  # deprecated.
+
+  taskEnded:
+    post:
+      operationId: taskEnded
+      tags: [callbacks]
+      summary: Hear that a task has ended
+      description: |
+        The server posts this to the `webhook` of a task when the task has ended. It
+        does so until the receiver answers with a `2xx`, for 24 hours unless the
+        operator has set another limit. An event can arrive more than once, also after
+        it has been answered: its `id` tells you that you have it already.
+
+        Check the signature over the body as it arrived, before you parse it.
+        [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
+        shows how, and says what else a receiver has to do.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4. Below it, the body has only `result`, `error`, `artifacts` and the fields
+        that are deprecated here, `artifacts` can be `null`, and the headers have
+        neither the ID nor the number of the attempt.
+      security:
+        - {}
+        - webhookUser: []
+      parameters:
+        - name: X-CodeQ-Event-Id
+          in: header
+          required: true
+          description: The `id` of the event.
+          schema: {type: string}
+          example: evt-9f2c51d07a3be846-ws-1.export-42
+        - name: X-CodeQ-Delivery-Attempt
+          in: header
+          required: true
+          description: How often the server has sent the event, this time included.
+          schema: {type: integer, minimum: 1}
+          example: 1
+        - name: X-CodeQ-Timestamp
+          in: header
+          description: |
+            When the server sent this request, in Unix seconds. Refuse one that is some
+            minutes old. This header and the signature are there if the server has a
+            `webhookHmacSecret`.
+          schema: {type: integer}
+          example: 1798192821
+        - name: X-CodeQ-Signature
+          in: header
+          description: |
+            The HMAC-SHA256, in hexadecimal digits, of the timestamp, a dot and the
+            body. Its key is the `webhookHmacSecret` of the server.
+          schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          example: 5d41b0c1f2f0b8f5c9a3e0f94c1c2d1e6f7a8b9c0d1e2f3a4b5c6d7e8f901234
+        - name: traceparent
+          in: header
+          description: |
+            The [W3C trace context](https://www.w3.org/TR/trace-context/) of the
+            delivery. It belongs to the trace of the task, if the task has one.
+          schema: {type: string}
+          example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+        - name: tracestate
+          in: header
+          description: The vendor part of the trace context.
+          schema: {type: string}
+          example: congo=t61rcWkgMzE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskEvent'}
+            examples:
+              completed:
+                summary: A worker has completed the task
+                value:
+                  id: evt-9f2c51d07a3be846-ws-1.export-42
+                  type: task.completed
+                  occurredAt: '2026-12-25T10:00:21.4Z'
+                  tenantId: acme
+                  task:
+                    id: ws-1.export-42
+                    command: GENERATE_MASTER
+                    status: COMPLETED
+                    attempts: 1
+                    deferrals: 0
+                    metadata: {owner: billing}
+                  result: {ok: true}
+                  error: ''
+                  artifacts:
+                    - {name: master.csv, url: 'https://files.example.com/master.csv'}
+                  taskId: ws-1.export-42
+                  eventType: GENERATE_MASTER
+                  status: COMPLETED
+                  completedAt: '2026-12-25T10:00:21.4Z'
+              expired:
+                summary: The absolute deadline of the task has passed first
+                value:
+                  id: evt-41b7e09c5d2f8a63-ws-1.export-43
+                  type: task.expired
+                  occurredAt: '2026-12-25T11:00:00Z'
+                  tenantId: acme
+                  task:
+                    id: ws-1.export-43
+                    command: GENERATE_MASTER
+                    status: EXPIRED
+                    attempts: 0
+                    deferrals: 0
+                    metadata: {}
+                  result: null
+                  error: ''
+                  artifacts: []
+                  contentExpired: true
+                  taskId: ws-1.export-43
+                  eventType: GENERATE_MASTER
+                  status: EXPIRED
+                  completedAt: '2026-12-25T11:00:00Z'
+      responses:
+        2XX:
+          description: |
+            The event has arrived. Answer so within 15 seconds, also to an event that you
+            have already or do not know. The server looks at the status only.
+        default:
+          description: |
+            The event has not arrived, and the server sends it again later. It follows a
+            `307` and a `308`, and no other redirect.
 
 components:
   securitySchemes:
@@ -2174,6 +2468,12 @@ components:
         `X-Worker-Id` does, the list `eventTypes` of the commands it may claim, and
         a scope for each operation it uses. The server accepts it from workers, or
         from producers that also work.
+    webhookUser:
+      type: http
+      scheme: basic
+      description: |
+        The user name and the password in the URL of a `webhook`, if it has them. The
+        server sends them to the receiver. No operation of the server takes them.
 
   parameters:
     TaskID:
@@ -2206,6 +2506,13 @@ components:
         with a letter or a digit at both ends.
       schema: {type: string, maxLength: 200, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
       example: nightly-sync
+    CallbackID:
+      name: id
+      in: path
+      required: true
+      description: The `id` of the callback, which is the one of its event.
+      schema: {type: string}
+      example: evt-9f2c51d07a3be846-ws-1.export-42
     MemberID:
       name: id
       in: path
@@ -2523,8 +2830,8 @@ components:
     CreateConflict:
       description: |
         - `task_id_conflict`: the `taskId` belongs to a task of another tenant. In
-          a topic with `absoluteExpiry` it can also belong to a task with another
-          command or payload.
+          a topic with `absoluteExpiry` also: the task of the `taskId`,
+          `idempotencyKey` or `deduplicationKey` has another command or payload.
         - `idempotency_conflict`: the `idempotencyKey` belongs to a task that the
           caller may not see.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -3066,7 +3373,8 @@ components:
     ErrorCode:
       description: |
         What went wrong, for programs. Each answer lists the codes it can have.
-        `batch_refused` is answered on the producer stream only.
+        `batch_refused` is answered on the producer stream only, and `not_leader`
+        on both gRPC streams.
       type: string
       enum:
         - invalid_request
@@ -3103,6 +3411,7 @@ components:
         - internal
         - leader_forward_interrupted
         - leader_unavailable
+        - not_leader
         - auth_unavailable
         - feature_unavailable
         - not_ready
@@ -4379,6 +4688,16 @@ components:
           version: 1
           createdAt: '2026-12-25T10:00:00Z'
           updatedAt: '2026-12-25T10:00:00Z'
+    TopicPage:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: array
+          items: {$ref: '#/components/schemas/Topic'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
 
     # ------------------------------------------------------------- schedules
 
@@ -4578,6 +4897,182 @@ components:
         schedules:
           type: array
           items: {$ref: '#/components/schemas/Schedule'}
+        nextCursor:
+          description: |
+            The `cursor` for the next page. The last page has none, and neither has
+            an answer with all schedules.
+          type: string
+
+    # ------------------------------------------------------------- callbacks
+
+    CallbackPage:
+      type: object
+      required: [callbacks]
+      properties:
+        callbacks:
+          type: array
+          items: {$ref: '#/components/schemas/Callback'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+    CallbackState:
+      description: Whether the server still tries to deliver the callback.
+      type: string
+      enum: [pending, failed]
+    Callback:
+      description: A callback that has not arrived.
+      type: object
+      required: [id, type, state, taskId, command, webhook, occurredAt, attempts]
+      properties:
+        id:
+          description: The ID of the event. The receiver gets it in the header `X-CodeQ-Event-Id`.
+          type: string
+        type: {$ref: '#/components/schemas/TaskEventType'}
+        state: {$ref: '#/components/schemas/CallbackState'}
+        taskId:
+          description: The task that has ended.
+          type: string
+        command:
+          description: Its command.
+          type: string
+        webhook:
+          description: Where the callback goes. It is the `webhook` of the task.
+          type: string
+        occurredAt:
+          description: When the task ended.
+          type: string
+          format: date-time
+        attempts:
+          description: How often the server has tried to deliver it, before a redelivery too.
+          type: integer
+          minimum: 0
+        lastAttemptAt:
+          description: When the last attempt failed. Left out before the first one.
+          type: string
+          format: date-time
+        lastError:
+          description: Why it failed, for people. The text can change in any release.
+          type: string
+        nextAttemptAt:
+          description: When the next attempt is due. Only a `pending` callback has it.
+          type: string
+          format: date-time
+      examples:
+        - id: evt-9f2c51d07a3be846-ws-1.export-42
+          type: task.completed
+          state: failed
+          taskId: ws-1.export-42
+          command: GENERATE_MASTER
+          webhook: https://app.example.com/codeq/results
+          occurredAt: '2026-12-25T10:00:21.4Z'
+          attempts: 74
+          lastAttemptAt: '2026-12-26T09:41:07.3Z'
+          lastError: answered 503
+    RedeliveredCallback:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          description: The ID of the callback.
+          type: string
+        state: {$ref: '#/components/schemas/CallbackState'}
+    TaskEventType:
+      description: |
+        How the task ended. A later release may add types.
+
+        | Type | What happened |
+        |---|---|
+        | `task.completed` | Its worker submitted a result with `COMPLETED`. |
+        | `task.failed` | Its worker said that no other run can help. |
+        | `task.dead_lettered` | Its last delivery failed, or it came back unused too often. |
+        | `task.cancelled` | Somebody cancelled it. |
+        | `task.expired` | Its absolute deadline passed first. |
+      type: string
+      enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
+    TaskEvent:
+      description: |
+        The end of a task. From v1.0.0 on the server does not send the fields that are
+        deprecated here.
+      type: object
+      required: [id, type, occurredAt, tenantId, task, result, error, artifacts]
+      properties:
+        id:
+          description: |
+            The ID of the event, the same each time it is sent. A task that is requeued
+            and ends again has an event with another ID.
+          type: string
+        type: {$ref: '#/components/schemas/TaskEventType'}
+        occurredAt:
+          description: When the task ended. If its absolute deadline passed first, this is the deadline.
+          type: string
+          format: date-time
+        tenantId:
+          description: The tenant of the task.
+          type: string
+        task:
+          description: The task as it was when it ended.
+          type: object
+          required: [id, command, status, attempts, deferrals, metadata]
+          properties:
+            id:
+              type: string
+            command:
+              type: string
+            status:
+              description: A task whose absolute deadline passed first is `EXPIRED`.
+              type: string
+              enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
+            attempts:
+              description: How many deliveries to workers counted.
+              type: integer
+              minimum: 0
+            deferrals:
+              description: How often the task was given back without a run.
+              type: integer
+              minimum: 0
+            metadata:
+              description: The metadata of the create.
+              type: object
+              additionalProperties: {type: string}
+        result:
+          description: The `result` that the worker submitted, or `null` if there is none.
+          type: [object, 'null']
+          additionalProperties: true
+        error:
+          description: |
+            The `error` that the worker submitted, the reason of the cancel, or why the
+            task was dead-lettered. Empty if there is none.
+          type: string
+        artifacts:
+          description: The files of the result. The list is empty if there are none.
+          type: array
+          items: {$ref: '#/components/schemas/Artifact'}
+        contentExpired:
+          description: |
+            `true` if the server sends the event after the
+            [absolute deadline](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md)
+            of the task, and left out otherwise. `result` is `null` then, and `error`,
+            `artifacts` and `metadata` are empty, because the server keeps nothing of
+            what was in a task past its deadline.
+          type: boolean
+        taskId:
+          description: Read `task.id`.
+          type: string
+          deprecated: true
+        eventType:
+          description: The command of the task. Read `task.command`.
+          type: string
+          deprecated: true
+        status:
+          description: Read `task.status`.
+          type: string
+          enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
+          deprecated: true
+        completedAt:
+          description: Read `occurredAt`.
+          type: string
+          format: date-time
+          deprecated: true
 
     # ----------------------------------------------------------------- audit
 
@@ -4632,6 +5127,7 @@ components:
         - task.cancel
         - task.cleanup
         - dlq.requeue
+        - callback.redeliver
         - cluster.member_add
         - cluster.member_remove
         - cluster.transfer
@@ -4659,12 +5155,12 @@ components:
         action: {$ref: '#/components/schemas/AuditAction'}
         target:
           description: |
-            The topic, the schedule, the queue, the task or the node of the cluster.
-            Empty for a cleanup, which is for the whole tenant, and for a backup, which
-            is for all of them.
+            The topic, the schedule, the queue, the task, the callback or the node of
+            the cluster. Empty for a cleanup, which is for the whole tenant, and for a
+            backup, which is for all of them.
           type: string
         requestId:
-          description: The `X-Request-Id` of the request.
+          description: The `X-Request-Id` of the request. Empty for a message on a gRPC stream.
           type: string
         outcome:
           description: |
@@ -4697,7 +5193,7 @@ components:
               description: The command of the task or of the schedule.
               type: string
             taskId:
-              description: The task that a run of a schedule created.
+              description: The task that a run of a schedule created, or the one that a callback tells of.
               type: string
             status:
               description: The status of a task before it was deleted or cancelled.
@@ -5119,14 +5615,28 @@ components:
           description: The nodes that it went on with the last time.
           type: array
           items: {type: string}
+        workerStreamAddr:
+          description: |
+            Where this node takes the gRPC streams of workers: the
+            `workerStreamAdvertiseAddr` of its settings, or `:<port>` at the
+            host of the node. Left out when it takes none.
+          type: string
+        producerStreamAddr:
+          description: |
+            Where this node takes the gRPC streams of producers: the
+            `producerStreamAdvertiseAddr` of its settings, or `:<port>` at the
+            host of the node. Left out when it takes none.
+          type: string
       examples:
-        - version: 0.7.0
+        - version: 0.9.0
           commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
           builtAt: '2026-12-25T12:00:00Z'
           goVersion: go1.26.12
           minClusterVersion: 0
-          maxClusterVersion: 2
-          clusterVersion: 2
+          maxClusterVersion: 3
+          clusterVersion: 3
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
           empty: false
+          workerStreamAddr: ':9091'
+          producerStreamAddr: ':9092'

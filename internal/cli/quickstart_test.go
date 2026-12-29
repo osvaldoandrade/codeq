@@ -16,9 +16,14 @@ import (
 	"time"
 	"unicode"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/server"
 )
 
@@ -134,10 +139,16 @@ func send(client *http.Client, req *http.Request) (status int, answer map[string
 	return resp.StatusCode, answer, err
 }
 
+// The variables with the addresses of the two streams.
+const (
+	workerStreamAddr   = "WORKER_STREAM_ADDR"
+	producerStreamAddr = "PRODUCER_STREAM_ADDR"
+)
+
 // serveStack runs a server with the environment env, which is the one of a
-// container, except for what a test cannot share: the port, the directories,
+// container, except for what a test cannot share: the ports, the directories,
 // the trace collector, and the guard that refuses tasks when the disk is
-// nearly full.
+// nearly full. The variables of the streams have the addresses in use.
 func serveStack(t *testing.T, client *http.Client, env map[string]string) (url string) {
 	t.Helper()
 	for name, value := range env {
@@ -149,12 +160,17 @@ func serveStack(t *testing.T, client *http.Client, env map[string]string) (url s
 	t.Setenv("STORAGE_ADMISSION_MAX_USED_FRACTION", "1")
 	t.Setenv("TRACING_ENABLED", "false")
 	for attempt := 1; ; attempt++ {
-		free, err := ports.Free(1)
+		free, err := ports.Free(3)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PORT", strconv.Itoa(free[0]))
 		url = "http://127.0.0.1:" + strconv.Itoa(free[0])
+		for i, stream := range []string{workerStreamAddr, producerStreamAddr} {
+			if env[stream] != "" {
+				t.Setenv(stream, "127.0.0.1:"+strconv.Itoa(free[i+1]))
+			}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		ended := make(chan error, 1)
 		go func() { ended <- server.Run(ctx) }()
@@ -235,6 +251,52 @@ func TestTheQuickStartOfTheREADMEDeliversATask(t *testing.T) {
 				if status, answer := curl(t, client, call, url, id); status != http.StatusOK {
 					t.Errorf("%q: status %d, %v", call, status, answer)
 				}
+			}
+		})
+	}
+}
+
+// Whoever installs codeQ has both streams, and the token of the quick start opens them.
+func TestTheInstalledStackServesBothStreams(t *testing.T) {
+	files := bundle(t, nil, "compose.yaml", ".env")
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	serveStack(t, client, shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1])))
+
+	for stream, hello := range map[string]func(context.Context, *grpc.ClientConn) (tenant string, err error){
+		workerStreamAddr: func(ctx context.Context, conn *grpc.ClientConn) (string, error) {
+			workers, err := workerv1.NewWorkerStreamClient(conn).Stream(ctx)
+			if err != nil {
+				return "", err
+			}
+			if err := workers.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: quickStartToken}}}); err != nil {
+				return "", err
+			}
+			event, err := workers.Recv()
+			return event.GetHelloAck().GetTenantId(), err
+		},
+		producerStreamAddr: func(ctx context.Context, conn *grpc.ClientConn) (string, error) {
+			producers, err := producerv1.NewProducerStreamClient(conn).Stream(ctx)
+			if err != nil {
+				return "", err
+			}
+			if err := producers.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: quickStartToken}}}); err != nil {
+				return "", err
+			}
+			event, err := producers.Recv()
+			return event.GetHelloAck().GetTenantId(), err
+		},
+	} {
+		t.Run(stream, func(t *testing.T) {
+			conn, err := grpc.NewClient(os.Getenv(stream), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			if tenant, err := hello(ctx, conn); err != nil || tenant != "dev-tenant" {
+				t.Errorf("the stream is one of tenant %q, %v; want dev-tenant", tenant, err)
 			}
 		})
 	}

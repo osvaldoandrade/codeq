@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -21,6 +20,9 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
+	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -50,24 +52,29 @@ func (c client) open(ctx context.Context) grpc.ClientStream {
 	return stream
 }
 
-// withEachServer runs test against the worker and the producer stream.
+// withEachServer runs test against the worker and the producer stream, under the
+// names of v1 and under the old ones.
 func withEachServer(t *testing.T, test func(c client)) {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
 	for name, side := range map[string]struct {
-		register func(*grpc.Server)
-		client   client
+		server interface{ Register(grpc.ServiceRegistrar) }
+		client client
 	}{
 		"worker": {
-			func(s *grpc.Server) {
-				workerpb.RegisterWorkerStreamServer(s, worker.New(nil, nil, anyToken{}, quiet, 60))
-			},
+			worker.New(nil, nil, anyToken{}, quiet, 60),
+			client{method: workerv1.WorkerStream_Stream_FullMethodName, hello: &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "t"}}}},
+		},
+		"worker, by its old name": {
+			worker.New(nil, nil, anyToken{}, quiet, 60),
 			client{method: workerpb.WorkerStream_Stream_FullMethodName, hello: &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "t"}}}},
 		},
 		"producer": {
-			func(s *grpc.Server) {
-				producerpb.RegisterProducerStreamServer(s, producer.New(nil, anyToken{}, quiet))
-			},
+			producer.New(nil, anyToken{}, quiet),
+			client{method: producerv1.ProducerStream_Stream_FullMethodName, hello: &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "t"}}}},
+		},
+		"producer, by its old name": {
+			producer.New(nil, anyToken{}, quiet),
 			client{method: producerpb.ProducerStream_Stream_FullMethodName, hello: &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "t"}}}},
 		},
 	} {
@@ -75,7 +82,7 @@ func withEachServer(t *testing.T, test func(c client)) {
 			synctest.Test(t, func(t *testing.T) {
 				listener := bufconn.Listen(1 << 20)
 				server := grpc.NewServer()
-				side.register(server)
+				side.server.Register(server)
 				go func() { _ = server.Serve(listener) }()
 				defer server.Stop()
 				conn, err := grpc.NewClient("passthrough:///memory", grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -98,18 +105,20 @@ func withEachServer(t *testing.T, test func(c client)) {
 func TestAStreamThatSaysNothingEnds(t *testing.T) {
 	const streams = 500
 	withEachServer(t, func(c client) {
-		before, began := runtime.NumGoroutine(), time.Now()
+		before, began := goroutines.Count(), time.Now()
 		silent := make([]grpc.ClientStream, streams)
 		for i := range silent {
 			silent[i] = c.open(c.t.Context())
 		}
 		synctest.Wait()
-		if open := runtime.NumGoroutine() - before; open < streams {
+		if open := goroutines.Count() - before; open < streams {
 			c.t.Fatalf("%d goroutines for %d streams; the servers have not got them", open, streams)
 		}
 		for i, stream := range silent {
-			if err := stream.RecvMsg(&emptypb.Empty{}); status.Code(err) != codes.DeadlineExceeded {
-				c.t.Fatalf("stream %d ends with %v, want DEADLINE_EXCEEDED", i, err)
+			// The code of a refusal would say that it is no use to try again.
+			end := status.Convert(stream.RecvMsg(&emptypb.Empty{}))
+			if end.Code() != codes.DeadlineExceeded || len(end.Details()) != 0 {
+				c.t.Fatalf("stream %d ends with %v and the details %v, want DEADLINE_EXCEEDED and none", i, end, end.Details())
 			}
 		}
 		if took := time.Since(began); took != handshake.Timeout {
@@ -117,7 +126,7 @@ func TestAStreamThatSaysNothingEnds(t *testing.T) {
 		}
 		synctest.Wait()
 		// The count is that of the whole process, so it has some room.
-		if left := runtime.NumGoroutine() - before; left > 50 {
+		if left := goroutines.Count() - before; left > 50 {
 			c.t.Errorf("%d goroutines are left of %d streams that have ended", left, streams)
 		}
 	})

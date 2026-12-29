@@ -196,6 +196,13 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"GET /v1/codeq/raft/status": {
 			{name: "malformed token", path: "/v1/codeq/raft/status", token: "wrong", code: domain.ErrUnauthorized},
 		},
+		"GET /v1/codeq/admin/topics": {
+			{name: "limit out of range", path: topics + "?limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: topics + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "unknown parameter", path: topics + "?allTenants=true", token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit given twice", path: topics + "?limit=1&limit=2", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: topics, token: producer, code: domain.ErrForbidden},
+		},
 		"PUT /v1/codeq/admin/topics/:topicName": {
 			{name: "malformed body", path: topics + "/events", token: admin, body: malformed, code: domain.ErrInvalidRequest},
 			{name: "invalid name", path: topics + "/Not_A_Topic", token: admin, body: policy, code: domain.ErrValidationFailed},
@@ -213,7 +220,11 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"GET /v1/codeq/admin/schedules/:name": {
 			{name: "unknown schedule", path: schedules + "/none", token: admin, code: domain.ErrNotFound},
 		},
-		"GET /v1/codeq/admin/schedules":          {{name: "no administrator", path: schedules, token: producer, code: domain.ErrForbidden}},
+		"GET /v1/codeq/admin/schedules": {
+			{name: "limit out of range", path: schedules + "?limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: schedules + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: schedules, token: producer, code: domain.ErrForbidden},
+		},
 		"DELETE /v1/codeq/admin/schedules/:name": {{name: "invalid name", path: schedules + "/Not_A_Label", token: admin, code: domain.ErrValidationFailed}},
 		"POST /v1/codeq/admin/schedules/:name/run": {
 			{name: "unknown schedule", path: schedules + "/none/run", token: admin, code: domain.ErrNotFound},
@@ -257,6 +268,16 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"DELETE /v1/codeq/admin/tasks/:id": {
 			{name: "unknown task", path: pathAdminTask("no-such-task"), token: admin, code: domain.ErrTaskNotFound},
 			{name: "task in progress", path: pathAdminTask(tasks.held), token: admin, code: domain.ErrTaskInProgress},
+		},
+		"GET /v1/codeq/admin/callbacks": {
+			{name: "no state", path: pathCallbacks, token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit out of range", path: pathCallbacks + "?state=failed&limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: pathCallbacks + "?state=pending&cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: pathCallbacks + "?state=failed", token: producer, code: domain.ErrForbidden},
+		},
+		"POST /v1/codeq/admin/callbacks/:id/redeliver": {
+			{name: "unknown callback", path: pathCallbacks + "/none/redeliver", token: admin, code: domain.ErrNotFound},
+			{name: "no administrator", path: pathCallbacks + "/none/redeliver", token: producer, code: domain.ErrForbidden},
 		},
 		"POST /v1/codeq/admin/tasks/cleanup": {
 			{name: "cutoff in the future", path: pathCleanup, token: admin, body: map[string]any{keyBefore: "2999-01-01T00:00:00Z"}, code: domain.ErrInvalidRequest},

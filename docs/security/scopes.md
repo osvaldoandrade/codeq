@@ -28,9 +28,9 @@ A token may cancel what it may create. A task of a reserved `cf-` command takes 
 token that names the command in `eventTypes`, or one with `codeq:tasks:cancel`;
 any other gets `403 event_type_not_allowed`.
 
-The producer stream needs no scope either. The token of the
-[topic controller](#administration) is the exception: it opens none of these
-routes and neither of the two streams.
+The producer stream needs no scope either, and a `CancelTask` on it follows the
+same rule. The token of the [topic controller](#administration) is the exception:
+it opens none of these routes and neither of the two streams.
 
 ## Administration
 
@@ -41,11 +41,11 @@ service the ones it needs: a service that manages schedules needs
 | Scope | Routes |
 |---|---|
 | `codeq:schedules:manage` | `PUT /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules`<br>`DELETE /v1/codeq/admin/schedules/{name}`<br>`POST /v1/codeq/admin/schedules/{name}/run` |
-| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks`<br>`GET /v1/codeq/admin/audit` |
+| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`GET /v1/codeq/admin/audit` |
 | `codeq:queues:manage` | `POST /v1/codeq/admin/queues/{command}/pause`<br>`POST /v1/codeq/admin/queues/{command}/resume`<br>`POST /v1/codeq/admin/queues/{command}/purge` |
-| `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup` |
+| `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup`<br>`GET /v1/codeq/admin/callbacks`<br>`POST /v1/codeq/admin/callbacks/{id}/redeliver` |
 | `codeq:tasks:cancel` | `POST /v1/codeq/tasks/{id}/cancel`, also for the tasks the token may not create |
-| `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
+| `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
 | `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true`<br>`POST /v1/codeq/admin/cluster/backup`<br>`GET /v1/codeq/admin/cluster/members`<br>`POST /v1/codeq/admin/cluster/members`<br>`DELETE /v1/codeq/admin/cluster/members/{id}`<br>`POST /v1/codeq/admin/cluster/transfer`<br>`GET /v1/codeq/admin/cluster/node`<br>`POST /v1/codeq/admin/cluster/node/welcome`<br>`POST /v1/codeq/admin/cluster/node/groups/{group}`<br>`POST /v1/codeq/admin/cluster/node/transferred` |
 
 `codeq:admin` opens every route of this table except the ones of
@@ -102,7 +102,7 @@ the same scopes, by message.
 | Scope | Routes | On the stream |
 |---|---|---|
 | `codeq:claim` | `POST /v1/codeq/tasks/claim`<br>`POST /v1/codeq/tasks/claim/batch` | `Ready` |
-| `codeq:heartbeat` | `POST /v1/codeq/tasks/{id}/heartbeat`<br>`POST /v1/codeq/tasks/{id}/progress` | `Heartbeat` |
+| `codeq:heartbeat` | `POST /v1/codeq/tasks/{id}/heartbeat`<br>`POST /v1/codeq/tasks/{id}/progress` | `Heartbeat`, `Progress` |
 | `codeq:abandon` | `POST /v1/codeq/tasks/{id}/abandon` | `Abandon` |
 | `codeq:nack` | `POST /v1/codeq/tasks/{id}/nack`<br>`POST /v1/codeq/tasks/{id}/defer` | `Nack`, `Defer` |
 | `codeq:result` | `POST /v1/codeq/tasks/{id}/result`<br>`POST /v1/codeq/tasks/batch/results` | `Result`, `ResultBatch` |
@@ -130,7 +130,7 @@ name no worker does not open.
 A claim is for the commands it names in `commands`. One without any is for the
 commands that the grant lists. `*` lists none, so a worker with that grant alone
 names the commands in each claim: a claim for no command gets
-`400 invalid_request`, and on the stream a `ServerError` with that code.
+`400 invalid_request`, and on the stream a `ReadyRefused` with that code.
 
 ### One token that creates and works
 

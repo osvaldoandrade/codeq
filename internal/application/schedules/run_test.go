@@ -3,6 +3,8 @@ package schedules
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -322,12 +325,19 @@ func TestUpsertHoldsTheMinimumInterval(t *testing.T) {
 // listed is a store with schedules that have a history.
 type listed struct {
 	memStore
-	err error
+	asked string // the last page that was asked for
+	err   error
 }
 
 func (l *listed) List(context.Context, string) ([]schedule.Schedule, error) {
 	run := schedule.Run{TaskID: "t", Outcome: schedule.OutcomeFired}
 	return []schedule.Schedule{{Name: "a", RecentRuns: []schedule.Run{run}}, {Name: "b"}}, l.err
+}
+
+func (l *listed) ListPage(ctx context.Context, tenant string, limit int, cursor string) (schedule.Page, error) {
+	l.asked = fmt.Sprintf("%d of %s behind %q", limit, tenant, cursor)
+	all, err := l.List(ctx, tenant)
+	return schedule.Page{Schedules: all, NextCursor: "next"}, err
 }
 
 func TestListLeavesTheHistoriesOut(t *testing.T) {
@@ -336,9 +346,41 @@ func TestListLeavesTheHistoriesOut(t *testing.T) {
 	if err != nil || len(all) != 2 || all[0].Name != "a" || all[0].RecentRuns != nil {
 		t.Fatalf("list %+v, %v", all, err)
 	}
+	page, err := svc.ListPage(context.Background(), "acme", 2, "")
+	if err != nil || !reflect.DeepEqual(page, schedule.Page{Schedules: all, NextCursor: "next"}) {
+		t.Fatalf("page %+v, %v; want the schedules %+v", page, err, all)
+	}
 	disk := errors.New("disk")
-	if _, err := NewService(&listed{err: disk}, ParseCron, nil).List(context.Background(), "acme"); !errors.Is(err, disk) {
+	failing := NewService(&listed{err: disk}, ParseCron, nil)
+	if _, err := failing.List(context.Background(), "acme"); !errors.Is(err, disk) {
 		t.Fatalf("a failed list: %v", err)
+	}
+	if _, err := failing.ListPage(context.Background(), "acme", 2, ""); !errors.Is(err, disk) {
+		t.Fatalf("a failed page: %v", err)
+	}
+}
+
+func TestListPageAsksTheStoreForAPageOfTheTenant(t *testing.T) {
+	store := &listed{}
+	svc := NewService(store, ParseCron, nil)
+	for limit, size := range map[int]int{0: paging.DefaultSize, 7: 7, paging.MaxSize: paging.MaxSize} {
+		_, err := svc.ListPage(t.Context(), "acme", limit, "last")
+		if want := fmt.Sprintf(`%d of acme behind "last"`, size); err != nil || store.asked != want {
+			t.Errorf("a limit of %d: asked for %s, %v; want %s", limit, store.asked, err, want)
+		}
+	}
+	store.asked = ""
+	for _, limit := range []int{-1, paging.MaxSize + 1} {
+		if _, err := svc.ListPage(t.Context(), "acme", limit, ""); !errors.Is(err, domain.ErrInvalidListLimit) {
+			t.Errorf("a limit of %d: %v, want %v", limit, err, domain.ErrInvalidListLimit)
+		}
+	}
+	var invalid *schedule.ValidationError
+	if _, err := svc.ListPage(t.Context(), "acme.nightly", 0, ""); !errors.As(err, &invalid) || invalid.Field != "tenantId" {
+		t.Errorf("an invalid tenant: %v", err)
+	}
+	if store.asked != "" {
+		t.Errorf("the store was asked for %s", store.asked)
 	}
 }
 
@@ -354,6 +396,7 @@ func TestUnavailableServiceFailsClosed(t *testing.T) {
 		},
 		"Get":       func() error { _, err := svc.Get(ctx, "acme", "a"); return err },
 		"List":      func() error { _, err := svc.List(ctx, "acme"); return err },
+		"ListPage":  func() error { _, err := svc.ListPage(ctx, "acme", 0, ""); return err },
 		"Delete":    func() error { return svc.Delete(ctx, "acme", "a") },
 		"Run":       func() error { _, err := svc.Run(ctx, "acme", "a", anyCommand); return err },
 		"Due":       func() error { _, err := store.Due(ctx, runnerStart); return err },

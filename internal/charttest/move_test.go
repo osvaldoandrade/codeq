@@ -36,8 +36,6 @@ service: {type: NodePort}
 config:
   producerAuthProvider: static
   workerAuthProvider: static
-  producerStreamAddr: ":9092"
-  workerStreamAddr: ":9091"
 secrets:
   producerAuthConfig: %s
   workerAuthConfig: %s

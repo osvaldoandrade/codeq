@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,25 +8,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const (
-	// maxProgressBytes caps a progress value after compaction. Progress is
-	// rewritten into the task body on every report, so it stays small.
-	maxProgressBytes = 64 << 10
-	// maxProgressRequestBytes caps the raw request body, leaving room for
-	// whitespace that compaction removes.
-	maxProgressRequestBytes = 1 << 20
-)
+// maxProgressRequestBytes caps the raw request body, leaving room for the
+// whitespace that does not count for coretask.MaxProgress.
+const maxProgressRequestBytes = 1 << 20
 
-var (
-	errProgressMissing  = domain.ErrInvalidRequest.Withf("'progress' is required")
-	errProgressTooLarge = domain.ErrPayloadTooLarge.Withf("the progress value is over the limit of %d bytes", maxProgressBytes)
-	errOneProgressOnly  = domain.ErrInvalidRequest.Withf("invalid body: only one JSON object is allowed")
-)
+var errOneProgressOnly = domain.ErrInvalidRequest.Withf("invalid body: only one JSON object is allowed")
 
 type progressController struct{ svc leaseHolder }
 
@@ -50,7 +41,7 @@ type progressResp struct {
 }
 
 // Handle stores the progress value. A body that is not exactly one
-// {"progress": <JSON>} object answers 400; a value above maxProgressBytes
+// {"progress": <JSON>} object answers 400; a value above coretask.MaxProgress
 // after compaction answers 413. The other errors are those of a lease-holder
 // operation: 404 task_not_found, 409 task_not_in_progress or 403
 // not_lease_owner.
@@ -78,7 +69,7 @@ func (h *progressController) Handle(c *gin.Context) {
 }
 
 // decodeProgress strictly decodes a single {"progress": <JSON>} object and
-// returns the compacted value. JSON null counts as missing.
+// returns the value as the task keeps it.
 func decodeProgress(c *gin.Context) (json.RawMessage, error) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxProgressRequestBytes))
 	decoder.DisallowUnknownFields()
@@ -92,15 +83,5 @@ func decodeProgress(c *gin.Context) (json.RawMessage, error) {
 		}
 		return nil, apierror.Body(err)
 	}
-	if len(req.Progress) == 0 || string(req.Progress) == "null" {
-		return nil, errProgressMissing
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, req.Progress); err != nil {
-		return nil, apierror.Body(err)
-	}
-	if compact.Len() > maxProgressBytes {
-		return nil, errProgressTooLarge
-	}
-	return compact.Bytes(), nil
+	return coretask.ProgressValue(req.Progress)
 }

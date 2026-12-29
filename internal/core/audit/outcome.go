@@ -126,6 +126,7 @@ var stops = map[string]bool{
 	domain.ErrRateLimited.Code:        true,
 
 	domain.ErrLeaderUnavailable.Code:  true,
+	domain.ErrNotLeader.Code:          true,
 	domain.ErrAuthUnavailable.Code:    true,
 	domain.ErrFeatureUnavailable.Code: true,
 	domain.ErrNotReady.Code:           true,

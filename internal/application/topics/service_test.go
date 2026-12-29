@@ -3,16 +3,20 @@ package topics
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const testDeadLetterTopic = "events-dlq"
 
 type fakeStore struct {
 	topic   queuetopic.Topic
+	listed  string // the last page that was asked for
 	err     error
 	created bool
 	changed bool
@@ -28,6 +32,11 @@ func (s *fakeStore) Get(_ context.Context, tenantID, topicName string) (queuetop
 		return queuetopic.Topic{}, s.err
 	}
 	return queuetopic.Topic{TenantID: tenantID, TopicName: topicName}, nil
+}
+
+func (s *fakeStore) List(_ context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
+	s.listed = fmt.Sprintf("%d of %s behind %q", limit, tenantID, cursor)
+	return queuetopic.Page{Topics: []queuetopic.Topic{{TenantID: tenantID}}, NextCursor: "next"}, s.err
 }
 
 func (s *fakeStore) Delete(_ context.Context, tenantID, topicName string) error {
@@ -72,6 +81,37 @@ func TestServiceUseCases(t *testing.T) {
 	}
 }
 
+func TestListAsksTheStoreForAPageOfTheTenant(t *testing.T) {
+	t.Parallel()
+	store := &fakeStore{}
+	service := NewService(store, nil)
+	for limit, size := range map[int]int{0: paging.DefaultSize, 7: 7, paging.MaxSize: paging.MaxSize} {
+		page, err := service.List(t.Context(), "payments", limit, "last")
+		if want := fmt.Sprintf(`%d of payments behind "last"`, size); err != nil || store.listed != want {
+			t.Errorf("a limit of %d: asked for %s, %v; want %s", limit, store.listed, err, want)
+		}
+		if len(page.Topics) != 1 || page.NextCursor != "next" {
+			t.Errorf("a limit of %d: %+v, want the page of the store", limit, page)
+		}
+	}
+
+	store.listed = ""
+	for _, limit := range []int{-1, paging.MaxSize + 1} {
+		if _, err := service.List(t.Context(), "payments", limit, ""); !errors.Is(err, domain.ErrInvalidListLimit) {
+			t.Errorf("a limit of %d: %v, want %v", limit, err, domain.ErrInvalidListLimit)
+		}
+	}
+	// A tenant that cannot have a topic. With a dot, its keys would look like the
+	// ones of another tenant.
+	var invalid *queuetopic.ValidationError
+	if _, err := service.List(t.Context(), "payments.events", 0, ""); !errors.As(err, &invalid) || invalid.Field != "tenantId" {
+		t.Errorf("an invalid tenant: %v", err)
+	}
+	if store.listed != "" {
+		t.Errorf("the store was asked for %s", store.listed)
+	}
+}
+
 func TestServicePropagatesStoreErrors(t *testing.T) {
 	t.Parallel()
 	want := errors.New("storage failed")
@@ -84,6 +124,9 @@ func TestServicePropagatesStoreErrors(t *testing.T) {
 	}
 	if _, err := service.Get(context.Background(), "payments", "events"); !errors.Is(err, want) {
 		t.Fatalf("Get() error = %v", err)
+	}
+	if _, err := service.List(context.Background(), "payments", 0, ""); !errors.Is(err, want) {
+		t.Fatalf("List() error = %v", err)
 	}
 	if err := service.Delete(context.Background(), "payments", "events"); !errors.Is(err, want) {
 		t.Fatalf("Delete() error = %v", err)
@@ -164,8 +207,9 @@ func TestUnavailableServiceFailsClosed(t *testing.T) {
 
 	_, _, _, upsertErr := service.Upsert(context.Background(), "payments", "events", policy)
 	_, getErr := service.Get(context.Background(), "payments", "events")
+	_, listErr := service.List(context.Background(), "payments", 0, "")
 	deleteErr := service.Delete(context.Background(), "payments", "events")
-	for _, err := range []error{upsertErr, getErr, deleteErr} {
+	for _, err := range []error{upsertErr, getErr, listErr, deleteErr} {
 		var unavailable *queuetopic.UnavailableError
 		if !errors.As(err, &unavailable) {
 			t.Fatalf("error = %v, want UnavailableError", err)

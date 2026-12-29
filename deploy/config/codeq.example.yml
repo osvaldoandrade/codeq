@@ -46,9 +46,18 @@ workerAuthConfig:
   raw:
     tenantId: "acme"
 
-# Optional worker streaming gRPC listener. When set, workers can use a
-# long-lived bidirectional stream instead of the HTTP claim/result hot path.
+# === gRPC streams ===
+# One long-lived stream for each worker and each producer in place of a request
+# per call. A listener is off until it has an address.
+# Env: WORKER_STREAM_ADDR, PRODUCER_STREAM_ADDR.
 # workerStreamAddr: ":9091"
+# producerStreamAddr: ":9092"
+# In a cluster, the address at which clients reach these listeners of this node.
+# It is needed only when they cannot use the host at which the other nodes reach
+# this one over HTTP. README.md has the details.
+# Env: WORKER_STREAM_ADVERTISE_ADDR, PRODUCER_STREAM_ADVERTISE_ADDR.
+# workerStreamAdvertiseAddr: "codeq-0.example.com:9091"
+# producerStreamAdvertiseAddr: "codeq-0.example.com:9092"
 
 # === Certificates ===
 # With a certificate a listener speaks TLS, without one plaintext. The block
@@ -140,10 +149,18 @@ backoffMaxSeconds: 900
 # === Webhooks ===
 webhookHmacSecret: "your-webhook-secret"
 
-# Result webhooks
-resultWebhookMaxAttempts: 5
+# Result webhooks: the callback that tells how a task has ended. It is sent until
+# the receiver answers 2xx, for the time of the window at most. The pause after an
+# attempt that failed doubles each time, between the two bounds. See
+# docs/callbacks.md.
+# A number above 0 also gives the callback up after that many attempts.
+resultWebhookMaxAttempts: 0
 resultWebhookBaseBackoffSeconds: 5
-resultWebhookMaxBackoffSeconds: 300
+resultWebhookMaxBackoffSeconds: 1800
+# v0.8 and earlier refuse a file with this key: set it once every node runs
+# v0.9.0 or later. Default: 86400, which is 24 hours.
+# Env: RESULT_WEBHOOK_WINDOW_SECONDS.
+resultWebhookWindowSeconds: 86400
 
 # Outbound policy for the URLs clients ask the server to call: the `webhook`
 # of a task or a schedule. It is applied when such a URL is registered (400

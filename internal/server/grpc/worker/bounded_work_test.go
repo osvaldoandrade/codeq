@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"net"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -13,8 +12,9 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/testutil/goroutines"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
@@ -71,13 +71,13 @@ func boundedServer(backend *quickBackend) *Server {
 }
 
 var (
-	aReady     = &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"render"}}}}
-	aHeartbeat = &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: "t"}}}
-	aResult    = &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: completed("t")}}
+	aReady     = &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"render"}}}}
+	aHeartbeat = &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: "t"}}}
+	aResult    = &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: completed("t")}}
 )
 
 // sendAll sends ev so many times, unless the stream ends first.
-func (s *readyStream) sendAll(ev *workerpb.WorkerEvent, times int) {
+func (s *readyStream) sendAll(ev *workerv1.WorkerEvent, times int) {
 	for range times {
 		select {
 		case s.in <- ev:
@@ -94,25 +94,25 @@ func (s *readyStream) sendAll(ev *workerpb.WorkerEvent, times int) {
 func TestTheServerReadsAsFarAsTheWorkerReadsItsAnswers(t *testing.T) {
 	const messages = 4 * crew.PerStream
 	for name, tc := range map[string]struct {
-		message  *workerpb.WorkerEvent
-		answered func(*workerpb.ServerEvent) bool
+		message  *workerv1.WorkerEvent
+		answered func(*workerv1.ServerEvent) bool
 	}{
-		"heartbeats": {aHeartbeat, func(ev *workerpb.ServerEvent) bool { return ev.GetHeartbeatAck().GetOk() }},
-		"results":    {aResult, func(ev *workerpb.ServerEvent) bool { return ev.GetResultAck().GetOk() }},
-		"Readys":     {aReady, func(ev *workerpb.ServerEvent) bool { return ev.GetTask() != nil }},
+		"heartbeats": {aHeartbeat, func(ev *workerv1.ServerEvent) bool { return ev.GetHeartbeatAck().GetOk() }},
+		"results":    {aResult, func(ev *workerv1.ServerEvent) bool { return ev.GetResultAck().GetOk() }},
+		"Readys":     {aReady, func(ev *workerv1.ServerEvent) bool { return ev.GetTask() != nil }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stream, _, ended := openReadyStream(t, boundedServer(&quickBackend{}))
 				synctest.Wait()
-				before := runtime.NumGoroutine()
+				before := goroutines.Count()
 				go func() {
 					stream.sendAll(tc.message, messages)
 					close(stream.in)
 				}()
 				synctest.Wait()
 				// The count is that of the whole process, so it has some room.
-				if more := runtime.NumGoroutine() - before; more > crew.PerStream+50 {
+				if more := goroutines.Count() - before; more > crew.PerStream+50 {
 					t.Fatalf("%d goroutines for a stream that nobody reads, want about %d", more, crew.PerStream)
 				}
 				for i := range messages {
@@ -188,7 +188,7 @@ func TestAWorkerClientWithMoreSlotsThanTheServerTakes(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	grpcServer := grpc.NewServer()
-	workerpb.RegisterWorkerStreamServer(grpcServer, srv)
+	srv.Register(grpcServer)
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
 	client, err := workerclient.New(workerclient.Config{Addr: listener.Addr().String(), Token: readyToken, Commands: []string{"render"}, Concurrency: slots})
@@ -203,7 +203,14 @@ func TestAWorkerClientWithMoreSlotsThanTheServerTakes(t *testing.T) {
 	go func() {
 		ended <- client.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
 	}()
-	wait.Until(t, wait.DefaultTimeout, "as many results in work as the server takes", func() bool { return backend.storing.Load() == crew.PerStream })
+	wait.Until(t, wait.DefaultTimeout, "as many results in work as the server takes", func() bool {
+		select {
+		case err := <-ended:
+			t.Fatalf("Run ended before that: %v", err) // at once when it cannot connect
+		default:
+		}
+		return backend.storing.Load() == crew.PerStream
+	})
 	close(backend.gate)
 	wait.Until(t, 6*wait.DefaultTimeout, "several results of each slot", func() bool { return backend.stored.Load() >= 5*slots })
 	stop()

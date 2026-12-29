@@ -46,6 +46,11 @@ tls:
 - A listener with a certificate takes no plaintext any more. Its clients have to
   change to `https://`, and so have the probes and whatever scrapes `/metrics`.
   Only Raft can take both [for a while](#move-a-running-cluster-to-tls).
+- A node of a cluster sends the clients of its [streams](../streams.md#in-a-cluster) to
+  the leader, by the host of its
+  [HTTP address](../cluster-operations.md#the-addresses-of-the-nodes). The certificates
+  of the streams have to be good for these hosts, or for the ones that
+  [two settings](../../deploy/config/README.md#streams) name in their place.
 - Files that cannot be used stop the start: a missing one, one that is not PEM, a
   key that belongs to another certificate. The error names the setting and the
   file. An expired certificate does not stop it, because the server takes a new
@@ -82,7 +87,9 @@ Kubernetes restarts the pod for ever.
 `scheme: HTTPS`; the kubelet does not verify the certificate of the server.
 What `request` gives up is small: a client without a certificate reaches the
 probes, `/version` and `/metrics`, which need no token, and every other route
-still asks for one. The streams have no probes and can use `require`.
+still asks for one. The streams can use `require`: no pod needs a probe on their
+ports. A load balancer that asks for [their health](../../README.md#architecture)
+then has to present a certificate.
 
 If the HTTP listener has to refuse such clients too, there are two ways:
 

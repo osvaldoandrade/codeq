@@ -18,6 +18,7 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -62,8 +63,12 @@ const (
 	// confOwn is a command only tenant B creates tasks for.
 	confOwn = "conf-own"
 
-	confTopic    = "conf-topic"
-	confSchedule = "conf-schedule"
+	// Tenant A has two topics and two schedules, so its listings have a second
+	// page.
+	confTopic         = "conf-topic"
+	confOtherTopic    = "conf-topic-2"
+	confSchedule      = "conf-schedule"
+	confOtherSchedule = "conf-schedule-2"
 	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
 	confKey         = "conf-key"
 	confStreamKey   = "conf-stream-key"
@@ -112,6 +117,9 @@ type isolationWorld struct {
 	adminC                     string
 	// tasks are tenant A's tasks by state.
 	tasks map[string]string
+	// callbacks are the callbacks of tenant A that were given up, by what
+	// became of their task. Their receiver refuses every one.
+	callbacks map[string]string
 	// pastRetention is a finished task of tenant A whose retention has
 	// ended. The server's own sweep removes it sooner or later, so it is not
 	// one of tasks.
@@ -124,9 +132,10 @@ type isolationWorld struct {
 
 func newIsolationWorld(t *testing.T) *isolationWorld {
 	t.Helper()
-	w := &isolationWorld{root: t, tasks: map[string]string{}, opened: time.Now()}
+	w := &isolationWorld{root: t, tasks: map[string]string{}, callbacks: map[string]string{}, opened: time.Now()}
 	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
 		w.pastRetention = seedTaskFinishedLongAgo(t, cfg, confOld, isoTenantA, domain.StatusCompleted)
+		cfg.ResultWebhookMaxAttempts = 1
 	})
 	w.producerA, w.workerA, w.adminA = w.producerToken(isoTenantA), w.workerToken(isoTenantA, confWorkerID), w.adminToken(isoTenantA)
 	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, "worker-of-tenant-b"), w.adminToken(isoTenantB)
@@ -142,11 +151,12 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.tasks[taskDelayed] = w.createA(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe})
 	w.tasks[taskClaimed] = w.createA(map[string]any{keyCommand: confClaimed})
 	w.claimA(confClaimed, w.tasks[taskClaimed])
-	w.tasks[taskDead] = w.createA(map[string]any{keyCommand: confDead, "maxAttempts": 1, keyTaskID: confTaskID})
+	refuses := newEventReceiver(t, http.StatusServiceUnavailable).url + "/?key=" + confSecret
+	w.tasks[taskDead] = w.createA(map[string]any{keyCommand: confDead, "maxAttempts": 1, keyTaskID: confTaskID, keyWebhook: refuses})
 	w.claimA(confDead, w.tasks[taskDead])
 	dead := w.call(http.MethodPost, pathTasks+"/"+w.tasks[taskDead]+"/nack", w.workerA, map[string]any{keyDelay: 0, "reason": "boom"})
 	w.expect(dead, http.StatusOK, "", "dead-letter")
-	w.tasks[taskDone] = w.createA(map[string]any{keyCommand: confDone})
+	w.tasks[taskDone] = w.createA(map[string]any{keyCommand: confDone, keyWebhook: refuses})
 	w.claimA(confDone, w.tasks[taskDone])
 	w.finishA(w.tasks[taskDone])
 	// With a concurrency key the idempotency key and the deduplication key from
@@ -156,11 +166,16 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.tasks[taskParked] = w.createA(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe})
 	parked := w.call(http.MethodPost, pathClaim, w.workerA, map[string]any{keyCommands: []string{confKeyed}})
 	w.expect(parked, http.StatusNoContent, "", "claim while the concurrency key is taken")
+	for _, state := range []string{taskDead, taskDone} {
+		w.callbacks["callback of the "+state+" task"] = w.givenUp(w.adminA, w.tasks[state])
+	}
 
-	topic := w.call(http.MethodPut, pathAdmin+"/topics/"+confTopic, w.adminA, topicBody(20))
-	w.expect(topic, http.StatusCreated, "", "topic of tenant A")
-	schedule := w.call(http.MethodPut, pathAdmin+"/schedules/"+confSchedule, w.adminA, scheduleBody("of-tenant-a"))
-	w.expect(schedule, http.StatusCreated, "", "schedule of tenant A")
+	for _, name := range []string{confTopic, confOtherTopic} {
+		w.expect(w.call(http.MethodPut, topicPath(name), w.adminA, topicBody(20)), http.StatusCreated, "", "topic of tenant A")
+	}
+	for _, name := range []string{confSchedule, confOtherSchedule} {
+		w.expect(w.call(http.MethodPut, schedulePath(name), w.adminA, scheduleBody("of-tenant-a")), http.StatusCreated, "", "schedule of tenant A")
+	}
 
 	w.baseline = w.snapshot()
 	for name, view := range w.baseline {
@@ -261,6 +276,24 @@ func (w *isolationWorld) finishA(id string) {
 	w.expect(r, http.StatusOK, "", "finish as tenant A")
 }
 
+// givenUp waits until the callback of the task id has been given up and returns its
+// ID. token is the one of an administrator.
+func (s *bindingSuite) givenUp(token, id string) string {
+	s.t.Helper()
+	var event string
+	wait.Until(s.t, wakeupTimeout, "the callback of "+id+" to be given up", func() bool {
+		r := s.call(http.MethodGet, pathCallbacks+"?state=failed", token, nil)
+		listed, _ := r.body["callbacks"].([]any)
+		for _, one := range listed {
+			if of, _ := one.(map[string]any); of[keyTaskID] == id {
+				event, _ = of[keyID].(string)
+			}
+		}
+		return event != ""
+	})
+	return event
+}
+
 // Names of what a snapshot holds besides the objects themselves.
 const (
 	keyTrail            = "audit trail"
@@ -288,10 +321,12 @@ func (w *isolationWorld) snapshot() map[string]string {
 	view := map[string]string{
 		"result of the finished task": read(pathTasks + "/" + w.tasks[taskDone] + "/result"),
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
+		"topic list":                  read(pathAdmin + "/topics"),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
 		"queue list":                  read(pathAdminQueues),
 		keyTrail:                      read(pathAudit),
+		"callbacks":                   read(pathCallbacks + "?state=failed"),
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
 		replayOfDedupe:                replay(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
@@ -454,6 +489,7 @@ func isolationCases() map[string]isolationCase {
 		"GET /v1/codeq/tasks/:id":        {run: (*isolationWorld).readTaskCase},
 		"GET /v1/codeq/tasks/:id/result": {run: (*isolationWorld).readResultCase},
 
+		"GET /v1/codeq/admin/topics":               {run: (*isolationWorld).listTopicsCase},
 		"PUT /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).putTopicCase},
 		"GET /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).readTopicCase},
 		"DELETE /v1/codeq/admin/topics/:topicName": {run: (*isolationWorld).deleteTopicCase},
@@ -475,6 +511,8 @@ func isolationCases() map[string]isolationCase {
 		"DELETE /v1/codeq/admin/tasks/:id":                 adminTask(http.MethodDelete, ""),
 		"POST /v1/codeq/admin/tasks/cleanup":               {run: (*isolationWorld).cleanupCase},
 		"GET /v1/codeq/admin/audit":                        {run: (*isolationWorld).auditCase},
+		"GET /v1/codeq/admin/callbacks":                    {run: (*isolationWorld).callbackListingCase},
+		"POST /v1/codeq/admin/callbacks/:id/redeliver":     {run: (*isolationWorld).redeliverCase},
 
 		"GET /v1/codeq/admin/cluster/members":             operator(http.MethodGet, "/cluster/members"),
 		"POST /v1/codeq/admin/cluster/members":            operator(http.MethodPost, "/cluster/members"),
@@ -806,12 +844,22 @@ func (w *isolationWorld) putTopicCase() {
 }
 
 func (w *isolationWorld) readTopicCase() {
-	w.expectAsMissing(w.adminB, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
+	for _, token := range []string{w.adminB, w.scopedToken(isoTenantB, []string{auth.ScopeQueuesRead}, nil)} {
+		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
+	}
 }
 
 func (w *isolationWorld) deleteTopicCase() {
 	path := func(name string) string { return topicPath(name) + "?deletionPolicy=Delete" }
 	w.expectAsMissing(w.adminB, objectCall{method: http.MethodDelete, path: path}, map[string]string{"topic": confTopic}, missingName())
+}
+
+func (w *isolationWorld) listTopicsCase() {
+	listing := pathAdmin + "/topics"
+	if got := w.sameAsTenantC(http.MethodGet, listing, nil); got.raw != `{"topics":[]}` {
+		w.t.Fatalf("topic list of tenant B: %s", got.raw)
+	}
+	w.expectNoCursor(listing + "?")
 }
 
 // -------------------------------------------------------------- schedules
@@ -870,9 +918,13 @@ func (w *isolationWorld) sameAsTenantC(method, path string, body any) apiResult 
 }
 
 func (w *isolationWorld) listSchedulesCase() {
-	if got := w.sameAsTenantC(http.MethodGet, pathAdmin+"/schedules", nil); got.raw != `{"schedules":[]}` {
-		w.t.Fatalf("schedule list of tenant B: %s", got.raw)
+	listing := pathAdmin + "/schedules"
+	for _, path := range []string{listing, listing + "?limit=1"} {
+		if got := w.sameAsTenantC(http.MethodGet, path, nil); got.raw != `{"schedules":[]}` {
+			w.t.Fatalf("%s of tenant B: %s", path, got.raw)
+		}
 	}
+	w.expectNoCursor(listing + "?")
 }
 
 // ----------------------------------------------------------------- queues
@@ -929,6 +981,22 @@ func (w *isolationWorld) queueListingCase() {
 		w.expectAsUnused(http.MethodGet, func(command string) string { return pathAdminQueues + "/" + command + "/tasks?state=" + state })
 	}
 	w.expectNoCursor(pathAdminQueues + "/" + confReady + "/tasks?state=ready")
+}
+
+func (w *isolationWorld) callbackListingCase() {
+	for _, state := range []string{"pending", "failed"} {
+		if got := w.sameAsTenantC(http.MethodGet, pathCallbacks+"?state="+state, nil); got.raw != `{"callbacks":[]}` {
+			w.t.Fatalf("%s callbacks of tenant B: %s", state, got.raw)
+		}
+	}
+	w.expectNoCursor(pathCallbacks + "?state=failed")
+}
+
+// redeliverCase: the ID of a callback, which its receiver knows, is worth nothing
+// without a token of its tenant.
+func (w *isolationWorld) redeliverCase() {
+	path := func(id string) string { return pathCallbacks + "/" + id + "/redeliver" }
+	w.expectAsMissing(w.adminB, post(path, nil), w.callbacks, "evt-0123456789abcdef-"+uuid.NewString())
 }
 
 // whilePaused runs act while tenant A holds the queues of all its commands

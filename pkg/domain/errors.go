@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Error is a failure of the API. Code says which failure it is and is part of
@@ -24,6 +25,11 @@ import (
 type Error struct {
 	Code    string `json:"error"`
 	Message string `json:"message"`
+
+	// RetryAfter is how long the server asks to wait before the request is
+	// sent again. It is zero when the server did not say. The function
+	// RetryAfter also knows which failures may be repeated.
+	RetryAfter time.Duration `json:"-"`
 
 	// perCode marks the one value per code that stands for the code itself.
 	perCode bool
@@ -204,6 +210,10 @@ var (
 	// ErrLeaderUnavailable: no leader can take the write now. It was not
 	// applied and never will be, so any request can be repeated.
 	ErrLeaderUnavailable = newCode("leader_unavailable", "no leader can take the request now; repeat it shortly")
+	// ErrNotLeader: the node leads no shard of its Raft cluster, so it has no
+	// tasks to hand out and takes none. Only a stream answers it: over HTTP a
+	// node sends the request on to the leader.
+	ErrNotLeader = newCode("not_leader", "this node leads no shard of the cluster; open the stream on the leader")
 	// ErrAuthUnavailable: the token could not be checked.
 	ErrAuthUnavailable = newCode("auth_unavailable", "the token cannot be checked now; retry shortly")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The

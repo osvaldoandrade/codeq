@@ -18,6 +18,7 @@ import (
 
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -26,13 +27,15 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The tests in this file compare the OpenAPI document with the server: its
 // routes, its tokens, its error codes and its fields, and the examples in the
 // document and in README.md. What the server answers is compared in every test
-// of this package that calls one, because openapi.Check stands in front of each.
+// of this package that calls one, because openapi.Check stands in front of each,
+// and what it sends to a webhook in every test with an eventReceiver.
 
 // operationsByRoute returns the operations of the document by the method and the
 // path of their route, as the router writes them.
@@ -158,8 +161,8 @@ func TestOpenAPIHasTheErrorCodes(t *testing.T) {
 			unanswered = slices.DeleteFunc(unanswered, func(code string) bool { return slices.Contains(inSchema, code) })
 		}
 	}
-	// Only the producer stream answers this one.
-	if want := []string{domain.ErrBatchRefused.Code}; !slices.Equal(unanswered, want) {
+	// Only a stream answers these.
+	if want := []string{domain.ErrBatchRefused.Code, domain.ErrNotLeader.Code}; !slices.Equal(unanswered, want) {
 		t.Errorf("no operation has the codes %q, want %q", unanswered, want)
 	}
 }
@@ -257,11 +260,13 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"PurgedQueue":         domain.QueuePurge{},
 		"RequeuedDeadLetters": domain.DLQRequeue{},
 		"Topic":               queuetopic.Topic{},
+		"TopicPage":           queuetopic.Page{},
 		"Topic.policy":        queuetopic.Policy{}, // a request may leave more out
 		"Retry":               queuetopic.Retry{},
 		"ScheduleSpec":        schedule.Spec{},
 		"CatchUp":             schedule.CatchUp{},
 		"Schedule":            schedule.Schedule{},
+		"Schedules":           schedule.Page{},
 		"ScheduleRun":         schedule.Run{},
 		"AuditPage":           audit.Page{},
 		"AuditRecord":         audit.Record{},
@@ -269,6 +274,8 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"ReadinessCheck":      readiness.Result{},
 		"ShardLeader":         backupapp.Leader{},
 		"Version":             health.Version{},
+		"TaskEvent":           callback.Event{},
+		"TaskEvent.task":      callback.Subject{},
 	})
 }
 
@@ -333,7 +340,11 @@ func TestOpenAPIParametersAreRead(t *testing.T) {
 // single example that needs another one.
 func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 	const command, idle = "GENERATE_MASTER", "idle"
-	s := newBindingSuite(t, true)
+	refusing := newEventReceiver(t, http.StatusServiceUnavailable)
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		durable(cfg)
+		cfg.ResultWebhookMaxAttempts = 1
+	})
 	worker := s.workerToken("local-tenant", "examples-worker", command, "SEND_INVOICE", idle)
 	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 	created := func() string { return s.createTask(staticProducerTok, command) }
@@ -357,6 +368,13 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 			return id
 		}
 	}
+	unheard := func() string {
+		r := s.call(http.MethodPost, pathTasks, staticProducerTok, map[string]any{keyCommand: idle, keyPayload: 1, keyWebhook: refusing.url})
+		s.expect(r, http.StatusAccepted, "", "create a task with a webhook")
+		id, _ := r.body[keyID].(string)
+		s.withdraw(id, "")
+		return s.givenUp(staticProducerTok, id)
+	}
 	stored := func(path string, body any) func() string {
 		return func() string {
 			if r := s.call(http.MethodPut, path, staticProducerTok, body); r.status >= http.StatusMultipleChoices {
@@ -370,9 +388,10 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		"heartbeatTask": claimed, "reportProgress": claimed, "submitResult": claimed, "submitResult cancelled": withdrawn,
 		"nackTask": claimed, "deferTask": claimed, "abandonTask": claimed,
 		"getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
-		"getTopic":    stored(topicPath("payments-events"), topicBody(1)),
-		"getSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
-		"runSchedule": stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"getTopic":          stored(topicPath("payments-events"), topicBody(1)),
+		"getSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"runSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
+		"redeliverCallback": unheard,
 	}
 	// A server without Raft leads nothing and has no members. The test of the Raft
 	// readiness has the answer of a leader.

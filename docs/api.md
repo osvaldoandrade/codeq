@@ -3,8 +3,10 @@
 [`api/openapi/codeq.v1.yaml`](../api/openapi/codeq.v1.yaml) describes the HTTP
 API as an [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0.html) document. It
 has every route with the scope it needs, its parameters and its body, each
-status it answers, and the error codes of that status. The tests of codeQ hold
-the server to it, so it says what the server does.
+status it answers, and the error codes of that status. It also has the event that
+the server posts to the `webhook` of a task, as the webhook `taskEnded`
+([Result callbacks](callbacks.md)). The tests of codeQ hold the server to it, so it
+says what the server does.
 
 From v0.8.0 on, a release has the document of its version among its files. Take
 the one of the server you run, because the file on `main` can be ahead of it:
@@ -40,8 +42,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 ## What a client has to expect
 
 - **New names and values.** Any release can add routes, optional fields of a
-  request and fields of an answer, and can answer a value that the `enum` of the
-  field does not have yet, such as another error code or outcome. Ignore a field
+  request and fields of an answer or an event, and can send a value that the `enum`
+  of the field does not have yet, such as another error code or outcome. Ignore a field
   you do not know, accept a value you do not know, and treat an unknown code by
   its status. A generated client has to do the same. The Go client of OpenAPI
   Generator, for example, refuses such an answer unless you generate it with
@@ -61,8 +63,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   target of a transfer. Their schemas say so with
   `additionalProperties: false` or `unevaluatedProperties: false`. Elsewhere it
   ignores the field. It also ignores an unknown query parameter, except in the
-  list of the audit records. When an option seems to have no effect, check the
-  request against the document.
+  list of the topics and in that of the audit records. When an option seems to
+  have no effect, check the request against the document.
 - **Tasks without a payload.** `POST /v1/codeq/tasks` refuses a create whose
   `payload` is missing or `null`, and so it notices a misspelled `payload`. An item
   of `POST /v1/codeq/tasks/batch` can do without one, unless it has `expiresAt`:
@@ -76,10 +78,7 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 - `GET /metrics`, which answers in the text format of Prometheus.
 - The routes under `/v1/codeq/admin/cluster/node`, which are the protocol between
   the nodes of a cluster. They can change in any release.
-- The gRPC streams for producers and workers. Their protocol is in
-  [`pkg/api`](../pkg/api).
-- The requests that the server sends: the result it posts to the `webhook` of a
-  task.
+- [The gRPC streams](streams.md) for producers and workers.
 
 ## How it stays true
 
@@ -90,6 +89,8 @@ The tests of the server fail
   that the server does not read;
 - for an answer in the end-to-end tests that does not fit its schema, or that has
   a status, an error code or a field that the document does not mention;
+- for a callback in these tests with a header or a field that the document does not
+  mention, or without one that it promises;
 - for a request in these tests that the server accepts and the document does not;
 - when the server refuses an example of the document, or the document an example
   of the README or of these pages.

@@ -74,7 +74,7 @@ func NewQueueCollector(queues func() (queues []Queue, leads bool), perTenant boo
 	}
 	return &queueCollector{
 		queues: queues, perTenant: perTenant, maxRows: maxRows, places: map[queueRow]struct{}{},
-		tasks:       desc("tasks", "Tasks in a queue by state (ready, delayed, in_progress, dlq), as the store has them. A node reports the shards that it leads, so the sum over the nodes describes the cluster.", append([]string{"state"}, labels...)...),
+		tasks:       desc("tasks", "Tasks in a queue by state (ready, delayed, in_progress, dlq), as the store has them. A node reports the shards that it leads, so the sum over the nodes describes the cluster.", append([]string{stateLabel}, labels...)...),
 		oldestReady: desc("oldest_ready_age_seconds", "How long the task that waits longest has been ready, 0 when none is and while the queue is paused. A node reports the shards that it leads, so the highest value of the nodes describes the cluster.", labels...),
 		paused:      desc("paused", "1 for a queue that is paused, absent for any other. Only the leader of the first shard reports it.", labels...),
 	}

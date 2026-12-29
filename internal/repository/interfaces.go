@@ -131,7 +131,7 @@ type ResultRepository interface {
 	// is stored exactly when its task is finished. It fails like the
 	// lease-holder operations of TaskRepository, and accepts the holder of a
 	// lease that has run out until the task is taken back.
-	Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error)
+	Finish(ctx context.Context, submission coretask.Submission) (coretask.Finished, error)
 	// FinishMany is Finish for several tasks. It answers every submission, in
 	// order: one that fails changes nothing and does not keep the others. Of
 	// two submissions for one task the first counts.

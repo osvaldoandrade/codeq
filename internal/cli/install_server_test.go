@@ -69,6 +69,11 @@ func expectServer(t *testing.T, env map[string]string, want map[string]any) {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
 		}
 	}
+	// The server opens a stream only when it is told to, and an operator who installs codeQ
+	// does not have to know that.
+	if got["workerStreamAddr"] != ":9091" || got["producerStreamAddr"] != ":9092" {
+		t.Errorf("the server takes workers on %q and producers on %q, want :9091 and :9092", got["workerStreamAddr"], got["producerStreamAddr"])
+	}
 	// What codeQ installs has no setting that the operator should delete.
 	cfg, err := config.LoadConfigOptional(os.Getenv("CODEQ_CONFIG_PATH"))
 	if err != nil {
@@ -93,11 +98,17 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 	for size, want := range installSizes {
 		t.Run(size, func(t *testing.T) {
 			files := bundle(t, []string{"--target", "docker", "--size", size}, "compose.yaml", ".env")
-			env := shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1]))
+			vars := shipped.DotEnv(files[1])
+			env := shipped.Compose(t, files[0], "codeq", vars)
 			if env["CODEQ_ENV"] != want["env"] {
 				t.Errorf("CODEQ_ENV = %q, want %q", env["CODEQ_ENV"], want["env"])
 			}
 			expectServer(t, env, want)
+			// Another program on the machine can have a port, and then .env names a free one.
+			vars["CODEQ_PORT"], vars["CODEQ_WORKER_STREAM_PORT"], vars["CODEQ_PRODUCER_STREAM_PORT"] = "80", "19091", "19092"
+			if got, want := shipped.Published(t, files[0], "codeq", vars), map[string]string{"8080": "80", "9091": "19091", "9092": "19092"}; !maps.Equal(got, want) {
+				t.Errorf("the bundle publishes %v, want %v", got, want)
+			}
 		})
 	}
 }

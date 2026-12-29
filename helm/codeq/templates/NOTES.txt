@@ -18,6 +18,15 @@ Addresses inside the Kubernetes cluster:
   {{- end }}
 {{- end }}
 
+{{- range $stream := list "workerStream" "producerStream" }}
+{{- if include "codeq.heldBack" (dict "root" $ "stream" $stream) }}
+
+The {{ trimSuffix "Stream" $stream }} stream is closed: HTTP has a certificate and the stream has none, so tokens
+would go over it in plaintext. Name its certificate in tls.default or tls.{{ $stream }}, or
+open it as it is with config.{{ $stream }}Addr.
+{{- end }}
+{{- end }}
+
 On the HTTP port, without a token:
   /livez     the process serves HTTP
   /readyz    the node can serve: its store answers and, in a cluster, it has caught up with the leader

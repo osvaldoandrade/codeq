@@ -44,7 +44,8 @@ func (s *schedulerService) TaskToCancel(ctx context.Context, id string) (*domain
 }
 
 // CancelTask cancels a task. The producer of one that ended with it gets the
-// result callback; the worker of one in progress is told.
+// result callback, unless the outbox has it; the worker of one in progress is
+// told.
 func (s *schedulerService) CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error) {
 	if err := s.CancellationAvailable(); err != nil {
 		return nil, err
@@ -60,7 +61,7 @@ func (s *schedulerService) CancelTask(ctx context.Context, cancel coretask.Cance
 		return nil, expiredIsUnknown(err)
 	}
 	switch task := cancelled.Task; {
-	case cancelled.Ended:
+	case cancelled.Ended && !cancelled.CallbackStored:
 		s.sendEndCallback(ctx, task)
 	case task.Status == domain.StatusInProgress && s.cancelNotice != nil:
 		// A repeated cancel tells the worker again: it may have come back on

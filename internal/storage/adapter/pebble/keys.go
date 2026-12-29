@@ -39,8 +39,13 @@ import (
 //	codeq/q/<cmd>/<tenant>/dlq/<id>                          → ""
 //	codeq/q/<cmd>/<tenant>/done/<finished_unix_be8>/<id>     → status (task_finish.go)
 //
+//	codeq/outbox/body/<event>                   → what a callback sends (outbox.go)
+//	codeq/outbox/failed/<tenant>/<id>/<event>   → JSON callback that was given up
+//	codeq/outbox/due/<tenant>/<destination>/<due_ms_be8>/<occurred_ms_be8>/<event>
+//	                                            → JSON callback that is pending
+//
 //	codeq/admin/audit/<tenant>/<at_be8>/<id>    → JSON audit record (audit_store.go)
-//	codeq/_cluster                              → the cluster record, first shard only (cluster_store.go)
+//	codeq/_cluster                            → the cluster record, first shard only (cluster_store.go)
 //
 // tenant=="" is encoded as the literal "_" so that no part of a queue key is
 // empty. Commands are lowercased. Package queuekey reads the queue keys back.

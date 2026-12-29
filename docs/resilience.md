@@ -87,6 +87,9 @@ windows that only exist while a message is on its way.
 - Two schedules with `@every 1s` enqueue into a command of their own each: one
   with the defaults, and one with `catchUp` `all`, which has to make up for
   every slot that came while nobody led ([schedules](schedules.md)).
+- Half of the creates name a `webhook`, a [receiver](callbacks.md) in the process of
+  the test. One event in eight it refuses when it arrives for the first time, and for
+  another one in eight it breaks the connection without an answer.
 - An operator pauses one of four queues, all but the one of the second schedule and
   the one with the limited keys, sends the pause again after half a second to two
   seconds, resumes the queue and picks the next one. The producers do not know and
@@ -106,8 +109,9 @@ Every operation goes into a history: who, which node, start, end, outcome.
 ## Invariants
 
 After the faults, the harness heals everything, restarts what is down,
-drains the queues with workers that complete everything, reads every task
-from every node's own store, and checks:
+drains the queues with workers that complete everything, waits until no node
+lists a pending callback, reads every task from every node's own store, and
+checks:
 
 | | Invariant | Checked as |
 |---|---|---|
@@ -123,6 +127,7 @@ from every node's own store, and checks:
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused and, with several shards, one node leads them all; an acknowledged pause lasts until somebody resumes the queue |
 | I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
 | I12 | A concurrency key holds | no task is delivered while as many others of its key certainly are in progress as its limit allows, which is one in the ordered queue; the ordered queue delivers no task of a key before an earlier one has ended, where the create of the earlier one was answered before the other was sent |
+| I13 | The producer hears how a task ended | for every task with a `webhook` the receiver accepts at least one callback; all callbacks for a task have the same event ID and the same body; the event has the type, the status and the result that the nodes show. It starts once every node has answered `GET /v1/codeq/admin/callbacks`, for the tasks that end after that |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -152,10 +157,11 @@ and so does the history before the checker sees it (`chaos.Loss`). What was
 answered before the request for the backup stays, and so does everything after the
 restore. What was sent after the backup and answered by the cluster that ended is
 taken out. An operation that was under way while the backup was taken may or may not
-be in it, so its outcome becomes unknown. All invariants then hold across the
+be in it, so its outcome becomes unknown, and the restored cluster may or may not
+repeat a callback that was accepted then. All invariants then hold across the
 restore: a task that was finished before the backup is not delivered again, a lease
-or a pause that stood then still stands, and no slot of a schedule has a second
-task.
+or a pause that stood then still stands, a callback that was owed then arrives, and
+no slot of a schedule has a second task.
 
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
@@ -165,8 +171,9 @@ passes, the harness also damages a copy of what it recorded and requires the
 checker to notice: it removes an acknowledged task from the final state, gives a
 slot of the second schedule a second task, moves a delivery into one of the
 pauses, lets a worker claim a task after its cancel, hands out one task of a
-concurrency key too many, and one of the ordered queue too early. A scenario in
-which the checker found no pause to look at, or no waiting task was cancelled, fails,
+concurrency key too many, and one of the ordered queue too early, and removes the
+callbacks that the receiver accepted for a task. A scenario in which the checker found
+no pause to look at, no waiting task was cancelled, or no callback arrived, fails,
 unless the cluster refuses such requests to the end. So does one that handed out no
 task with a concurrency key, or no two of one key of the ordered queue.
 

@@ -23,3 +23,14 @@ func (o oneByOne) CreateTasks(creates []coretask.Create) []coretask.Created {
 	}
 	return out
 }
+
+// It has no task to cancel.
+func (oneByOne) CancellationAvailable() error { return nil }
+
+func (oneByOne) TaskToCancel(context.Context, string) (*domain.Task, error) {
+	return nil, domain.ErrTaskNotFound
+}
+
+func (oneByOne) CancelTask(context.Context, coretask.Cancel) (*domain.Task, error) {
+	return nil, domain.ErrTaskNotFound
+}
