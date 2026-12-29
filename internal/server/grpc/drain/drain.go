@@ -31,9 +31,11 @@ type Notice struct {
 // NewNotice returns a Notice for streams that may stay.
 func NewNotice() *Notice {
 	n := &Notice{}
-	n.Renew()
+	n.call.Store(n.newCall())
 	return n
 }
+
+func (n *Notice) newCall() *Call { return &Call{notice: n, given: make(chan struct{})} }
 
 // Give calls every stream that is open to end by a time, and every one that opens until
 // Renew. Only the first Give counts.
@@ -48,8 +50,15 @@ func (n *Notice) Give(by time.Time) {
 	})
 }
 
-// Renew lets the streams stay that open from now on.
-func (n *Notice) Renew() { n.call.Store(&Call{notice: n, given: make(chan struct{})}) }
+// Renew lets the streams stay that open from now on, after a Give. Without one it changes
+// nothing, because the next Give has to reach the streams that are open.
+func (n *Notice) Renew() {
+	select {
+	case <-n.call.Load().given:
+		n.call.Store(n.newCall())
+	default:
+	}
+}
 
 // Streams returns how many streams are open, and how many had something left to say when
 // their time was over.

@@ -360,6 +360,9 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	serves()
 
 	streamsEnded := clientsOnStreams(t, n)
+	// The node believes what it is once it has seen that twice. The streams from before
+	// have to hear of the removal as well.
+	time.Sleep(3 * standingInterval)
 	c.remove(c.nodes[0], n.id)
 	expectAnswer(membership.Removed)
 	expectNoMember(t, n, membership.Removed, "it was removed")
