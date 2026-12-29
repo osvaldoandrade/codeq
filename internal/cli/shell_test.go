@@ -140,10 +140,11 @@ var (
 	errCut      = errors.New("read tcp: connection reset by peer")
 )
 
-// replies returns what texts say. "200 {}" is an answer with its status and its body,
-// "backup" one with a backup, and "307 http://other" a redirect. "40s 200 {}" is an answer
-// that takes its time, "nobody" a server that is not there, and "cut" a connection that
-// breaks once the request is sent.
+// replies returns what texts say. "200 {}" is an answer with its status and its body, where
+// {id} is the ID that the command has made for the request. "backup" is an answer with a
+// backup, and "307 http://other" a redirect. "40s 200 {}" is an answer that takes its time,
+// "nobody" a server that is not there, and "cut" a connection that breaks once the request
+// is sent.
 func replies(t *testing.T, texts ...string) []reply {
 	t.Helper()
 	all := make([]reply, len(texts))
@@ -185,6 +186,7 @@ func (n *node) RoundTrip(r *http.Request) (*http.Response, error) {
 		reply = n.replies[min(len(n.got), len(n.replies))-1]
 	}
 	n.mu.Unlock()
+	reply.body = strings.ReplaceAll(reply.body, "{id}", someID.FindString(string(body)))
 	// The clients learn from the trace whether the server can have the request, and every
 	// one of them has a trace.
 	trace := httptrace.ContextClientTrace(r.Context())

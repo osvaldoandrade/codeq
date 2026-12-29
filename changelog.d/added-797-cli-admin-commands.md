@@ -22,6 +22,9 @@
   `--idempotency-key`, `--dedup-key`, `--run-at`, `--delay`, `--expires-at`,
   `--max-attempts`, `--max-deferrals` and `--metadata`
   ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
+- `codeq topic publish` gives a message to the subscriptions of a topic, and says how many
+  of them get it. With `--message-id` you can run it again, and no task is created twice
+  ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).
 - `--base-url` takes the addresses of several nodes, with commas between them. When one
   does not answer, `codeq` asks the next
   ([#797](https://github.com/osvaldoandrade/codeq/issues/797)).

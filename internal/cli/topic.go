@@ -20,7 +20,7 @@ func (a *app) topicCmd() *cobra.Command {
 				"run at once. A queue works without one, by the settings of the server. A topic can also have subscriptions: each\n" +
 				"gets every message that is published to the topic, in a queue of its own.",
 		},
-		a.topicListCmd(), a.topicGetCmd(), a.topicApplyCmd(), a.topicDeleteCmd(), a.subscriptionCmd(),
+		a.topicListCmd(), a.topicGetCmd(), a.topicApplyCmd(), a.topicDeleteCmd(), a.topicPublishCmd(), a.subscriptionCmd(),
 	)
 }
 

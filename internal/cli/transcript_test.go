@@ -154,11 +154,15 @@ func parts(request string) (method, path string, query url.Values, body string) 
 // ofALaterRelease is what a server of a later release adds to a resource in one block.
 const ofALaterRelease = `,"moonPhase":"full"`
 
+// named returns text with a name in the place of each {id}, which has a meaning in YAML and
+// breaks the rule for IDs.
+func named(text string) string { return strings.ReplaceAll(text, "{id}", "a-new-id") }
+
 // fits returns the route of a request, and what is wrong with it and with its answer by the
 // OpenAPI document. A request that the server refuses need not be right, an answer that is no
 // JSON is not one of codeQ, and a server that does not know the route has another document.
 func fits(document *openapi.Document, request, answer string) (route string, err error) {
-	method, path, query, body := parts(strings.ReplaceAll(request, "{id}", "a-new-id"))
+	method, path, query, body := parts(named(request))
 	route = method + " " + path
 	o := document.Find(method, path)
 	if o == nil {
@@ -199,8 +203,7 @@ var withoutCommand = map[string]string{
 	"getHealth": forProbes, "getLiveness": forProbes, "getReadiness": forProbes, "getRaftReadiness": forProbes,
 	"createTasks": "a program with many tasks uses a client",
 	"claimTasks":  forWorkers, "submitResults": forWorkers, "heartbeatTask": forWorkers, "reportProgress": forWorkers,
-	"abandonTask":    "codeq worker start gives a task back with a delay, which is another operation",
-	"publishMessage": "its command comes in a change of its own",
+	"abandonTask": "codeq worker start gives a task back with a delay, which is another operation",
 }
 
 // withoutFlag are the parameters and the fields that no command sends, and why.
@@ -373,7 +376,7 @@ func (b *block) oneAnswer() bool {
 func sameValue(t *testing.T, command, inYAML, inJSON string) {
 	t.Helper()
 	var printed, answered any
-	if err := errors.Join(yaml.Unmarshal([]byte(inYAML), &printed), json.Unmarshal([]byte(inJSON), &answered)); err != nil {
+	if err := errors.Join(yaml.Unmarshal([]byte(named(inYAML)), &printed), json.Unmarshal([]byte(named(inJSON)), &answered)); err != nil {
 		t.Fatalf("%s: %v", command, err)
 	}
 	encoded, err := json.Marshal(printed)

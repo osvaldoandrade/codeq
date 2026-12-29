@@ -945,6 +945,105 @@ $ codeq topic delete render_video --yes
 2 [ERROR] topic_in_use: the topic has tasks that depend on it (HTTP 409, request r-1)
 = 1
 
+$ codeq topic publish orders --message-id order-4711 --payload '{"total":12}' --metadata region=eu
+> POST /v1/codeq/topics/orders/publish {"payload":{"total":12},"messageId":"order-4711","metadata":{"region":"eu"}}
++ 202 {"messageId":"order-4711","tasks":[{"subscription":"audit","id":"order-4711:audit"},{"subscription":"billing","id":"order-4711:billing"}]}
+1 [OK] Message published: order-4711, for 2 subscriptions
+= 0
+
+# Every field that the API takes for a message has a flag.
+$ codeq topic publish orders --payload '[1.10, 12345678901234567890]' --priority 5 --run-at 2030-01-31T08:00:00+01:00 --webhook https://app.example.com/results --max-attempts 3 --max-deferrals 100 --metadata kind=invoice --metadata owner=a=b --concurrency-key customer-7 --concurrency-limit 2 --trace-parent 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 --trace-state congo=t61rcWkgMzE
+> POST /v1/codeq/topics/orders/publish {"payload":[1.10,12345678901234567890],"messageId":"{id}","metadata":{"kind":"invoice","owner":"a=b"},"priority":5,"webhook":"https://app.example.com/results","maxAttempts":3,"maxDeferrals":100,"runAt":"2030-01-31T07:00:00Z","concurrencyKey":"customer-7","concurrencyLimit":2,"traceParent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","traceState":"congo=t61rcWkgMzE"}
++ 202 {"messageId":"{id}","tasks":[{"subscription":"billing","id":"{id}:billing"}]}
+1 [OK] Message published: {id}, for 1 subscription
+= 0
+
+$ codeq topic publish orders --payload 5 --delay 1h
+> POST /v1/codeq/topics/orders/publish {"payload":5,"messageId":"{id}","delaySeconds":3600}
++ 202 {"messageId":"{id}","tasks":[]}
+1 [OK] Message published: {id}, for no subscription, so the server keeps nothing of it
+= 0
+
+$ codeq topic publish orders --message-id order-4711 --payload '{"total":12}' -o table
+> POST /v1/codeq/topics/orders/publish {"payload":{"total":12},"messageId":"order-4711"}
++ 202 {"messageId":"order-4711","tasks":[{"subscription":"audit","id":"order-4711:audit"},{"subscription":"billing","id":"order-4711:billing"}]}
+1 FIELD                 VALUE
+1 messageId             order-4711
+1 tasks.0.subscription  audit
+1 tasks.0.id            order-4711:audit
+1 tasks.1.subscription  billing
+1 tasks.1.id            order-4711:billing
+= 0
+
+$ codeq topic publish orders --message-id order-4711 --payload '{"total":12}' -o json
+> POST /v1/codeq/topics/orders/publish {"payload":{"total":12},"messageId":"order-4711"}
++ 202 {"messageId":"order-4711","tasks":[{"subscription":"audit","id":"order-4711:audit"},{"subscription":"billing","id":"order-4711:billing"}]}
+1 {"messageId":"order-4711","tasks":[{"subscription":"audit","id":"order-4711:audit"},{"subscription":"billing","id":"order-4711:billing"}]}
+= 0
+
+# The message is sent again until every subscription has it.
+$ codeq topic publish orders --payload '{}'
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
++ 503 {"error":"publish_incomplete","message":"the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it: no leader can take the request now; repeat it shortly","messageId":"{id}"}
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
++ 202 {"messageId":"{id}","tasks":[{"subscription":"billing","id":"{id}:billing"}]}
+1 [OK] Message published: {id}, for 1 subscription
+2 waiting: publish_incomplete: the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it: no leader can take the request now; repeat it shortly
+= 0
+
+$ codeq topic publish orders --payload '{}'
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
++ 503 {"error":"publish_incomplete","message":"the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it: no leader can take the request now; repeat it shortly","messageId":"{id}"}
+> the same, again and again
+2 waiting: publish_incomplete: the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it: no leader can take the request now; repeat it shortly
+2 [ERROR] not finished within 30s; the last try: publish_incomplete: the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it: no leader can take the request now; repeat it shortly (HTTP 503, request r-1)
+2 With --message-id {id} you can run the command again: it makes no task twice.
+= 1
+
+$ codeq topic publish orders --message-id order-4711 --payload '{}'
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"order-4711"}
++ cut
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"order-4711"}
+2 [ERROR] outcome_unknown: http://localhost:8080: read tcp: connection reset by peer
+2 Nobody knows whether the server has done it. With --message-id order-4711 you can run the command again: it makes no task twice.
+= 1
+
+$ codeq topic publish orders --message-id order-4711 --payload '{"total":13}'
+> POST /v1/codeq/topics/orders/publish {"payload":{"total":13},"messageId":"order-4711"}
++ 409 {"error":"task_id_conflict","message":"the message ID names a message with another payload or other metadata","messageId":"order-4711"}
+2 [ERROR] task_id_conflict: the message ID names a message with another payload or other metadata (HTTP 409, request r-1)
+= 1
+
+$ codeq topic publish orders --payload '{}'
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
++ 404 {"error":"not_found","message":"queue topic \"acme.orders\" not found","messageId":"{id}"}
+2 [ERROR] not_found: queue topic "acme.orders" not found (HTTP 404, request r-1)
+= 1
+
+$ codeq topic publish orders --payload '{}'
+> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
++ 404 {"error":"not_found","message":"no such route"}
+2 [ERROR] not_found: no such route (HTTP 404, request r-1)
+2 The server is older than this command. codeq version --server shows its release.
+= 1
+
+$ codeq topic publish orders
+2 [ERROR] payload is required
+= 1
+
+$ codeq topic publish orders --payload '{total: 12}'
+2 [ERROR] invalid payload JSON: invalid character 't' looking for beginning of object key string
+= 1
+
+$ codeq topic publish orders --payload '{}' --metadata region
+2 [ERROR] --metadata takes key=value, and not "region"
+= 1
+
+$ codeq topic publish --payload '{}'
+2 [ERROR] accepts 1 arg(s), received 0
+2 Run 'codeq topic publish --help' for usage.
+= 1
+
 $ codeq topic subscription list orders
 > GET /v1/codeq/admin/topics/orders/subscriptions?limit=500
 + 200 {"subscriptions":[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"filter":{"metadata":{"region":"eu","kind":"invoice"}},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"},{"tenantId":"acme","topicName":"orders","name":"mail","command":"orders:mail","policy":{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}]}

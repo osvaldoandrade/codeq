@@ -97,7 +97,7 @@ func markdown(root *cobra.Command) func(text string) string {
 	}
 	slices.SortFunc(commands, func(a, b string) int { return len(b) - len(a) }) // the longest one that fits
 	code := regexp.MustCompile(`\b(?:` + strings.Join(commands, "|") + `|codeq-server restore|raft\.join)\b` +
-		`|--[a-z][a-z-]*|CODEQ_[A-Z_]+|codeq:[a-z:]*[a-z]|~/[\w./]*\w|\{\{\w+\}\}|<\w+>(?::<\w+>)?`)
+		`|--[a-z][a-z-]*|CODEQ_[A-Z_]+|codeq:[a-z:]*[a-z]|~/[\w./]*\w|\{\{\w+\}\}|<[^<>]+>(?::<[^<>]+>)?`)
 	page := regexp.MustCompile(`docs/([\w-]+\.md)`)
 	return func(text string) string {
 		paragraphs := strings.Split(text, "\n\n")

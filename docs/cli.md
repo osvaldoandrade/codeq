@@ -205,6 +205,7 @@ for, the error says that it is older than the command.
 | [`codeq topic delete`](#codeq-topic-delete) | Delete a topic |
 | [`codeq topic get`](#codeq-topic-get) | Show a topic, with its policy |
 | [`codeq topic list`](#codeq-topic-list) | List the topics |
+| [`codeq topic publish`](#codeq-topic-publish) | Give a message to the subscriptions of a topic |
 | [`codeq topic subscription apply`](#codeq-topic-subscription-apply) | Create a subscription, or replace its policy and its filter |
 | [`codeq topic subscription delete`](#codeq-topic-subscription-delete) | Delete a subscription |
 | [`codeq topic subscription get`](#codeq-topic-subscription-get) | Show a subscription, with its policy and its filter |
@@ -1051,6 +1052,38 @@ codeq topic list [flags]
   -o, --output format   json, which is the answer of the server as it is, yaml or table (default table)
 ```
 
+### codeq topic publish
+
+Gives a message to each subscription of the topic whose filter lets it through, as a task in the queue
+`<topic>:<subscription>`. The task has the ID `<message ID>:<subscription>`. It is no error when no subscription gets
+the message, and the server keeps nothing of it then.
+
+When the answer of the server gets lost, or no node leads the cluster, the command sends the message again for up
+to 30 seconds. That makes no task twice: without `--message-id` it gives the message an ID before it sends it.
+
+```bash
+codeq topic publish orders --message-id order-4711 --payload '{"total":12}' --metadata region=eu
+```
+
+```text
+codeq topic publish <topic> [flags]
+
+      --concurrency-key string   Key of tasks of which only so many run at once, for example a customer
+      --concurrency-limit int    How many that are, 1 to 10000 (default what the subscription says, or 1)
+      --delay duration           How long from now it can be claimed, such as 90s or 1h30m
+      --max-attempts int         How often each task is delivered at most (default what the subscription says)
+      --max-deferrals int        How often it may be given back unused (default what the server says)
+      --message-id string        ID of the message. A second message with it is not published
+      --metadata stringArray     What the filters of the subscriptions look at, as key=value (repeatable)
+  -o, --output format            json, which is the answer of the server as it is, yaml or table (default one line)
+      --payload string           JSON value for the worker (required)
+      --priority int             Priority, 0 to 9: the highest one goes first
+      --run-at time              When it can be claimed, as 2030-01-31T08:00:00Z (default at once)
+      --trace-parent string      Trace that each task belongs to, as in the header traceparent
+      --trace-state string       The header tracestate of that trace
+      --webhook string           URL that gets the result
+```
+
 ### codeq topic subscription
 
 Each subscription of a topic gets every message that its filter lets through, as a task in a queue of its own. Its
@@ -1217,6 +1250,7 @@ each of them opens. With `--all-tenants` a list needs `codeq:operator`, and with
 | `codeq topic delete` | `DELETE /v1/codeq/admin/topics/{topicName}` | `codeq:topics:manage` or `codeq:admin` |
 | `codeq topic get` | `GET /v1/codeq/admin/topics/{topicName}` | `codeq:queues:read`, `codeq:topics:manage` or `codeq:admin` |
 | `codeq topic list` | `GET /v1/codeq/admin/topics` | `codeq:queues:read`, `codeq:topics:manage` or `codeq:admin` |
+| `codeq topic publish` | `POST /v1/codeq/topics/{topicName}/publish` | none |
 | `codeq topic subscription apply` | `GET /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | `codeq:queues:read`, `codeq:topics:manage` or `codeq:admin` |
 | `codeq topic subscription apply` | `PUT /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | `codeq:topics:manage` or `codeq:admin` |
 | `codeq topic subscription delete` | `DELETE /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | `codeq:topics:manage` or `codeq:admin` |

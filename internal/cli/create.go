@@ -8,16 +8,61 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
 
+// work has the flags that describe a task and do not say which queue it goes to. Those of a
+// message describe each of its tasks.
+type work struct {
+	task     producerclient.CreateRequest
+	payload  string
+	delay    time.Duration
+	metadata []string
+}
+
+// describe adds the flags. what is the task in the words of the command, and rules is what
+// has the policy for it.
+func (w *work) describe(flags *pflag.FlagSet, what, rules string) {
+	flags.StringVar(&w.payload, "payload", "", "JSON value for the worker (required)")
+	flags.IntVar(&w.task.Priority, "priority", 0, "Priority, 0 to 9: the highest one goes first")
+	flags.StringVar(&w.task.Webhook, "webhook", "", "URL that gets the result")
+	flags.IntVar(&w.task.MaxAttempts, "max-attempts", 0, "How often "+what+" is delivered at most (default what "+rules+" says)")
+	flags.IntVar(&w.task.MaxDeferrals, "max-deferrals", 0, "How often it may be given back unused (default what the server says)")
+	flags.Var(timeFlag{&w.task.RunAt}, "run-at", "When it can be claimed, as "+aTime+" (default at once)")
+	flags.DurationVar(&w.delay, "delay", 0, "How long from now it can be claimed, such as 90s or 1h30m")
+	flags.StringVar(&w.task.ConcurrencyKey, "concurrency-key", "", "Key of tasks of which only so many run at once, for example a customer")
+	flags.IntVar(&w.task.ConcurrencyLimit, "concurrency-limit", 0, "How many that are, 1 to 10000 (default what "+rules+" says, or 1)")
+	flags.StringVar(&w.task.TraceParent, "trace-parent", "", "Trace that "+what+" belongs to, as in the header traceparent")
+	flags.StringVar(&w.task.TraceState, "trace-state", "", "The header tracestate of that trace")
+}
+
+// complete checks what the flags say, as far as the server cannot.
+func (w *work) complete() error {
+	if strings.TrimSpace(w.payload) == "" {
+		return errors.New("payload is required")
+	}
+	var payload json.RawMessage // as it was typed, with every digit of its numbers
+	if err := json.Unmarshal([]byte(w.payload), &payload); err != nil {
+		return fmt.Errorf("invalid payload JSON: %w", err)
+	}
+	w.task.Payload = payload
+	if w.delay != 0 && w.task.DelaySeconds != 0 {
+		return errors.New("--delay and --delay-seconds mean the same: use one of them")
+	}
+	if w.delay > 0 {
+		w.task.DelaySeconds = int((w.delay + time.Second - 1) / time.Second) // no sooner than that
+	}
+	var err error
+	w.task.Metadata, err = pairs("--"+flagMetadata, w.metadata)
+	return err
+}
+
 // creation has the flags of codeq task create.
 type creation struct {
-	task             producerclient.CreateRequest
-	command, payload string
-	delay            time.Duration
-	metadata         []string
+	work
+	command string
 }
 
 func (a *app) taskCreateCmd() *cobra.Command {
@@ -48,34 +93,23 @@ func (a *app) taskCreateCmd() *cobra.Command {
 			return create(cmd, args)
 		},
 	}
-	n.flags(cmd)
+	n.flags(cmd.Flags())
 	return prints(cmd, "")
 }
 
-func (n *creation) flags(cmd *cobra.Command) {
-	flags := cmd.Flags()
+func (n *creation) flags(flags *pflag.FlagSet) {
+	n.describe(flags, "the task", "the topic")
 	flags.StringVar(&n.task.Command, "event", "", "Queue of the task (required)")
 	flags.StringVar(&n.command, "command", "", "Another name for --event")
-	flags.StringVar(&n.payload, "payload", "", "JSON value for the worker (required)")
-	flags.IntVar(&n.task.Priority, "priority", 0, "Priority, 0 to 9: the highest one goes first")
-	flags.StringVar(&n.task.Webhook, "webhook", "", "URL that gets the result")
-	flags.IntVar(&n.task.MaxAttempts, "max-attempts", 0, "How often the task is delivered at most (default what the topic says)")
-	flags.IntVar(&n.task.MaxDeferrals, "max-deferrals", 0, "How often it may be given back unused (default what the server says)")
-	flags.Var(timeFlag{&n.task.RunAt}, "run-at", "When it can be claimed, as "+aTime+" (default at once)")
-	flags.DurationVar(&n.delay, "delay", 0, "How long from now it can be claimed, such as 90s or 1h30m")
 	flags.IntVar(&n.task.DelaySeconds, "delay-seconds", 0, "The same in seconds")
 	flags.Var(timeFlag{&n.task.ExpiresAt}, "expires-at", "When it ends unless it is done, for a topic with such deadlines")
 	flags.StringVar(&n.task.TaskID, "task-id", "", "ID of the task. A second task with it is not created")
 	flags.StringVar(&n.task.IdempotencyKey, "idempotency-key", "", "Key of this create. A second task with it is not created")
 	flags.StringVar(&n.task.DeduplicationKey, "dedup-key", "", "Key of what the task does. Another one is not created while one with it waits")
-	flags.StringVar(&n.task.ConcurrencyKey, "concurrency-key", "", "Key of tasks of which only so many run at once, for example a customer")
-	flags.IntVar(&n.task.ConcurrencyLimit, "concurrency-limit", 0, "How many that are, 1 to 10000 (default what the topic says, or 1)")
 	flags.StringArrayVar(&n.metadata, flagMetadata, nil, "What to keep with the task, as key=value (repeatable)")
-	flags.StringVar(&n.task.TraceParent, "trace-parent", "", "Trace that the task belongs to, as in the header traceparent")
-	flags.StringVar(&n.task.TraceState, "trace-state", "", "The header tracestate of that trace")
 }
 
-// complete checks what the flags say, as far as the server cannot.
+// complete checks the queue as well.
 func (n *creation) complete() error {
 	if n.command != "" && n.task.Command != "" {
 		return errors.New("--event and --command mean the same: use one of them")
@@ -84,25 +118,9 @@ func (n *creation) complete() error {
 	if n.task.Command == "" {
 		return errors.New("event is required")
 	}
-	if strings.TrimSpace(n.payload) == "" {
-		return errors.New("payload is required")
-	}
-	var payload json.RawMessage // as it was typed, with every digit of its numbers
-	if err := json.Unmarshal([]byte(n.payload), &payload); err != nil {
-		return fmt.Errorf("invalid payload JSON: %w", err)
-	}
-	n.task.Payload = payload
-	if n.delay != 0 && n.task.DelaySeconds != 0 {
-		return errors.New("--delay and --delay-seconds mean the same: use one of them")
-	}
-	if n.delay > 0 {
-		n.task.DelaySeconds = int((n.delay + time.Second - 1) / time.Second) // no sooner than that
-	}
 	// Up to v0.8.0 a negative number means the same as none here.
 	n.task.DelaySeconds, n.task.MaxAttempts = max(n.task.DelaySeconds, 0), max(n.task.MaxAttempts, 0)
-	var err error
-	n.task.Metadata, err = pairs("--"+flagMetadata, n.metadata)
-	return err
+	return n.work.complete()
 }
 
 // doubt says how to find out whether the server has the task, whose ID can be known.

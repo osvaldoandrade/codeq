@@ -46,10 +46,16 @@ func (c *conn) explain(err error) error {
 	if errors.Is(err, errNobody) && last.broken != nil {
 		text = last.node + ": " + last.broken.Error()
 	}
-	if unknown := domain.ErrOutcomeUnknown; errors.Is(err, unknown) && !strings.Contains(text, unknown.Code+": ") && !c.wire.shutOut() {
-		text = unknown.Code + ": " + text
+	if code := domain.ErrOutcomeUnknown.Code + ": "; c.unknown(err) && !strings.Contains(text, code) {
+		text = code + text
 	}
 	return &failure{text: last.located(err, printable(text)), advice: c.advice(err), err: err}
+}
+
+// unknown reports whether nobody knows if the server has done what it was asked for. Of a
+// message that not all subscriptions have the server says so.
+func (c *conn) unknown(err error) bool {
+	return errors.Is(err, domain.ErrOutcomeUnknown) && !errors.Is(err, domain.ErrPublishIncomplete) && !c.wire.shutOut()
 }
 
 // about explains the error of one step of a command. what is the step, and state says how
@@ -106,8 +112,10 @@ func (c *conn) advice(err error) string {
 		return "The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
 	case c.persistent && errors.Is(err, context.DeadlineExceeded):
 		return "Run the command again: the cluster goes on from where it is."
-	case errors.Is(err, domain.ErrOutcomeUnknown):
+	case c.unknown(err):
 		return "Nobody knows whether the server has done it. " + firstNonEmpty(c.doubt, "Run the command again: twice does no harm.")
+	case errors.Is(err, domain.ErrPublishIncomplete):
+		return c.doubt
 	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrForbidden):
 		return c.anotherToken(errors.Is(err, domain.ErrForbidden))
 	case noSuchRoute(err):
