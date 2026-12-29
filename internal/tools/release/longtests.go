@@ -133,7 +133,7 @@ func (env *environment) requireWholeRun(ctx context.Context, run *workflowRun) e
 	}
 	return errors.Join(append(problems, refusal{
 		fmt.Sprintf("the long tests are not green on commit %s, their result is %q: %s", run.Commit, run.Conclusion, run.Page),
-		"Each run has a seed of its own, so another one cannot take that back. When codeQ is not the cause, repeat that run, and then this one:",
+		"Find out why. Each run has a seed of its own, so another one cannot take that back. Only when codeQ is not the cause (CONTRIBUTING.md, \"The long tests\"), repeat that run, and then this one:",
 		fmt.Sprintf("  gh run rerun %d --failed", run.ID),
 	})...)
 }

@@ -119,8 +119,9 @@ installation:
 The job `chaos` runs [the scenarios](resilience.md#scenarios) with short times on every
 change, and a release needs a green run of [the long tests](../CONTRIBUTING.md#the-long-tests)
 on its own commit; 1.0.0 and its candidates are never the urgent release that goes on
-without them. After each scenario that passes, the harness damages a copy of what it
-recorded, and fails when the checker does not notice.
+without them. When that run failed at first and was repeated, #803 also says why it had
+failed. After each scenario that passes, the harness damages a copy of what it recorded,
+and fails when the checker does not notice.
 
 A scenario that breaks only a rule with a known issue is skipped, and its run is green all
 the same. So look at the list `knownIssues` in

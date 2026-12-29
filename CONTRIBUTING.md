@@ -491,11 +491,14 @@ repeated tasks, and a small change can cause those as well as a large one.
   start both workflows there. If it has gone on already, look for the run of Cut
   Release that ended because of the missing tests: it keeps its commit, so repeat it
   when they are green (`gh run rerun <run>`).
-- **They have failed.** The run names the scenario and the seed. If the cause is in
-  the code, fix it: the release then has another commit, and that needs a run of its
-  own. If it is not, for instance because a runner was lost, repeat that same run
-  (`gh run rerun <run> --failed`), which keeps the seed. A new run does not help,
-  because with another seed it does not take back what this one has found.
+- **They have failed.** Find out why first; the run names the scenario and the seed.
+  With a new seed each time, a run can also find a defect that is older than the last
+  change. What is wrong in the code is fixed: the release then has another commit, and
+  that needs a run of its own. Repeat the run that failed
+  (`gh run rerun <run> --failed`, which keeps the seed) only when codeQ is not the
+  cause: the runner was lost, a download failed, or the scenario failed with
+  `environment:`. A new run does not help, because with another seed it does not take
+  back what this one has found.
 - **The release cannot wait.** The fix of a security hole is public from the push on,
   and every hour until the release helps the wrong people. Only for such a release,
   say why it does not wait for the long tests; it still needs a green CI:
@@ -506,7 +509,9 @@ repeated tasks, and a small change can cause those as well as a large one.
   Everybody can read it there, so it must not describe the hole. Start the long tests
   on the tag right after the release (`gh workflow run chaos-nightly.yml --ref vx.y.z`);
   what they find then is repaired in the next patch release. If they have failed on the
-  commit already, this release stops as well, until you repeat that run.
+  commit already, this release stops as well, so that somebody looks at it. When what
+  they found is no reason to hold the fix back, such as a defect that the last release
+  has too, repeat that run: the release goes on while it is running.
 
 #### When a run fails
 

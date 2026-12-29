@@ -91,7 +91,7 @@ func TestMissingLongTestsAreExplained(t *testing.T) {
 	}
 
 	f.runs = []*fakeRun{longRun(3, hasFailed)}
-	f.longTests("main").require(t, exitFailed, "\nrelease:   gh run rerun 52000000003 --failed\n")
+	f.longTests("main").require(t, exitFailed, "\nrelease: Find out why. ", "\nrelease:   gh run rerun 52000000003 --failed\n")
 }
 
 // Every run has a seed of its own, so each one that has found something counts.
