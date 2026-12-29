@@ -462,9 +462,14 @@ func TestCIRunsTheWholeSuite(t *testing.T) {
 func TestNightlyRunsTheLongTests(t *testing.T) {
 	t.Parallel()
 	commands := readWorkflow(t, workflowsDir, nightlyWorkflow).requiredCommands(t)
-	for _, target := range []string{"test-chaos-long"} {
-		if !regexp.MustCompile(`make ` + target + `[ \n]`).MatchString(commands) {
-			t.Errorf("%s does not run make %s", nightlyWorkflow, target)
+	for _, command := range []string{
+		`make test-chaos-long `,
+		`make test-chaos-soak `,
+		`make test-chaos [^\n]*-run TestChaos_ClockSteps -chaos\.clock `,
+		`make fuzz `,
+	} {
+		if !regexp.MustCompile(command).MatchString(commands) {
+			t.Errorf("%s does not run %s", nightlyWorkflow, command)
 		}
 	}
 }

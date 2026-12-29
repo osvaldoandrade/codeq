@@ -17,7 +17,7 @@ release candidate of 1.0.0 and bring it up to date.
 | [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met but for one step |
 | [5](#5-tls) | TLS is available on every listener | Met |
 | [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Open. Cannot be shown here |
-| [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. Some are missing |
+| [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of the candidate is missing |
 | | [Two weeks on a candidate](#two-weeks-on-a-candidate) without a change to a contract | Open. Cannot be shown here |
 
 "Met" means that CI fails when it no longer holds. The jobs are those of
@@ -120,16 +120,20 @@ The job `chaos` runs [the scenarios](resilience.md#scenarios) with short times o
 change, and a release needs a green run of [the long tests](../CONTRIBUTING.md#the-long-tests)
 on its own commit; 1.0.0 and its candidates are never the urgent release that goes on
 without them. When that run failed at first and was repeated, #803 also says why it had
-failed. After each scenario that passes, the harness damages a copy of what it recorded,
-and fails when the checker does not notice.
+failed. Only the long tests have the steps of the clock (`TestChaos_ClockSteps`) and two
+hours of faults picked at random (`TestChaos_Soak`). After each scenario that passes, the
+harness damages a copy of what it recorded, and fails when the checker does not notice.
 
 A scenario that breaks only a rule with a known issue is skipped, and its run is green all
 the same. So look at the list `knownIssues` in
 [`scenario_test.go`](../internal/chaos/scenario_test.go) as well: it has to be empty for
 1.0.0, and it is.
 
-Missing: full and slow disks, a clock that jumps, a soak of hours, and the report of the
-candidate ([#802](https://github.com/osvaldoandrade/codeq/issues/802)).
+A few faults are not tested, such as a slow disk and clocks that differ between the nodes.
+The list is in [Not covered](resilience.md#not-covered).
+
+Missing: the report of the candidate
+([#802](https://github.com/osvaldoandrade/codeq/issues/802)).
 
 ## Two weeks on a candidate
 

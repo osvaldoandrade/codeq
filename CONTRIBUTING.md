@@ -508,7 +508,7 @@ minor release from its branch `release/x.y`:
    nothing fails when it is wrong.
 2. Commit the result, open a pull request and merge it.
 3. Start [the long tests](#the-long-tests) on that commit, and leave the branch
-   there until they are green:
+   there until they are green, which takes about two and a quarter hours:
    ````bash
    gh workflow run chaos-nightly.yml --ref main
    ````
@@ -565,9 +565,9 @@ repeated tasks, and a small change can cause those as well as a large one.
   change. What is wrong in the code is fixed: the release then has another commit, and
   that needs a run of its own. Repeat the run that failed
   (`gh run rerun <run> --failed`, which keeps the seed) only when codeQ is not the
-  cause: the runner was lost, a download failed, or the scenario failed with
-  `environment:`. A new run does not help, because with another seed it does not take
-  back what this one has found.
+  cause; [these are the cases](docs/resilience.md#when-a-nightly-run-is-red). A new run
+  does not help, because with another seed it does not take back what this one has
+  found.
 - **The release cannot wait.** The fix of a security hole is public from the push on,
   and every hour until the release helps the wrong people. Only for such a release,
   say why it does not wait for the long tests; it still needs a green CI:

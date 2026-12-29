@@ -9,7 +9,7 @@ name: Chaos (nightly)
 # A release needs a run with the default times on its commit, and GitHub does not
 # tell what a run was started with. So the title says it: an input that can make a
 # run shorter belongs in this condition. internal/tools/release reads the title.
-run-name: ${{ (inputs.duration || '5m') == '5m' && 'Long tests' || 'Long tests with other times' }}
+run-name: ${{ (inputs.duration || '5m') == '5m' && (inputs.soak || '2h') == '2h' && 'Long tests' || 'Long tests with other times' }}
 
 on:
   schedule:
