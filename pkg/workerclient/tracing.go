@@ -2,6 +2,7 @@ package workerclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 
@@ -38,7 +39,7 @@ func (r *run) invoke(e *ending) {
 	}()
 	// This is what stays when the handler ends its goroutine, as a test does that
 	// fails.
-	e.crashed("the handler ended its goroutine and did not return")
+	e.tell, e.why = outcome{kind: resultNackedWithBackoff, reason: gone}, errGone
 	defer func() {
 		if p := recover(); p != nil {
 			e.crashed(fmt.Sprintf("the handler panicked: %v", p))
@@ -47,6 +48,11 @@ func (r *run) invoke(e *ending) {
 	}()
 	e.tell, e.why = r.handler(ctx, t).outcome()
 }
+
+// gone is the reason of a task whose handler has ended its goroutine.
+const gone = "the handler ended its goroutine and did not return"
+
+var errGone = errors.New(gone)
 
 // crashed makes e the ending of a task whose handler has not returned a Result.
 func (e *ending) crashed(how string) {

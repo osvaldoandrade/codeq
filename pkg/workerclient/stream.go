@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -29,9 +30,11 @@ type overStream struct {
 	// no place waits for.
 	take     func([]delivery) []*holding
 	giveBack func([]*holding)
-	// run ends when the run is to stop.
-	run   context.Context
-	ready *workerv1.Ready
+	// run ends when the run is to stop, and unhook ends what the transport does about
+	// that.
+	run    context.Context
+	unhook func() bool
+	ready  *workerv1.Ready
 	// alone says that the server has refused results that came together.
 	alone atomic.Bool
 
@@ -71,12 +74,30 @@ func newOverStream(r *run, server *remote.Remote) *overStream {
 		Together: func(messages []*message) []*workerv1.WorkerEvent { return together(messages, t.alone.Load()) },
 		Event:    t.event, Attached: t.attached, Ended: t.ended, Refused: t.refused, Failed: t.outage.failed,
 	})
+	t.unhook = context.AfterFunc(r.stopping, t.noMore)
 	return t
 }
 
-func (t *overStream) claim(ctx context.Context) ([]*holding, error) {
+// noMore is called when the run is to stop. A place that waits for a task can be busy
+// with the answers to its results then, and the server is to hand out no more tasks all
+// the same.
+func (t *overStream) noMore() {
+	t.Lock()
+	waits := len(t.waiting) > 0
+	t.Unlock()
+	if waits {
+		t.stopClaiming()
+	}
+}
+
+func (t *overStream) claim(ctx context.Context) ([]*holding, error) { return t.claimWhile(ctx, nil) }
+
+func (t *overStream) claimWhile(ctx context.Context, meanwhile func()) ([]*holding, error) {
 	came := make(chan claimed, 1)
 	t.wait(came)
+	if meanwhile != nil {
+		meanwhile()
+	}
 	select {
 	case got := <-came:
 		return got.tasks, got.err
@@ -332,12 +353,79 @@ func asked(a ack) bool {
 	return can && of.GetCancelRequested()
 }
 
+// gathered is what the server was told about several tasks at once.
+type gathered struct {
+	batch remote.Batch[workerv1.WorkerEvent, workerv1.ServerEvent, key, ack]
+	// began is when it was told.
+	began time.Time
+	// answers has what the server said about each ending, in their order: nil when it has
+	// taken it, and for an ending of which it is told nothing. about has the message of
+	// each ending, and nil for one without.
+	answers []error
+	about   []*message
+}
+
+func (t *overStream) tell(told *gathered, ended []*ending) {
+	told.began = time.Now()
+	told.answers, told.about, told.batch.Messages = told.answers[:0], told.about[:0], told.batch.Messages[:0]
+	for _, e := range ended {
+		var m *message
+		if !e.silent {
+			id := e.of.task.ID
+			m = &message{Key: key{aboutSettling, id}, Body: endingOnStream(id, e.tell)}
+			told.batch.Messages = append(told.batch.Messages, m)
+		}
+		told.answers, told.about = append(told.answers, nil), append(told.about, m)
+	}
+	t.Send(&told.batch)
+}
+
+func (t *overStream) heard(ctx context.Context, told *gathered) {
+	t.Wait(ctx, &told.batch)
+	var again []*message // by themselves
+	for i, m := range told.about {
+		if m == nil {
+			continue
+		}
+		if told.answers[i] = answerOf(m); m.InBatch && notTogether(told.answers[i]) {
+			m = &message{Key: m.Key, Body: m.Body}
+			told.about[i], again = m, append(again, m)
+		}
+	}
+	if len(again) == 0 {
+		return
+	}
+	t.alone.Store(true)
+	told.batch.Messages = again
+	t.Send(&told.batch)
+	t.Wait(ctx, &told.batch)
+	for i, m := range told.about {
+		if slices.Contains(again, m) {
+			told.answers[i] = answerOf(m)
+		}
+	}
+}
+
+// answerOf returns what the server has said to a message of a batch that was waited for.
+func answerOf(m *message) error {
+	a, err := m.Answer()
+	if err != nil {
+		return err
+	}
+	return remote.WhyNot(a.GetOk(), a.GetRefusal())
+}
+
+// notTogether reports whether the refusal of a result that went out with others can be
+// about that and not about the result: the server bounds how many come together, and
+// their size.
+func notTogether(err error) bool {
+	return isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge)
+}
+
 func (t *overStream) settle(ctx context.Context, taskID string, o outcome) error {
 	m := &message{Key: key{aboutSettling, taskID}, Body: endingOnStream(taskID, o)}
 	_, err := t.call(ctx, m)
-	if m.InBatch && isOneOf(err, domain.ErrInvalidRequest, domain.ErrPayloadTooLarge) {
-		// This can be about the batch and not about this result: the server bounds how many
-		// come together, and their size.
+	if m.InBatch && notTogether(err) {
 		t.alone.Store(true)
 		_, err = t.call(ctx, &message{Key: m.Key, Body: m.Body})
 	}
@@ -362,7 +450,10 @@ func endingOnStream(taskID string, o outcome) *workerv1.WorkerEvent {
 // reason returns nothing: a TaskCancel has the reason, and an ack has not.
 func (t *overStream) reason(context.Context, string) string { return "" }
 
-func (t *overStream) close() { t.Close() }
+func (t *overStream) close() {
+	t.unhook()
+	t.Close()
+}
 
 func claimedOnStream(p *workerv1.Task) time.Time {
 	if at := p.GetClaimedAt(); at != nil {

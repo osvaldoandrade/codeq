@@ -161,30 +161,211 @@ func await(done, cut <-chan struct{}, d time.Duration) {
 // The server is told what became of them while the place claims the next ones, which
 // saves the time of a request. No handler begins before the answers are there: if the
 // server took no results, the worker would otherwise collect more and more of them.
+type place struct {
+	run *run
+	// hand runs the handlers. There is none before the first task, and after a handler
+	// that has not returned in time.
+	hand *hand
+	// gathers is the transport, if the endings of several tasks travel together on it.
+	gathers gatherer
+	// ended are the endings of the claim at hand that wait for those after them, and
+	// told is what the server has heard of them once the claim is done.
+	ended []*ending
+	told  gathered
+	// lull ends when the endings that wait have done so for long enough. It runs while
+	// waits is true.
+	lull  *time.Timer
+	waits bool
+	// settling counts the endings that have gone ahead of their claim, or by themselves.
+	settling sync.WaitGroup
+}
+
+// lull is how long an ending waits for those of the tasks that were claimed with it, so
+// that the server gets them in one message and stores them in one go. Handlers that take
+// longer than that do not make each other wait.
+const lull = time.Millisecond
+
 func (r *run) place() {
-	var settling sync.WaitGroup
+	p := &place{run: r}
+	p.gathers, _ = r.transport.(gatherer)
+	defer p.leave()
+	concluded := p.concluded
 	for {
-		tasks := r.claim()
-		settling.Wait()
+		tasks := r.claim(p.gathers, concluded)
 		if len(tasks) == 0 {
 			return
 		}
-		for _, h := range tasks {
-			if e := r.handle(h); e != nil {
-				settling.Go(func() { r.conclude(e) })
-			}
+		for i, h := range tasks {
+			p.handle(h, i < len(tasks)-1)
+		}
+		p.tell()
+	}
+}
+
+// handle runs the handler for a task and takes note of how it has ended. more says that
+// the claim has brought other tasks, which come after this one.
+func (p *place) handle(h *holding, more bool) {
+	e, slow := p.work(h, more)
+	switch {
+	case e == nil:
+	case p.gathers == nil:
+		p.settling.Go(func() { p.run.conclude(e) })
+	default:
+		p.ended = append(p.ended, e)
+		if slow && more {
+			p.ahead() // the next handler may take as long
 		}
 	}
 }
 
-// claim returns the next tasks of a place, and none when the run stops.
-func (r *run) claim() []*holding {
+// tell lets the server know how the tasks of a claim have ended, those that it does not
+// know of yet. The answers are for concluded.
+func (p *place) tell() {
+	if p.waits {
+		p.lull.Stop()
+		p.waits = false
+	}
+	if len(p.ended) > 0 {
+		p.gathers.tell(&p.told, p.ended)
+	}
+}
+
+// concluded returns when the server has answered everything about the tasks of the place,
+// and their owner knows of it. The place calls it once its next claim is under way.
+func (p *place) concluded() {
+	if len(p.ended) > 0 {
+		p.run.concludeAll(p.gathers, &p.told, p.ended, &p.settling)
+		clear(p.ended)
+		p.ended = p.ended[:0]
+	}
+	p.settling.Wait()
+}
+
+// ahead tells the server of the endings that wait, and does not wait for the rest of
+// their claim.
+func (p *place) ahead() {
+	if len(p.ended) == 0 {
+		return
+	}
+	ended := p.ended
+	p.ended = nil
+	p.settling.Go(func() {
+		var told gathered
+		p.gathers.tell(&told, ended)
+		p.run.concludeAll(p.gathers, &told, ended, &p.settling)
+	})
+}
+
+// leave is called when the place is not needed any more.
+func (p *place) leave() {
+	if p.hand != nil {
+		close(p.hand.tasks)
+	}
+	if p.lull != nil {
+		p.lull.Stop()
+	}
+}
+
+// hand runs the handlers of a place, one at a time. It has a goroutine of its own, so
+// that a handler that does not return holds up nothing but itself.
+type hand struct {
+	// tasks are those to run the handler for. The hand ends when it is closed.
+	tasks chan *ending
+	// done gets a value for each handler that has returned, and is closed when the
+	// goroutine of the hand has ended: a handler can end it.
+	done chan struct{}
+}
+
+func (r *run) newHand() *hand {
+	hd := &hand{tasks: make(chan *ending), done: make(chan struct{}, 1)}
+	go func() {
+		defer close(hd.done)
+		for e := range hd.tasks {
+			r.invoke(e)
+			hd.done <- struct{}{}
+		}
+	}()
+	return hd
+}
+
+// invoke has the hand run the handler, and waits until that has returned or the run does
+// not wait for its handlers any longer. slow says that the handler took longer than the
+// lull.
+func (p *place) invoke(e *ending, more bool) (returned, slow bool) {
+	if p.hand == nil {
+		p.hand = p.run.newHand()
+	}
+	hd := p.hand
+	hd.tasks <- e
+	// The lull that runs is that of the endings before this task. A new one tells how
+	// long this handler takes.
+	var over <-chan time.Time
+	fresh := false
+	if p.gathers != nil && (more || len(p.ended) > 0) {
+		if fresh = !p.waits; fresh {
+			p.wait()
+		}
+		over = p.lull.C
+	}
+	for {
+		select {
+		case _, alive := <-hd.done:
+			if !alive {
+				p.hand = nil
+			}
+			return true, slow
+		case <-p.run.abandoned:
+			p.hand = nil
+			close(hd.tasks)
+			select {
+			case <-hd.done: // at the last moment
+				return true, slow
+			default:
+				return false, slow
+			}
+		case <-over:
+			p.waits = false
+			p.ahead()
+			if fresh {
+				slow, over = true, nil
+				continue
+			}
+			fresh = true
+			p.wait()
+		}
+	}
+}
+
+// wait lets a lull begin.
+func (p *place) wait() {
+	if p.lull == nil {
+		p.lull = time.NewTimer(lull)
+	} else {
+		p.lull.Reset(lull)
+	}
+	p.waits = true
+}
+
+// claim returns the next tasks of a place, and none when the run stops. It calls
+// meanwhile once, when the first request is under way if the transport says when that is,
+// and returns after it.
+func (r *run) claim(gathers gatherer, meanwhile func()) []*holding {
 	var pause remote.Backoff
 	failed := 0 // tries in a row
 	for r.stopping.Err() == nil {
+		var got []*holding
+		var err error
 		began := time.Now()
-		got, err := r.transport.claim(r.stopping)
+		if gathers != nil {
+			got, err = gathers.claimWhile(r.stopping, meanwhile)
+		} else {
+			got, err = r.transport.claim(r.stopping)
+		}
 		waited := time.Since(began)
+		if meanwhile != nil && gathers == nil {
+			meanwhile()
+		}
+		meanwhile = nil
 		if waited > remote.LongestPause {
 			failed = 0 // it has worked for a while
 			pause.Reset()
@@ -209,6 +390,9 @@ func (r *run) claim() []*holding {
 		}
 		_, atLeast := remote.Judge(err)
 		pause.Wait(r.stopping, atLeast)
+	}
+	if meanwhile != nil {
+		meanwhile()
 	}
 	return nil
 }
@@ -261,40 +445,30 @@ func (r *run) giveBack(got []*holding) {
 	}
 }
 
-// handle runs the handler for a task, unless there is no need for it any more. It
-// returns nothing when there is nothing to say either.
-func (r *run) handle(h *holding) *ending {
+// work runs the handler for a task, unless there is no need for it any more. It
+// returns nothing when there is nothing to say either. slow and more are those of invoke.
+func (p *place) work(h *holding, more bool) (e *ending, slow bool) {
+	r := p.run
 	switch {
 	case h.isLost() != nil:
 		r.log.Warn("workerclient: the lease of a task was lost before its handler began", h.attrs(h.isLost())...)
 		h.release()
-		return nil
+		return nil, false
 	case r.stopping.Err() != nil:
-		return &ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}
+		return &ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}, false
 	case h.isCancelled():
-		return &ending{of: h, tell: outcome{kind: resultCancelled}}
+		return &ending{of: h, tell: outcome{kind: resultCancelled}}, false
 	}
-	// The handler has a goroutine of its own, so that one that does not return
-	// holds up nothing but itself.
-	e, done := &ending{of: h, returned: true}, make(chan struct{})
-	go func() {
-		defer close(done)
-		r.invoke(e)
-	}()
-	select {
-	case <-done:
-	case <-r.abandoned:
-	}
+	e = &ending{of: h, returned: true}
+	returned, slow := p.invoke(e, more)
 	h.end(nil)
-	select {
-	case <-done:
-		return r.checked(e)
-	default:
-		return &ending{
-			of: h, tell: outcome{kind: resultDeferred, reason: notDone},
-			why: fmt.Errorf("its handler has not returned: %w", context.Cause(r.handling)),
-		}
+	if returned {
+		return r.checked(e), slow
 	}
+	return &ending{
+		of: h, tell: outcome{kind: resultDeferred, reason: notDone},
+		why: fmt.Errorf("its handler has not returned: %w", context.Cause(r.handling)),
+	}, slow
 }
 
 // checked returns the ending of a task whose handler has returned: another one than
@@ -320,15 +494,46 @@ func (r *run) conclude(e *ending) {
 	err := e.why
 	if !e.silent {
 		// What the server says about the ending comes after why there is another one.
-		if failed := r.settle(e.of, e.tell); failed != nil {
-			err = cmp.Or(err, failed)
-		}
+		err = cmp.Or(err, r.settle(e.of, e.tell))
 	}
+	r.concluded(e, err)
+}
+
+// concluded is called when it is known what became of a task: err is why it has not ended
+// as its handler said.
+func (r *run) concluded(e *ending, err error) {
 	e.of.release()
 	if err != nil {
 		r.log.Warn("workerclient: a task did not end as its handler said", e.of.attrs(err)...)
 	}
 	if e.returned && r.cfg.OnSettled != nil {
 		r.cfg.OnSettled(e.of.task, exported(err))
+	}
+}
+
+// gatherer is a transport on which the endings of several tasks travel together.
+type gatherer interface {
+	// tell sends the server what became of tasks, in as few messages as that takes. It
+	// does not wait for the answers.
+	tell(told *gathered, ended []*ending)
+	// heard waits for these answers. Each is that of one try, as settle returns it.
+	heard(ctx context.Context, told *gathered)
+	// claimWhile is claim for a place that has something to do while it waits: it calls
+	// meanwhile, if there is one, when the request is on its way, and returns after it.
+	claimWhile(ctx context.Context, meanwhile func()) ([]*holding, error)
+}
+
+// concludeAll is conclude for endings of which the server was told at once. Those that
+// it has not taken go on by themselves, counted by later, so that they hold up nobody.
+func (r *run) concludeAll(gathers gatherer, told *gathered, ended []*ending, later *sync.WaitGroup) {
+	gathers.heard(r.wire, told)
+	began := told.began
+	for i, e := range ended {
+		switch answer := told.answers[i]; {
+		case e.silent, answer == nil:
+			r.concluded(e, e.why)
+		default:
+			later.Go(func() { r.concluded(e, cmp.Or(e.why, r.settled(e.of, e.tell, began, answer))) })
+		}
 	}
 }
