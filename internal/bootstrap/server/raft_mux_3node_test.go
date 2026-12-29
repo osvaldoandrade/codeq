@@ -90,6 +90,8 @@ func startMuxRaftNode(t *testing.T, id string, peers map[string]string, numShard
 
 // startMuxRaftNodeBound is startMuxRaftNode listening on bindAddr instead
 // of the node's own peer address (production binds the wildcard ":7000").
+// Other machines reach such an address, and the nodes of a test have no
+// certificates, so the node says that plaintext is meant there.
 func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]string, numShards int, bootstrap bool) *raftTestNode {
 	t.Helper()
 	pcfg := raftStorage(t.TempDir()+"/pebble", numShards, false)
@@ -124,6 +126,7 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 			Bootstrap:           bootstrap,
 			Peers:               peers,
 			MuxEnabled:          true,
+			AllowInsecure:       bindAddr != peers[id],
 			CommitMS:            10,
 			ApplyTimeoutSeconds: 3,
 		},
