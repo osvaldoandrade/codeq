@@ -243,6 +243,45 @@ func TestAStateIsUnfinishedWhileASnapshotIsLoaded(t *testing.T) {
 	}
 }
 
+// A snapshot of the leader can break off while the node applies its log again. What is
+// left is half a state, and the entry that the node waited for does not make it whole.
+func TestHalfASnapshotEndsNoReplay(t *testing.T) {
+	n, h := ranNode(t, false, true)
+	defer func() { n.close(t) }()
+	n.append(t, h[20:24]...)
+	n.openAnew(t)
+	n.begin(t)
+	n.commit(t, 14)
+	n.expectReplaying(t, "before the snapshot")
+	d := &DB{fsm: n.fsm}
+
+	if err := n.keepSnapshot(26, 2, h[:26].snapshotAt(t)); err != nil {
+		t.Fatal(err)
+	}
+	whole := n.snaps.done[1]
+	half := &memSnapshot{meta: whole.meta, store: n.snaps}
+	half.content.Write(whole.content.Bytes()[:whole.content.Len()-20])
+	n.snaps.done = []*memSnapshot{half}
+	_, rc, err := n.snaps.Open(half.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.fsm.Restore(rc); err == nil {
+		t.Fatal("half a snapshot was restored")
+	}
+	d.expectLoading(t, "with half a snapshot")
+	n.commit(t, 24) // the last write that the node had
+	d.expectLoading(t, "with the rest of the log on top of half a snapshot")
+	if _, err := n.fsm.Snapshot(); !errors.Is(err, errUnfinished) {
+		t.Errorf("a snapshot of half a state: %v", err)
+	}
+
+	n.snaps.done = []*memSnapshot{whole}
+	n.install(t)
+	d.expectWhole(t, "with the snapshot")
+	requireState(t, n.store.DB(), h.after(t, 26), "with the snapshot")
+}
+
 // The state is unfinished as well while a node builds it again, because the log has
 // lost an entry that the store holds. It had the entries before that one, and Raft
 // hands over some of them after the snapshot is loaded.
