@@ -1,8 +1,8 @@
 # Platform topic controller authority
 
 `codeq:topics:manage` is a reserved, narrow producer-token scope. It grants only
-PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName` and GET
-`/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
+PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName`, GET `/v1/codeq/admin/topics`
+and GET `/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
 tenant selector. It grants no task, result, worker, aggregate queue
 listing or cleanup access, and it opens neither the producer stream nor the worker
 stream. Mixed scope tokens carrying this scope are rejected.

@@ -122,6 +122,14 @@ type Topic struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// Page is one page of the topics of a tenant, in the order of their names.
+// NextCursor is empty on the last page; otherwise passing it back returns the next
+// page.
+type Page struct {
+	Topics     []Topic `json:"topics"`
+	NextCursor string  `json:"nextCursor,omitempty"`
+}
+
 // New validates and normalizes a desired topic. Whether its dead-letter topic
 // can be used depends on the other topics; see CheckDeadLetterTopic.
 func New(tenantID, topicName string, policy Policy, now time.Time) (Topic, error) {
@@ -184,11 +192,19 @@ func sameFloor(left, right *time.Time) bool {
 	return left == nil && right == nil || left != nil && right != nil && left.Equal(*right)
 }
 
+// ValidateTenant checks a tenant identifier.
+func ValidateTenant(tenantID string) error {
+	if !tenantPattern.MatchString(tenantID) {
+		return &ValidationError{Field: "tenantId", Message: "must match ^[a-z][a-z0-9-]{1,62}$"}
+	}
+	return nil
+}
+
 // ValidateIdentity checks the tenant and logical provider name without
 // requiring a policy payload.
 func ValidateIdentity(tenantID, topicName string) error {
-	if !tenantPattern.MatchString(tenantID) {
-		return &ValidationError{Field: "tenantId", Message: "must match ^[a-z][a-z0-9-]{1,62}$"}
+	if err := ValidateTenant(tenantID); err != nil {
+		return err
 	}
 	if len(topicName) > 63 || !namePattern.MatchString(topicName) {
 		return &ValidationError{Field: fieldTopicName, Message: "must be a DNS label with at most 63 characters"}

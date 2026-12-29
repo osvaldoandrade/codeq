@@ -25,7 +25,7 @@ func topicRoute(c *gin.Context) bool {
 	switch c.FullPath() {
 	case "/v1/codeq/admin/topics/:topicName":
 		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete
-	case "/v1/codeq/admin/queues/:command":
+	case "/v1/codeq/admin/topics", "/v1/codeq/admin/queues/:command":
 		return c.Request.Method == http.MethodGet
 	default:
 		return false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,8 @@ import (
 
 type fakeService struct {
 	topic   queuetopic.Topic
+	page    queuetopic.Page
+	asked   string // the last page that was asked for
 	err     error
 	created bool
 	changed bool
@@ -36,6 +39,11 @@ func (s *fakeService) Get(_ context.Context, tenantID, topicName string) (queuet
 		return queuetopic.Topic{}, s.err
 	}
 	return queuetopic.Topic{TopicID: queuetopic.PhysicalID(tenantID, topicName), TenantID: tenantID, TopicName: topicName}, nil
+}
+
+func (s *fakeService) List(_ context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
+	s.asked = fmt.Sprintf("%d of %s behind %q", limit, tenantID, cursor)
+	return s.page, s.err
 }
 
 func (s *fakeService) Delete(_ context.Context, tenantID, topicName string) error {
@@ -111,6 +119,82 @@ func TestHandlerGetErrorMapping(t *testing.T) {
 				t.Fatalf("body = %s, want %s", response.Body.String(), tt.code)
 			}
 		})
+	}
+}
+
+const listRoute = "/v1/codeq/admin/topics"
+
+func TestHandlerListAnswersOnePage(t *testing.T) {
+	topic := queuetopic.Topic{
+		TopicID: testPhysicalTopicID, TenantID: "payments", TopicName: "events", Version: 3,
+		Policy: queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 5},
+	}
+	service := &fakeService{page: queuetopic.Page{Topics: []queuetopic.Topic{topic}, NextCursor: "next"}}
+	for query, asked := range map[string]string{
+		"":                            `0 of payments behind ""`,
+		"?limit=&cursor=":             `0 of payments behind ""`,
+		"?limit=7":                    `7 of payments behind ""`,
+		"?cursor=bGFzdA&limit=2":      `2 of payments behind "bGFzdA"`,
+		"?cursor=last%2Bone":          `0 of payments behind "last+one"`,
+		"?limit=0&cursor=bGFzdF9vbmU": `0 of payments behind "bGFzdF9vbmU"`,
+	} {
+		response := request(t, service, http.MethodGet, listRoute+query, "")
+		if response.Code != http.StatusOK || service.asked != asked {
+			t.Fatalf("%q: %d %s, asked for %s; want %s", query, response.Code, response.Body, service.asked, asked)
+		}
+		var page struct {
+			Topics     []json.RawMessage `json:"topics"`
+			NextCursor string            `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Topics) != 1 || page.NextCursor != "next" {
+			t.Fatalf("%q: %s, %v", query, response.Body, err)
+		}
+		if want, _ := json.Marshal(topic); string(page.Topics[0]) != string(want) {
+			t.Fatalf("%q: the topic %s, want it as GET of the topic answers it: %s", query, page.Topics[0], want)
+		}
+	}
+	// The last page says so by having no cursor.
+	service.page = queuetopic.Page{Topics: []queuetopic.Topic{}}
+	if response := request(t, service, http.MethodGet, listRoute, ""); response.Body.String() != `{"topics":[]}` {
+		t.Fatalf("an empty page: %s", response.Body)
+	}
+}
+
+// The route is new, so no client can rely on a parameter that is ignored.
+func TestHandlerListRefusesWhatItWouldMisread(t *testing.T) {
+	for query, hint := range map[string]string{
+		"limit=ten":         "invalid 'limit' (use 1 to 500)",
+		"limit=5&limit=500": "'limit' is given more than once",
+		"cursor=a&cursor=b": "'cursor' is given more than once",
+		"cursor=%zz":        "percent-encode",
+		"allTenants=true":   "unknown parameter 'allTenants' (use one of limit, cursor)",
+		"tenant=acme":       "unknown parameter 'tenant'",
+	} {
+		service := &fakeService{}
+		response := request(t, service, http.MethodGet, listRoute+"?"+query, "")
+		if response.Code != http.StatusBadRequest || codeOf(t, response) != "invalid_request" || !strings.Contains(response.Body.String(), hint) {
+			t.Errorf("%s: %d %s, want 400 with %q", query, response.Code, response.Body, hint)
+		}
+		if service.asked != "" {
+			t.Errorf("%s: asked for %s", query, service.asked)
+		}
+	}
+}
+
+func TestHandlerListErrorMapping(t *testing.T) {
+	for _, tt := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{domain.ErrInvalidCursor, http.StatusBadRequest, "invalid_request"},
+		{domain.ErrInvalidListLimit, http.StatusBadRequest, "invalid_request"},
+		{&queuetopic.UnavailableError{Reason: "raft"}, http.StatusServiceUnavailable, "feature_unavailable"},
+		{errors.New("backend"), http.StatusInternalServerError, "internal"},
+	} {
+		if response := request(t, &fakeService{err: tt.err}, http.MethodGet, listRoute, ""); response.Code != tt.status || codeOf(t, response) != tt.code {
+			t.Errorf("%v: %d %s, want %d %s", tt.err, response.Code, response.Body, tt.status, tt.code)
+		}
 	}
 }
 
@@ -198,6 +282,7 @@ func request(t *testing.T, service Service, method, target, body string) *httpte
 	handler := NewHandler(service)
 	engine.PUT("/v1/codeq/admin/topics/:topicName", handler.Upsert)
 	engine.GET("/v1/codeq/admin/topics/:topicName", handler.Get)
+	engine.GET(listRoute, handler.List)
 	engine.DELETE("/v1/codeq/admin/topics/:topicName", handler.Delete)
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

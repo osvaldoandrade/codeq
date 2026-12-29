@@ -69,9 +69,11 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 			_, err := tasks.ListQueues(ctx, domain.QueueQuery{TenantID: tenant, Limit: 10})
 			return err
 		},
-		"the schedules":      func() error { _, err := schedules.List(ctx, tenant); return err },
-		"the audit trail":    func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
-		"the cluster record": func() error { _, _, err := cluster.Load(); return err },
+		"the schedules":       func() error { _, err := schedules.List(ctx, tenant); return err },
+		"a page of schedules": func() error { _, err := schedules.ListPage(ctx, tenant, 10, ""); return err },
+		"a page of topics":    func() error { _, err := NewTopicStore(db).List(ctx, tenant, 10, ""); return err },
+		"the audit trail":     func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
+		"the cluster record":  func() error { _, _, err := cluster.Load(); return err },
 		"the members": func() error {
 			db.memberCache().reset()
 			_, err := members.All()

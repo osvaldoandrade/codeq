@@ -61,8 +61,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   target of a transfer. Their schemas say so with
   `additionalProperties: false` or `unevaluatedProperties: false`. Elsewhere it
   ignores the field. It also ignores an unknown query parameter, except in the
-  list of the audit records. When an option seems to have no effect, check the
-  request against the document.
+  list of the topics and in that of the audit records. When an option seems to
+  have no effect, check the request against the document.
 - **Tasks without a payload.** `POST /v1/codeq/tasks` refuses a create whose
   `payload` is missing or `null`, and so it notices a misspelled `payload`. An item
   of `POST /v1/codeq/tasks/batch` can do without one, unless it has `expiresAt`:

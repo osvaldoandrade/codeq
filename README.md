@@ -650,9 +650,9 @@ with `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`, `maxInFlightPerKey`
 
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
-`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy. Destructive
-removal requires `DELETE ...?deletionPolicy=Delete`; omitting the explicit
-policy returns `400`.
+`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy, also for a token
+with `codeq:queues:read`. Destructive removal requires
+`DELETE ...?deletionPolicy=Delete`; omitting the explicit policy returns `400`.
 
 The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes
@@ -664,6 +664,32 @@ in-process to the leader, at its address in `RAFT_PEER_HTTP_ADDRS` or the one it
 node of the cluster still runs a release before v0.7.0, topic operations answer
 `503` `feature_unavailable`; they turn on by themselves at
 [cluster version](docs/upgrading.md#the-cluster-version) 1.
+
+#### List the topics
+
+An admin, or a token with `codeq:queues:read`, can page through the topics of its
+tenant in the order of their names:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/topics?limit=50' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+The response is `{"topics":[…],"nextCursor":"…"}`, with every topic as `GET` of it
+returns it, `version` included. Pass `cursor=<nextCursor>` to get the next page
+until `nextCursor` is absent. `limit` defaults to 100 (max 500). Another parameter,
+or one that is given twice, answers `400` `invalid_request`.
+
+You can create and delete topics while a client goes from page to page. A topic that
+is there all the time is on exactly one page.
+
+A node of a cluster answers with its own copy of the catalog. That of a follower is
+a moment behind the leader, and further behind for as long as the two are cut off
+from each other. The listing of a follower can therefore miss a topic that was just
+created, still have one that was deleted, and show the policy before a change. When
+that matters, ask the leader of the first shard: `GET /v1/codeq/raft/status` names it
+under `shardIdx` 0. A node that has to load a snapshot first, because it was away for
+long, answers `503` `leader_unavailable` until it has the whole catalog.
 
 ### Limit how much of a queue runs at once
 

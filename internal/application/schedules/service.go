@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -37,7 +38,11 @@ type Store interface {
 	// Current is Get for a caller that writes by what it reads. Only the
 	// leader answers it.
 	Current(ctx context.Context, tenantID, name string) (schedule.Schedule, error)
+	// List returns every schedule of a tenant, in the order of their names.
 	List(ctx context.Context, tenantID string) ([]schedule.Schedule, error)
+	// ListPage returns one page of them. A cursor that no page of this tenant
+	// returned fails with domain.ErrInvalidCursor.
+	ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error)
 	Delete(ctx context.Context, tenantID, name string) error
 	// Due returns the schedules of every tenant whose next slot is at or
 	// before now and that are not paused.
@@ -286,10 +291,29 @@ func (s *Service) List(ctx context.Context, tenantID string) ([]schedule.Schedul
 		return nil, err
 	}
 	all, err := s.store.List(ctx, tenantID)
-	for i := range all {
-		all[i].RecentRuns = nil
-	}
+	dropHistories(all)
 	return all, err
+}
+
+// ListPage returns one page of what List returns. The limit is 0 for a page of the
+// default size.
+func (s *Service) ListPage(ctx context.Context, tenantID string, limit int, cursor string) (schedule.Page, error) {
+	if err := schedule.ValidateTenant(tenantID); err != nil {
+		return schedule.Page{}, err
+	}
+	size, err := paging.Size(limit)
+	if err != nil {
+		return schedule.Page{}, err
+	}
+	page, err := s.store.ListPage(ctx, tenantID, size, cursor)
+	dropHistories(page.Schedules)
+	return page, err
+}
+
+func dropHistories(listed []schedule.Schedule) {
+	for i := range listed {
+		listed[i].RecentRuns = nil
+	}
 }
 
 // Delete removes a schedule idempotently.

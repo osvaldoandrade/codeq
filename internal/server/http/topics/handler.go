@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/http/query"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -25,6 +26,7 @@ var errDeletionPolicy = domain.ErrInvalidRequest.Withf("'deletionPolicy=Delete' 
 type Service interface {
 	Upsert(context.Context, string, string, queuetopic.Policy) (queuetopic.Topic, bool, bool, error)
 	Get(context.Context, string, string) (queuetopic.Topic, error)
+	List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error)
 	Delete(context.Context, string, string) error
 }
 
@@ -66,6 +68,29 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, topic)
+}
+
+// List handles GET of one page of the tenant's topics, in the order of their
+// names.
+func (h *Handler) List(c *gin.Context) {
+	page, err := h.page(c)
+	if err != nil {
+		leaderforward.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, page)
+}
+
+func (h *Handler) page(c *gin.Context) (queuetopic.Page, error) {
+	params, err := query.Only(c.Request.URL.RawQuery, query.Limit, query.Cursor)
+	if err != nil {
+		return queuetopic.Page{}, err
+	}
+	limit, err := query.PageLimit(params)
+	if err != nil {
+		return queuetopic.Page{}, err
+	}
+	return h.service.List(c.Request.Context(), middleware.GetTenantID(c), limit, params.Get(query.Cursor))
 }
 
 // Delete requires the caller to state the destructive provider policy.

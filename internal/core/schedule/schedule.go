@@ -102,6 +102,14 @@ type Schedule struct {
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
+// Page is one page of the schedules of a tenant, in the order of their names.
+// NextCursor is empty on the last page; otherwise passing it back returns the next
+// page.
+type Page struct {
+	Schedules  []Schedule `json:"schedules"`
+	NextCursor string     `json:"nextCursor,omitempty"`
+}
+
 // Expression is a parsed cron rule bound to its timezone.
 type Expression interface {
 	// Next returns the first slot strictly after t.

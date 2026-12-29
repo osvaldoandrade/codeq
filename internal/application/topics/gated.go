@@ -43,6 +43,14 @@ func (s *gatedStore) Get(ctx context.Context, tenantID, topicName string) (queue
 	return s.store.Get(ctx, tenantID, topicName)
 }
 
+// List reads a page of topics once the catalog is available.
+func (s *gatedStore) List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
+	if err := s.check(); err != nil {
+		return queuetopic.Page{}, err
+	}
+	return s.store.List(ctx, tenantID, limit, cursor)
+}
+
 // Delete removes a topic once the catalog is available.
 func (s *gatedStore) Delete(ctx context.Context, tenantID, topicName string) error {
 	if err := s.check(); err != nil {
