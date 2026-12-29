@@ -1,8 +1,8 @@
 - `codeq` has a command for every route of an administrator. `codeq queue` lists,
   pauses, resumes and purges queues. `codeq task` and `codeq dlq` list, cancel, requeue
   and delete tasks. `codeq topic` and `codeq schedule` create, change and delete topics,
-  their subscriptions and schedules. `codeq callback` lists the webhooks that have
-  failed and sends them again, `codeq audit list` shows who has changed what, `codeq
+  their subscriptions and schedules. `codeq callback` lists the callbacks that have not
+  arrived and sends them again, `codeq audit list` shows who has changed what, `codeq
   cluster status` which node leads each shard, and `codeq auth whoami` what a token may
   do. The commands that delete tasks, topics, subscriptions or schedules say what will
   be gone and ask first. In a script they need `--yes`.
