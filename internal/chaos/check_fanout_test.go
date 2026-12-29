@@ -14,9 +14,10 @@ const (
 	topicQuiet = "few"
 )
 
+// What the messages of the run say of themselves, and what a filter asks for.
 var (
-	parityOdd  = map[string]string{"parity": "odd"}
-	parityEven = map[string]string{"parity": "even"}
+	takesOdd  = map[string]string{"parity": "odd"}
+	takesEven = map[string]string{"parity": "even"}
 )
 
 // letter is a message of the run with topics: its key, the ID that the server knows
@@ -28,15 +29,15 @@ type letter struct {
 
 // Messages of the run with topics.
 var (
-	letterBoth     = letter{"fa", topicBusy, "m-fa", parityOdd}
-	letterEven     = letter{"fb", topicBusy, "m-fb", parityEven}
-	letterWider    = letter{"fc", topicBusy, "m-fc", parityEven}
-	letterRetried  = letter{"fd", topicBusy, "m-fd", parityOdd}
-	letterRefused  = letter{"fe", topicBusy, "m-fe", parityEven}
-	letterUnnamed  = letter{"fg", topicBusy, "srv-g", parityEven}
-	letterNamedBy  = letter{"fh", topicBusy, "srv-h", parityOdd}
-	letterNarrower = letter{"fi", topicBusy, "m-fi", parityEven}
-	letterNobody   = letter{"fj", topicQuiet, "m-fj", parityEven}
+	letterBoth     = letter{"fa", topicBusy, "m-fa", takesOdd}
+	letterEven     = letter{"fb", topicBusy, "m-fb", takesEven}
+	letterWider    = letter{"fc", topicBusy, "m-fc", takesEven}
+	letterRetried  = letter{"fd", topicBusy, "m-fd", takesOdd}
+	letterRefused  = letter{"fe", topicBusy, "m-fe", takesEven}
+	letterUnnamed  = letter{"fg", topicBusy, "srv-g", takesEven}
+	letterNamedBy  = letter{"fh", topicBusy, "srv-h", takesOdd}
+	letterNarrower = letter{"fi", topicBusy, "m-fi", takesEven}
+	letterNobody   = letter{"fj", topicQuiet, "m-fj", takesEven}
 )
 
 // copyFor is the task of the message for a subscription, created at ms together
@@ -96,7 +97,7 @@ func (r *run) stored(l letter, created int, recipients string) *run {
 func fannedRun() *run {
 	r := validRun()
 	r.subscribe(20_100, 20_120, Ack, topicBusy, "first", nil)
-	r.subscribe(20_130, 20_150, Ack, topicBusy, "odd", parityOdd)
+	r.subscribe(20_130, 20_150, Ack, topicBusy, "odd", takesOdd)
 
 	r.publish(20_300, 20_320, Ack, letterBoth, "first", "odd")
 	r.stored(letterBoth, 20_310, "first,odd")
@@ -210,11 +211,11 @@ func TestCheck_I14_ABrokenFanOut(t *testing.T) {
 			harm: func(r *run) { r.answer(20_600).Tasks = append(r.answer(20_600).Tasks, r.answer(20_600).Tasks[0]) },
 		},
 		{
-			name: "a repeat is answered with fewer tasks", rule: "publish-answer-changed",
+			name: "a repeat is answered with fewer tasks", rule: ruleAnswerChanged,
 			harm: func(r *run) { r.answer(21_300).Tasks = r.answer(21_300).Tasks[:1] },
 		},
 		{
-			name: "a repeat is answered as if nobody had the message", rule: "publish-answer-changed",
+			name: "a repeat is answered as if nobody had the message", rule: ruleAnswerChanged,
 			harm: func(r *run) { r.answer(20_500).Tasks = nil },
 		},
 		{
@@ -305,6 +306,22 @@ func TestCheck_I14_ABrokenFanOut(t *testing.T) {
 					other.Command = queueOf(topicQuiet, "first")
 					n.Tasks["m-fi:first"] = other
 				})
+			},
+		},
+		{
+			name: "a repeat finds nothing once the only subscription is deleted", rule: ruleForgotten,
+			harm: func(r *run) {
+				r.unsubscribe(23_000, 23_020, Ack, topicQuiet, "only")
+				r.publish(23_100, 23_120, Ack, letterNobody)
+			},
+		},
+		{
+			name: "and then a repeat is a message for whoever is subscribed", rule: ruleForgotten, task: "m-fj:next",
+			harm: func(r *run) {
+				r.unsubscribe(23_000, 23_020, Ack, topicQuiet, "only")
+				r.subscribe(23_200, 23_220, Ack, topicQuiet, "next", nil)
+				r.publish(23_300, 23_320, Ack, letterNobody, "next")
+				r.stored(letterNobody, 23_310, "next")
 			},
 		},
 		{
@@ -403,7 +420,7 @@ func TestCheck_I14_WhoGetsAMessageIsDecidedOnce(t *testing.T) {
 		}
 	})
 	t.Run("a subscription that came while a publish was under way may have the message or not", func(t *testing.T) {
-		long := letter{"fx", topicBusy, "m-fx", parityEven}
+		long := letter{"fx", topicBusy, "m-fx", takesEven}
 		for _, with := range []bool{false, true} {
 			r := fannedRun()
 			r.publish(23_000, 24_000, Unknown, long)
@@ -431,8 +448,35 @@ func TestCheck_I14_WhoGetsAMessageIsDecidedOnce(t *testing.T) {
 		// Had it been answered with tasks, and sent after that, it would count.
 		r.op(KindPublish, 22_800).Start, r.op(KindPublish, 22_800).End = at(22_750), at(22_770)
 		r.op(KindPublish, 22_600).Start = at(22_780)
-		wantViolation(t, checkRun(r), i14, "publish-answer-changed")
+		wantViolation(t, checkRun(r), i14, ruleAnswerChanged)
 	})
+}
+
+// The tasks of a message are tasks like any other, and the invariants for tasks hold
+// for them: a repeat that stores one again creates a task twice, and one that no
+// worker finishes is not finished.
+func TestCheck_TheTasksOfAMessageAreTasks(t *testing.T) {
+	r := fannedRun()
+	r.eachNode(func(n *NodeState) {
+		again := n.Tasks["m-fa:first"]
+		again.CreatedAt = at(21_310)
+		n.Tasks["m-fa:first"] = again
+	})
+	rep := checkRun(r)
+	wantViolation(t, rep, i3, "task-created-twice")
+	if len(rep.Violations) != 1 || rep.Violations[0].Task != "m-fa:first" {
+		t.Fatalf("want the one violation about m-fa:first, got %v", rep.Violations)
+	}
+
+	r = fannedRun()
+	waiting := letter{"fw", topicBusy, "m-fw", takesEven}
+	r.publish(23_000, 23_020, Ack, waiting, "first")
+	r.finish(waiting.copyFor("first", 23_010, "first"), StatusPending, 0, "")
+	rep = checkRun(r)
+	wantViolation(t, rep, i1, "task-not-finished")
+	if len(rep.Violations) != 1 || rep.Violations[0].Task != "m-fw:first" {
+		t.Fatalf("want the one violation about m-fw:first, got %v", rep.Violations)
+	}
 }
 
 // With several shards the tasks of each shard are stored together, and a publish
@@ -477,6 +521,40 @@ func TestCheck_I14_SeveralShards(t *testing.T) {
 		if !hasViolation(rep, "message-stored-in-part", "m-fd:late") {
 			t.Fatalf("want the violation about m-fd:late, got %v", rep.Violations)
 		}
+	})
+	t.Run("a repeat does not look for the task of a subscription that is gone", func(t *testing.T) {
+		// The first publish stores the task of one shard. Its subscription is
+		// deleted, and the repeat finds no task where it looks.
+		r := incomplete()
+		r.eachNode(func(n *NodeState) {
+			for id, recipients := range map[string]string{"m-fd:late": "late|first,odd", "m-fd:first": "first,odd", "m-fd:odd": "first,odd"} {
+				as := n.Tasks[id]
+				as.Recipients = recipients
+				n.Tasks[id] = as
+			}
+		})
+		r.unsubscribe(21_430, 21_440, Ack, topicBusy, "late")
+		r.answer(21_450).Tasks = []Copy{{"first", "m-fd:first"}, {"odd", "m-fd:odd"}}
+		rep := Check(r.ops, r.final, shards)
+		wantViolation(t, rep, i14, ruleForgotten)
+		if len(rep.Violations) != 1 || rep.Violations[0].Task != "m-fd:late" {
+			t.Fatalf("want the one violation about m-fd:late, got %v", rep.Violations)
+		}
+	})
+	t.Run("a repeat does not name the task of a subscription that is gone", func(t *testing.T) {
+		// The task of the subscription is alone on the last shard, and nothing that
+		// the server finds on the others tells it that this one was stored.
+		r := incomplete()
+		r.unsubscribe(21_500, 21_520, Ack, topicBusy, "late")
+		r.publish(21_550, 21_570, Ack, letterRetried, "first", "odd")
+		rep := Check(r.ops, r.final, shards)
+		wantViolation(t, rep, i14, ruleForgotten)
+		if len(rep.Violations) != 1 {
+			t.Fatalf("want one violation, got %v", rep.Violations)
+		}
+		// Had nobody deleted it, the answer would be wrong for another reason.
+		r.op(KindUnsubscribe, 21_500).Outcome = Rejected
+		wantViolation(t, Check(r.ops, r.final, shards), i14, ruleAnswerChanged)
 	})
 	t.Run("an acknowledged message lacks the tasks of a shard", func(t *testing.T) {
 		r := incomplete()

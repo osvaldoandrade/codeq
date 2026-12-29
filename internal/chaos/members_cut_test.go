@@ -24,7 +24,7 @@ func TestChaos_MembersAcrossACut(t *testing.T) {
 // Raft group of its own, so a change of the members is three changes, of which
 // some may be made when the cut comes and some not.
 func TestChaos_MembersAcrossACutShards(t *testing.T) {
-	runPlan(t, plan{cluster: clusterSpec{shards: 3}, schedules: scheduleCommands, ordered: true, nemesis: membersAcrossACut})
+	runPlan(t, plan{cluster: clusterSpec{shards: 3}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: membersAcrossACut})
 }
 
 func membersAcrossACut(s *scenario) {

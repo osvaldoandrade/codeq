@@ -47,8 +47,10 @@ func (s *scenario) collect() (FinalState, error) {
 
 // knownTasks returns the ID of every task the run can know of: those the
 // history names, those a schedule says it created, those a create named whatever
-// became of it, those a callback was about, and those any node still lists in a
-// queue or in the dead-letter queue.
+// became of it, those a callback was about, those an answer to a publish names, and
+// those any node still lists in a queue or in the dead-letter queue. Of the queue
+// of a subscription it takes the finished tasks as well: only so does a task show
+// that a message has left where it should have left none.
 func (s *scenario) knownTasks() ([]string, error) {
 	seen := map[string]bool{}
 	for _, op := range s.history.Ops() {
@@ -57,6 +59,11 @@ func (s *scenario) knownTasks() ([]string, error) {
 		}
 		if op.Kind == KindCreate || op.Kind == KindCallback {
 			seen[op.TaskID] = true
+		}
+		if op.Published != nil {
+			for _, task := range op.Published.Tasks {
+				seen[task.ID] = true
+			}
 		}
 		if op.Schedule != nil {
 			seen[op.Schedule.LastTaskID] = true
@@ -67,8 +74,12 @@ func (s *scenario) knownTasks() ([]string, error) {
 	}
 	delete(seen, "") // a create that names no task, a schedule that has not fired, a slot without a task
 	for _, node := range s.cluster.ids {
-		for _, cmd := range workloadCommands {
-			for _, state := range append([]string{"dlq"}, unfinishedStates...) {
+		for _, cmd := range s.queues() {
+			states := append([]string{"dlq"}, unfinishedStates...)
+			if _, name := subscriptionOf(cmd); name != "" {
+				states = append(states, finishedStates...)
+			}
+			for _, state := range states {
 				tasks, err := s.api.ListTasks(node, cmd, state)
 				if err != nil {
 					return nil, err
@@ -81,6 +92,9 @@ func (s *scenario) knownTasks() ([]string, error) {
 	}
 	return sortedKeys(seen), nil
 }
+
+// finishedStates are the states in which a node lists the tasks that have ended.
+var finishedStates = []string{"completed", "failed", "cancelled"}
 
 // readers holds the clients that read the final state: a few per node,
 // each used by one goroutine and kept across the rounds of collect.
@@ -189,7 +203,7 @@ func (s *scenario) readQueues(final *FinalState) error {
 	for {
 		same := true
 		for i := range final.Nodes {
-			for _, cmd := range workloadCommands {
+			for _, cmd := range s.queues() {
 				q, err := s.api.QueueStats(final.Nodes[i].Node, cmd)
 				if err != nil {
 					return err

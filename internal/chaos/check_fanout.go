@@ -96,21 +96,27 @@ func (c *checker) fanOut() *fanOut {
 		default:
 		}
 	}
-	for _, id := range c.taskIDs() {
-		view := c.views[id][0]
-		if view.Message == "" {
-			continue
-		}
+	c.eachCopy(func(id string, view Task) {
 		m := of(view.Message)
 		m.copies = append(m.copies, id)
 		if m.topic == "" {
 			m.topic, _ = subscriptionOf(view.Command)
 		}
-	}
+	})
 	for _, key := range sortedKeys(byKey) {
 		c.fan.messages = append(c.fan.messages, byKey[key])
 	}
 	return c.fan
+}
+
+// eachCopy calls do for every task of a message that anybody saw, in the order of
+// the IDs, with one view of it.
+func (c *checker) eachCopy(do func(id string, view Task)) {
+	for _, id := range c.taskIDs() {
+		if view := c.views[id][0]; view.Message != "" {
+			do(id, view)
+		}
+	}
 }
 
 // note takes what a request to create or to delete a subscription says about when
@@ -131,15 +137,14 @@ func (f *fanOut) note(op *Op) {
 		}
 		return known
 	}
-	switch {
-	case op.Kind == KindUnsubscribe:
+	if op.Kind == KindUnsubscribe {
 		sub.leaving = earlier(sub.leaving, op.Start)
-	default:
-		sub.filter = op.Filter
-		sub.asked = earlier(sub.asked, op.Start)
-		if op.Outcome == Ack {
-			sub.since = earlier(sub.since, op.End)
-		}
+		return
+	}
+	sub.filter = op.Filter
+	sub.asked = earlier(sub.asked, op.Start)
+	if op.Outcome == Ack {
+		sub.since = earlier(sub.since, op.End)
 	}
 }
 
@@ -180,7 +185,7 @@ func (c *checker) checkFanOut() {
 	fan := c.fanOut()
 	for _, m := range fan.messages {
 		c.checkPublishAnswers(m)
-		c.checkSameAnswer(m)
+		c.checkSameAnswer(m, fan)
 		c.checkNobodyLeftOut(m, fan)
 		c.checkHolders(m, fan)
 		c.checkStoredWhole(m)
@@ -230,7 +235,7 @@ func (c *checker) nodesWithout(id string) []string {
 // checkSameAnswer requires a publish that was sent after the answer to another one
 // of the same message to get that answer again. An answer without tasks binds
 // nobody: the message reached no subscription and left nothing, so its ID was free.
-func (c *checker) checkSameAnswer(m *message) {
+func (c *checker) checkSameAnswer(m *message, fan *fanOut) {
 	acked := m.acknowledged()
 	for _, first := range acked {
 		if len(first.Published.Tasks) == 0 {
@@ -240,11 +245,53 @@ func (c *checker) checkSameAnswer(m *message) {
 			if !first.End.Before(later.Start) || slices.Equal(first.Published.Tasks, later.Published.Tasks) {
 				continue
 			}
-			c.fail(i14, "publish-answer-changed", "", "message %s was acknowledged at %s for the subscriptions %s, and the publish that was sent at %s was answered with %s",
+			rule := ruleAnswerChanged
+			if fan.forgot(m.topic, first.Published.names(), later.Published.names(), later.End) {
+				rule = ruleForgotten
+			}
+			c.fail(i14, rule, "", "message %s was acknowledged at %s for the subscriptions %s, and the publish that was sent at %s was answered with %s",
 				m.key, stamp(first.End), listed(first.Published.names()), stamp(later.Start), listed(later.Published.names()))
 			return
 		}
 	}
+}
+
+// ruleAnswerChanged names a repeat that got another answer than the first publish.
+const ruleAnswerChanged = "publish-answer-changed"
+
+// ruleForgotten names what a server does that looks for the tasks of a message only
+// in the queues of the subscriptions that its topic has now. Such a server does not
+// name the task of a subscription that was deleted since, where no task that it does
+// find tells it of that one. When all subscriptions that got a message are gone, it
+// takes a repeat for a new message: it answers that nobody has it, or gives it to the
+// subscriptions that came later. The tasks of the first publish are still there, so
+// docs/subscriptions.md promises the first answer and no new recipient. It has a
+// name of its own because it is one defect, which the rules beside it would report
+// in three ways.
+const ruleForgotten = "repeat-forgot-the-message"
+
+// forgot reports whether a later answer differs from the first one as it does when
+// the server has not looked for the tasks of subscriptions that somebody had asked to
+// delete by then: it only lacks such subscriptions, or it names others and all of the
+// first answer were such.
+func (f *fanOut) forgot(topic string, first, later []string, by time.Time) bool {
+	if slices.ContainsFunc(later, func(name string) bool { return !slices.Contains(first, name) }) {
+		return f.allLeaving(topic, first, by)
+	}
+	return f.allLeaving(topic, slices.DeleteFunc(slices.Clone(first), func(name string) bool { return slices.Contains(later, name) }), by)
+}
+
+// allLeaving reports whether somebody had asked to delete every one of these
+// subscriptions of a topic before an instant, so that all of them may have been gone
+// by then. No subscription at all is not such a case.
+func (f *fanOut) allLeaving(topic string, names []string, before time.Time) bool {
+	for _, name := range names {
+		sub := f.subs[queueOf(topic, name)]
+		if sub == nil || sub.leaving.IsZero() || !sub.leaving.Before(before) {
+			return false
+		}
+	}
+	return len(names) > 0
 }
 
 // listed writes names for a violation.
@@ -289,15 +336,51 @@ func (c *checker) checkHolders(m *message, fan *fanOut) {
 		case sub == nil || sub.asked.IsZero():
 			c.fail(i14, "late-subscription-got-message", task, "it is the task of message %s for the subscription %s of %s, which nobody had asked for", m.key, name, m.topic)
 		case sub.asked.After(decided):
-			c.fail(i14, "late-subscription-got-message", task, "it is the task of message %s for the subscription %s, which was first asked for at %s; the message had its recipients by %s",
+			c.fail(i14, c.unlessForgotten(m, fan, holders, name, "late-subscription-got-message"), task,
+				"it is the task of message %s for the subscription %s, which was first asked for at %s; the message had its recipients by %s",
 				m.key, name, stamp(sub.asked), stamp(decided))
 		case !sub.accepts(m.metadata):
 			c.fail(i14, "message-against-filter", task, "it is the task of message %s for the subscription %s, whose filter %v does not take the metadata %v", m.key, name, sub.filter, m.metadata)
 		case first != nil && !slices.Contains(first.Published.names(), name):
-			c.fail(i14, "task-outside-the-answer", task, "it is the task of message %s for the subscription %s, and the publish that was acknowledged at %s named the tasks for %s",
+			rule := c.unlessForgotten(m, fan, holders, name, "task-outside-the-answer")
+			if fan.allLeaving(m.topic, []string{name}, first.End) {
+				// The answer came when this subscription may have been gone, and
+				// with it what the server knew of its task.
+				rule = ruleForgotten
+			}
+			c.fail(i14, rule, task, "it is the task of message %s for the subscription %s, and the publish that was acknowledged at %s named the tasks for %s",
 				m.key, name, stamp(first.End), listed(first.Published.names()))
 		}
 	}
+}
+
+// unlessForgotten returns the rule that a task breaks which a subscription should
+// not have: the given one, or ruleForgotten when every subscription that had the
+// message before had been asked to be deleted by the time this one got it.
+func (c *checker) unlessForgotten(m *message, fan *fanOut, holders map[string]string, late, rule string) string {
+	got, known := c.storedAt(holders[late])
+	if !known {
+		return rule
+	}
+	var before []string
+	for _, name := range sortedKeys(holders) {
+		if at, known := c.storedAt(holders[name]); known && at.Before(got) {
+			before = append(before, name)
+		}
+	}
+	if fan.allLeaving(m.topic, before, got.Add(c.opt.ClockSlack)) {
+		return ruleForgotten
+	}
+	return rule
+}
+
+// storedAt returns when the server stamped a task as created, if anybody saw it.
+func (c *checker) storedAt(id string) (time.Time, bool) {
+	views := c.views[id]
+	if len(views) == 0 {
+		return time.Time{}, false
+	}
+	return views[0].CreatedAt, true
 }
 
 // firstAnswer returns the acknowledged publish that named tasks and was answered
@@ -360,34 +443,38 @@ func (c *checker) decidedBy(m *message) time.Time {
 // With several shards the tasks of one shard are stored together, and a publish
 // that was acknowledged has stored them all, which checkPublishAnswers looks at.
 func (c *checker) checkStoredWhole(m *message) {
-	if c.opt.Shards <= 1 {
-		for _, op := range m.publishes {
-			if op.Error == codePublishIncomplete {
-				c.fail(i14, "message-stored-in-part", "", "the publish of message %s that was sent to %s at %s was answered %s by a server with one shard, which stores a message for all subscriptions or for none",
-					m.key, op.Node, stamp(op.Start), codePublishIncomplete)
-				return
-			}
-		}
+	whole := c.opt.Shards <= 1
+	if at := slices.IndexFunc(m.publishes, func(op *Op) bool { return op.Error == codePublishIncomplete }); whole && at >= 0 {
+		op := m.publishes[at]
+		c.fail(i14, "message-stored-in-part", "", "the publish of message %s that was sent to %s at %s was answered %s by a server with one shard, which stores a message for all subscriptions or for none",
+			m.key, op.Node, stamp(op.Start), codePublishIncomplete)
+		return
 	}
 	for _, n := range c.final.Nodes {
 		for _, id := range m.copies {
-			task, ok := n.Tasks[id]
-			if !ok {
-				continue
-			}
-			var absent []string
-			for _, name := range storedWith(task, c.opt.Shards <= 1) {
-				if _, there := n.Tasks[queueOf(task.MessageID, name)]; !there {
-					absent = append(absent, name)
-				}
-			}
-			if len(absent) > 0 {
+			if absent := lackedBeside(n, id, whole); len(absent) > 0 {
 				c.fail(i14, "message-stored-in-part", id, "%s has it, a task of message %s for the subscriptions %s, and not the tasks for %s, which were stored with it",
-					n.Node, m.key, task.Recipients, strings.Join(absent, ", "))
+					n.Node, m.key, n.Tasks[id].Recipients, strings.Join(absent, ", "))
 				return
 			}
 		}
 	}
+}
+
+// lackedBeside returns the subscriptions whose tasks a node lacks although it has
+// a task that was stored together with them.
+func lackedBeside(n NodeState, id string, whole bool) []string {
+	task, ok := n.Tasks[id]
+	if !ok {
+		return nil
+	}
+	var absent []string
+	for _, name := range storedWith(task, whole) {
+		if _, there := n.Tasks[queueOf(task.MessageID, name)]; !there {
+			absent = append(absent, name)
+		}
+	}
+	return absent
 }
 
 // storedWith returns the subscriptions whose tasks were stored together with a

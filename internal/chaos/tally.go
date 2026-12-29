@@ -232,30 +232,7 @@ func (t *Tally) countCallbacks(ops []Op) {
 func (t *Tally) countMessages(fan *fanOut, ops []Op) {
 	copies := map[string]bool{}
 	for _, m := range fan.messages {
-		acked := m.acknowledged()
-		for _, op := range acked {
-			if len(op.Published.Tasks) == 0 {
-				t.Nobody++
-			}
-			for _, task := range op.Published.Tasks {
-				copies[task.ID] = true
-			}
-		}
-		if len(acked) > 0 {
-			t.Messages++
-		}
-		if len(m.publishes) > 1 {
-			t.Repeated++
-		}
-		if m.refused() {
-			t.Unpublished++
-		}
-		if slices.ContainsFunc(m.publishes, func(op *Op) bool { return op.Error == codePublishIncomplete }) {
-			t.Incomplete++
-			if len(acked) > 0 {
-				t.Completed++
-			}
-		}
+		t.countMessage(m, copies)
 	}
 	t.Copies = len(copies)
 	added, removed := map[string]bool{}, map[string]bool{}
@@ -269,6 +246,35 @@ func (t *Tally) countMessages(fan *fanOut, ops []Op) {
 		}
 	}
 	t.Subscribed, t.Unsubscribed = len(added), len(removed)
+}
+
+// countMessage counts one message, and notes the tasks that its acknowledged
+// publishes name.
+func (t *Tally) countMessage(m *message, copies map[string]bool) {
+	acked := m.acknowledged()
+	for _, op := range acked {
+		if len(op.Published.Tasks) == 0 {
+			t.Nobody++
+		}
+		for _, task := range op.Published.Tasks {
+			copies[task.ID] = true
+		}
+	}
+	if len(acked) > 0 {
+		t.Messages++
+	}
+	if len(m.publishes) > 1 {
+		t.Repeated++
+	}
+	if m.refused() {
+		t.Unpublished++
+	}
+	if slices.ContainsFunc(m.publishes, func(op *Op) bool { return op.Error == codePublishIncomplete }) {
+		t.Incomplete++
+		if len(acked) > 0 {
+			t.Completed++
+		}
+	}
 }
 
 func (t *Tally) count(op *Op) {
