@@ -488,7 +488,7 @@ tbody tr:hover {
 
 /* A long name breaks before it pushes the rest of its row out of the window. */
 :is(th, td):has(.lengthy) {
-  min-width: 20rem;
+  min-width: 18rem;
   white-space: normal;
 }
 
@@ -1086,6 +1086,15 @@ dialog legend {
 
   :is(main, .aside) .facts > div {
     grid-template-columns: 6rem minmax(0, 1fr);
+  }
+
+  /* In the menu there is less room, and the exact time needs a whole line. */
+  .menu .facts {
+    gap: 0.5rem;
+  }
+
+  .menu .facts > div {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
