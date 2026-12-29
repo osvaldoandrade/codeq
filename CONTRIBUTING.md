@@ -181,6 +181,7 @@ make fmt
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make proto-breaking` | The `.proto` files next to those of the last release: see [Changing the gRPC API](#changing-the-grpc-api). Needs the release tags. |
+| `make go-api-check` | The Go packages under `pkg/` next to those of the last release: see [Changing the Go packages](#changing-the-go-packages). Needs the release tags. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
@@ -302,6 +303,21 @@ last release has, because the clients have generated code from it. For something
    server or the tests do not know, and an operation or a field of the HTTP API that the
    streams do not have.
 3. Run `make proto-breaking`, which compares the files with those of the last release.
+
+### Changing the Go packages
+
+The packages under `pkg/` are for the programs of others, except `pkg/internal`, and
+[docs/compatibility.md](docs/compatibility.md#the-go-packages) says what a release keeps
+of them. A release adds names, fields of a struct and values of a type. It does not remove
+or rename an exported name, change its type, or give a new method to an interface that a
+program can implement, because such a program would no longer build. A name that has to
+go is [deprecated](#deprecating-something) and waits for a major release.
+
+`make go-api-check` compares the packages with those of the last release, which it reads
+from the release tag. [apidiff](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) finds
+the changes. The promise begins with v1.0.0, so the check compares nothing while the last
+release is older; `scripts/go-api-check.sh v0.8.0` compares with a release that you name.
+It does not see that a function does something else than before. The tests are for that.
 
 ### Changing the command line
 

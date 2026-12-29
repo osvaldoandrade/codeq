@@ -50,6 +50,8 @@ jobs:
         run: make changelog-check
       - name: The changelog announces what breaks clients of the HTTP API
         run: make api-check
+      - name: The Go packages keep the programs of the last release building
+        run: make go-api-check
 
   # The tests of "make test" and of "make test-integration" in one run: without
   # -short, which leaves out what takes a minute. The time limit is for each package:
