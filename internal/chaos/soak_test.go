@@ -50,7 +50,7 @@ func TestChaos_Soak(t *testing.T) {
 			again += " -chaos.volumes=..."
 		}
 		if !t.Run(fmt.Sprintf("round-%d", round), func(t *testing.T) {
-			runPlan(t, plan{cluster: spec, seed: seed, again: again, schedules: scheduleCommands, ordered: true, nemesis: anyFault})
+			runPlan(t, plan{cluster: spec, seed: seed, again: again, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: anyFault})
 		}) {
 			failed++
 		}
@@ -120,6 +120,11 @@ func anyFault(s *scenario) {
 				node := s.pick(s.cluster.ids)
 				rest := s.cluster.Others(node)
 				return s.removeBehindItsBack(node, rest) && s.replaceDuringACut(s.rng.IntN(3), node, rest)
+			}, func() bool {
+				// What the last time left is ended now that one node leads
+				// everything.
+				s.betweenRounds()
+				return s.publishWhileAway(leaderAways[s.rng.IntN(len(leaderAways))], leader)
 			})
 		}
 		if !faults[s.rng.IntN(len(faults))]() {

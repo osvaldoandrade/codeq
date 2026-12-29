@@ -109,12 +109,21 @@ type wireTask struct {
 	CancelReason      string    `json:"cancelReason"`
 	ConcurrencyKey    string    `json:"concurrencyKey"`
 	ConcurrencyLimit  int       `json:"concurrencyLimit"`
+	MessageID         string    `json:"messageId"`
+	Subscription      string    `json:"subscription"`
+	// Recipients are the subscriptions a message was for, in the groups whose
+	// tasks were stored together.
+	Recipients [][]string `json:"recipients"`
 }
 
-// payload is what every create of the workload carries: the key of the
-// create, and whether workers must refuse the task until it is dead-lettered.
+// payload is what every create and every publish of the workload carries: the
+// key of the create or of the message, and whether workers must refuse the task
+// until it is dead-lettered. The tasks of a message share their payload, so the
+// key of a message has a field of its own: two tasks with the same K are one
+// create that was done twice.
 type payload struct {
 	K      string `json:"k,omitempty"`
+	M      string `json:"m,omitempty"`
 	Poison bool   `json:"poison,omitempty"`
 }
 
@@ -132,7 +141,17 @@ func (w wireTask) view() Task {
 		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
 		CancelRequestedAt: w.CancelRequestedAt, CancelReason: w.CancelReason,
 		ConcurrencyKey: w.ConcurrencyKey, ConcurrencyLimit: w.ConcurrencyLimit,
+		Message: w.payload().M, MessageID: w.MessageID, Subscription: w.Subscription, Recipients: w.recipients(),
 	}
+}
+
+// recipients writes the recipients of a message as a Task has them.
+func (w wireTask) recipients() string {
+	groups := make([]string, len(w.Recipients))
+	for i, names := range w.Recipients {
+		groups[i] = strings.Join(names, ",")
+	}
+	return strings.Join(groups, "|")
 }
 
 // answer is what came back from one request.
@@ -146,10 +165,9 @@ type answer struct {
 // is no leader to write now, the cluster does not offer the request, or the
 // data volume of the leader takes no new task.
 const (
-	leaderUnavailable  = "leader_unavailable"
-	featureUnavailable = "feature_unavailable"
-	quorumAtRisk       = "quorum_at_risk"
-	storageCapacity    = "storage_capacity"
+	leaderUnavailable = "leader_unavailable"
+	quorumAtRisk      = "quorum_at_risk"
+	storageCapacity   = "storage_capacity"
 )
 
 // outcome classifies an answer. 403, 404, 409 and feature_unavailable are

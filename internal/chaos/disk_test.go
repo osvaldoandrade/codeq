@@ -239,7 +239,7 @@ func (c *Cluster) MayEnd(id string, may bool) {
 // help. Nothing that was acknowledged may be lost on the way.
 func TestChaos_FullDisk(t *testing.T) {
 	volumes := smallVolumes(t)
-	runPlan(t, plan{cluster: clusterSpec{volumes: volumes, env: guarded}, schedules: scheduleCommands, ordered: true, nemesis: func(s *scenario) {
+	runPlan(t, plan{cluster: clusterSpec{volumes: volumes, env: guarded}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: func(s *scenario) {
 		for round := 0; s.running(); round++ {
 			leader := s.leader()
 			if leader == "" {

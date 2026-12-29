@@ -50,7 +50,11 @@ const unfair = "environment: "
 // explains, with that issue. A scenario whose only violations are known ones
 // is reported as skipped, with the issues, so that the scenario keeps running
 // and anything new still fails it. Remove an entry with the fix of its issue.
-var knownIssues = map[string]string{}
+var knownIssues = map[string]string{
+	// A repeated publish does not know the tasks of subscriptions that were deleted
+	// since.
+	ruleForgotten: "#1005",
+}
 
 // plan is what makes one scenario different from another.
 type plan struct {
@@ -64,6 +68,10 @@ type plan struct {
 	// ordered says that the ordered queue exists from the start. Like a schedule,
 	// it is created by the nemesis if not.
 	ordered bool
+	// fanout says that the topics with subscriptions exist from the start, and
+	// that clients publish to them. A cluster that begins with a release before
+	// v0.9.0 cannot have them.
+	fanout bool
 	// tags are the build tags of the scenario, for the line that says how to
 	// run it again: chaos when empty.
 	tags string
@@ -95,6 +103,14 @@ type scenario struct {
 	// says that the queue of commandOrdered is an ordered one.
 	schedules []string
 	ordered   bool
+	// fanout says that clients publish to topics with subscriptions. again are the
+	// messages of the nemesis that it has yet to send once more, and passed the
+	// subscriptions that it has yet to delete. apart is how many of its messages
+	// arrived while the shards had their leaders on different nodes.
+	fanout bool
+	again  []publishSpec
+	passed []*subscribed
+	apart  int
 
 	// problems are failures of the run that are not broken invariants: a
 	// fault the harness could not inject, a node that exited by itself.
@@ -158,7 +174,7 @@ const (
 // runScenario runs the nemesis against a cluster of the server under test.
 func runScenario(t *testing.T, nemesis func(s *scenario)) {
 	t.Helper()
-	runPlan(t, plan{schedules: scheduleCommands, ordered: true, nemesis: nemesis})
+	runPlan(t, plan{schedules: scheduleCommands, ordered: true, fanout: true, nemesis: nemesis})
 }
 
 // runPlan runs a scenario and reports its verdict. An attempt during
@@ -225,7 +241,7 @@ func attemptScenario(t *testing.T, p plan) verdict {
 		}
 	}
 	s.work = startWorkload(s.api, seed, cluster.ids)
-	if err := s.warmUp(p.ordered); err != nil {
+	if err := s.warmUp(p); err != nil {
 		s.work.StopProducing()
 		s.work.StopWorking()
 		if s.outOfPorts() {
@@ -241,13 +257,18 @@ func attemptScenario(t *testing.T, p plan) verdict {
 }
 
 // warmUp waits for the first acknowledged write, before any fault, and creates the
-// ordered queue if the scenario starts with one.
-func (s *scenario) warmUp(ordered bool) error {
+// ordered queue and the topics with subscriptions if the scenario starts with them.
+func (s *scenario) warmUp(p plan) error {
 	if took, ok := s.work.Probe("warmup", *flagRecovery); !ok {
 		return fmt.Errorf("the cluster acknowledged no write within %s of starting, before any fault", took.Round(time.Millisecond))
 	}
-	if ordered {
-		return s.orderQueue()
+	if p.ordered {
+		if err := s.orderQueue(); err != nil {
+			return err
+		}
+	}
+	if p.fanout {
+		return s.fanOut()
 	}
 	return nil
 }
@@ -457,6 +478,9 @@ func (s *scenario) finale() FinalState {
 		}
 	}
 	s.work.StopProducing()
+	if healed && s.fanout {
+		s.completeMessages()
+	}
 	// The delete is a write: it waits as long as the drain may, for a
 	// leader that is still applying its log.
 	for _, command := range s.schedules {
@@ -547,7 +571,7 @@ func (s *scenario) drain() (time.Duration, bool) {
 // still on its way when the operator gave up on it can arrive after the last
 // resume.
 func (s *scenario) resumeQueues() {
-	for _, command := range workloadCommands {
+	for _, command := range slices.Concat(workloadCommands, s.work.pausedSubscriptions()) {
 		for _, node := range s.cluster.ids {
 			if q, err := s.api.QueueStats(node, command); err == nil && q.Paused {
 				s.api.ResumeQueue("drain", node, command)
@@ -560,7 +584,7 @@ var unfinishedStates = []string{"ready", "delayed", "inProgress"}
 
 func (s *scenario) nothingListed() bool {
 	for _, node := range s.cluster.ids {
-		for _, cmd := range workloadCommands {
+		for _, cmd := range s.queues() {
 			for _, state := range unfinishedStates {
 				if tasks, err := s.api.ListTasks(node, cmd, state); err != nil || len(tasks) > 0 {
 					return false
@@ -627,6 +651,10 @@ func (s *scenario) conclude(final FinalState) verdict {
 		s.checkCrowdedKeyIsDetected(ops, final, opt)
 		s.checkBrokenOrderIsDetected(ops, final, opt)
 		s.checkLostCallbackIsDetected(ops, final, opt)
+		if s.fanout {
+			s.checkLostCopyIsDetected(ops, final, opt)
+			s.checkLateCopyIsDetected(ops, final, opt)
+		}
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)

@@ -29,7 +29,7 @@ const gatherTimeout = time.Minute
 // stop of the node that led it.
 func TestChaos_LeadersTogether(t *testing.T) {
 	const shards = 4
-	runPlan(t, plan{cluster: clusterSpec{shards: shards}, schedules: scheduleCommands, ordered: true, nemesis: func(s *scenario) {
+	runPlan(t, plan{cluster: clusterSpec{shards: shards}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: func(s *scenario) {
 		faults := []struct {
 			name, end string
 			do, undo  func(node string) error

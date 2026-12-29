@@ -10,6 +10,7 @@ import (
 func (c *checker) checkFailures() {
 	c.checkValidRequests()
 	c.checkNotWritten()
+	c.checkRefusedPublishes()
 }
 
 // checkValidRequests requires a failure that a fault caused to say so. Every

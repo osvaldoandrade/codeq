@@ -59,6 +59,18 @@ type Tally struct {
 	// how many of them had one that it did not accept, and ToldAgain how many had
 	// more than one that it did.
 	Told, ToldLate, ToldAgain int
+	// Messages is the number of messages with an acknowledged publish, and Repeated
+	// how many messages were published more than once. Nobody is the number of
+	// acknowledged publishes that reached no subscription, and Unpublished the
+	// number of messages of which every publish was refused. Copies is the number
+	// of tasks that the acknowledged publishes name.
+	Messages, Repeated, Nobody, Unpublished, Copies int
+	// Incomplete is the number of messages that were answered publish_incomplete,
+	// and Completed how many of them were acknowledged in the end.
+	Incomplete, Completed int
+	// Subscribed and Unsubscribed are the subscriptions whose creation and whose
+	// deletion was acknowledged.
+	Subscribed, Unsubscribed int
 }
 
 // Summarize tallies the history of a run with the given options.
@@ -94,6 +106,7 @@ func Summarize(ops []Op, opt Options) Tally {
 	t.countCancels(ops)
 	t.countKeys(c)
 	t.countCallbacks(ops)
+	t.countMessages(c.fanOut(), ops)
 	return t
 }
 
@@ -215,6 +228,55 @@ func (t *Tally) countCallbacks(ops []Op) {
 	}
 }
 
+// countMessages counts what the run did with topics that have subscriptions.
+func (t *Tally) countMessages(fan *fanOut, ops []Op) {
+	copies := map[string]bool{}
+	for _, m := range fan.messages {
+		t.countMessage(m, copies)
+	}
+	t.Copies = len(copies)
+	added, removed := map[string]bool{}, map[string]bool{}
+	for i := range ops {
+		switch op := &ops[i]; {
+		case op.Outcome != Ack:
+		case op.Kind == KindSubscribe:
+			added[queueOf(op.Topic, op.Subscription)] = true
+		case op.Kind == KindUnsubscribe:
+			removed[queueOf(op.Topic, op.Subscription)] = true
+		}
+	}
+	t.Subscribed, t.Unsubscribed = len(added), len(removed)
+}
+
+// countMessage counts one message, and notes the tasks that its acknowledged
+// publishes name.
+func (t *Tally) countMessage(m *message, copies map[string]bool) {
+	acked := m.acknowledged()
+	for _, op := range acked {
+		if len(op.Published.Tasks) == 0 {
+			t.Nobody++
+		}
+		for _, task := range op.Published.Tasks {
+			copies[task.ID] = true
+		}
+	}
+	if len(acked) > 0 {
+		t.Messages++
+	}
+	if len(m.publishes) > 1 {
+		t.Repeated++
+	}
+	if m.refused() {
+		t.Unpublished++
+	}
+	if slices.ContainsFunc(m.publishes, func(op *Op) bool { return op.Error == codePublishIncomplete }) {
+		t.Incomplete++
+		if len(acked) > 0 {
+			t.Completed++
+		}
+	}
+}
+
 func (t *Tally) count(op *Op) {
 	if t.Counts[op.Kind] == nil {
 		t.Counts[op.Kind] = map[Outcome]int{}
@@ -260,7 +322,7 @@ func moreThanOnce(seen map[string]int) int {
 func (t Tally) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "faults injected: %d\n", t.Faults)
-	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindHeartbeat, KindCancel, KindSchedule, KindPauseQueue, KindResumeQueue, KindCallback} {
+	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindHeartbeat, KindCancel, KindSchedule, KindPauseQueue, KindResumeQueue, KindCallback, KindPublish, KindSubscribe, KindUnsubscribe} {
 		c := t.Counts[kind]
 		if len(c) == 0 {
 			continue
@@ -274,6 +336,9 @@ func (t Tally) String() string {
 	fmt.Fprintf(&b, "tasks cancelled while they waited: %d; while a worker held them: %d (%d of them ended by a CANCELLED result)\n", t.CancelledWaiting, t.CancelledHeld, t.Stopped)
 	fmt.Fprintf(&b, "deliveries with a concurrency key: %d (%d filled a key with a limit above one); ordered tasks delivered again while a later one waited: %d\n", t.Keyed, t.Filled, t.BackInLine)
 	fmt.Fprintf(&b, "tasks whose receiver accepted a callback: %d (%d of them not at the first attempt, %d more than once)\n", t.Told, t.ToldLate, t.ToldAgain)
+	fmt.Fprintf(&b, "messages acknowledged: %d; published more than once: %d; refused every time: %d; publishes that reached no subscription: %d\n", t.Messages, t.Repeated, t.Unpublished, t.Nobody)
+	fmt.Fprintf(&b, "tasks of messages: %d; messages answered %s: %d (%d of them completed by a repeat); subscriptions added: %d, removed: %d\n",
+		t.Copies, codePublishIncomplete, t.Incomplete, t.Completed, t.Subscribed, t.Unsubscribed)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

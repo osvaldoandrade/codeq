@@ -101,6 +101,8 @@ type workload struct {
 	cancels atomic.Bool
 	// callbacks is what the nodes have said about the callbacks they owe.
 	callbacks atomic.Pointer[outbox]
+	// fan is what the clients know of the topics with subscriptions.
+	fan *fanned
 
 	producing sync.WaitGroup
 	working   sync.WaitGroup
@@ -129,7 +131,7 @@ type outbox struct {
 func startWorkload(a *api, seed uint64, nodes []string) *workload {
 	w := &workload{
 		api: a, seed: seed, nodes: nodes,
-		stopProducing: make(chan struct{}), stopWorking: make(chan struct{}), probes: map[string]*api{},
+		stopProducing: make(chan struct{}), stopWorking: make(chan struct{}), probes: map[string]*api{}, fan: &fanned{},
 	}
 	w.callbacks.Store(&outbox{ask: nodes})
 	for _, node := range nodes {
@@ -155,7 +157,7 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 	for id := range workerCount {
 		for slot := range slotsPerWorker {
 			w.working.Add(1)
-			go w.work(id, slot, w.client())
+			go w.work(id, slot, w.client(), func() []string { return slices.Clone(workloadCommands) })
 		}
 	}
 	return w
@@ -506,7 +508,8 @@ func (w *workload) operate(api *api) {
 	rng := stream(w.seed, client)
 	pick := newPicker(rng, w.nodes)
 	for {
-		command := pausedCommands[rng.IntN(len(pausedCommands))]
+		commands := w.pausable()
+		command := commands[rng.IntN(len(commands))]
 		pauseIt := func(node string) Op { return api.PauseQueue(client, node, command) }
 		if insist(pick, rng, pauseIt) {
 			time.Sleep(between(rng, shortestPause, 2*time.Second))
@@ -533,16 +536,22 @@ func insist(pick *picker, rng *rand.Rand, send func(node string) Op) bool {
 	return false
 }
 
-// work claims tasks until told to stop and does to each what a worker might:
-// finish it, fail it, nack it, give it back, or stop answering.
-func (w *workload) work(id, slot int, api *api) {
+// work claims tasks of the queues that it is told until told to stop, and does to
+// each what a worker might: finish it, fail it, nack it, give it back, or stop
+// answering.
+func (w *workload) work(id, slot int, api *api, queues func() []string) {
 	defer w.working.Done()
 	client := fmt.Sprintf("%s.%d", workerName(id), slot+1)
 	rng := stream(w.seed, client)
 	pick := newPicker(rng, w.nodes)
 	me := &worker{w: w, api: api, client: client, id: id, rng: rng, pick: pick}
-	commands := append([]string(nil), workloadCommands...)
 	for !stopped(w.stopWorking) {
+		commands := queues()
+		if len(commands) == 0 {
+			// A claim that names no command asks for all the worker may have.
+			pause(w.stopWorking, 200*time.Millisecond)
+			continue
+		}
 		// The server serves the commands of a claim in order; shuffling
 		// keeps a busy command from starving the others.
 		rng.Shuffle(len(commands), func(i, j int) { commands[i], commands[j] = commands[j], commands[i] })
@@ -568,11 +577,16 @@ type worker struct {
 	pick   *picker
 }
 
+// handle does to a task what a worker might. A task that is poison is refused
+// until it is dead-lettered, except in the queue of a subscription that comes and
+// goes: a dead letter waits in its queue for good, and the server deletes no
+// subscription while a task waits for it. The tasks of a subscription that is to be
+// deleted are finished at once, so that its queue is empty for a moment.
 func (k *worker) handle(c *claimed) {
 	switch {
-	case c.poison:
+	case c.poison && !passing(c.task.Command):
 		k.api.Nack(k.client, k.pick.node(), k.id, c, 0)
-	case k.w.calm.Load():
+	case k.w.calm.Load() || c.poison || k.w.fan.unwanted(c.task.Command):
 		k.finish(c, StatusCompleted)
 	default:
 		k.misbehave(c)
@@ -603,7 +617,7 @@ func (k *worker) misbehave(c *claimed) {
 			k.finish(c, StatusCompleted)
 		}
 	case roll < 74:
-		k.finish(c, StatusFailed)
+		k.finish(c, k.failure(c))
 	case roll < 84:
 		k.api.Nack(k.client, k.pick.node(), k.id, c, k.delay(c))
 	case roll < 92:
@@ -623,6 +637,16 @@ func (k *worker) misbehave(c *claimed) {
 			k.api.Result(k.client, node, k.id, c, StatusCompleted, token)
 		}()
 	}
+}
+
+// failure is the status of a result that reports a failure. The task is a dead
+// letter then, which waits in its queue for good, so a worker of a subscription
+// that comes and goes does not report one.
+func (k *worker) failure(c *claimed) string {
+	if passing(c.task.Command) {
+		return StatusCompleted
+	}
+	return StatusFailed
 }
 
 // delay is for how many seconds nobody may claim a task that the worker nacks. One

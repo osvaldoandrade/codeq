@@ -110,7 +110,7 @@ func TestChaos_KillWhileASnapshotLoads(t *testing.T) {
 	if *flagDuration < snapshotRound {
 		t.Skipf("a node writes its first snapshot minutes after its start, so the scenario runs with -chaos.duration=%s or more (make test-chaos-long)", snapshotRound)
 	}
-	runPlan(t, plan{cluster: clusterSpec{shards: 3, env: short}, schedules: scheduleCommands, ordered: true, nemesis: func(s *scenario) {
+	runPlan(t, plan{cluster: clusterSpec{shards: 3, env: short}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: func(s *scenario) {
 		if !s.pauseUnderOneLeader() {
 			return
 		}
