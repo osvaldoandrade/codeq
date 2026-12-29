@@ -12,10 +12,17 @@ codeq is a durable, multitenant task queue server that delivers tasks at least
 once over HTTP and gRPC. The same binary runs as one fast local process or a
 replicated Raft cluster, with no external broker or database to operate.
 
+Next to the queues there are [topics](#publish-to-several-consumers) that give a message
+to several consumers, [an order](#limit-and-order-the-tasks-of-a-key) for the tasks that
+share a key, [recurring schedules](#recurring-schedules),
+[callbacks](#hear-how-a-task-ended) that a restart does not lose, a
+[web console](#web-console), [a command line](docs/cli.md) and
+[backups](#backup-and-restore) of a server that runs.
+
 | Mode          | Topology                          | Durability                       | Failure model                               |
 |---------------|-----------------------------------|----------------------------------|---------------------------------------------|
 | Single node   | 1 process, 1 Pebble DB            | WAL, synced every ~100 ms        | A crash loses the last ~100 ms of writes    |
-| Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
+| Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node                         |
 | Raft cluster  | 3 (or 5) processes, replicated FSM| Replicated log, synced on a majority before the answer | Tolerates `f = (N-1)/2` node failures; a crash of all nodes loses nothing |
 
 What a write waits for before it is acknowledged depends on the mode. With Raft
@@ -155,8 +162,11 @@ When `numShards` in `persistenceConfig` (the JSON object of
 `PERSISTENCE_CONFIG`) is greater than 1, the repository routes each task to
 shard `FNV-1a-64(taskID) % N`
 (`shardOf` in `internal/storage/adapter/pebble/sharded_task_repository.go`). Each shard
-owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
-buys write parallelism on multi-core hardware without crossing the network.
+owns its own Pebble DB, its own WAL, and its own group-commit coalescer.
+
+Begin with one shard. The priorities and the order of a queue hold within a shard only,
+and [several shards did not make the benchmarks faster](docs/performance.md#several-shards).
+Tasks that share a `concurrencyKey` are on one shard, so their limit and their order hold.
 
 Choose the number before the first start. It decides where every task is
 stored, so a server refuses to start on a data directory that was created with
@@ -229,6 +239,13 @@ HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
 
 Pick Raft when you need fault tolerance (`f = 1` with `N = 3`); pick single-node,
 optionally sharded, when you need the most throughput on one box.
+
+The [Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
+nodes and show what happens when the leader dies, and the
+[Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
+[Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
+nodes while it runs, how to stop one without a break for the clients, how to move the
+leadership, and how to go on when most of the nodes are lost for good.
 
 ## When to use codeq
 
@@ -317,6 +334,11 @@ dead-lettered.
 The [API reference](docs/api.md) has every route, with its parameters, its
 answers and their error codes. For every route of an administrator, such as the ones
 below, there is also [a command](docs/cli.md#requests-and-scopes) of `codeq`.
+
+A producer or a worker with many tasks uses a gRPC stream. One stream stays open for all
+of them, which costs the server less than a request for each task. The [Go SDK](#go-sdk)
+has a client for each side, and [docs/streams.md](docs/streams.md) is for clients in
+other languages.
 
 ### Give each worker a name
 
@@ -1080,11 +1102,6 @@ the administrative routes above do, with the token that you sign in with. It is 
 default and loads nothing from another server. [docs/console.md](docs/console.md)
 describes the views, the scopes they need and how the page is kept safe.
 
-For high-throughput producers and workers, use the gRPC streaming API — a
-long-lived bidirectional stream amortizes auth and pipelines acks. The
-[Go SDK](#go-sdk) has a client for each side, and [docs/streams.md](docs/streams.md)
-is for clients in other languages.
-
 ## Configuration
 
 The server reads the YAML file that `CODEQ_CONFIG_PATH` names, if it is set,
@@ -1116,7 +1133,7 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 
 # The same with the image, before you upgrade to it:
 docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.yml \
-  ghcr.io/osvaldoandrade/codeq-service:0.7.0 --validate
+  ghcr.io/osvaldoandrade/codeq-service:x.y.z --validate
 ```
 
 It prints the effective configuration, with its secrets masked, and exits with
@@ -1384,18 +1401,12 @@ pkg/                  public packages
   server/             public entry point that runs a server (cmd/server calls it)
   workerclient/       Go client for workers
 deploy/               docker-compose stacks and example configurations
+docs/                 the reference, one document for each subject
 examples/             example applications and integration patterns
 helm/codeq/           Helm chart: a single node or a Raft cluster
+loadtest/             load tests with k6, and how to run the benchmarks
 npm/                  npm distribution wrapper for the codeq CLI
 ```
-
-For high availability, use Raft replication: the
-[Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
-nodes and show what happens when the leader dies, and the
-[Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
-[Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
-nodes while it runs, how to stop one without a break for the clients, how to move the
-leadership, and how to go on when most of the nodes are lost for good.
 
 ## Install the CLI
 
