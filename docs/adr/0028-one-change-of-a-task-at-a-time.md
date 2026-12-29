@@ -57,6 +57,23 @@ holds the lock of the ID its caller chose (ADR 0008). The retirement of a task
 past its absolute deadline has a lock of its own, which every commit of such a
 task passes (ADR 0013).
 
+Retention is the exception to the third rule (#946). What it removes was written
+long ago and is mostly on the disk, and no claim and no result should wait for
+that. So it reads the tasks of a step first, takes their stripes, and then only
+looks whether each of them still has its entry in the finished index (ADR 0020).
+The entry proves that the task is as it was read:
+
+- Every commit that changes or removes a finished task deletes its entry.
+- Only a task that finished in an earlier second is overdue. So one that takes
+  the ID and finishes in the meantime has another entry.
+
+When an entry is gone, the step reads its tasks again, under the stripes.
+
+The entry says nothing about the callbacks of the task (ADR 0026). One can be
+given up, or sent again, while the task and its entry stay. So the step reads
+those that were given up under the stripes, and looks for them only when a task
+has a webhook.
+
 ## Consequences
 
 - An acknowledged result is final, and a task is always in the queue its status
@@ -66,6 +83,11 @@ task passes (ADR 0013).
   every change into the window of every other one and compares the outcome with
   the two serial orders
   (`TestTwoChangesOfATaskEndLikeOneAfterTheOther`); a new change belongs in it.
+- New code that changes a finished task must also delete its entry in the
+  finished index, in the same commit, or retention removes the changed task. What
+  goes with a finished task and can change while the task stays has to be read
+  under the stripes, as its callbacks are. The same test shows both, once the
+  change is in its table.
 - A claim takes the stripe too, although it is the hot path. Without it two
   races remain. The delayed move can reset a task under its new worker when an
   older release left two entries of it, and the nack that returned a task can
@@ -216,5 +238,6 @@ clock of the node that stood still.
 
 - Issue #818 (both cases, with the requests that led to them).
 - Issue #884 (the answers of a leader that stood still).
+- Issue #946 (retention reads before it has the stripes).
 - ADR 0007 and ADR 0009 (the windows this closes).
 - ADR 0015 (refilling a hint queue from the store).

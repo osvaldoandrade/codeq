@@ -129,21 +129,35 @@ func (d *DB) stageForgetCallbacks(b *pebbledb.Batch, t *domain.Task) error {
 	if t.Webhook == "" {
 		return nil
 	}
-	prefix := prefixOutboxFailed(t.TenantID, t.ID)
-	it, err := d.Iter(prefix, prefixUpper(prefix))
+	return d.stageForgetFailed(b, prefixOutboxFailed(t.TenantID, t.ID))
+}
+
+// stageForgetFailed is stageForgetCallbacks for many tasks, which it gets as their
+// prefixes (prefixOutboxFailed).
+func (d *DB) stageForgetFailed(b *pebbledb.Batch, prefixes ...[]byte) error {
+	if len(prefixes) == 0 {
+		return nil
+	}
+	it, err := d.Iter(prefixes[0], prefixUpper(prefixes[0]))
 	if err != nil {
 		return err
 	}
 	defer it.Close()
-	for valid := it.First(); valid; valid = it.Next() {
-		var given callback.Delivery
-		_ = json.Unmarshal(it.Value(), &given) // the content of one that cannot be read goes at its deadline
-		given.ID = string(it.Key()[len(prefix):])
-		if err := errors.Join(b.Delete(it.Key(), nil), stageForgetEvent(b, &given)); err != nil {
+	for _, prefix := range prefixes {
+		it.SetBounds(prefix, prefixUpper(prefix))
+		for valid := it.First(); valid; valid = it.Next() {
+			var given callback.Delivery
+			_ = json.Unmarshal(it.Value(), &given) // the content of one that cannot be read goes at its deadline
+			given.ID = string(it.Key()[len(prefix):])
+			if err := errors.Join(b.Delete(it.Key(), nil), stageForgetEvent(b, &given)); err != nil {
+				return err
+			}
+		}
+		if err := it.Error(); err != nil {
 			return err
 		}
 	}
-	return it.Error()
+	return nil
 }
 
 // sweepContent removes the content of the callbacks whose tasks are past their

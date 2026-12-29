@@ -367,7 +367,7 @@ func TestRetentionWalkGoesThroughEveryQueue(t *testing.T) {
 			}
 		}
 		walk := newRetentionWalk(f.db)
-		walk.budget = budget
+		walk.pace.budget = budget
 		removed, ticks := 0, 0
 		for {
 			res, err := walk.run(ctx, now)
@@ -375,7 +375,7 @@ func TestRetentionWalkGoesThroughEveryQueue(t *testing.T) {
 				t.Fatal(err)
 			}
 			removed += res.done
-			if ticks++; len(walk.queues) == 0 {
+			if ticks++; len(walk.line) == 0 {
 				break
 			}
 			if budget > 0 || ticks > 100_000 {
@@ -507,7 +507,7 @@ func TestWhatHappensToATaskWhileRetentionLooks(t *testing.T) {
 	if err := f.repo.DeleteTask(ctx, deleted.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := f.db.dropOverdue(entries); err != nil || n != 2 {
+	if n, err := f.db.dropOverdue(f.db.leadershipEpoch(), entries); err != nil || n != 2 {
 		t.Fatalf("removed %d, %v; want the two entries of nothing", n, err)
 	}
 	if got := f.stored(t, requeued.ID); got.Status != domain.StatusPending {

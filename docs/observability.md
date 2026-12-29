@@ -158,13 +158,15 @@ leader of a shard begins to go through all its keys, and it looks at 1,000 of th
 second at most: a million take 17 minutes or more. When creates add more than 500 keys
 a second it looks at two for each new one, so that they do not pile up.
 
-What a shard can remove has a limit. The retention reads every finished task once more,
-and it works for 10 seconds in every 30. That is enough for about 14,000 tasks a second
-while they are in memory, and for about 2,500 when they come from a disk that takes
-110 µs for a read. A shard that finishes more than that for days grows without end.
-More memory helps, and so does a shorter retention with which the tasks fit into it.
-More shards help too, but their number is
-[chosen before the first start](upgrading.md#the-data-directory).
+Finished tasks go in steps, for as long as there are any whose retention is over. After
+each step the shard rests twice as long as the step took, so creates and claims have the
+disk to themselves for two thirds of the time. It does not rest while it removes fewer than
+two tasks for each one that finishes.
+
+What a shard can remove has a limit, because it reads every finished task once more. Without
+a rest it is about 3,500 tasks a second when the disk takes 160 µs for a read, and nearly
+8,000 when it takes 80 µs. A shard that finishes more than that for hours keeps finished
+tasks longer than their retention, and it grows.
 
 ## Raft
 
