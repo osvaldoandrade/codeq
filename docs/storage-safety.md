@@ -312,21 +312,30 @@ writes [since its last sync](#when-an-acknowledged-write-is-on-the-disk). Its
 store then holds everything before them, and the leader sends them again.
 
 When the voter cannot rely on the record it applies its log again from the
-newest snapshot, as releases before v0.6.0 did on every start. Until that ends
-the node's reads show older state and, if it is elected, writes wait. This
-happens:
+newest snapshot, as releases before v0.6.0 did on every start. Its store goes
+through older states then. So the node answers reads with `503`
+`leader_unavailable` until it has everything again that its log held at the
+start, and `GET /readyz` says `applying its log again`. If the node is elected,
+writes wait for the same moment. This happens:
 
 - on the first start after an upgrade from a release before v0.6.0;
 - when another release, or this one without Raft, has opened the store since.
   Going back to an older release and coming forward again is safe for this
   reason;
+- when the process was killed at its last start, in the moment in which it
+  opened the store;
 - when a snapshot from the leader had arrived and was not applied yet;
 - when the log does not hold the recorded entry.
+
+A voter that is stopped on the way goes on from there at its next start, and
+answers no reads until it has come to the same entry. A voter needs a leader to
+apply its log, so without one it answers none either.
 
 The server log says what a start did: `raft voter resumed from its store`
 (`event=codeq_raft_resumed`, with `appliedIndex`) or `raft voter applies its
 log again from the newest snapshot` (`event=codeq_raft_replay`, with the
-`reason`).
+`reason`). The end of the second is `raft voter has applied its log again and
+answers reads` (`event=codeq_raft_replayed`).
 
 The record is local to the node. It is in no log entry and in no snapshot, so
 nodes of different releases work together during a rolling upgrade.
@@ -361,16 +370,5 @@ keeps the guard disabled.
 
 ## Metrics
 
-`codeq_storage_data_dir_{total,free}_bytes`, `codeq_storage_data_dir_used_ratio`,
-`codeq_storage_admission_threshold_ratio` (configured),
-`codeq_storage_admission_effective_threshold_ratio` (applied, after snapshot headroom),
-`codeq_storage_snapshot_estimate_bytes`, `codeq_storage_snapshot_disk_bytes`,
-`codeq_raft_snapshot_retain`, `codeq_storage_admission_blocked`,
-`codeq_storage_admission_refused_total`, `codeq_storage_stat_errors_total`,
-`codeq_storage_reserve_bytes`, `codeq_storage_reserve_released_total`,
-`codeq_storage_sync_total{outcome}`, `codeq_storage_sync_duration_seconds`,
-`codeq_pebble_l0_files{shard}`, `codeq_pebble_l0_sublevels{shard}`,
-`codeq_pebble_compaction_debt_bytes{shard}`, `codeq_pebble_disk_usage_bytes{shard}`,
-`codeq_pebble_cache_capacity_bytes{shard}`, `codeq_pebble_memtable_bytes{shard}`,
-`codeq_memory_container_limit_bytes`, `codeq_memory_go_limit_bytes`,
-`codeq_memory_pebble_sizing_floored`, `codeq_memory_pebble_min_safe_limit_bytes`.
+[Disk](observability.md#disk) and [Memory](observability.md#memory) have the metrics about
+what is on this page.

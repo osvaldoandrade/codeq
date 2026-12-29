@@ -4,6 +4,7 @@ package chaos
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +153,9 @@ func TestChaos_PauseLeader(t *testing.T) {
 }
 
 // Every node in turn is shut down with SIGTERM and started again, as a
-// rolling restart does, while clients write.
+// rolling restart does, while clients write. A node that is told to stop hands
+// its shards over before it goes and passes on what still reaches it, so a
+// client that sends a create again after a failure does not fail a second time.
 func TestChaos_RestartLoop(t *testing.T) {
 	runScenario(t, func(s *scenario) {
 		for round := 0; s.running(); round++ {
@@ -162,7 +165,92 @@ func TestChaos_RestartLoop(t *testing.T) {
 			}
 			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
 		}
+		s.expectNoCreateFailedTwice()
 	})
+}
+
+// expectNoCreateFailedTwice requires that no create failed twice in a row. It is
+// for a scenario in which a node only ever leaves in order, one at a time: there
+// is a leader at every moment, and every node that runs can reach it. A node that
+// is down refuses the connection, which sends the client to another node; that it
+// asked a node that was down says nothing about the cluster, so such an attempt is
+// the first failure of a create and never its second.
+func (s *scenario) expectNoCreateFailedTwice() {
+	ops := s.history.Ops()
+	slices.SortStableFunc(ops, func(a, b Op) int { return a.Start.Compare(b.Start) })
+	failed := map[string]*Op{}
+	twice, example := 0, ""
+	for i := range ops {
+		op := &ops[i]
+		if op.Kind != KindCreate || op.Logical == "" {
+			continue
+		}
+		if !op.Outcome.Again() {
+			delete(failed, op.Logical)
+			continue
+		}
+		first := failed[op.Logical]
+		if first == nil {
+			failed[op.Logical] = op
+			continue
+		}
+		if op.Error == connectionRefused {
+			continue
+		}
+		twice++
+		if example == "" {
+			example = fmt.Sprintf("create %s of %s: %d %q from %s at %s, then %d %q from %s at %s",
+				op.Logical, op.Client, first.Status, first.Error, first.Node, stamp(first.Start), op.Status, op.Error, op.Node, stamp(op.Start))
+		}
+	}
+	if twice > 0 {
+		s.problem("%d creates failed twice in a row although no node was lost, only stopped in order; for example %s", twice, example)
+	}
+}
+
+// A node is killed while it starts, several times in a row: in the middle of
+// reading its log, of looking for the leader, of catching up. Each start finds
+// what the one before it left behind. Then the node is let be, and has to come
+// back with everything that the others acknowledged meanwhile.
+func TestChaos_KillBeforeReady(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			node := leader
+			if round%2 == 1 {
+				node = s.pick(s.cluster.Others(leader))
+			}
+			if !s.killWhileItStarts(node) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// killWhileItStarts kills a node, starts it and kills it again two to five times
+// before it can be ready, and then lets it start and catch up.
+func (s *scenario) killWhileItStarts(node string) bool {
+	if !s.inject("kill", node, true, func() error { return s.cluster.Kill(node) }) || !s.settleShards("kill "+node) {
+		return false
+	}
+	for starts := 2 + s.rng.IntN(4); starts > 0; starts-- {
+		// From before it has opened its store to about when it is ready.
+		after := between(s.rng, 10*time.Millisecond, 1500*time.Millisecond)
+		if !s.inject("start-and-kill", fmt.Sprintf("%s after %s", node, after.Round(time.Millisecond)), true, func() error {
+			return s.cluster.StartAndKill(node, after)
+		}) {
+			return false
+		}
+	}
+	finished := s.finishedSoFar()
+	if !s.inject("restart", node, true, func() error { return s.cluster.Restart(node) }) || !s.settleShards("restart "+node) {
+		return false
+	}
+	return s.awaitCaughtUp(node, finished)
 }
 
 // A follower is killed and stays down for seconds while the other two keep

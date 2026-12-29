@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +36,12 @@ const (
 // the leader gives the voters one second to confirm an entry, and on a busy machine
 // one that is well can take longer.
 func (a *api) changeMembers(through []string, method, path string, body any) error {
+	return a.askForMembers(through, method, path, body, false)
+}
+
+// askForMembers is changeMembers. With atRiskIsFinal, an answer that the quorum is
+// at risk is a refusal like any other: the caller knows of a voter that cannot answer.
+func (a *api) askForMembers(through []string, method, path string, body any, atRiskIsFinal bool) error {
 	deadline := time.Now().Add(changeTimeout)
 	for n := 0; ; n++ {
 		id := through[n%len(through)]
@@ -45,7 +50,7 @@ func (a *api) changeMembers(through []string, method, path string, body any) err
 		switch {
 		case got.outcome() == Ack:
 			return nil
-		case got.outcome() == Rejected && got.reason() != quorumAtRisk:
+		case got.outcome() == Rejected && (atRiskIsFinal || got.reason() != quorumAtRisk):
 			return &refusedChange{fmt.Sprintf("%s refuses %s %s: %d %s", id, method, path, got.status, got.body)}
 		case time.Now().After(deadline):
 			return fmt.Errorf("%s %s was not done within %s; the last answer, of %s: %d %s %s", method, path, changeTimeout, id, got.status, got.reason(), got.body)
@@ -62,6 +67,13 @@ func (e *refusedChange) Error() string { return e.reason }
 // RemoveMember takes a node out of the cluster, asking the given others.
 func (a *api) RemoveMember(id string, through []string) error {
 	return a.changeMembers(through, http.MethodDelete, pathMembers+"/"+url.PathEscape(id), nil)
+}
+
+// RemoveNeededMember asks the given nodes to take a node out of a cluster that cannot
+// spare it, because another voter is out of reach. What the cluster says then is that
+// the quorum is at risk, and here that is its answer: asking again would get the same.
+func (a *api) RemoveNeededMember(id string, through []string) error {
+	return a.askForMembers(through, http.MethodDelete, pathMembers+"/"+url.PathEscape(id), nil, true)
 }
 
 // AddMember makes a node a member of the cluster, asking the given others. Each of
@@ -120,7 +132,7 @@ func (c *Cluster) joins(id string) []string {
 func (c *Cluster) StartEmpty(id string, env ...string) error {
 	n := c.nodes[id]
 	n.mark("start with an empty data directory")
-	data := filepath.Join(n.dir, "data")
+	data := n.data()
 	if err := errors.Join(os.RemoveAll(data), os.MkdirAll(data, 0o755)); err != nil {
 		return err
 	}
@@ -158,7 +170,7 @@ func (s *scenario) removeBehindItsBack(node string, rest []string) bool {
 	target := node + " | " + strings.Join(rest, ",")
 	if !s.inject("partition", target, true, func() error {
 		s.cluster.Partition([]string{node}, rest)
-		_, err := s.cluster.WaitLeaderAmong(rest, *flagRecovery)
+		_, err := s.cluster.WaitLeaderAmong(rest, s.electionBound())
 		return err
 	}) || !s.settle("partition "+target) {
 		return false

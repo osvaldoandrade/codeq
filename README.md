@@ -614,7 +614,13 @@ curl http://localhost:8080/v1/codeq/tasks/ws-1.export-42 -H 'Authorization: Bear
 ```
 
 IDs have 1–200 characters from `[A-Za-z0-9._:@+-]` and start with a letter or
-digit. `taskId` is also accepted per item in `POST /tasks/batch` and on the
+digit. If you make one up, let it begin with the time, as a UUID of version 7
+does: the server has
+[less to do](docs/performance.md#ids-that-begin-with-the-time) when tasks of the
+same time lie side by side. The IDs that it makes up itself begin with the time
+too.
+
+`taskId` is also accepted per item in `POST /tasks/batch` and on the
 producer stream. It cannot be combined with `idempotencyKey` or
 `deduplicationKey` (`400`). Together with a
 [`concurrencyKey`](#limit-and-order-the-tasks-of-a-key) it needs a server with a
@@ -747,7 +753,8 @@ from each other. The listing of a follower can therefore miss a topic that was j
 created, still have one that was deleted, and show the policy before a change. When
 that matters, ask the leader of the first shard: `GET /v1/codeq/raft/status` names it
 under `shardIdx` 0. A node that has to load a snapshot first, because it was away for
-long, answers `503` `leader_unavailable` until it has the whole catalog.
+long, or to [apply its log again](docs/storage-safety.md#restart-of-a-raft-voter)
+answers `503` `leader_unavailable` until it has the whole catalog.
 
 ### Publish to several consumers
 

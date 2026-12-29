@@ -361,7 +361,8 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	d.snaps = files.snaps
 	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
-	// open, a crash costs the next start a replay.
+	// open, a crash costs the next start a replay. A caller that opens the store
+	// long before renews the record itself (KeepRecord).
 	if d.start, err = d.comeUp(files); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}

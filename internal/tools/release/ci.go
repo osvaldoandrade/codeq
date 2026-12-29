@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -13,41 +12,6 @@ import (
 // ciWorkflow is the workflow that runs the full test suite. A test holds it to
 // that (workflows_test.go).
 const ciWorkflow = "ci.yml"
-
-// The states and the results that GitHub gives a run and its jobs.
-const (
-	statusCompleted     = "completed"
-	conclusionSuccess   = "success"
-	conclusionCancelled = "cancelled"
-	conclusionSkipped   = "skipped"
-	conclusionStale     = "stale"
-)
-
-// ciRun is a run of the CI workflow.
-type ciRun struct {
-	ID         int64  `json:"id"`
-	Number     int    `json:"run_number"`
-	Event      string `json:"event"`
-	Commit     string `json:"head_sha"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	Page       string `json:"html_url"`
-}
-
-// tested reports whether a run tested, or is testing, exactly this commit. The
-// run of a pull request tests a merge of the commit into its base, and one that
-// was cancelled says nothing.
-func (r *ciRun) tested(commit string) bool {
-	if r.Commit != commit || (r.Event != "push" && r.Event != "workflow_dispatch") {
-		return false
-	}
-	switch r.Conclusion {
-	case conclusionCancelled, conclusionSkipped, conclusionStale:
-		return false
-	default:
-		return true
-	}
-}
 
 // noCI says that CI has no result for a commit.
 type noCI struct{ commit string }
@@ -115,18 +79,17 @@ func (w *ciWatch) expect(ctx context.Context, none *noCI) error {
 	return nil
 }
 
-// lastRun returns the last run of CI that tested a commit.
-func (g *github) lastRun(ctx context.Context, commit string) (*ciRun, error) {
-	var list struct {
-		Runs []ciRun `json:"workflow_runs"`
-	}
-	if err := g.get(ctx, "/actions/workflows/"+ciWorkflow+"/runs?per_page=100&head_sha="+url.QueryEscape(commit), &list); err != nil {
+// lastRun returns the last run of CI that tested, or is testing, a commit. One
+// that was cancelled says nothing.
+func (g *github) lastRun(ctx context.Context, commit string) (*workflowRun, error) {
+	runs, err := g.runsOn(ctx, ciWorkflow, commit, eventPush, eventByHand)
+	if err != nil {
 		return nil, err
 	}
-	var last *ciRun
-	for i := range list.Runs {
-		run := &list.Runs[i]
-		if run.tested(commit) && (last == nil || run.Number > last.Number) {
+	var last *workflowRun
+	for i := range runs {
+		run := &runs[i]
+		if !run.saysNothing() && (last == nil || run.Number > last.Number) {
 			last = run
 		}
 	}
@@ -141,34 +104,15 @@ func (g *github) startCI(ctx context.Context, ref string) error {
 }
 
 // requireGreen fails unless a run and every one of its jobs ended with success.
-// The run alone is not enough: GitHub calls it a success when a job was
-// skipped.
-func (w *ciWatch) requireGreen(ctx context.Context, run *ciRun) error {
-	var list struct {
-		Total int `json:"total_count"`
-		Jobs  []struct {
-			Name       string `json:"name"`
-			Conclusion string `json:"conclusion"`
-		} `json:"jobs"`
-	}
-	if err := w.github.get(ctx, fmt.Sprintf("/actions/runs/%d/jobs?filter=latest&per_page=100", run.ID), &list); err != nil {
+func (w *ciWatch) requireGreen(ctx context.Context, run *workflowRun) error {
+	jobs, problems, err := w.github.jobsOf(ctx, run, "CI")
+	if err != nil {
 		return err
-	}
-	if list.Total != len(list.Jobs) || list.Total == 0 {
-		return fmt.Errorf("the CI run has %d jobs, and GitHub listed %d of them: %s", list.Total, len(list.Jobs), run.Page)
-	}
-	names := make([]string, 0, len(list.Jobs))
-	var problems []error
-	for _, job := range list.Jobs {
-		names = append(names, job.Name)
-		if job.Conclusion != conclusionSuccess {
-			problems = append(problems, fmt.Errorf("the CI job %q ended with %q", job.Name, job.Conclusion))
-		}
 	}
 	if run.Conclusion != conclusionSuccess || len(problems) > 0 {
 		problems = append(problems, fmt.Errorf("CI is not green on commit %s, its result is %q: %s", run.Commit, run.Conclusion, run.Page))
 		return errors.Join(problems...)
 	}
-	fmt.Fprintf(w.log, "CI is green on commit %s (%s): %s\n", run.Commit, strings.Join(names, ", "), run.Page)
+	fmt.Fprintf(w.log, "CI is green on commit %s (%s): %s\n", run.Commit, strings.Join(jobs, ", "), run.Page)
 	return nil
 }

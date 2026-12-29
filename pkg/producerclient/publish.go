@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
@@ -88,7 +86,7 @@ func (c *Client) Publish(ctx context.Context, req PublishRequest) (Published, er
 		req.Payload = []byte("{}")
 	}
 	if req.MessageID == "" {
-		req.MessageID = uuid.NewString()
+		req.MessageID = remote.NewID()
 	}
 	if err := req.check(); err != nil {
 		return Published{}, named(err)

@@ -157,7 +157,7 @@ func parseFragment(name, content string) (fragment, error) {
 	if err != nil {
 		return fragment{}, &invalidFragment{file: name, reason: "the issue number is out of range"}
 	}
-	lines, reason := parseBullets(content)
+	lines, reason := parseBullets(splitLines(content), 1)
 	if reason == "" {
 		reason = checkLinks(content)
 	}
@@ -167,11 +167,10 @@ func parseFragment(name, content string) (fragment, error) {
 	return fragment{file: name, category: match[1], issue: issue, lines: lines}, nil
 }
 
-// parseBullets returns the lines of a fragment without the blank lines around
-// them, or the reason they are not a list of bullets. The first problem is
-// enough: one message for each bad file.
-func parseBullets(content string) (lines []string, reason string) {
-	all := splitLines(content)
+// parseBullets returns lines without the blank ones around them, or the reason
+// they are not a list of bullets. The first problem is enough: one message for
+// each bad file. The first line has the given number in its file.
+func parseBullets(all []string, number int) (lines []string, reason string) {
 	first, last := -1, -1
 	for i, line := range all {
 		// Trailing spaces go: a line of spaces is a blank line, and none
@@ -184,9 +183,9 @@ func parseBullets(content string) (lines []string, reason string) {
 		bullet := strings.HasPrefix(line, "- ")
 		switch {
 		case first < 0 && !bullet:
-			return nil, fmt.Sprintf(`line %d does not start a bullet with "- "`, i+1)
+			return nil, fmt.Sprintf(`line %d does not start a bullet with "- "`, number+i)
 		case !bullet && !strings.HasPrefix(line, "  "):
-			return nil, fmt.Sprintf(`line %d is neither a bullet ("- " and text) nor its continuation (two spaces and text)`, i+1)
+			return nil, fmt.Sprintf(`line %d is neither a bullet ("- " and text) nor its continuation (two spaces and text)`, number+i)
 		case first < 0:
 			first = i
 		}

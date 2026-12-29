@@ -25,7 +25,7 @@ func syncRuntime(t *testing.T, pc pebbleConfig) (*pebbleRuntime, *bytes.Buffer) 
 	pc.Path, pc.NumShards = t.TempDir(), 2
 	var logs bytes.Buffer
 	rt := &pebbleRuntime{cfg: &config.Config{}, pc: pc, logger: slog.New(slog.NewJSONHandler(&logs, nil))}
-	dbs, err := openPebbleShards(pc, pebblestore.Options{}, openedDirectory(t, pc.Path, pc.NumShards))
+	dbs, err := openPebbleShards(pc, pebblestore.Options{}, openedDirectory(t, pc.Path, pc.NumShards), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestARaftNodeWaitsForTheDiskUnlessToldNotTo(t *testing.T) {
 			if err := rt.openDataDirectory(); err != nil {
 				t.Fatal(err)
 			}
-			if rt.dbs, err = openPebbleShards(pc, testSizing(), rt.dataDir); err != nil {
+			if rt.dbs, err = openPebbleShards(pc, testSizing(), rt.dataDir, cfg.Raft.Enabled); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(rt.closeAfterFailure)

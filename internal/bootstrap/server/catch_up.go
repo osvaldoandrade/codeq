@@ -42,17 +42,18 @@ func newCatchUp(nodes []*raftpkg.DB) *catchUp {
 	return c
 }
 
-// check returns what this node lacks, or nil. A snapshot that replaces the state of
-// a shard counts at any time, because nobody can read the shard here then.
+// check returns what this node lacks, or nil. While a snapshot replaces the state of a
+// shard or the log is applied to it again, that counts at any time, because nobody can
+// read the shard here then.
 func (c *catchUp) check(context.Context) error {
 	done := c.done.Load()
 	var lacks []string
 	for shard, r := range c.replicas {
 		entries, err := r.Behind()
-		loading := (*raftpkg.SnapshotLoadingError)(nil)
+		unfinished := (*raftpkg.UnfinishedError)(nil)
 		switch {
-		case errors.As(err, &loading):
-			lacks = append(lacks, fmt.Sprintf("shard %d: loading a snapshot", shard))
+		case errors.As(err, &unfinished):
+			lacks = append(lacks, fmt.Sprintf("shard %d: %s", shard, unfinished.Doing()))
 		case done:
 		case err != nil:
 			lacks = append(lacks, fmt.Sprintf("shard %d: %v", shard, err))

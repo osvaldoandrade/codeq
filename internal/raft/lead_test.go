@@ -2,6 +2,7 @@ package raft
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -186,8 +187,8 @@ func (d *DB) expectLoading(t *testing.T, when string) {
 	_, err := d.View()
 	_, behind := d.Behind()
 	for _, err := range []error{err, behind} {
-		loading := (*SnapshotLoadingError)(nil)
-		if !errors.As(err, &loading) || !errors.Is(err, domain.ErrLeaderUnavailable) {
+		unfinished := (*UnfinishedError)(nil)
+		if !errors.As(err, &unfinished) || unfinished.Replaying || !errors.Is(err, domain.ErrLeaderUnavailable) {
 			t.Errorf("%s: %v, want that a snapshot is being loaded", when, err)
 		}
 	}
@@ -198,7 +199,6 @@ func (d *DB) expectLoading(t *testing.T, when string) {
 func TestAStateIsUnfinishedWhileASnapshotIsLoaded(t *testing.T) {
 	n, h := ranNode(t, false, true)
 	defer n.close(t)
-	n.append(t, h[20:]...)
 	d := &DB{fsm: n.fsm}
 	before := d.expectWhole(t, "after 20 entries")
 	loads, told := 0, 0
@@ -211,7 +211,10 @@ func TestAStateIsUnfinishedWhileASnapshotIsLoaded(t *testing.T) {
 		d.expectWhole(t, "when somebody is told of a change")
 	}
 
-	whole := n.snaps.done[0]
+	if err := n.keepSnapshot(26, 2, h[:26].snapshotAt(t)); err != nil {
+		t.Fatal(err)
+	}
+	whole := n.snaps.done[1]
 	half := &memSnapshot{meta: whole.meta, store: n.snaps}
 	half.content.Write(whole.content.Bytes()[:whole.content.Len()-20])
 	n.snaps.done = []*memSnapshot{half}
@@ -222,6 +225,8 @@ func TestAStateIsUnfinishedWhileASnapshotIsLoaded(t *testing.T) {
 	if err := n.fsm.Restore(rc); err == nil {
 		t.Fatal("half a snapshot was restored")
 	}
+	// The next leader still has the entries that this one had cut from its log.
+	n.append(t, h[20:24]...)
 	n.commit(t, 24)
 	d.expectLoading(t, "with entries on top of half a snapshot")
 	if _, err := n.fsm.Snapshot(); !errors.Is(err, errUnfinished) {
@@ -238,23 +243,74 @@ func TestAStateIsUnfinishedWhileASnapshotIsLoaded(t *testing.T) {
 	}
 }
 
-// The state is unfinished as well while a node builds it again, because the log has
-// lost an entry that the store holds.
-func TestAStateIsUnfinishedWhileItIsBuiltAgain(t *testing.T) {
+// A snapshot of the leader can break off while the node applies its log again. What is
+// left is half a state, and the entry that the node waited for does not make it whole.
+func TestHalfASnapshotEndsNoReplay(t *testing.T) {
 	n, h := ranNode(t, false, true)
-	defer n.close(t)
-	n.reopen(t)
+	defer func() { n.close(t) }()
+	n.append(t, h[20:24]...)
+	n.openAnew(t)
 	n.begin(t)
+	n.commit(t, 14)
+	n.expectReplaying(t, "before the snapshot")
 	d := &DB{fsm: n.fsm}
-	before, loads, told := d.expectWhole(t, "after the start"), 0, 0
-	n.fsm.beforeLoad = func() {
-		loads++
-		d.expectLoading(t, "with an empty store")
+
+	if err := n.keepSnapshot(26, 2, h[:26].snapshotAt(t)); err != nil {
+		t.Fatal(err)
 	}
-	n.fsm.applied = func([]byte) { told++ }
-	n.append(t, h[:15].extend(3, 1)...) // the entries from 16 on are others now
-	if after := d.expectWhole(t, "when it is built again"); after == before || loads != 1 || told != 1 {
-		t.Errorf("view %d, before it %d; %d loads, and %d changes were told, want 1 and 1", after, before, loads, told)
+	whole := n.snaps.done[1]
+	half := &memSnapshot{meta: whole.meta, store: n.snaps}
+	half.content.Write(whole.content.Bytes()[:whole.content.Len()-20])
+	n.snaps.done = []*memSnapshot{half}
+	_, rc, err := n.snaps.Open(half.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.fsm.Restore(rc); err == nil {
+		t.Fatal("half a snapshot was restored")
+	}
+	d.expectLoading(t, "with half a snapshot")
+	n.commit(t, 24) // the last write that the node had
+	d.expectLoading(t, "with the rest of the log on top of half a snapshot")
+	if _, err := n.fsm.Snapshot(); !errors.Is(err, errUnfinished) {
+		t.Errorf("a snapshot of half a state: %v", err)
+	}
+
+	n.snaps.done = []*memSnapshot{whole}
+	n.install(t)
+	d.expectWhole(t, "with the snapshot")
+	requireState(t, n.store.DB(), h.after(t, 26), "with the snapshot")
+}
+
+// The state is unfinished as well while a node builds it again, because the log has
+// lost an entry that the store holds. It had the entries before that one, and Raft
+// hands over some of them after the snapshot is loaded.
+func TestAStateIsUnfinishedWhileItIsBuiltAgain(t *testing.T) {
+	for _, reached := range []uint64{10, 13, 15} {
+		t.Run(fmt.Sprintf("%d handed over", reached), func(t *testing.T) {
+			n, h := ranNode(t, false, true)
+			defer n.close(t)
+			n.reopen(t)
+			n.begin(t)
+			n.commit(t, reached)
+			d := &DB{fsm: n.fsm}
+			before, loads, told := d.expectWhole(t, "after the start"), 0, 0
+			n.fsm.beforeLoad = func() {
+				loads++
+				d.expectLoading(t, "with an empty store")
+			}
+			n.fsm.applied = func([]byte) { told++ }
+			agreed := h[:15].extend(3, 1)
+			n.append(t, agreed...) // the entries from 16 on are others now
+			for i := reached + 1; i <= 15; i++ {
+				n.expectReplaying(t, fmt.Sprintf("before entry %d", i))
+				n.commit(t, i)
+			}
+			if after := d.expectWhole(t, "when it is built again"); after == before || loads != 1 || told != 1 {
+				t.Errorf("view %d, before it %d; %d loads, and %d changes were told, want 1 and 1", after, before, loads, told)
+			}
+			requireState(t, n.store.DB(), agreed.after(t, 15), "when it is built again")
+		})
 	}
 }
 

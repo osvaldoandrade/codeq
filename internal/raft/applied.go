@@ -57,11 +57,24 @@ import (
 //
 // A record that fails any of these is dropped, and the start is the one every
 // voter made before: the newest snapshot, then the log.
+//
+// # Reads during a replay
+//
+// Such a start takes the state back. At first it is the one of the snapshot, or
+// without a snapshot a mix of the newest one and of the first entries of the log.
+// This node has answered reads from a later one. So it answers none before it has
+// everything again that it had (fsm.through, DB.View). What it had is in its log,
+// because Raft stores an entry before it applies it: the node waits for the last
+// write in the log at the start, or for an earlier one when the leader replaces the
+// end of the log. The record names that write too, for a node that is stopped in the
+// middle of a replay. The next start resumes there, and waits for it as well.
 var appliedKey = []byte("raft/applied")
 
 const (
-	appliedRecordV1   = byte(1)
-	appliedRecordSize = 1 + 3*8
+	appliedRecordV1 = byte(1)
+	// appliedRecordV2 is the format while the log is applied again. Releases before
+	// v0.9.0 take it for no record. That is right: they apply the log again too.
+	appliedRecordV2 = byte(2)
 	// appliedRecordRoom is what the record adds to a batch: the key, the
 	// value and their lengths. Reserving it keeps Pebble from growing, and so
 	// copying, the batch of every entry.
@@ -75,23 +88,55 @@ type entryID struct{ index, term uint64 }
 type appliedRecord struct {
 	last   entryID
 	opener uint64 // mark of the open that wrote the record
+	// through is the last write that the state had before the log was applied to it
+	// again, while it lacks that one. Otherwise it is zero.
+	through uint64
 }
 
 func (r appliedRecord) encode() []byte {
-	out := make([]byte, 1, appliedRecordSize)
-	out[0] = appliedRecordV1
-	out = binary.BigEndian.AppendUint64(out, r.last.index)
-	out = binary.BigEndian.AppendUint64(out, r.last.term)
-	return binary.BigEndian.AppendUint64(out, r.opener)
+	numbers, format := []uint64{r.last.index, r.last.term, r.opener}, appliedRecordV1
+	if r.through != 0 {
+		numbers, format = append(numbers, r.through), appliedRecordV2
+	}
+	out := make([]byte, 1, 1+8*len(numbers))
+	out[0] = format
+	for _, n := range numbers {
+		out = binary.BigEndian.AppendUint64(out, n)
+	}
+	return out
 }
 
 func decodeAppliedRecord(value []byte) (appliedRecord, bool) {
-	if len(value) != appliedRecordSize || value[0] != appliedRecordV1 {
+	number := func(i int) uint64 { return binary.BigEndian.Uint64(value[1+8*i:]) }
+	var r appliedRecord
+	switch {
+	case len(value) == 1+3*8 && value[0] == appliedRecordV1:
+	case len(value) == 1+4*8 && value[0] == appliedRecordV2:
+		r.through = number(3)
+	default:
 		return appliedRecord{}, false
 	}
-	number := func(i int) uint64 { return binary.BigEndian.Uint64(value[1+8*i:]) }
-	r := appliedRecord{last: entryID{index: number(0), term: number(1)}, opener: number(2)}
+	r.last, r.opener = entryID{index: number(0), term: number(1)}, number(2)
 	return r, r.last.index != 0
+}
+
+// KeepRecord carries the record of a store over to this open of it. The server calls
+// it as soon as a store is open that Raft is going to run on, and opens the group
+// later. A process that is killed in between leaves a record that this build vouches
+// for. Without it, the record would look as if another build had opened the store
+// (appliedKey, 3), and the next start would apply the whole log again.
+//
+// A record that does not count is left for the start of the group, which drops it.
+func KeepRecord(store *pebbledb.DB, marks storeopen.Marks) error {
+	record, recorded, err := readRecord(store)
+	if err != nil || !recorded || marks.Previous == 0 || record.opener != marks.Previous {
+		return err
+	}
+	record.opener = marks.Current
+	if err := store.Set(appliedKey, record.encode(), pebbledb.Sync); err != nil {
+		return fmt.Errorf("renew applied record: %w", err)
+	}
+	return nil
 }
 
 // StartPoint tells how the state machine of a voter came up.
@@ -143,14 +188,36 @@ func (f *fsm) start(marks storeopen.Marks) (StartPoint, error) {
 		}
 		return f.replayPoint(snapshot, replay)
 	}
-	record.opener = marks.Current
-	if err := f.writer.Set(appliedKey, record.encode()); err != nil {
-		return StartPoint{}, fmt.Errorf("renew applied record: %w", err)
+	if err := f.takeUp(record); err != nil {
+		return StartPoint{}, err
 	}
 	if record.last.index > snapshot.index {
 		f.resume = record.last
 	}
 	return StartPoint{Resumed: record.last.index, Snapshot: snapshot.index}, nil
+}
+
+// takeUp goes on from a record that describes the state. If it was written during a
+// replay, the state is as far back as that had come.
+func (f *fsm) takeUp(record appliedRecord) error {
+	last, err := f.log.LastIndex()
+	if err != nil {
+		return fmt.Errorf("last log entry: %w", err)
+	}
+	// The end of the log can have been replaced since.
+	through, err := f.lastWrite(record.last.index, min(record.through, last))
+	if err != nil {
+		return err
+	}
+	f.goBack(through)
+	renewed := appliedRecord{last: record.last, opener: f.opener, through: through}
+	if renewed == record {
+		return nil
+	}
+	if err := f.writer.Set(appliedKey, renewed.encode()); err != nil {
+		return fmt.Errorf("renew applied record: %w", err)
+	}
+	return nil
 }
 
 // replayPoint describes a start that does not resume. A voter without a log
@@ -163,7 +230,54 @@ func (f *fsm) replayPoint(snapshot entryID, why string) (StartPoint, error) {
 	if last == 0 && snapshot.index == 0 {
 		return StartPoint{}, nil
 	}
+	through, err := f.lastWriteBehind(snapshot)
+	if err != nil {
+		return StartPoint{}, err
+	}
+	f.goBack(through)
 	return StartPoint{Snapshot: snapshot.index, Replay: why}, nil
+}
+
+// lastWriteBehind returns the last entry with writes in the log behind a snapshot, or
+// zero when there is none. If the log has another entry in the place of the last one
+// in the snapshot, the leader replaces what follows it, and it counts for nothing.
+func (f *fsm) lastWriteBehind(snapshot entryID) (uint64, error) {
+	last, err := f.log.LastIndex()
+	if err != nil {
+		return 0, fmt.Errorf("last log entry: %w", err)
+	}
+	if last <= snapshot.index {
+		return 0, nil
+	}
+	var entry hraft.Log
+	err = f.log.GetLog(snapshot.index, &entry)
+	switch {
+	case errors.Is(err, hraft.ErrLogNotFound): // the log begins behind the snapshot
+	case err != nil:
+		return 0, fmt.Errorf("log entry %d: %w", snapshot.index, err)
+	case entry.Term != snapshot.term:
+		return 0, nil
+	}
+	return f.lastWrite(snapshot.index, last)
+}
+
+// lastWrite returns the last entry with writes in the log after one entry, up to and
+// including another, or zero when there is none.
+func (f *fsm) lastWrite(after, through uint64) (uint64, error) {
+	for index := through; index > after; index-- {
+		var entry hraft.Log
+		err := f.log.GetLog(index, &entry)
+		if errors.Is(err, hraft.ErrLogNotFound) {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("log entry %d: %w", index, err)
+		}
+		if hasWrites(&entry) {
+			return index, nil
+		}
+	}
+	return 0, nil
 }
 
 // whyReplay returns why the record does not describe the state, or "" when it
@@ -246,7 +360,7 @@ func (f *fsm) holds(entry *hraft.Log) bool {
 		f.resume = entryID{}
 		return true
 	}
-	f.rebuild("an entry was replaced")
+	f.rebuild("an entry was replaced", entry.Index)
 	return false
 }
 
@@ -260,11 +374,24 @@ func (f *fsm) holds(entry *hraft.Log) bool {
 // built again now, as a start without a record would have done. If they were
 // handed over in this run, nothing can take them back while Raft runs; the
 // record goes, so that the next start builds the state again.
+//
+// While the log is applied again, reads do not wait for an entry that is dropped.
 func (f *fsm) cutLog(from, handedOver uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.resume.index != 0 && from <= f.resume.index {
-		f.rebuild("the leader's log replaces them")
+		f.rebuild("the leader's log replaces them", from)
+	}
+	if f.through.Load() >= from {
+		through, err := f.lastWrite(max(f.reached.Load(), f.resume.index), from-1)
+		switch {
+		case err != nil:
+			return err
+		case through == 0:
+			f.finish()
+		default:
+			f.through.Store(through)
+		}
 	}
 	if from > handedOver {
 		return nil
@@ -278,42 +405,50 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 
 // rebuild replaces the state by what the newest snapshot and the log say, up
 // to the last entry Raft has handed over: the start every voter made before
-// the record existed. It only runs while the state machine resumes, when no
-// snapshot is taken and the log after the newest one is complete. The caller
-// holds f.mu.
+// the record existed. The entries from index from on are the ones that were
+// lost. It only runs while the state machine resumes, when no snapshot is taken
+// and the log after the newest one is complete. The caller holds f.mu.
 //
 // If the snapshot or the log cannot be read the voter stops, as Raft does
 // when its log fails it. The record is gone by then, so the next start does
 // not come back to this place: it begins from a snapshot, the newest one Raft
 // can read.
-func (f *fsm) rebuild(why string) {
+func (f *fsm) rebuild(why string, from uint64) {
 	f.logger.Warn("raft: the store holds log entries that the cluster has lost; building it again from the newest snapshot and the log",
 		"appliedIndex", f.resume.index, "reason", why)
-	if err := f.replay(f.reached.Load()); err != nil {
+	if err := f.replay(f.reached.Load(), from-1); err != nil {
 		panic(fmt.Errorf("raft: cannot build the state again: %w", err))
 	}
 }
 
 // replay empties the state, restores the newest snapshot and applies the log
-// after it, up to and including entry through.
-func (f *fsm) replay(through uint64) error {
+// after it, up to and including entry handed. The state had the entries up to
+// had, and Raft hands over the rest of those.
+func (f *fsm) replay(handed, had uint64) error {
 	if err := f.clear(); err != nil {
 		return err
 	}
-	next, err := f.restoreNewest()
+	snapshot, err := f.restoreNewest()
 	if err != nil {
 		return err
 	}
-	for next <= through {
+	through, err := f.lastWrite(snapshot, had)
+	if err != nil {
+		return err
+	}
+	f.through.Store(through)
+	for next := snapshot + 1; next <= handed; {
 		var entries []*hraft.Log
-		entries, next, err = f.readLog(next, through)
+		entries, next, err = f.readLog(next, handed)
 		// What was read is applied first, so that the record says how far the
 		// state has come.
 		if err := errors.Join(errors.Join(f.apply(entries)...), err); err != nil {
 			return err
 		}
 	}
-	f.finish()
+	if through <= f.reached.Load() {
+		f.finish()
+	}
 	return nil
 }
 
@@ -338,8 +473,8 @@ func (f *fsm) readLog(from, through uint64) (entries []*hraft.Log, next uint64, 
 	return entries, next, nil
 }
 
-// restoreNewest loads the newest snapshot into the empty state, if there is
-// one, and returns the first entry after it.
+// restoreNewest loads the newest snapshot into the empty state and returns the
+// entry it was taken at, or zero when there is none.
 func (f *fsm) restoreNewest() (uint64, error) {
 	snapshots, err := f.snapshots.List()
 	if err != nil {
@@ -347,12 +482,12 @@ func (f *fsm) restoreNewest() (uint64, error) {
 	}
 	if len(snapshots) == 0 {
 		f.recording.Store(f.opener != 0)
-		return 1, nil
+		return 0, nil
 	}
 	_, source, err := f.snapshots.Open(snapshots[0].ID)
 	if err != nil {
 		return 0, fmt.Errorf("open snapshot: %w", err)
 	}
 	defer source.Close()
-	return snapshots[0].Index + 1, f.restore(source, snapshots[0].Index)
+	return snapshots[0].Index, f.restore(source, snapshots[0].Index)
 }

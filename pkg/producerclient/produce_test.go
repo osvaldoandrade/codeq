@@ -8,10 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
+
+// inOrder reports whether an ID begins with the time, as a UUID of version 7 does.
+func inOrder(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.Version() == 7
+}
 
 // A create can be sent again under a key that the client adds when the request has none.
 func TestTheKeyOfACreate(t *testing.T) {
@@ -32,10 +39,10 @@ func TestTheKeyOfACreate(t *testing.T) {
 		if one.err != nil {
 			t.Errorf("%s: %v", name, one.err)
 		}
-		if chosen := one.TaskID != c.req.TaskID; chosen != c.taskID || chosen && (one.TaskID == other.TaskID || !domain.ValidTaskID(one.TaskID)) {
+		if chosen := one.TaskID != c.req.TaskID; chosen != c.taskID || chosen && (one.TaskID == other.TaskID || !inOrder(one.TaskID)) {
 			t.Errorf("%s: the IDs of two tasks are %q and %q", name, one.TaskID, other.TaskID)
 		}
-		if chosen := one.IdempotencyKey != c.req.IdempotencyKey; chosen != c.idemKey || chosen && one.IdempotencyKey == other.IdempotencyKey {
+		if chosen := one.IdempotencyKey != c.req.IdempotencyKey; chosen != c.idemKey || chosen && (one.IdempotencyKey == other.IdempotencyKey || !inOrder(one.IdempotencyKey)) {
 			t.Errorf("%s: the keys of two tasks are %q and %q", name, one.IdempotencyKey, other.IdempotencyKey)
 		}
 	}

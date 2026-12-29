@@ -69,7 +69,7 @@ func TestPublishGivesTheStoreAWholeMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := uuid.Parse(out.MessageID); err != nil {
+	if id, err := uuid.Parse(out.MessageID); err != nil || id.Version() != 7 {
 		t.Fatalf("a message without an ID gets %q", out.MessageID)
 	}
 	want := m

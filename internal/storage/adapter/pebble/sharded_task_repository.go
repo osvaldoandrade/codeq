@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -70,8 +68,8 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 }
 
 // shardOf returns which of the shards has the given key (task ID or any
-// stable string). FNV-1a 64-bit is cheap and uniform — task IDs are
-// UUID v4 strings, so any decent hash gives near-uniform balance.
+// stable string). FNV-1a 64-bit is cheap and uniform. The IDs of tasks that are
+// created together begin alike, and the random end of each spreads them evenly.
 func shardOf(key string, shards int) int {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key))
@@ -150,7 +148,7 @@ func (s *ShardedTaskRepository) newID(c *coretask.Create) string {
 	case c.DeduplicationKey != "":
 		return s.idOnShard(s.shardOf(string(KeyDedupe(c.Command, c.TenantID, c.DeduplicationKey))))
 	default:
-		return uuid.NewString()
+		return coretask.NewID()
 	}
 }
 
@@ -183,14 +181,14 @@ func (s *ShardedTaskRepository) shardOfKey(cmd domain.Command, tenantID, concurr
 	return s.shardOf(queue.tenant + "/" + string(queue.cmd) + "/" + concurrencyKey)
 }
 
-// idOnShard returns a fresh UUID owned by shard idx. It keeps the invariant that
+// idOnShard returns a new ID owned by shard idx. It keeps the invariant that
 // every key of a task lives on shardOf(task ID). With N shards it takes N draws
 // on average, and it does not give up, because a task on another shard than the
 // rest of its concurrency key would get past the limit of that key.
 func (s *ShardedTaskRepository) idOnShard(idx int) string {
-	id := uuid.NewString()
+	id := coretask.NewID()
 	for s.shardOf(id) != idx {
-		id = uuid.NewString()
+		id = coretask.NewID()
 	}
 	return id
 }

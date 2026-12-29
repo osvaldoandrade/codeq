@@ -61,7 +61,7 @@ func startStores(t *testing.T, path string, numShards int, change func(*config.C
 	if err := rt.openDataDirectory(); err != nil {
 		return log.String(), err
 	}
-	dbs, err := openPebbleShards(rt.pc, testSizing(), rt.dataDir)
+	dbs, err := openPebbleShards(rt.pc, testSizing(), rt.dataDir, cfg.Raft.Enabled)
 	if err != nil {
 		return log.String(), err
 	}

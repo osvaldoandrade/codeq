@@ -23,6 +23,8 @@ var (
 	flagKeep      = flag.Bool("chaos.keep", false, "keep the working files of scenarios that pass")
 	flagRate      = flag.Int("chaos.rate", 300, "most requests per second the harness sends, all clients together (0: no limit)")
 	flagLatency   = flag.Duration("chaos.latency", 5*time.Millisecond, "delay of every link between two nodes, in each direction, when no fault is injected")
+	flagReport    = flag.String("chaos.report", "", "file that gets a row of a Markdown table for every scenario: its seed, how long it injected faults, operations, tasks, faults and how it ended")
+	flagVolumes   = flag.String("chaos.volumes", "", "three directories, each the mount point of a small volume of its own, separated by commas: the data directories of the scenarios that fill a disk, which are skipped without them")
 )
 
 // serverPackage is what the harness builds and runs as a node.

@@ -110,12 +110,7 @@ topics, existing valid retries and retirement are unaffected. Dimension it from
 batch size, acceptance rate, retention, metadata and the 48-hour replay window.
 Increasing it never authorizes additional infrastructure automatically.
 
-Metrics (only the configured bounded shard label):
-
-- `codeq_absolute_identity_usage`
-- `codeq_absolute_identity_capacity`
-- `codeq_absolute_identity_refused_total`
-- `codeq_absolute_expired_purged_total`
+[Tasks with a deadline](observability.md#tasks-with-a-deadline) has the metrics.
 
 ## Local integration with synthetic JWT/JWKS
 

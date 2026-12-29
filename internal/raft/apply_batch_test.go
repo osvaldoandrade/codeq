@@ -227,7 +227,7 @@ func TestEntriesShareACommitUpToASize(t *testing.T) {
 			// A state that is built again takes the same way.
 			commits, found = nil, "nothing yet"
 			n.fsm.mu.Lock()
-			err := n.fsm.replay(last)
+			err := n.fsm.replay(last, last)
 			n.fsm.mu.Unlock()
 			if err != nil || !slices.Equal(commits, c.want) {
 				t.Errorf("built again with commits of %v entries, error %v, want %v", commits, err, c.want)

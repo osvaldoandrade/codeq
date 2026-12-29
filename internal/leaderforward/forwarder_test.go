@@ -767,7 +767,7 @@ func TestForwardedPublishHasAMessageID(t *testing.T) {
 	for _, body := range []string{`{"payload":{"n":1.50,"messageId":"inner"}}`, `{"payload":{"n":1.50,"messageId":"inner"},"messageId":""}`, `{"MESSAGEID":null,"payload":{"n":1.50,"messageId":"inner"}}`} {
 		got := forwarded(body)
 		id := messageOf(t, got)
-		if _, err := uuid.Parse(id); err != nil || ids[id] {
+		if parsed, err := uuid.Parse(id); err != nil || parsed.Version() != 7 || ids[id] {
 			t.Errorf("%s got the ID %q", body, id)
 		}
 		ids[id] = true
