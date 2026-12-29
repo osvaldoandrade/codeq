@@ -34,13 +34,6 @@ const (
 	// of failed tasks lie between the ones of completed tasks, which mostly go
 	// at another time.
 	retentionScan = 10_000
-	// retentionBudget bounds the time of one walk of the reaper. A walk that
-	// runs out of it goes on with the next tick where it stopped.
-	retentionBudget = 10 * time.Second
-	// retentionRestart is how long a walk trusts what it remembers. The next
-	// one then looks at everything again. That is one pass over the entries
-	// of tasks that are still kept, and one to find the old commands.
-	retentionRestart = time.Hour
 )
 
 // indexesRetention reports whether finished tasks go by the finished index.
@@ -122,74 +115,98 @@ func namesBelow(it *pebbledb.Iterator, path string) []string {
 
 // ---------- what is over ----------
 
-// overdue is the part of the finished tasks of a queue in which the ones of one
-// kind have been kept long enough.
-type overdue struct {
-	queue      queueEntries
-	failed     bool
-	start, end []byte
+// finishedPart is a part of the finished tasks of a queue: the failed ones, or the
+// others. The policy of the queue keeps all the tasks of a part for the same time.
+type finishedPart struct {
+	queue  queueEntries
+	failed bool
 }
 
-// overdueAt returns what is over at the given time, for the failed tasks of a
-// queue and for the others. A task that finished within a second is kept
-// through that second of its last day.
-func overdueAt(queue queueEntries, policy queuetopic.Policy, at time.Time) []overdue {
-	start, _ := queue.bounds()
-	before := func(keepSeconds int) []byte {
-		until := unixSeconds(at.Add(-time.Duration(keepSeconds) * time.Second))
-		return append(bytes.Clone(start), be8(until)...)
+// partsOf returns both parts of a queue.
+func partsOf(queue queueEntries) []finishedPart {
+	return []finishedPart{{queue: queue}, {queue: queue, failed: true}}
+}
+
+// overdue is what has been kept long enough of a part: its tasks among the entries
+// from start to end.
+type overdue struct {
+	finishedPart
+	keep       time.Duration
+	start, end []byte
+	// looked is how many entries scan has passed, and since from when on the first
+	// task that it found should have been gone.
+	looked int
+	since  time.Time
+}
+
+// overdueAt returns what is over at the given time. A task that finished within a
+// second is kept through that second of its last day.
+func (p finishedPart) overdueAt(policy queuetopic.Policy, at time.Time) overdue {
+	keep := time.Duration(policy.RetentionSeconds) * time.Second
+	if p.failed {
+		keep = time.Duration(policy.DLQRetentionSeconds) * time.Second
 	}
-	return []overdue{
-		{queue: queue, start: start, end: before(policy.RetentionSeconds)},
-		{queue: queue, start: start, end: before(policy.DLQRetentionSeconds), failed: true},
-	}
+	start, _ := p.queue.bounds()
+	return overdue{finishedPart: p, keep: keep, start: start, end: append(bytes.Clone(start), be8(unixSeconds(at.Add(-keep)))...)}
 }
 
 // left reports whether the part has not been looked at to its end.
 func (o *overdue) left() bool { return bytes.Compare(o.start, o.end) < 0 }
 
-// drop removes up to limit tasks of the part and moves its start behind them.
-func (o *overdue) drop(limit int) (int, error) {
-	entries, rest, err := o.scan(limit)
-	if err != nil {
-		return 0, err
-	}
-	dropped, err := o.queue.db.dropOverdue(entries)
-	if err == nil {
-		o.start = rest
-	}
-	return dropped, err
-}
-
-// scan returns up to limit entries of the part and where to go on.
-func (o *overdue) scan(limit int) (entries [][]byte, rest []byte, err error) {
+// scan returns up to limit entries of the part, the oldest first, and moves its start
+// behind what it looked at.
+func (o *overdue) scan(limit int) (entries [][]byte, err error) {
 	it, err := o.queue.db.Iter(o.start, o.end)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer it.Close()
-	looked := 0
+	o.looked = 0
 	for valid := it.First(); valid; valid = it.Next() {
-		if len(entries) == limit || looked == retentionScan {
-			return entries, bytes.Clone(it.Key()), nil
+		if len(entries) == limit || o.looked == retentionScan {
+			o.start = bytes.Clone(it.Key())
+			return entries, nil
 		}
-		looked++
+		o.looked++
 		if (string(it.Value()) == string(domain.StatusFailed)) != o.failed {
 			continue
 		}
-		if _, own := o.queue.find(it.Key()); own {
-			entries = append(entries, bytes.Clone(it.Key()))
+		entry, own := o.queue.find(it.Key())
+		if !own {
+			continue
 		}
+		if len(entries) == 0 {
+			o.since = secondsTime(entry.Order).Add(o.keep)
+		}
+		entries = append(entries, bytes.Clone(it.Key()))
 	}
-	return entries, o.end, it.Error()
+	if err := it.Error(); err != nil {
+		return nil, err
+	}
+	o.start = o.end
+	return entries, nil
 }
 
 // dropOverdue removes the tasks behind entries of the finished index, with
 // everything that belongs to them, in one commit. It returns how many it
-// removed. The caller has passed the leader gate.
-func (d *DB) dropOverdue(entries [][]byte) (int, error) {
+// removed. epoch is the leadership in which the caller found the entries.
+//
+// The tasks are read before their stripes are taken, so nobody waits for the disk
+// that they are on. Whatever changes a finished task deletes its entry in the same
+// commit. So with all entries still there under the stripes, the tasks are as they
+// were read. With one of them gone, all are read again (ADR 0028).
+//
+// An entry says nothing about the callbacks of its task. They are given up, and sent
+// again, while the task stays, so they are read under the stripes.
+func (d *DB) dropOverdue(epoch uint64, entries [][]byte) (int, error) {
 	if len(entries) == 0 {
 		return 0, nil
+	}
+	b := d.Batch()
+	defer b.Close()
+	dropped, callbacks, err := d.stageDrops(b, entries)
+	if err != nil {
+		return 0, err
 	}
 	ids := make([]string, len(entries))
 	for i, entry := range entries {
@@ -197,149 +214,77 @@ func (d *DB) dropOverdue(entries [][]byte) (int, error) {
 	}
 	stripes := d.lockTasks(ids)
 	defer stripes.Unlock()
-	b := d.Batch()
-	defer b.Close()
-	dropped := 0
-	for i, entry := range entries {
-		staged, err := d.stageDrop(b, entry, ids[i])
-		if err != nil {
-			return 0, err
-		}
-		if staged {
-			dropped++
-		}
+	unchanged, err := d.hasAll(entries)
+	if err == nil && !unchanged {
+		b.Reset()
+		dropped, callbacks, err = d.stageDrops(b, entries)
 	}
-	if dropped == 0 {
-		return 0, nil
+	if err != nil || dropped == 0 {
+		return 0, err
+	}
+	if err := d.stageForgetFailed(b, callbacks...); err != nil {
+		return 0, err
+	}
+	// Another leader may have changed the tasks since, and this store may not know yet.
+	if d.leadershipEpoch() != epoch {
+		return 0, &NotLeaderError{}
 	}
 	return dropped, d.CommitBatch(b)
 }
 
+// hasAll reports whether the store has all the keys.
+func (d *DB) hasAll(keys [][]byte) (bool, error) {
+	for _, key := range keys {
+		if there, err := d.Has(key); err != nil || !there {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// stageDrops adds to b the removal of the tasks behind entries of the finished
+// index, but not that of their callbacks. It returns how many there were to remove,
+// and where those of them that have a webhook have their callbacks.
+func (d *DB) stageDrops(b *pebbledb.Batch, entries [][]byte) (dropped int, callbacks [][]byte, err error) {
+	for _, entry := range entries {
+		task, staged, err := d.stageDrop(b, entry)
+		if err != nil {
+			return 0, nil, err
+		}
+		if staged {
+			dropped++
+		}
+		if task != nil && task.Webhook != "" {
+			callbacks = append(callbacks, prefixOutboxFailed(task.TenantID, task.ID))
+		}
+	}
+	return dropped, callbacks, nil
+}
+
 // stageDrop adds to b the removal of the task behind an entry of the finished
-// index and reports whether there was something to remove. An entry that is
-// gone belongs to a task that was requeued or deleted since the walk found it.
-func (d *DB) stageDrop(b *pebbledb.Batch, entry []byte, id string) (bool, error) {
+// index. It returns the task, or nil when there is none, and reports whether there
+// was something to remove. An entry that is gone belongs to a task that was requeued
+// or deleted since the walk found it.
+func (d *DB) stageDrop(b *pebbledb.Batch, entry []byte) (task *domain.Task, staged bool, err error) {
 	listed, err := d.Has(entry)
 	if err != nil || !listed {
-		return false, err
+		return nil, false, err
 	}
-	body, err := d.Get(KeyTask(id))
+	body, err := d.Get(KeyTask(indexedID(entry)))
 	if errors.Is(err, ErrNotFound) {
-		return true, b.Delete(entry, nil)
+		return nil, true, b.Delete(entry, nil)
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	task, decoded := decodeTask(body)
 	switch {
 	case !decoded || task.ExpiresAt != nil:
-		return false, nil
+		return nil, false, nil
 	case task.FinishedAt == nil || !bytes.Equal(doneKey(task), entry):
-		return true, b.Delete(entry, nil) // the entry of nothing
+		return nil, true, b.Delete(entry, nil) // the entry of nothing
 	}
-	return true, d.stageRemoval(b, task)
-}
-
-// ---------- the walk of the reaper ----------
-
-// retentionWalk goes through the finished index of one queue after the other
-// and removes what has been kept long enough. Only the goroutine of its loop
-// uses it.
-type retentionWalk struct {
-	db     *DB
-	budget time.Duration
-	// queues are the ones it still has to look at in this round. A walk that
-	// runs out of time leaves the rest to the next one.
-	queues []queueEntries
-	// reached is, by queue and kind, how far the walk has come: the tasks of
-	// that kind before it are gone. Without it every walk would pass all the
-	// failed tasks of two weeks to find the completed ones of a day.
-	reached map[string][]byte
-	// old are the commands that no seek finds.
-	old []domain.Command
-	// begun is when reached was empty, and epoch the leadership of then.
-	// Another leader finishes tasks by its own clock, which can be behind.
-	begun time.Time
-	epoch uint64
-}
-
-func newRetentionWalk(db *DB) *retentionWalk {
-	return &retentionWalk{db: db, budget: retentionBudget}
-}
-
-// run removes the tasks whose time is over at now.
-func (w *retentionWalk) run(ctx context.Context, now time.Time) (sweepResult, error) {
-	if !w.db.indexesRetention() {
-		return sweepResult{}, nil
-	}
-	if err := w.begin(ctx, now); err != nil {
-		return sweepResult{}, err
-	}
-	stop := time.Now().Add(w.budget)
-	removed := 0
-	for len(w.queues) > 0 {
-		n, whole, err := w.queue(ctx, w.queues[0], now, stop)
-		removed += n
-		if whole || err != nil {
-			// The next round tries a queue that failed again. Until then it
-			// must not hold up the ones behind it.
-			w.queues = w.queues[1:]
-		}
-		if !whole {
-			return sweepResult{due: removed, done: removed}, err
-		}
-	}
-	return sweepResult{due: removed, done: removed}, nil
-}
-
-// begin starts a round, unless the last walk left queues to look at. When it is
-// time to, or under another leader, the walk forgets how far it came.
-func (w *retentionWalk) begin(ctx context.Context, now time.Time) error {
-	epoch := w.db.leadershipEpoch()
-	if w.reached == nil || epoch != w.epoch || now.Sub(w.begun) >= retentionRestart {
-		old, err := w.db.oldCommands()
-		if err != nil {
-			return err
-		}
-		w.reached, w.old, w.begun, w.epoch = map[string][]byte{}, old, now, epoch
-	}
-	if len(w.queues) > 0 {
-		return nil
-	}
-	queues, err := w.db.finishedQueues(ctx, w.old)
-	w.queues = queues
-	return err
-}
-
-// queue removes what is over in one queue. It reports false when the time was up
-// before it had looked at everything. It looks at the clock after each chunk,
-// so every walk gets something done.
-func (w *retentionWalk) queue(ctx context.Context, queue queueEntries, now, stop time.Time) (removed int, whole bool, err error) {
-	policy, err := w.db.policyFor(ctx, domain.Command(queue.command), queue.tenantID)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, part := range overdueAt(queue, policy.Policy, now) {
-		key := string(part.start)
-		if part.failed {
-			key += string(domain.StatusFailed)
-		}
-		if reached := w.reached[key]; reached != nil {
-			part.start = reached
-		}
-		for part.left() {
-			n, err := part.drop(retentionChunk)
-			if err != nil {
-				return removed, false, err
-			}
-			removed += n
-			w.reached[key] = part.start
-			if err := ctx.Err(); err != nil || time.Now().After(stop) {
-				return removed, false, err
-			}
-		}
-	}
-	return removed, true, nil
+	return task, true, stageRemovalAlone(b, task)
 }
 
 // ---------- the cleanup of a tenant ----------
@@ -373,12 +318,18 @@ func (d *DB) cleanupQueue(ctx context.Context, queue queueEntries, limit int, at
 		return 0, err
 	}
 	removed := 0
-	for _, part := range overdueAt(queue, policy.Policy, at) {
-		for part.left() && removed < limit {
-			if err := ctx.Err(); err != nil {
+	for _, part := range partsOf(queue) {
+		over := part.overdueAt(policy.Policy, at)
+		for over.left() && removed < limit {
+			epoch, err := d.currentLeadership(ctx)
+			if err != nil {
 				return removed, err
 			}
-			dropped, err := part.drop(min(limit-removed, retentionChunk))
+			entries, err := over.scan(min(limit-removed, retentionChunk))
+			if err != nil {
+				return removed, err
+			}
+			dropped, err := d.dropOverdue(epoch, entries)
 			if err != nil {
 				return removed, err
 			}

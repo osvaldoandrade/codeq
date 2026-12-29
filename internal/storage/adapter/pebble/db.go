@@ -163,6 +163,10 @@ type DB struct {
 	// keysAdded counts the idempotency keys that creates have added since the store was
 	// opened. The walk that removes them goes by it (keyWalk).
 	keysAdded atomic.Int64
+	// tasksFinished counts the tasks that have finished since then. The walk that removes
+	// them later goes by it (retentionWalk), and behind says how far it has not come.
+	tasksFinished atomic.Int64
+	behind        retentionBehind
 
 	// waiting counts the tasks of this shard that wait for a worker, and its dead
 	// letters.

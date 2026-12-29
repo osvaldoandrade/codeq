@@ -24,7 +24,7 @@ import (
 const (
 	// keyScan is how many records the walk looks at in a step, and keyPause how long it
 	// rests after one. So it looks at 1,000 a second at most, unless creates add more
-	// than half as many. See scan.
+	// than half as many (pace).
 	keyScan  = 64
 	keyPause = 64 * time.Millisecond
 	// keyScanBytes bounds the records of a step, and so what one commit of it removes.
@@ -61,22 +61,20 @@ func (d *DB) freeKeys() *freeStripes { return &freeStripes{stripes: &d.keyStripe
 // keyWalk goes over the idempotency keys of one shard, round after round, and
 // removes the ones that nobody needs. Only the goroutine of its loop uses it.
 type keyWalk struct {
-	db *DB
-	// pause, rest, budget and round are the constants of these names. Tests change
-	// them.
-	pause         time.Duration
-	rest          int
-	budget, round time.Duration
+	db   *DB
+	pace pace
+	// pause, rest and round are the constants of these names. Tests change them.
+	pause time.Duration
+	rest  int
+	round time.Duration
 	// next is where the round goes on. It is nil between two rounds.
 	next []byte
 	// begun is when the round began, or the last one.
 	begun time.Time
-	// added is how many records creates had added at the last step.
-	added int64
 }
 
 func newKeyWalk(db *DB) *keyWalk {
-	return &keyWalk{db: db, pause: keyPause, rest: keyRest, budget: keyBudget, round: keyRound}
+	return &keyWalk{db: db, pace: pace{budget: keyBudget, arrived: &db.keysAdded}, pause: keyPause, rest: keyRest, round: keyRound}
 }
 
 // run goes on with the round, or begins one when it is time to at now. It comes back
@@ -88,57 +86,27 @@ func (w *keyWalk) run(ctx context.Context, now time.Time) (sweepResult, error) {
 		}
 		w.next, w.begun = []byte(pIdempo), now
 	}
-	w.added = w.db.keysAdded.Load()
-	var res sweepResult
-	for stop := time.Now().Add(w.budget); ctx.Err() == nil; {
-		removed, rest, err := w.step(ctx, now)
-		res.due += removed
-		res.done += removed
-		if isNotLeader(err) {
-			// The next leader does its own rounds. This node goes on from here when
-			// it leads again.
-			break
-		}
-		if err != nil || w.next == nil || time.Now().After(stop) {
-			return res, err
-		}
-		sleep(ctx, rest)
-	}
-	return res, nil
+	return w.pace.walk(ctx, func(due int) (step, error) { return w.step(ctx, now, max(keyScan, due)) })
 }
 
-// step looks at the next records and removes the ones among them that nobody
-// needs. It returns how many those were, and how long to rest now. When it fails the
-// walk stays where it was.
-func (w *keyWalk) step(ctx context.Context, now time.Time) (removed int, rest time.Duration, err error) {
+// step looks at the next size records and removes the ones among them that nobody
+// needs. When it fails the walk stays where it was.
+func (w *keyWalk) step(ctx context.Context, now time.Time, size int) (step, error) {
 	epoch, err := w.db.currentLeadership(ctx)
 	if err != nil {
-		return 0, 0, err
+		return step{}, err
 	}
 	began := time.Now()
-	part, err := w.db.lookAtKeys(ctx, w.next, w.scan(), now)
+	part, err := w.db.lookAtKeys(ctx, w.next, size, now)
 	if err != nil {
-		return 0, 0, err
+		return step{}, err
 	}
-	rest = w.restAfter(time.Since(began), part)
-	if removed, err = w.db.forgetKeys(epoch, part.spent); err == nil {
+	rest := w.restAfter(time.Since(began), part)
+	removed, err := w.db.forgetKeys(epoch, part.spent)
+	if err == nil {
 		w.next = part.next
 	}
-	return removed, rest, err
-}
-
-// scan returns how many records the next step looks at.
-//
-// A step takes time from the creates and the claims, because it is part of a commit
-// that they wait for. They do not notice a small one, and what has piled up can wait
-// for hours. But the walk must not fall behind the creates, or the store grows for
-// ever. So it looks at two records for each one that they have added since the last
-// step, when that is more.
-func (w *keyWalk) scan() int {
-	added := w.db.keysAdded.Load()
-	more := added - w.added
-	w.added = added
-	return max(keyScan, int(2*more))
+	return step{removed: removed, rest: rest, last: w.next == nil}, err
 }
 
 // restAfter returns how long to rest after looks that took so long.
@@ -242,16 +210,6 @@ func (d *DB) stageForget(b *pebbledb.Batch, stripes *freeStripes, r keyRecord) (
 		return false, err
 	}
 	return true, b.Delete(r.key, nil)
-}
-
-// sleep waits for d, or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
 }
 
 // ---------- the slots of schedules ----------

@@ -240,7 +240,7 @@ var (
 		if err != nil || found.FinishedAt == nil {
 			return nil
 		}
-		_, err = f.db.dropOverdue([][]byte{doneKey(found)})
+		_, err = f.db.dropOverdue(f.db.leadershipEpoch(), [][]byte{doneKey(found)})
 		return err
 	}}
 )

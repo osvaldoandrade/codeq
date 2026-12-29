@@ -135,6 +135,16 @@ groups:
           description: "One sync of the write-ahead log in a hundred takes {{ $value | humanizeDuration }} or more."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqdiskslow
 
+      - alert: CodeqRetentionBehind
+        expr: max by (job, shard) (codeq_retention_behind_seconds) > 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shard {{ $labels.shard }} does not remove finished tasks in time"
+          description: "The oldest of them should have been gone for {{ $value | humanizeDuration }}. The volume grows until the shard catches up."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqretentionbehind
+
   - name: codeq.queues
     rules:
       - alert: CodeqTasksWaitLong

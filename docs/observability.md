@@ -158,13 +158,22 @@ leader of a shard begins to go through all its keys, and it looks at 1,000 of th
 second at most: a million take 17 minutes or more. When creates add more than 500 keys
 a second it looks at two for each new one, so that they do not pile up.
 
-What a shard can remove has a limit. The retention reads every finished task once more,
-and it works for 10 seconds in every 30. That is enough for about 14,000 tasks a second
-while they are in memory, and for about 2,500 when they come from a disk that takes
-110 µs for a read. A shard that finishes more than that for days grows without end.
-More memory helps, and so does a shorter retention with which the tasks fit into it.
-More shards help too, but their number is
-[chosen before the first start](upgrading.md#the-data-directory).
+Finished tasks go in steps, for as long as there are any whose retention is over. After
+each step the shard rests twice as long as the step took, so creates and claims have the
+disk to themselves for two thirds of the time. It does not rest while it removes fewer than
+two tasks for each one that finishes.
+
+What a shard can remove has a limit, because it reads every finished task once more. Without
+a rest it is about 3,500 tasks a second when the disk takes 160 µs for a read, and nearly
+8,000 when it takes 80 µs. A shard that finishes more than that for hours keeps finished
+tasks longer than their retention, and it grows.
+[CodeqRetentionBehind](#codeqretentionbehind) says what helps.
+
+`codeq_retention_behind_seconds{shard}` tells whether a shard keeps up. It says for how
+long the oldest finished task should have been gone. Up to a minute is normal, because
+the shard looks for them twice a minute. It is 0 when there is no such task, and on a
+node that does not lead the shard. When more tasks finish than the shard can remove, the
+gauge grows until CodeqRetentionBehind fires.
 
 ## Raft
 
@@ -319,6 +328,22 @@ sync waits ten times as long as the last one took, so a crash of the machine can
 [the writes of a second](storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
 or more. A slow disk also makes a leader lose its lead. Network volumes with a limit
 on operations are a common reason.
+
+### CodeqRetentionBehind
+
+For an hour, a shard has had finished tasks that should have been gone more than an
+hour before. See whether `codeq_retention_behind_seconds` falls. After a shorter
+retention, or when the cluster was down for long, there is much to remove and the shard
+only needs time. When it rises, more tasks finish than
+[the shard can remove](#what-the-server-removes-by-itself), and the volume fills up. A
+faster disk helps. More shards help too, but their number is
+[chosen before the first start](upgrading.md#the-data-directory). A shorter retention does
+not help as long as the tasks come from the disk, because as many of them have to go in a
+second as before. When it is so short that they are still in memory, a shard removes about
+26,000 a second.
+
+When `codeq_reaper_ticks_total{sweep="retention",outcome="error"}` goes up, the shard
+cannot remove some of them, and the log says why.
 
 ### CodeqTasksWaitLong
 

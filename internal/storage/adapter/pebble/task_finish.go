@@ -121,6 +121,7 @@ func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, end ending, now time
 	if d.keepsFinished() {
 		t.FinishedAt = &now
 		entries = errors.Join(entries, b.Set(doneKey(t), []byte(end.status), nil))
+		d.tasksFinished.Add(1)
 	}
 	var err error
 	added.owed, err = d.stageCallback(b, eventID, t, end, now, now)
@@ -175,16 +176,20 @@ func stageUnlist(b *pebbledb.Batch, t *domain.Task) error {
 }
 
 // stageRemoval adds to b the removal of the finished task t with everything
-// that belongs to it. A result that stayed would be handed to a later task that
-// takes the ID (ADR 0008). An index entry that stayed would point at nothing,
-// and the dead-letter count would include it for good. Of a callback that stayed
-// nobody would ever get rid.
+// that belongs to it. Of a callback that stayed nobody would ever get rid.
 func (d *DB) stageRemoval(b *pebbledb.Batch, t *domain.Task) error {
+	return errors.Join(stageRemovalAlone(b, t), d.stageForgetCallbacks(b, t))
+}
+
+// stageRemovalAlone is stageRemoval without the callbacks of t. It reads nothing.
+// A result that stayed would be handed to a later task that takes the ID (ADR
+// 0008). An index entry that stayed would point at nothing, and the dead-letter
+// count would include it for good.
+func stageRemovalAlone(b *pebbledb.Batch, t *domain.Task) error {
 	return errors.Join(
 		b.Delete(KeyTask(t.ID), nil),
 		b.Delete(KeyResult(t.ID), nil),
 		stageUnlist(b, t),
 		dropDeadLetterEntry(b, t),
-		d.stageForgetCallbacks(b, t),
 	)
 }

@@ -478,7 +478,7 @@ func TestTheWalkRests(t *testing.T) {
 		}
 	}
 	plant()
-	walk.budget, walk.round = 0, keyRound
+	walk.pace.budget, walk.round = 0, keyRound
 	tick(t.Context(), keyScan)
 	tick(t.Context(), 0)
 	plant()
@@ -489,7 +489,7 @@ func TestTheWalkRests(t *testing.T) {
 	// The rest after the first step would not end.
 	plant()
 	f.clock.Add(int64(keyRound))
-	walk.next, walk.pause, walk.budget = nil, time.Hour, 2*time.Hour
+	walk.next, walk.pause, walk.pace.budget = nil, time.Hour, 2*time.Hour
 	ctx, cancel := context.WithCancel(t.Context())
 	f.leader.after = cancel
 	tick(ctx, keyScan)
@@ -505,7 +505,7 @@ func TestTheWalkRests(t *testing.T) {
 // TestTheWalkRestsAfterLooksInVain: only the looks at keys that stay have a rest of
 // their own length behind them.
 func TestTheWalkRestsAfterLooksInVain(t *testing.T) {
-	walk := newKeyWalk(nil)
+	walk := newKeyWalk(&DB{})
 	for name, tc := range map[string]struct {
 		took          time.Duration
 		looked, spent int
