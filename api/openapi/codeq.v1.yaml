@@ -2523,8 +2523,8 @@ components:
     CreateConflict:
       description: |
         - `task_id_conflict`: the `taskId` belongs to a task of another tenant. In
-          a topic with `absoluteExpiry` it can also belong to a task with another
-          command or payload.
+          a topic with `absoluteExpiry` also: the task of the `taskId`,
+          `idempotencyKey` or `deduplicationKey` has another command or payload.
         - `idempotency_conflict`: the `idempotencyKey` belongs to a task that the
           caller may not see.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}

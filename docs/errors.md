@@ -38,7 +38,7 @@ may add codes.
 | `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
-| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
+| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. |
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |

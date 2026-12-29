@@ -144,6 +144,8 @@ type worldLeader struct {
 	// once the store has it and whoever made it does not know yet.
 	before func() error
 	after  func()
+	// unsure, when set, is what every commit ends with, although the store has it.
+	unsure error
 }
 
 // lose makes the node a follower of the shard and returns once it has noticed.
@@ -182,7 +184,7 @@ func (l *worldLeader) Replicate(repr []byte) error {
 		l.after = nil
 		hook()
 	}
-	return nil
+	return l.unsure
 }
 
 func newWorldLeader(t *testing.T, db *DB) *worldLeader {
