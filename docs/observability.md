@@ -255,7 +255,9 @@ scrape.
 | `codeq_raft_last_snapshot_age_seconds{shard}` | The age of the newest snapshot on the node, if there is one. In a shard with few writes it grows old, and that is no problem |
 | `codeq_raft_peers{shard}` | How many nodes vote in the shard |
 
-`codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store.
+`codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store. It
+goes back to the newest snapshot of the node, or to 0, when the node has to
+[apply its log again](storage-safety.md#restart-of-a-raft-voter) after a start.
 
 A cluster that was [restored from a backup](recovery.md) does not count from 1. Its log
 and its terms begin with the time of the restore in microseconds, which is about 1.8

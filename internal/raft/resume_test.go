@@ -21,6 +21,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
+	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -35,6 +36,8 @@ type raftVoter struct {
 	files   *storeopen.Store
 	// idle, when set, runs once on the open store before the group opens.
 	idle func(cfg Config, w *walsync.Writer) error
+	// apply holds the state machine back while it is closed.
+	apply hold.Gate
 
 	mu sync.Mutex
 	// applied lists the entries the state machine wrote since the last start.
@@ -55,6 +58,7 @@ func (v *raftVoter) start(t *testing.T) {
 	v.cfg.StoreMarks = v.files.Marks()
 	v.cfg.StreamLayer = v.network.join(v.cfg.BindAddr)
 	v.cfg.BeforeApply = func(index uint64) {
+		v.apply.Wait()
 		now := counter(db)
 		v.mu.Lock()
 		defer v.mu.Unlock()
@@ -483,6 +487,84 @@ func TestReadsNeverGoBackAcrossARestart(t *testing.T) {
 		}
 		if seen[0] != done || !slices.IsSorted(seen) {
 			t.Fatalf("readers saw the writes %v after the restart, the voter had %d before", seen, done)
+		}
+	}
+}
+
+// reopened has another build open the store of a voter that is stopped, so the next
+// start applies the log again.
+func (v *raftVoter) reopened(t *testing.T) {
+	t.Helper()
+	db, err := pebbledb.Open(v.statePath(), &pebbledb.Options{FS: v.disk, Logger: quiet{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A voter that applies its log again has every state in its store once more that it had
+// before, and answers no read from one of them. That does not depend on whether it
+// follows, leads, or has a snapshot to begin with, and it ends without a new write.
+func TestReadsNeverGoBackWhileTheLogIsAppliedAgain(t *testing.T) {
+	for _, group := range []int{3, 1} {
+		for _, withSnapshot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d voters, snapshot=%v", group, withSnapshot), func(t *testing.T) {
+				voters := startVoters(t, group, false)
+				v := voters[group/2]
+				write(t, voters, 1, 80)
+				v.awaitState(t, written(80))
+				if withSnapshot {
+					if err := v.raft.Snapshot().Error(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(t, voters, 81, 200)
+				v.awaitState(t, written(200))
+				v.stop(t)
+				v.reopened(t)
+
+				v.apply.Close()
+				t.Cleanup(v.apply.Open)
+				v.start(t)
+				if at := v.StartPoint(); at.Replay != replayReopened {
+					t.Fatalf("started at %+v, want a replay", at)
+				}
+				var refused, past int
+				read := func() bool {
+					before, err := v.View()
+					now := counter(v.pebble)
+					if now < 200 {
+						past++
+					}
+					if err != nil {
+						refused++
+						if unfinished := (*UnfinishedError)(nil); !errors.As(err, &unfinished) || !unfinished.Replaying {
+							t.Fatalf("a read is refused with %v", err)
+						}
+						return false
+					}
+					if after, err := v.View(); err == nil && after == before && now < 200 {
+						t.Fatalf("a read found write %d, and the voter had 200", now)
+					}
+					return true
+				}
+				wait.Until(t, wait.DefaultTimeout, "the first entry to be applied again", func() bool { return !read() && v.apply.Waiting() == 1 })
+				v.apply.Open()
+				wait.Until(t, wait.DefaultTimeout, "the voter to answer reads", read)
+				if refused == 0 || withSnapshot && past == 0 {
+					t.Errorf("%d reads were refused, and %d found an old state; the test proves nothing", refused, past)
+				}
+				v.awaitState(t, written(200))
+
+				// The next start has nothing to apply again.
+				v.stop(t)
+				v.start(t)
+				if _, err := v.View(); err != nil || v.StartPoint().Resumed == 0 {
+					t.Errorf("started at %+v: %v", v.StartPoint(), err)
+				}
+			})
 		}
 	}
 }

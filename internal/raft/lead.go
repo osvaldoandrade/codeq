@@ -46,34 +46,47 @@ func (l *lead) committed() (index, term uint64) {
 // its term has not told it yet how far the log is committed.
 var ErrLeaderSilent = errors.New("the leader has not said yet how far the log is")
 
-// SnapshotLoadingError is what a node answers while a snapshot replaces the state
-// of a shard. The store holds none of it then, or a part.
-type SnapshotLoadingError struct{}
+// UnfinishedError is what a node answers while the store does not hold the state of a
+// shard. Either a snapshot replaces the state, and the store holds none of it or a part.
+// Or the node applies its log again after a start, and the store holds a state that is
+// older than what the node has answered before.
+type UnfinishedError struct {
+	// Replaying says that the node applies its log again.
+	Replaying bool
+}
 
-func (*SnapshotLoadingError) Error() string {
-	return "this node is loading a snapshot of the shard"
+// Doing says what the node does until it has the state.
+func (e *UnfinishedError) Doing() string {
+	if e.Replaying {
+		return "applying its log again"
+	}
+	return "loading a snapshot"
+}
+
+func (e *UnfinishedError) Error() string {
+	return "this node cannot read the shard yet, it is " + e.Doing()
 }
 
 // Unwrap gives the error the code domain.ErrLeaderUnavailable: nothing was
 // written, and the client repeats the request, to another node when it knows one.
-func (e *SnapshotLoadingError) Unwrap() error {
+func (e *UnfinishedError) Unwrap() error {
 	return domain.ErrLeaderUnavailable.Withf("%s", e.Error())
 }
 
 // View returns a number that changes when the state of the group is replaced, and
-// a SnapshotLoadingError while that goes on. A read of the store is good if View
-// returns the same number before and after it.
+// an UnfinishedError while the store does not hold the state. A read of the store is
+// good if View returns the same number before and after it.
 func (d *DB) View() (uint64, error) {
 	view := d.fsm.view.Load()
 	if unfinished(view) {
-		return 0, &SnapshotLoadingError{}
+		return 0, &UnfinishedError{Replaying: d.fsm.through.Load() != 0}
 	}
 	return view, nil
 }
 
 // Behind returns how many entries of the log of its group the store of this node
-// lacks. It fails while the node cannot tell, with ErrLeaderSilent or a
-// SnapshotLoadingError.
+// lacks. It fails while the node cannot tell, with ErrLeaderSilent or an
+// UnfinishedError.
 func (d *DB) Behind() (uint64, error) {
 	view, err := d.View()
 	if err != nil {
@@ -85,7 +98,7 @@ func (d *DB) Behind() (uint64, error) {
 	}
 	applied := d.fsm.holdsUpTo(d.raft.AppliedIndex())
 	if after, err := d.View(); err != nil || after != view {
-		return 0, &SnapshotLoadingError{}
+		return 0, &UnfinishedError{}
 	}
 	return end - min(applied, end), nil
 }

@@ -68,9 +68,13 @@ type fsm struct {
 	// newest snapshot before the first one. Zero while the state is empty.
 	// holdsUpTo reads it without the lock.
 	reached atomic.Uint64
-	// view counts how often the state began to be replaced and was whole again,
-	// so it is odd in between (unfinished). It is read without the lock.
+	// view counts how often the state ceased to be whole and was whole again, so it
+	// is odd in between (unfinished): while a snapshot replaces the state, and while
+	// the log is applied to it again. It is read without the lock.
 	view atomic.Uint64
+	// through is the last write that the state had before the log was applied to it
+	// again, until it has that one; zero otherwise. It is read without the lock.
+	through atomic.Uint64
 
 	// reading is held by whoever reads the log while Raft may close, and
 	// closed ends that.
@@ -113,9 +117,13 @@ func (f *fsm) ApplyBatch(logs []*hraft.Log) []any {
 	// The state holds a first part of these entries, or none. Once holds has
 	// said no it never says yes again, so it can be asked about all of them
 	// before the first is applied.
-	fresh, at := make([]*hraft.Log, 0, len(logs)), make([]int, 0, len(logs))
+	fresh, at, last := make([]*hraft.Log, 0, len(logs)), make([]int, 0, len(logs)), uint64(0)
 	for i, log := range logs {
-		if hasWrites(log) && !f.holds(log) {
+		if !hasWrites(log) {
+			continue
+		}
+		last = log.Index
+		if !f.holds(log) {
 			fresh, at = append(fresh, log), append(at, i)
 		}
 	}
@@ -124,6 +132,9 @@ func (f *fsm) ApplyBatch(logs []*hraft.Log) []any {
 		if err != nil {
 			responses[at[i]] = err
 		}
+	}
+	if through := f.through.Load(); through != 0 && last >= through {
+		f.finish()
 	}
 	return responses
 }
@@ -201,6 +212,9 @@ func (f *fsm) commit(batch *pebbledb.Batch, entries []*hraft.Log) error {
 	var err error
 	if f.recording.Load() {
 		record := appliedRecord{last: entryID{index: last.Index, term: last.Term}, opener: f.opener}
+		if through := f.through.Load(); last.Index < through {
+			record.through = through
+		}
 		err = batch.Set(appliedKey, record.encode(), nil)
 	}
 	if err == nil {
@@ -227,12 +241,13 @@ func (f *fsm) commit(batch *pebbledb.Batch, entries []*hraft.Log) error {
 // the log does not have any more too: the log is only cut off behind a snapshot
 // of the state.
 //
-// While a snapshot replaces the state, the state holds nothing.
+// While a snapshot replaces the state, the state holds nothing. While the log is
+// applied to it again, this is how far that has come.
 func (f *fsm) holdsUpTo(handed uint64) uint64 {
 	f.reading.RLock()
 	defer f.reading.RUnlock()
 	reached := f.reached.Load()
-	if f.closed || unfinished(f.view.Load()) {
+	if f.closed || unfinished(f.view.Load()) && f.through.Load() == 0 {
 		return min(reached, handed)
 	}
 	// The log of a cluster that comes from a backup begins far above zero.
@@ -282,12 +297,29 @@ func (f *fsm) noteApplied(writes []byte) {
 	}
 }
 
-// unfinished reports whether a view is one of a state that is being replaced.
+// unfinished reports whether a view is one of a state that is not whole.
 func unfinished(view uint64) bool { return view%2 != 0 }
 
-// finish ends what clear has begun: the state is whole again.
+// goBack says that the state is one from before entry through and that Raft hands over
+// the log again up to that entry. The state is unfinished until then. Zero says that it
+// lacks nothing.
+func (f *fsm) goBack(through uint64) {
+	if through == 0 {
+		return
+	}
+	f.through.Store(through)
+	if !unfinished(f.view.Load()) {
+		f.view.Add(1)
+	}
+}
+
+// finish ends what clear or goBack has begun: the state is whole again.
 func (f *fsm) finish() {
 	f.view.Add(1)
+	if f.through.Swap(0) != 0 {
+		f.logger.Info("raft voter has applied its log again and answers reads", "event", "codeq_raft_replayed",
+			"appliedIndex", max(f.reached.Load(), f.resume.index))
+	}
 	f.noteApplied(nil)
 }
 
@@ -300,6 +332,11 @@ var errResuming = errors.New("the state is ahead of the log entries handed over 
 // have replaced, and that could not be loaded to its end.
 var errUnfinished = errors.New("a snapshot of the leader was not loaded to its end")
 
+// errReplaying refuses a snapshot while the log is applied to the state again. The
+// state is a mix of two then, so whoever restored the snapshot would read one that no
+// node ever had. Raft tries again later.
+var errReplaying = errors.New("the log is being applied to the state again")
+
 // Snapshot returns a point-in-time snapshot of the FSM state. The
 // pebble.Snapshot is created inside Snapshot() (synchronous with the
 // raft FSM lock) and held by the returned fsmSnapshot until Persist or
@@ -310,7 +347,10 @@ func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
 	if f.resume.index != 0 {
 		return nil, errResuming
 	}
-	if unfinished(f.view.Load()) {
+	switch {
+	case f.through.Load() != 0:
+		return nil, errReplaying
+	case unfinished(f.view.Load()):
 		return nil, errUnfinished
 	}
 	snap := f.pebble.NewSnapshot()
@@ -330,10 +370,18 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
+	// After the snapshot that a start restores, Raft hands over the log again. One
+	// that the leader sends is ahead of the log.
+	through, err := f.lastWriteBehind(snapshot)
+	if err != nil {
+		return fmt.Errorf("fsm restore: %w", err)
+	}
 	if err := f.restore(rc, snapshot.index); err != nil {
 		return err
 	}
-	f.finish()
+	if f.goBack(through); through == 0 {
+		f.finish()
+	}
 	return nil
 }
 
@@ -362,12 +410,13 @@ func (f *fsm) restore(r io.Reader, at uint64) error {
 }
 
 // clear empties the state and drops the record in one batch. From here on the state
-// is unfinished. The caller fills it and calls finish; when that fails it stays
-// unfinished until the next attempt. The caller holds f.mu.
+// is unfinished. The caller fills it and calls finish or goBack; when that fails it
+// stays unfinished until the next attempt. The caller holds f.mu.
 func (f *fsm) clear() error {
 	if !unfinished(f.view.Load()) {
 		f.view.Add(1)
 	}
+	f.through.Store(0)
 	f.resume = entryID{}
 	f.recording.Store(false)
 	f.reached.Store(0)

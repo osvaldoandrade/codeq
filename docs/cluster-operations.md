@@ -372,6 +372,7 @@ The log of a node that answers `503` on `/readyz` names the check that failed:
 | `shard 2: 1240 entries behind` | It was away and catches up. Wait while the number gets smaller, and otherwise [see what you can do](upgrading.md#when-a-new-node-does-not-catch-up). |
 | `the leader has not said yet how far the log is` | It has just started. The leader tries a node that was away every ten seconds or more often. If it takes longer, look at the network between the two. |
 | `loading a snapshot` | It was away for so long that the leader does not have the log any more, and gets the whole shard. Until it has all of it, it answers requests about tasks with `leader_unavailable`. Wait. |
+| `applying its log again` | It could not go on from what its store held, for [one of these reasons](storage-safety.md#restart-of-a-raft-voter). Until it has everything again, it answers requests about tasks with `leader_unavailable`. Wait. It needs a leader for that. |
 | `this node cannot join the cluster of …`, and the server ends | It runs a release that the cluster has moved past. Install the one of the others. |
 | `the data directory holds tasks from before this node had raft.enabled`, and the server ends | A cluster does not take over the tasks of a single node. Give the node an empty data directory to join, or take `raft.enabled` away to get to its tasks. |
 

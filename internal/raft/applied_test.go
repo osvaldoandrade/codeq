@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The tests in this file drive what one voter keeps on disk (the log, the
@@ -426,23 +427,34 @@ func (h history) snapshotAt(t *testing.T) hraft.FSMSnapshot {
 }
 
 func TestAppliedRecordEncoding(t *testing.T) {
-	want := appliedRecord{last: entryID{index: 1<<40 + 7, term: 9}, opener: 42}
-	encoded := want.encode()
-	if got, ok := decodeAppliedRecord(encoded); !ok || got != want {
-		t.Fatalf("decoded %+v (%v), want %+v", got, ok, want)
-	}
-	if room := len(appliedKey) + len(encoded) + 11; room > appliedRecordRoom {
-		t.Fatalf("a record takes up to %d bytes of a batch, %d are reserved", room, appliedRecordRoom)
-	}
-	newer := bytes.Clone(encoded)
-	newer[0]++
-	for name, value := range map[string][]byte{
-		"empty": nil, "short": encoded[:len(encoded)-1], "long": append(bytes.Clone(encoded), 0),
-		"another version": newer, "no entry": appliedRecord{opener: 1}.encode(),
-	} {
-		if got, ok := decodeAppliedRecord(value); ok {
-			t.Errorf("%s: decoded as %+v", name, got)
+	whole := appliedRecord{last: entryID{index: 1<<40 + 7, term: 9}, opener: 42}
+	replaying := whole
+	replaying.through = 1<<40 + 12
+	for _, want := range []appliedRecord{whole, replaying} {
+		encoded := want.encode()
+		if got, ok := decodeAppliedRecord(encoded); !ok || got != want {
+			t.Fatalf("decoded %+v (%v), want %+v", got, ok, want)
 		}
+		if room := len(appliedKey) + len(encoded) + 11; room > appliedRecordRoom {
+			t.Fatalf("a record takes up to %d bytes of a batch, %d are reserved", room, appliedRecordRoom)
+		}
+		another := bytes.Clone(encoded)
+		another[0] ^= 3 // the other of the two formats, whose length it does not have
+		newer := bytes.Clone(encoded)
+		newer[0] = 3
+		for name, value := range map[string][]byte{
+			"empty": nil, "short": encoded[:len(encoded)-1], "long": append(bytes.Clone(encoded), 0),
+			"another format": another, "a newer format": newer, "no entry": appliedRecord{opener: 1, through: want.through}.encode(),
+		} {
+			if got, ok := decodeAppliedRecord(value); ok {
+				t.Errorf("%s: decoded as %+v", name, got)
+			}
+		}
+	}
+	// Releases before v0.9.0 know the first format only, and take the record of a
+	// state that is not whole for none.
+	if got := whole.encode(); got[0] != 1 || len(got) != 25 {
+		t.Errorf("the record of a whole state is %v", got)
 	}
 }
 
@@ -677,7 +689,238 @@ func TestStartOfANewVoter(t *testing.T) {
 	if n.at != (StartPoint{}) {
 		t.Fatalf("second start = %+v", n.at)
 	}
+	n.expectReadable(t, "a new voter")
 	n.close(t)
+}
+
+// A process can be killed when it has opened the store and not come to the group yet.
+// The record holds all the same, however often that happens, if the process has renewed
+// it. One that does not count is not brought back that way.
+func TestAStartThatIsKilledEarlyCostsNoReplay(t *testing.T) {
+	early := func(t *testing.T, n *diskNode, keep bool) {
+		t.Helper()
+		store, err := storeopen.Open(nodeDir, &pebbledb.Options{FS: n.fs, Logger: quiet{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if keep {
+			if err := KeepRecord(store.DB(), store.Marks()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		starts []bool // whether each of them has renewed the record
+		old    bool   // an older release has run before them
+		replay string
+	}{
+		{"once", []bool{true}, false, ""},
+		{"three times", []bool{true, true, true}, false, ""},
+		{"before it could renew the record", []bool{true, false}, false, replayReopened},
+		{"and the one after such a one", []bool{false, true}, false, replayReopened},
+		{"after an older release", []bool{true}, true, replayReopened},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, h := ranNode(t, false, true)
+			n.close(t)
+			if tc.old {
+				n.runOldBuild(t, func(oldBuild) {})
+			}
+			for _, keep := range tc.starts {
+				early(t, n, keep)
+			}
+			n.open(t)
+			defer n.close(t)
+			if resumed := n.at.Resumed == 20; n.at.Replay != tc.replay || resumed != (tc.replay == "") {
+				t.Fatalf("start = %+v, want the reason %q", n.at, tc.replay)
+			}
+			n.begin(t)
+			n.commit(t, 20)
+			requireState(t, n.store.DB(), h.after(t, 20), "after the start")
+			n.expectReadable(t, "after the start")
+		})
+	}
+}
+
+// expectReadable fails unless the state can be read.
+func (n *diskNode) expectReadable(t *testing.T, when string) {
+	t.Helper()
+	if _, err := (&DB{fsm: n.fsm}).View(); err != nil {
+		t.Errorf("%s: %v", when, err)
+	}
+}
+
+// expectReplaying fails unless reads are refused because the log is applied again.
+func (n *diskNode) expectReplaying(t *testing.T, when string) {
+	t.Helper()
+	unfinished := (*UnfinishedError)(nil)
+	view, err := (&DB{fsm: n.fsm}).View()
+	if !errors.As(err, &unfinished) || !unfinished.Replaying || !errors.Is(err, domain.ErrLeaderUnavailable) {
+		t.Errorf("%s: view %d, %v; want that the log is applied again", when, view, err)
+	}
+}
+
+// openAnew starts the node in a way that has it apply its log again.
+func (n *diskNode) openAnew(t *testing.T) {
+	t.Helper()
+	n.close(t)
+	n.runOldBuild(t, func(oldBuild) {})
+	n.open(t)
+	if n.at.Replay != replayReopened {
+		t.Fatalf("start = %+v, want a replay", n.at)
+	}
+}
+
+// A node that applies its log again goes through states that are older than what it has
+// answered before. It answers no reads until it has everything again, also when it is
+// stopped on the way, however far it has come. Nobody is told of a change meanwhile, and
+// of all of them at once in the end.
+func TestNothingIsReadWhileTheLogIsAppliedAgain(t *testing.T) {
+	for _, withSnapshot := range []bool{true, false} {
+		first := uint64(0)
+		if withSnapshot {
+			first = 10
+		}
+		for stop := first; stop < 20; stop++ {
+			name := fmt.Sprintf("snapshot=%v, stopped after entry %d", withSnapshot, stop)
+			t.Run(name, func(t *testing.T) {
+				n, h := ranNode(t, false, withSnapshot)
+				defer func() { n.close(t) }()
+				n.openAnew(t)
+				n.begin(t)
+				n.expectReplaying(t, "after the start")
+				for i := n.handed + 1; i <= stop; i++ {
+					n.commit(t, i)
+					n.expectReplaying(t, fmt.Sprintf("after entry %d", i))
+				}
+				if _, err := n.fsm.Snapshot(); !errors.Is(err, errReplaying) {
+					t.Errorf("a snapshot of a mix of two states: %v", err)
+				}
+
+				n.reopen(t)
+				if built := h.lastWrite(stop); built > first && (n.at.Resumed != built || n.at.Replay != "") {
+					t.Fatalf("start = %+v, want that it goes on after entry %d", n.at, built)
+				}
+				told := 0
+				n.fsm.applied = func(writes []byte) {
+					if told++; writes != nil {
+						t.Errorf("a change was told while the log is applied again")
+					}
+				}
+				n.begin(t)
+				for i := n.handed + 1; i < 20; i++ {
+					n.expectReplaying(t, fmt.Sprintf("in the next run, before entry %d", i))
+					n.commit(t, i)
+				}
+				n.commit(t, 20)
+				n.expectReadable(t, "with everything it had")
+				requireState(t, n.store.DB(), h.after(t, 20), "with everything it had")
+				if told != 1 {
+					t.Errorf("%d changes were told, want one for everything", told)
+				}
+				n.fsm.applied = nil
+				n.snapshot(t, 2)
+
+				// From here on it is a node like any other.
+				n.append(t, h[20:]...)
+				n.commit(t, 24)
+				if r, ok := n.record(t); !ok || r.last.index != 24 || r.through != 0 {
+					t.Errorf("record = %+v (%v)", r, ok)
+				}
+				n.reopen(t)
+				n.expectReadable(t, "after a start that goes on")
+			})
+		}
+	}
+}
+
+// The end of the log need not be committed. If the leader replaces it, a node that
+// applies its log again does not wait for what is gone.
+func TestAReplayDoesNotWaitForEntriesThatWereReplaced(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// reached is how far the replay has come when the log is replaced from entry
+		// from on, and then the state is whole after entry whole.
+		reached, from, whole uint64
+	}{
+		{"after everything before them", 20, 21, 20},
+		{"when it has yet to come there", 13, 21, 20},
+		{"behind an entry without writes", 16, 18, 16}, // 17 has none
+		{"and further on in what is left", 12, 27, 26},
+	} {
+		for _, stopped := range []string{"never", "before that", "before that, and Raft has handed over nothing since", "after that"} {
+			t.Run(fmt.Sprintf("%s, stopped %s", tc.name, stopped), func(t *testing.T) {
+				n, h := ranNode(t, false, true)
+				defer func() { n.close(t) }()
+				n.append(t, h[20:]...) // the last one is 28
+				n.openAnew(t)
+				n.begin(t)
+				n.commit(t, tc.reached)
+				if strings.HasPrefix(stopped, "before that") {
+					n.reopen(t)
+					n.begin(t)
+				}
+				if stopped == "before that" {
+					n.commit(t, tc.reached)
+				}
+				n.expectReplaying(t, "before the log is replaced")
+				agreed := h[:tc.from-1].extend(5, 1)
+				last := uint64(len(agreed))
+				n.append(t, agreed[10:]...)
+				if stopped == "after that" {
+					// The record names an entry that the log has no more. The start
+					// cannot tell which of the entries that are left the state had, so
+					// it waits for the last of them.
+					n.reopen(t)
+					n.begin(t)
+					n.expectReplaying(t, "after a start that finds the end of the log replaced")
+				} else {
+					for i := tc.reached + 1; i <= tc.whole; i++ {
+						n.expectReplaying(t, fmt.Sprintf("before entry %d", i))
+						n.commit(t, i)
+					}
+					n.expectReadable(t, "with all that is left of its log")
+					requireState(t, n.store.DB(), agreed.after(t, tc.whole), "with all that is left of its log")
+				}
+				n.commit(t, last)
+				n.expectReadable(t, "after the new end")
+				requireState(t, n.store.DB(), agreed.after(t, last), "after the new end")
+			})
+		}
+	}
+}
+
+// A snapshot of the leader has everything that the node had, and more. If the log of the
+// node contradicts it, nothing behind it in that log is worth waiting for.
+func TestASnapshotOfTheLeaderEndsAReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     uint64
+		agreed func(h history) history
+	}{
+		{"ahead of the log", 26, func(h history) history { return h }},
+		{"of a log that replaced the end of this one", 18, func(h history) history { return h[:13].extend(5, 12) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, h := ranNode(t, false, true)
+			defer n.close(t)
+			n.openAnew(t)
+			n.begin(t)
+			n.commit(t, 12)
+			n.expectReplaying(t, "before the snapshot")
+			agreed := tc.agreed(h)
+			if err := n.keepSnapshot(tc.at, agreed[tc.at-1].Term, agreed[:tc.at].snapshotAt(t)); err != nil {
+				t.Fatal(err)
+			}
+			n.install(t)
+			n.expectReadable(t, "with the snapshot")
+			requireState(t, n.store.DB(), agreed.after(t, tc.at), "with the snapshot")
+		})
+	}
 }
 
 // runOldBuild runs fn as a build that knows nothing of the record over the
@@ -1013,6 +1256,7 @@ func TestAForeignEntryIsNeverSkipped(t *testing.T) {
 		last := uint64(len(agreed))
 		for i := reach; i <= last; i++ {
 			n.commit(t, i)
+			n.expectReadable(t, fmt.Sprintf("log replaced from entry %d on, after entry %d", reach, i))
 			requireState(t, n.store.DB(), agreed.after(t, i), fmt.Sprintf("log replaced from entry %d on, after entry %d", reach, i))
 		}
 		n.close(t)
@@ -1040,6 +1284,10 @@ func TestAStateThatCannotBeRebuiltStopsTheVoter(t *testing.T) {
 		t.Fatalf("start = %+v", n.at)
 	}
 	n.begin(t)
+	n.commit(t, 14)
+	n.expectReplaying(t, "one entry before the cut")
+	n.commit(t, 15)
+	n.expectReadable(t, "with all that was left of its log")
 	n.commit(t, 20) // the cut never happened
 	requireState(t, n.store.DB(), h.after(t, 20), "after the next start")
 	n.close(t)

@@ -163,7 +163,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		return nil, err
 	}
 	rt.reclaimSnapshotSpace()
-	rt.dbs, err = openPebbleShards(pc, rt.pebbleSizing(), rt.dataDir)
+	rt.dbs, err = openPebbleShards(pc, rt.pebbleSizing(), rt.dataDir, cfg.Raft.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -291,8 +291,9 @@ func (rt *pebbleRuntime) reportSizingFloors(plan memlimit.Plan) {
 }
 
 // openPebbleShards opens the stores in order and checks the marker of each
-// before it opens the next, so a directory that is refused gains no store.
-func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.Directory) ([]*pebblestore.DB, error) {
+// before it opens the next, so a directory that is refused gains no store. With
+// raft set, Raft is going to run on them.
+func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.Directory, raft bool) ([]*pebblestore.DB, error) {
 	dbs := make([]*pebblestore.DB, 0, pc.NumShards)
 	for i := range pc.NumShards {
 		db, err := openOnePebbleShard(pc, sizing, i)
@@ -301,7 +302,11 @@ func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.
 			return nil, err
 		}
 		dbs = append(dbs, db)
-		if _, err := dir.Claim(i, db.Raw(), db.OpenMarks()); err != nil {
+		_, err = dir.Claim(i, db.Raw(), db.OpenMarks())
+		if err == nil && raft {
+			err = raftpkg.KeepRecord(db.Raw(), db.OpenMarks())
+		}
+		if err != nil {
 			closePebbleDBs(dbs)
 			return nil, err
 		}
@@ -390,7 +395,7 @@ func (rt *pebbleRuntime) openRaft() error {
 }
 
 // logStartPoint tells the operator whether a voter resumed from its store or
-// applies its log again, which takes longer and shows older state meanwhile.
+// applies its log again, which takes longer. It answers no reads meanwhile.
 func (rt *pebbleRuntime) logStartPoint(shard int, at raftpkg.StartPoint) {
 	switch {
 	case at.BackupOf != "":
