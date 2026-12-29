@@ -16,8 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -169,18 +168,18 @@ func keepCreating(t *testing.T, producer *producerclient.Client) (created *atomi
 	}
 }
 
-// oldWorker opens a worker stream by its name from before v0.9.0. A client of that time
-// does not know Drain, or ends with it. A node that does not lead serves it as well.
-func oldWorker(t *testing.T, addr string) workerpb.WorkerStream_StreamClient {
+// bareWorker opens a worker stream that the test reads itself. It stays when the node asks
+// it to leave.
+func bareWorker(t *testing.T, addr string) workerv1.WorkerStream_StreamClient {
 	t.Helper()
 	wait.Listening(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	stream, err := workerpb.NewWorkerStreamClient(workerPort(ctx, t, addr, insecure.NewCredentials()).conn).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(workerPort(ctx, t, addr, insecure.NewCredentials()).conn).Stream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}}
+	hello := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: fwdToken}}}
 	if ack := answerTo(t, stream, hello); ack.GetHelloAck() == nil {
 		t.Fatalf("Hello is answered with %v", ack)
 	}
@@ -188,41 +187,14 @@ func oldWorker(t *testing.T, addr string) workerpb.WorkerStream_StreamClient {
 }
 
 // takeOn has a worker stream take a task that waits, and returns its ID.
-func takeOn(t *testing.T, stream workerpb.WorkerStream_StreamClient, command string) (id string) {
+func takeOn(t *testing.T, stream workerv1.WorkerStream_StreamClient, command string) (id string) {
 	t.Helper()
-	ready := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: 1}}}
+	ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, Count: 1}}}
 	got := answerTo(t, stream, ready)
 	if id = got.GetTask().GetTask().GetId(); id == "" {
 		t.Fatalf("a Ready is answered with %v, want a task", got)
 	}
 	return id
-}
-
-// clientsOnStreams puts a worker and a producer on the streams of a node, by their names
-// from before v0.9.0. The function it returns waits until the node has told both to leave.
-func clientsOnStreams(t *testing.T, n *versionNode) (awaitDrain func()) {
-	t.Helper()
-	worker, addr := oldWorker(t, n.app.Config.WorkerStreamAddr), n.app.Config.ProducerStreamAddr
-	wait.Listening(t, addr)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
-	producer, err := producerpb.NewProducerStreamClient(producerPort(ctx, t, addr, insecure.NewCredentials()).conn).Stream(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: fwdToken}}}
-	if ack := answerTo(t, producer, hello); ack.GetHelloAck() == nil {
-		t.Fatalf("Hello is answered with %v", ack)
-	}
-	return func() {
-		t.Helper()
-		if ev := heardOn(t, worker); ev.GetDrain() == nil {
-			t.Errorf("the worker is told %v, want a Drain", ev)
-		}
-		if ev := heardOn(t, producer); ev.GetDrain() == nil {
-			t.Errorf("the producer is told %v, want a Drain", ev)
-		}
-	}
 }
 
 // TestTheStreamsOfANodeThatStops end without a loss. What a worker reports on its stream
@@ -308,7 +280,7 @@ func (s closingStream) CloseSend() error {
 	return s.ClientStream.CloseSend()
 }
 
-// TestAResultWaitsForTheNextLeader: a client from before v0.8.0 holds a node that stops
+// TestAResultWaitsForTheNextLeader: a client that does not leave holds a node that stops
 // until its time is over. A worker of the SDK has left by then, and no node stores its
 // result before the next one leads. It keeps the result until then, and does not warn of a
 // stop that it was told about.
@@ -322,7 +294,7 @@ func TestAResultWaitsForTheNextLeader(t *testing.T) {
 	if _, err := producer.Produce(t.Context(), producerclient.CreateRequest{Command: "ARCHIVE", Payload: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	takeOn(t, oldWorker(t, leader.app.Config.WorkerStreamAddr), "ARCHIVE")
+	takeOn(t, bareWorker(t, leader.app.Config.WorkerStreamAddr), "ARCHIVE")
 	var warnings bytes.Buffer
 	t.Cleanup(func() { // when the worker has ended
 		if warnings.Len() > 0 {
@@ -369,7 +341,7 @@ func TestAStopEndsInTime(t *testing.T) {
 			if _, err := producer.Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
 				t.Fatal(err)
 			}
-			takeOn(t, oldWorker(t, leader.app.Config.WorkerStreamAddr), "RENDER")
+			takeOn(t, bareWorker(t, leader.app.Config.WorkerStreamAddr), "RENDER")
 			answered := make(chan struct{})
 			go func() {
 				defer close(answered)
@@ -393,10 +365,10 @@ func TestAStopEndsInTime(t *testing.T) {
 	}
 }
 
-// TestAWorkerThatDoesNotKnowDrain, as one with a client from before v0.8.0, does not close
-// its stream and says nothing while it works. The node waits for its result all the same,
+// TestAWorkerThatIgnoresDrain, as one with a client of its own can, does not close its
+// stream and says nothing while it works. The node waits for its result all the same,
 // and ends the stream after that.
-func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
+func TestAWorkerThatIgnoresDrain(t *testing.T) {
 	t.Parallel()
 	cfg := newTopicPebbleConfig(t, t.TempDir())
 	withBothStreams(t)(cfg)
@@ -404,14 +376,14 @@ func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := oldWorker(t, cfg.WorkerStreamAddr)
-	say := func(ev *workerpb.WorkerEvent) {
+	stream := bareWorker(t, cfg.WorkerStreamAddr)
+	say := func(ev *workerv1.WorkerEvent) {
 		t.Helper()
 		if err := stream.Send(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	hear := func(what string, heard func(*workerpb.ServerEvent) bool) {
+	hear := func(what string, heard func(*workerv1.ServerEvent) bool) {
 		t.Helper()
 		if ev, err := stream.Recv(); err != nil || !heard(ev) {
 			t.Fatalf("the worker got %v, %v; want %s", ev, err, what)
@@ -424,11 +396,11 @@ func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- app.Drain(context.Background(), &http.Server{}, "a test") }()
-	hear("Drain", func(ev *workerpb.ServerEvent) bool { return ev.GetDrain().GetGraceSeconds() > 0 })
+	hear("Drain", func(ev *workerv1.ServerEvent) bool { return ev.GetDrain().GetGraceSeconds() > 0 })
 	// A stream on which nobody owes anything ends after a second of silence.
 	time.Sleep(1500 * time.Millisecond)
-	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: task, Status: "COMPLETED"}}})
-	hear("the answer to its result", func(ev *workerpb.ServerEvent) bool { return ev.GetResultAck().GetOk() })
+	say(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: task, Status: "COMPLETED"}}})
+	hear("the answer to its result", func(ev *workerv1.ServerEvent) bool { return ev.GetResultAck().GetOk() })
 	if ev, err := stream.Recv(); status.Code(err) != codes.Unavailable {
 		t.Errorf("the worker got %v, %v; want the end of the stream with UNAVAILABLE", ev, err)
 	}

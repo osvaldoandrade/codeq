@@ -29,8 +29,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks"   // Register JWKS provider
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/multi"  // Register multi provider
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static" // Register static provider
@@ -640,29 +640,29 @@ func (s *bindingSuite) grpcStreams(publish, subscribe string) {
 	defer cancel()
 	workerConn := s.workerStreams()
 	for name, token := range map[string]string{"subscribe": subscribe, "publish": publish} {
-		stream, err := workerpb.NewWorkerStreamClient(workerConn).Stream(ctx)
+		stream, err := workerv1.NewWorkerStreamClient(workerConn).Stream(ctx)
 		if err != nil {
 			s.t.Fatalf("worker stream: %v", err)
 		}
-		_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: token}}})
+		_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}})
 		_, err = stream.Recv()
 		if status.Code(err) == codes.OK || (name == "subscribe" && status.Code(err) != codes.PermissionDenied) {
 			s.t.Fatalf("worker stream accepted %s token: %v", name, err)
 		}
 	}
-	stream, err := workerpb.NewWorkerStreamClient(workerConn).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(workerConn).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("worker stream: %v", err)
 	}
-	_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}})
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: staticWorkerTok}}})
 	if _, err := stream.Recv(); err != nil {
 		s.t.Fatalf("static worker stream refused: %v", err)
 	}
-	pstream, err := producerpb.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
+	pstream, err := producerv1.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("producer stream: %v", err)
 	}
-	_ = pstream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: publish}}})
+	_ = pstream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: publish}}})
 	if _, err := pstream.Recv(); status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "route_not_allowed") {
 		s.t.Fatalf("producer stream accepted a binding token: %v", err)
 	}

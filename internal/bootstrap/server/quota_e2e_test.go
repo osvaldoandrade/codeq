@@ -11,7 +11,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -41,16 +41,16 @@ func (s *bindingSuite) streamCreateBatch(token string, commands ...string) []str
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	stream, err := producerpb.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
+	stream, err := producerv1.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("producer stream: %v", err)
 	}
-	batch := &producerpb.CreateTaskBatch{}
+	batch := &producerv1.CreateTaskBatch{}
 	for i, command := range commands {
-		batch.Tasks = append(batch.Tasks, &producerpb.CreateTask{Seq: uint64(i), Command: command, Payload: []byte(`1`)})
+		batch.Tasks = append(batch.Tasks, &producerv1.CreateTask{Seq: uint64(i), Command: command, Payload: []byte(`1`)})
 	}
-	_ = stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: token}}})
-	_ = stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: batch}})
+	_ = stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}})
+	_ = stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: batch}})
 	if _, err := stream.Recv(); err != nil {
 		s.t.Fatalf("producer hello: %v", err)
 	}
@@ -61,7 +61,7 @@ func (s *bindingSuite) streamCreateBatch(token string, commands ...string) []str
 	}
 	codes := make([]string, len(acks))
 	for _, ack := range acks {
-		codes[ack.GetSeq()] = ack.GetCode()
+		codes[ack.GetSeq()] = ack.GetRefusal().GetCode()
 	}
 	return codes
 }
@@ -94,7 +94,7 @@ func TestAFullQueueRefusesNewTasksE2E(t *testing.T) {
 	for label, refused := range map[string]apiResult{"create": create(task(command)), "create with a delay": create(delayed), "run of a schedule": s.runSchedule("by-hand")} {
 		s.expect(refused, http.StatusTooManyRequests, full, label)
 	}
-	if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command}); ack.GetOk() || ack.GetCode() != full {
+	if ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command}); ack.GetOk() || ack.GetRefusal().GetCode() != full {
 		t.Fatalf("create on the stream: %v, want %s", ack, full)
 	}
 	if got, want := s.streamCreateBatch(staticProducerTok, command, other, command), []string{full, "", full}; !slices.Equal(got, want) {

@@ -19,7 +19,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -153,7 +153,7 @@ func (s *bindingSuite) traceOnTheStream() {
 		{"garbage", spans.TraceState, "", ""},
 	} {
 		for range 2 {
-			ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), TraceParent: tc.sent, TraceState: tc.sentState})
+			ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), TraceParent: tc.sent, TraceState: tc.sentState})
 			if !ack.GetOk() {
 				s.t.Fatalf("create with trace_parent %q: %v", tc.sent, ack)
 			}
@@ -273,7 +273,7 @@ func TestTraceContextWithTracingE2E(t *testing.T) {
 	s.expect(s.createTraced(pathTasks, named), http.StatusAccepted, "", "create that names its trace")
 	s.expectTraceOnStream(command, 1, namedTraceParent, namedTraceState)
 
-	if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); !ack.GetOk() {
+	if ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); !ack.GetOk() {
 		t.Fatalf("create on the stream: %v", ack)
 	}
 	started, _ := s.claimOf(command)[keyTraceParent].(string)

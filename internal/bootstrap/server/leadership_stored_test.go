@@ -33,8 +33,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -351,11 +351,11 @@ func (n *unsureNode) createBatchOnStream(items []map[string]any) []itemAnswer {
 	n.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	defer cancel()
-	stream, err := producerpb.NewProducerStreamClient(n.dial(n.producer)).Stream(ctx)
+	stream, err := producerv1.NewProducerStreamClient(n.dial(n.producer)).Stream(ctx)
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	send := func(ev *producerpb.ProducerEvent) *producerpb.ServerEvent {
+	send := func(ev *producerv1.ProducerEvent) *producerv1.ServerEvent {
 		n.t.Helper()
 		if err := stream.Send(ev); err != nil {
 			n.t.Fatal(err)
@@ -366,23 +366,23 @@ func (n *unsureNode) createBatchOnStream(items []map[string]any) []itemAnswer {
 		}
 		return answer
 	}
-	if hello := send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "producer"}}}); hello.GetHelloAck() == nil {
+	if hello := send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "producer"}}}); hello.GetHelloAck() == nil {
 		n.t.Fatalf("hello was answered with %v", hello)
 	}
-	batch := &producerpb.CreateTaskBatch{}
+	batch := &producerv1.CreateTaskBatch{}
 	for i, item := range items {
-		task := &producerpb.CreateTask{Seq: uint64(i + 1), Command: unsureCommand, Payload: []byte(`{"k":"v"}`)}
+		task := &producerv1.CreateTask{Seq: uint64(i + 1), Command: unsureCommand, Payload: []byte(`{"k":"v"}`)}
 		task.TaskId, _ = item[fwdTaskID].(string)
 		task.DeduplicationKey, _ = item["deduplicationKey"].(string)
 		batch.Tasks = append(batch.Tasks, task)
 	}
-	acks := send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: batch}}).GetCreateAckBatch().GetAcks()
+	acks := send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: batch}}).GetCreateAckBatch().GetAcks()
 	if len(acks) != len(items) {
 		n.t.Fatalf("%d acks for %d items", len(acks), len(items))
 	}
 	answers := make([]itemAnswer, len(acks))
 	for _, ack := range acks {
-		answers[ack.Seq-1] = itemAnswer{code: ack.Code, task: ack.TaskId}
+		answers[ack.Seq-1] = itemAnswer{code: ack.GetRefusal().GetCode(), task: ack.TaskId}
 	}
 	return answers
 }
@@ -547,11 +547,11 @@ func (n *unsureNode) resultBatchOnStream(ids []string) []itemAnswer {
 	n.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	defer cancel()
-	stream, err := workerpb.NewWorkerStreamClient(n.dial(n.worker)).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(n.dial(n.worker)).Stream(ctx)
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	send := func(ev *workerpb.WorkerEvent) *workerpb.ServerEvent {
+	send := func(ev *workerv1.WorkerEvent) *workerv1.ServerEvent {
 		n.t.Helper()
 		if err := stream.Send(ev); err != nil {
 			n.t.Fatal(err)
@@ -562,20 +562,20 @@ func (n *unsureNode) resultBatchOnStream(ids []string) []itemAnswer {
 		}
 		return answer
 	}
-	if hello := send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: unsureWorker}}}); hello.GetHelloAck() == nil {
+	if hello := send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: unsureWorker}}}); hello.GetHelloAck() == nil {
 		n.t.Fatalf("hello was answered with %v", hello)
 	}
-	batch := &workerpb.ResultBatch{}
+	batch := &workerv1.ResultBatch{}
 	for _, id := range ids {
-		batch.Results = append(batch.Results, &workerpb.Result{TaskId: id, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)})
+		batch.Results = append(batch.Results, &workerv1.Result{TaskId: id, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)})
 	}
-	acks := send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: batch}}).GetResultAckBatch().GetAcks()
+	acks := send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: batch}}).GetResultAckBatch().GetAcks()
 	if len(acks) != len(ids) {
 		n.t.Fatalf("%d acks for %d results", len(acks), len(ids))
 	}
 	answers := make([]itemAnswer, len(acks))
 	for i, ack := range acks {
-		answers[i] = itemAnswer{code: ack.Code, task: ack.TaskId}
+		answers[i] = itemAnswer{code: ack.GetRefusal().GetCode(), task: ack.TaskId}
 	}
 	return answers
 }

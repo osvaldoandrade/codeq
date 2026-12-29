@@ -18,7 +18,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -273,9 +273,9 @@ func TestAWaitingBatchClaimTakesWhatIsThere(t *testing.T) {
 // ---------------- worker stream ----------------
 
 type wakeupStream struct {
-	workerpb.WorkerStream_StreamClient
+	workerv1.WorkerStream_StreamClient
 	// events receives what the server sends. It is closed with the stream.
-	events chan *workerpb.ServerEvent
+	events chan *workerv1.ServerEvent
 }
 
 func (s *wakeupServer) openStream(t *testing.T) *wakeupStream {
@@ -289,11 +289,11 @@ func (s *wakeupServer) openStream(t *testing.T) *wakeupStream {
 		cancel()
 		_ = conn.Close()
 	})
-	client, err := workerpb.NewWorkerStreamClient(conn).Stream(ctx)
+	client, err := workerv1.NewWorkerStreamClient(conn).Stream(ctx)
 	if err != nil {
 		t.Fatalf("open stream: %v", err)
 	}
-	stream := &wakeupStream{WorkerStream_StreamClient: client, events: make(chan *workerpb.ServerEvent, 16)}
+	stream := &wakeupStream{WorkerStream_StreamClient: client, events: make(chan *workerv1.ServerEvent, 16)}
 	go func() {
 		defer close(stream.events)
 		for {
@@ -304,14 +304,14 @@ func (s *wakeupServer) openStream(t *testing.T) *wakeupStream {
 			stream.events <- ev
 		}
 	}()
-	stream.send(t, &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}})
+	stream.send(t, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: fwdToken}}})
 	if ev := stream.next(t, wakeupTimeout); ev.GetHelloAck() == nil {
 		t.Fatalf("hello answered with %v", ev)
 	}
 	return stream
 }
 
-func (s *wakeupStream) send(t *testing.T, ev *workerpb.WorkerEvent) {
+func (s *wakeupStream) send(t *testing.T, ev *workerv1.WorkerEvent) {
 	t.Helper()
 	if err := s.Send(ev); err != nil {
 		t.Fatalf("send: %v", err)
@@ -325,12 +325,12 @@ func (s *wakeupStream) ready(t *testing.T, count int32) {
 
 func (s *wakeupStream) readyFor(t *testing.T, count int32, commands ...string) {
 	t.Helper()
-	s.send(t, &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
-		Ready: &workerpb.Ready{Commands: commands, LeaseSeconds: 60, Count: count},
+	s.send(t, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
+		Ready: &workerv1.Ready{Commands: commands, LeaseSeconds: 60, Count: count},
 	}})
 }
 
-func (s *wakeupStream) next(t *testing.T, timeout time.Duration) *workerpb.ServerEvent {
+func (s *wakeupStream) next(t *testing.T, timeout time.Duration) *workerv1.ServerEvent {
 	t.Helper()
 	select {
 	case ev, open := <-s.events:

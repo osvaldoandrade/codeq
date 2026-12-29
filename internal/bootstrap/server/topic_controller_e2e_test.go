@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
@@ -22,11 +22,11 @@ func TestATopicControllerOpensNoStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	produce := func(token string) error {
-		stream, err := producerpb.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
+		stream, err := producerv1.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
 		if err != nil {
 			return err
 		}
-		_ = stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: token}}})
+		_ = stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}})
 		_, err = stream.Recv()
 		_ = stream.CloseSend()
 		return err

@@ -22,8 +22,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -132,12 +132,12 @@ func (c *caller) reachWorkers(ctx context.Context, addr string) error {
 		return err
 	}
 	defer conn.Close()
-	stream, err := workerpb.NewWorkerStreamClient(conn).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(conn).Stream(ctx)
 	if err != nil {
 		return err
 	}
 	// An error of Send is io.EOF, and Recv has the reason.
-	_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: workerToken}}})
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: workerToken}}})
 	event, err := stream.Recv()
 	if err == nil && event.GetHelloAck() == nil {
 		err = fmt.Errorf("the worker was sent %v", event)
@@ -155,12 +155,12 @@ func (c *caller) reachProducers(ctx context.Context, addr string) error {
 	return err
 }
 
-func helloProducer(ctx context.Context, conn *grpc.ClientConn) (grpc.BidiStreamingClient[producerpb.ProducerEvent, producerpb.ServerEvent], error) {
-	stream, err := producerpb.NewProducerStreamClient(conn).Stream(ctx)
+func helloProducer(ctx context.Context, conn *grpc.ClientConn) (grpc.BidiStreamingClient[producerv1.ProducerEvent, producerv1.ServerEvent], error) {
+	stream, err := producerv1.NewProducerStreamClient(conn).Stream(ctx)
 	if err != nil {
 		return nil, err
 	}
-	_ = stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: producerToken}}})
+	_ = stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: producerToken}}})
 	event, err := stream.Recv()
 	if err == nil && event.GetHelloAck() == nil {
 		err = fmt.Errorf("the producer was sent %v", event)
@@ -274,8 +274,8 @@ func TestACertificateIsReplacedWhileTheServerRuns(t *testing.T) {
 	if name := before.seen.Load().Subject.CommonName; name != "first" {
 		t.Errorf("the open connections were made with %q, want the first certificate", name)
 	}
-	task := &producerpb.CreateTask{Seq: 7, Command: "RENDER", Payload: []byte(`{}`)}
-	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: task}}); err != nil {
+	task := &producerv1.CreateTask{Seq: 7, Command: "RENDER", Payload: []byte(`{}`)}
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: task}}); err != nil {
 		t.Fatalf("send on the open stream: %v", err)
 	}
 	if event, err := stream.Recv(); err != nil || event.GetCreateAck().GetTaskId() == "" {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -195,7 +195,7 @@ func TestNoCancelBelowItsClusterVersion(t *testing.T) {
 
 // workerAnswer sends ev on a worker stream and returns the answer. The stream
 // belongs to the worker whose tasks are cancelled, so it hears of that too.
-func (s *bindingSuite) workerAnswer(stream workerpb.WorkerStream_StreamClient, ev *workerpb.WorkerEvent) *workerpb.ServerEvent {
+func (s *bindingSuite) workerAnswer(stream workerv1.WorkerStream_StreamClient, ev *workerv1.WorkerEvent) *workerv1.ServerEvent {
 	s.t.Helper()
 	if err := stream.Send(ev); err != nil {
 		s.t.Fatalf("send %v: %v", ev, err)
@@ -220,7 +220,7 @@ type deliveryEnd struct {
 
 // deliveryEnds are the rows of the table of ADR 0019, over HTTP and on the
 // worker stream.
-func (s *bindingSuite) deliveryEnds(stream workerpb.WorkerStream_StreamClient) map[string]deliveryEnd {
+func (s *bindingSuite) deliveryEnds(stream workerv1.WorkerStream_StreamClient) map[string]deliveryEnd {
 	result := func(body map[string]any) func(string) {
 		return func(id string) {
 			s.t.Helper()
@@ -237,7 +237,7 @@ func (s *bindingSuite) deliveryEnds(stream workerpb.WorkerStream_StreamClient) m
 	giveBack := func(action string, body map[string]any, want string) func(string) {
 		return func(id string) { s.t.Helper(); s.giveBack(action, id, body, want) }
 	}
-	accepted := func(event func(id string) *workerpb.WorkerEvent, ok func(*workerpb.ServerEvent) bool) func(string) {
+	accepted := func(event func(id string) *workerv1.WorkerEvent, ok func(*workerv1.ServerEvent) bool) func(string) {
 		return func(id string) {
 			s.t.Helper()
 			if answer := s.workerAnswer(stream, event(id)); !ok(answer) {
@@ -256,11 +256,11 @@ func (s *bindingSuite) deliveryEnds(stream workerpb.WorkerStream_StreamClient) m
 		"cancel-by-defer":       {giveBack("defer", map[string]any{fwdDelay: 5, keyReason: "no license is free"}, `{"status":"cancelled","delaySeconds":0,"deferrals":0}`), statusCancelled, withdrawn},
 		"cancel-by-abandon":     {giveBack("abandon", nil, `{"status":"cancelled"}`), statusCancelled, withdrawn},
 		"cancel-by-lease-end":   {s.letLeaseEnd, statusCancelled, withdrawn},
-		"cancel-stream-nack":    {accepted(nackEvent, func(e *workerpb.ServerEvent) bool { return e.GetNackAck().GetOk() && !e.GetNackAck().GetDlq() }), statusCancelled, withdrawn},
-		"cancel-stream-defer":   {accepted(deferEvent, func(e *workerpb.ServerEvent) bool { return e.GetDeferAck().GetOk() && !e.GetDeferAck().GetDlq() }), statusCancelled, withdrawn},
-		"cancel-stream-abandon": {accepted(abandonEvent, func(e *workerpb.ServerEvent) bool { return e.GetAbandonAck().GetOk() }), statusCancelled, withdrawn},
-		"cancel-stream-result":  {accepted(cancelledEvent, func(e *workerpb.ServerEvent) bool { return e.GetResultAck().GetOk() }), statusCancelled, withdrawn},
-		"cancel-stream-batch":   {accepted(cancelledBatchEvent, func(e *workerpb.ServerEvent) bool { return e.GetResultAckBatch().GetAcks()[0].GetOk() }), statusCancelled, withdrawn},
+		"cancel-stream-nack":    {accepted(nackEvent, func(e *workerv1.ServerEvent) bool { return e.GetNackAck().GetStatus() == "cancelled" }), statusCancelled, withdrawn},
+		"cancel-stream-defer":   {accepted(deferEvent, func(e *workerv1.ServerEvent) bool { return e.GetDeferAck().GetStatus() == "cancelled" }), statusCancelled, withdrawn},
+		"cancel-stream-abandon": {accepted(abandonEvent, func(e *workerv1.ServerEvent) bool { return e.GetAbandonAck().GetOk() }), statusCancelled, withdrawn},
+		"cancel-stream-result":  {accepted(cancelledEvent, func(e *workerv1.ServerEvent) bool { return e.GetResultAck().GetOk() }), statusCancelled, withdrawn},
+		"cancel-stream-batch":   {accepted(cancelledBatchEvent, func(e *workerv1.ServerEvent) bool { return e.GetResultAckBatch().GetAcks()[0].GetOk() }), statusCancelled, withdrawn},
 	}
 }
 
@@ -270,28 +270,28 @@ var whyItCameBack = map[string]string{
 	"cancel-by-nack": "busy", "cancel-by-final-nack": "broken", "cancel-by-defer": "no license is free", "cancel-stream-nack": "busy",
 }
 
-func nackEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: id, DelaySeconds: 5, Reason: "busy"}}}
+func nackEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: id, DelaySeconds: 5, Reason: "busy"}}}
 }
 
-func deferEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: id, DelaySeconds: 5}}}
+func deferEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: id, DelaySeconds: 5}}}
 }
 
-func abandonEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{Abandon: &workerpb.Abandon{TaskId: id}}}
+func abandonEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Abandon{Abandon: &workerv1.Abandon{TaskId: id}}}
 }
 
-func heartbeatEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: id, ExtendSeconds: 60}}}
+func heartbeatEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: id, ExtendSeconds: 60}}}
 }
 
-func cancelledEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: id, Status: statusCancelled}}}
+func cancelledEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: id, Status: statusCancelled}}}
 }
 
-func cancelledBatchEvent(id string) *workerpb.WorkerEvent {
-	return &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: &workerpb.ResultBatch{Results: []*workerpb.Result{{TaskId: id, Status: statusCancelled}}}}}
+func cancelledBatchEvent(id string) *workerv1.WorkerEvent {
+	return &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: []*workerv1.Result{{TaskId: id, Status: statusCancelled}}}}}
 }
 
 // letLeaseEnd shortens the lease on the task id and waits until the server has
@@ -533,7 +533,7 @@ func TestTheWorkerStreamTellsOfACancel(t *testing.T) {
 	s := newBindingSuite(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	open := func(token string) workerpb.WorkerStream_StreamClient {
+	open := func(token string) workerv1.WorkerStream_StreamClient {
 		t.Helper()
 		stream, _, err := s.streamAs(ctx, token, "")
 		if err != nil {
@@ -541,27 +541,27 @@ func TestTheWorkerStreamTellsOfACancel(t *testing.T) {
 		}
 		// The answer shows that the server listens to the stream, and so
 		// that it knows of it.
-		if ack := s.workerAnswer(stream, heartbeatEvent("no-such-task")).GetHeartbeatAck(); ack.GetCode() != domain.ErrTaskNotFound.Code {
+		if ack := s.workerAnswer(stream, heartbeatEvent("no-such-task")).GetHeartbeatAck(); ack.GetRefusal().GetCode() != domain.ErrTaskNotFound.Code {
 			t.Fatalf("a heartbeat for no task answers %v", ack)
 		}
 		return stream
 	}
 	worker := s.workerToken(isoTenantA, exporter)
 	holder, second := open(worker), open(worker)
-	strangers := map[string]workerpb.WorkerStream_StreamClient{
+	strangers := map[string]workerv1.WorkerStream_StreamClient{
 		"another worker of the tenant":            open(s.workerToken(isoTenantA, "another")),
 		"a worker of the same name in a tenant B": open(s.workerToken(isoTenantB, exporter)),
 	}
 
 	id := s.createTask(s.producerToken(isoTenantA), command)
-	ready := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
+	ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
 	if got := s.workerAnswer(holder, ready).GetTask().GetTask().GetId(); got != id {
 		t.Fatalf("the stream got task %q, want %s", got, id)
 	}
 	r := s.call(http.MethodPost, pathCancel(id), s.producerToken(isoTenantA), map[string]any{keyReason: withdrawn})
 	s.expect(r, http.StatusOK, "", "cancel")
 
-	for name, stream := range map[string]workerpb.WorkerStream_StreamClient{"the holder": holder, "the holder's other stream": second} {
+	for name, stream := range map[string]workerv1.WorkerStream_StreamClient{"the holder": holder, "the holder's other stream": second} {
 		event, err := stream.Recv()
 		if err != nil || event.GetTaskCancel().GetTaskId() != id || event.GetTaskCancel().GetReason() != withdrawn {
 			t.Fatalf("%s hears %v, %v; want the cancel of %s", name, event, err, id)

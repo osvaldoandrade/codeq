@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
 // ADR 0017 through the production router and both streams: the metadata of a
@@ -104,17 +104,17 @@ func (s *bindingSuite) metadataOverHTTP() {
 
 // streamAssignment opens a worker stream as the static worker, asks once for
 // count tasks of command and returns the first assignment.
-func (s *bindingSuite) streamAssignment(command string, count int32) []*workerpb.Task {
+func (s *bindingSuite) streamAssignment(command string, count int32) []*workerv1.Task {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	defer cancel()
-	stream, err := workerpb.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("worker stream: %v", err)
 	}
-	for _, ev := range []*workerpb.WorkerEvent{
-		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: staticWorkerTok}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}, Count: count}}},
+	for _, ev := range []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: staticWorkerTok}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, Count: count}}},
 	} {
 		if err := stream.Send(ev); err != nil {
 			s.t.Fatalf("worker stream send: %v", err)
@@ -127,11 +127,11 @@ func (s *bindingSuite) streamAssignment(command string, count int32) []*workerpb
 		}
 		switch {
 		case ev.GetTask() != nil:
-			return []*workerpb.Task{ev.GetTask().GetTask()}
+			return []*workerv1.Task{ev.GetTask().GetTask()}
 		case ev.GetTaskBatch() != nil:
 			return ev.GetTaskBatch().GetTasks()
-		case ev.GetError() != nil:
-			s.t.Fatalf("worker stream: %v", ev.GetError())
+		case ev.GetReadyRefused() != nil || ev.GetError() != nil:
+			s.t.Fatalf("worker stream: %v", ev)
 		}
 	}
 }
@@ -140,7 +140,7 @@ func (s *bindingSuite) metadataOverStreams() {
 	const command = "meta-stream"
 	labels := map[string]string{"owner": "billing", "kind": "invoice"}
 	create := func() string {
-		ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Metadata: labels})
+		ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Metadata: labels})
 		if !ack.GetOk() {
 			s.t.Fatalf("create on the stream: %v", ack)
 		}
@@ -195,7 +195,7 @@ func (s *bindingSuite) metadataBounds() {
 		if results, _ := batch.body[keyResults].([]any); len(results) != 1 || results[0].(map[string]any)["error"] != "invalid_request" {
 			s.t.Fatalf("%s in a batch: %s; want the item refused", name, batch.raw)
 		}
-		if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Metadata: metadata}); ack.GetOk() || ack.GetCode() != "invalid_request" || !strings.Contains(ack.GetErrorMessage(), "'metadata'") {
+		if ack := s.streamCreateTask(staticProducerTok, &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Metadata: metadata}); ack.GetOk() || ack.GetRefusal().GetCode() != "invalid_request" || !strings.Contains(ack.GetRefusal().GetMessage(), "'metadata'") {
 			s.t.Fatalf("%s on the stream: %v; want invalid_request and the name of the field", name, ack)
 		}
 	}

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -84,8 +84,8 @@ func (s *wakeupServer) claimed(t *testing.T, path string, body map[string]any) [
 func (s *wakeupServer) streamed(t *testing.T, command string, count int32) []string {
 	t.Helper()
 	stream, before := s.openStream(t), claimAttempts(t)
-	stream.send(t, &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
-		Ready: &workerpb.Ready{Commands: []string{command}, LeaseSeconds: 60, Count: count},
+	stream.send(t, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
+		Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60, Count: count},
 	}})
 	wait.Until(t, wakeupTimeout, "the claim of "+command+" to end or to sleep", func() bool {
 		return len(stream.events) > 0 || claimAttempts(t)-before >= 2
@@ -100,7 +100,7 @@ func (s *wakeupServer) streamed(t *testing.T, command string, count int32) []str
 			if !open {
 				return ids
 			}
-			if ev.GetError() != nil {
+			if ev.GetReadyRefused() != nil || ev.GetError() != nil {
 				t.Fatalf("Ready answered with %v", ev)
 			}
 			if task := ev.GetTask().GetTask(); task != nil {

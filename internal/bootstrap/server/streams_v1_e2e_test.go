@@ -59,18 +59,16 @@ func (s *bindingSuite) producerV1(ctx context.Context, token string) producerv1.
 	return stream
 }
 
-// TestTheStreamsSayWhenALeaseEnds: at the time that the task shows over HTTP, which v1
-// has as a time and the old name as the text itself. The ack of a heartbeat has the new
-// end. The lease of a task with a deadline does not pass it, and is the one that does not
-// end at a whole second.
-func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
+// TestTheStreamSaysWhenALeaseEnds: at the time that the task shows over HTTP. The ack of a
+// heartbeat has the new end. The lease of a task with a deadline does not pass it, and is
+// the one that does not end at a whole second.
+func TestTheStreamSaysWhenALeaseEnds(t *testing.T) {
 	s := newBindingSuite(t, true)
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()
 	const plain, withDeadline = "lease-end", "lease-end-deadline"
 	deadline := s.queueWithDeadlines(withDeadline)
 	for command, body := range map[string]map[string]any{plain: {}, withDeadline: {logsExpiryKey: deadline}} {
-		s.accountedTask(command, body)
 		s.accountedTask(command, body)
 		ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
 		worker := s.workerV1(ctx, staticWorkerTok)
@@ -82,13 +80,6 @@ func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
 		extended := answerTo(t, worker, beat).GetHeartbeatAck().GetLeaseUntil().AsTime()
 		if got, want := extended.Format(time.RFC3339Nano), s.read(task.GetId())["leaseUntil"]; got != want || !extended.After(task.GetLeaseUntil().AsTime()) {
 			t.Errorf("%s: a heartbeat extends the lease from %v to %v on the stream and to %v over HTTP", command, task.GetLeaseUntil().AsTime(), got, want)
-		}
-		before, err := s.streamClaim(staticWorkerTok, command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, want := before.GetLeaseUntil(), s.read(before.GetId())["leaseUntil"]; got != want {
-			t.Errorf("%s: the lease ends at %q on the stream with the old name and at %v over HTTP", command, got, want)
 		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -94,14 +94,14 @@ func TestWorkerRoutesAskForASubject(t *testing.T) {
 
 // streamAs opens a worker stream with token for the worker that Hello names,
 // and returns it with the name the session got.
-func (s *bindingSuite) streamAs(ctx context.Context, token, workerID string) (workerpb.WorkerStream_StreamClient, string, error) {
+func (s *bindingSuite) streamAs(ctx context.Context, token, workerID string) (workerv1.WorkerStream_StreamClient, string, error) {
 	s.t.Helper()
-	stream, err := workerpb.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(s.workerStreams()).Stream(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	// The reason a session is refused for comes from Recv.
-	_ = stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: token, WorkerId: workerID}}})
+	_ = stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token, WorkerId: workerID}}})
 	ack, err := stream.Recv()
 	return stream, ack.GetHelloAck().GetWorkerId(), err
 }
@@ -109,48 +109,52 @@ func (s *bindingSuite) streamAs(ctx context.Context, token, workerID string) (wo
 // leaseEvents are the messages of a lease holder about the task id, each with
 // how its answer is read: the code, "" when it was accepted.
 func leaseEvents(id string) map[string]struct {
-	event  *workerpb.WorkerEvent
-	answer func(*workerpb.ServerEvent) (code string, answered bool)
+	event  *workerv1.WorkerEvent
+	answer func(*workerv1.ServerEvent) (code string, answered bool)
 } {
-	result := &workerpb.Result{TaskId: id, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)}
+	result := &workerv1.Result{TaskId: id, Status: statusCompleted, ResultJson: []byte(`{"ok":true}`)}
 	return map[string]struct {
-		event  *workerpb.WorkerEvent
-		answer func(*workerpb.ServerEvent) (string, bool)
+		event  *workerv1.WorkerEvent
+		answer func(*workerv1.ServerEvent) (string, bool)
 	}{
 		"heartbeat": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: id, ExtendSeconds: 60}}},
-			func(e *workerpb.ServerEvent) (string, bool) {
-				return e.GetHeartbeatAck().GetCode(), e.GetHeartbeatAck() != nil
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: id, ExtendSeconds: 60}}},
+			func(e *workerv1.ServerEvent) (string, bool) {
+				return e.GetHeartbeatAck().GetRefusal().GetCode(), e.GetHeartbeatAck() != nil
 			},
 		},
 		"abandon": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{Abandon: &workerpb.Abandon{TaskId: id}}},
-			func(e *workerpb.ServerEvent) (string, bool) {
-				return e.GetAbandonAck().GetCode(), e.GetAbandonAck() != nil
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Abandon{Abandon: &workerv1.Abandon{TaskId: id}}},
+			func(e *workerv1.ServerEvent) (string, bool) {
+				return e.GetAbandonAck().GetRefusal().GetCode(), e.GetAbandonAck() != nil
 			},
 		},
 		"nack": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: id}}},
-			func(e *workerpb.ServerEvent) (string, bool) { return e.GetNackAck().GetCode(), e.GetNackAck() != nil },
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: id}}},
+			func(e *workerv1.ServerEvent) (string, bool) {
+				return e.GetNackAck().GetRefusal().GetCode(), e.GetNackAck() != nil
+			},
 		},
 		"defer": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: id}}},
-			func(e *workerpb.ServerEvent) (string, bool) { return e.GetDeferAck().GetCode(), e.GetDeferAck() != nil },
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: id}}},
+			func(e *workerv1.ServerEvent) (string, bool) {
+				return e.GetDeferAck().GetRefusal().GetCode(), e.GetDeferAck() != nil
+			},
 		},
 		"result": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: result}},
-			func(e *workerpb.ServerEvent) (string, bool) {
-				return e.GetResultAck().GetCode(), e.GetResultAck() != nil
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: result}},
+			func(e *workerv1.ServerEvent) (string, bool) {
+				return e.GetResultAck().GetRefusal().GetCode(), e.GetResultAck() != nil
 			},
 		},
 		"batch results": {
-			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: &workerpb.ResultBatch{Results: []*workerpb.Result{result}}}},
-			func(e *workerpb.ServerEvent) (string, bool) {
+			&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: []*workerv1.Result{result}}}},
+			func(e *workerv1.ServerEvent) (string, bool) {
 				acks := e.GetResultAckBatch().GetAcks()
 				if len(acks) != 1 {
 					return "", false
 				}
-				return acks[0].GetCode(), true
+				return acks[0].GetRefusal().GetCode(), true
 			},
 		},
 	}
@@ -163,9 +167,10 @@ func TestWorkerStreamAsksForAWorker(t *testing.T) {
 	defer cancel()
 	id := s.hold(holder)
 	for from, token := range s.namelessTokens() {
-		for _, workerID := range []string{"", "  "} {
-			if _, _, err := s.streamAs(ctx, token, workerID); status.Code(err) != codes.Unauthenticated {
-				t.Errorf("%s, Hello with worker_id %q: %v, want %s", from, workerID, err, codes.Unauthenticated)
+		// A name of blanks is one that no worker may have.
+		for workerID, want := range map[string]codes.Code{"": codes.PermissionDenied, "  ": codes.InvalidArgument} {
+			if _, _, err := s.streamAs(ctx, token, workerID); status.Code(err) != want {
+				t.Errorf("%s, Hello with worker_id %q: %v, want %s", from, workerID, err, want)
 			}
 		}
 		// Hello names the worker, and every operation is that worker's.

@@ -15,6 +15,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -107,7 +108,8 @@ func TestTheChartGivesTheListenersTheirCertificates(t *testing.T) {
 		workerListener:   newCaller(t, authorities["worker-tls"], &worker),
 		producerListener: newCaller(t, authorities["codeq-tls"], nil),
 	} {
-		if err := client.reach(t, r, cfg, listener); err != nil {
+		// The node leads its shard a moment after the start. No stream stays before that.
+		if !wait.Poll(runTimeout, func() bool { err = client.reach(t, r, cfg, listener); return err == nil }) {
 			t.Errorf("%s: %v", listener, err)
 		}
 	}
