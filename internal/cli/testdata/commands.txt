@@ -1152,7 +1152,7 @@ $ codeq topic subscription delete orders billing --yes
 > DELETE /v1/codeq/admin/topics/orders/subscriptions/billing?deletionPolicy=Delete
 + 403 {"error":"forbidden","message":"the token lacks the scope codeq:topics:manage"}
 2 [ERROR] forbidden: the token lacks the scope codeq:topics:manage (HTTP 403, request r-1)
-2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+2 Ask whoever issues the token for one that allows this. codeq auth whoami shows what the token has.
 = 1
 
 # Here new tasks come faster than it deletes them.
@@ -1473,7 +1473,7 @@ $ codeq apply -f -
 > GET /v1/codeq/admin/topics/orders
 + 403 {"error":"forbidden","message":"the token lacks the scope codeq:topics:manage"}
 2 [ERROR] Topic orders: forbidden: the token lacks the scope codeq:topics:manage (HTTP 403, request r-1)
-2 Nothing was changed. Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+2 Nothing was changed. Ask whoever issues the token for one that allows this. codeq auth whoami shows what the token has.
 = 1
 
 # ------------------------------------------------------------------------------------------------
@@ -1576,7 +1576,7 @@ $ codeq cluster transfer node-2
 > POST /v1/codeq/admin/cluster/transfer {"to":"node-2"}
 + 403 {"error":"forbidden","message":"the token lacks the scope codeq:operator"}
 2 [ERROR] forbidden: the token lacks the scope codeq:operator (HTTP 403, request r-1)
-2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+2 Ask whoever issues the token for one that allows this. codeq auth whoami shows what the token has.
 = 1
 
 $ codeq admin backup -o codeq.tar
@@ -1738,7 +1738,7 @@ $ codeq queue stats render_video
 > GET /v1/codeq/admin/queues/render_video
 + 403 {"error":"forbidden","message":"the token lacks the scope codeq:queues:read"}
 2 [ERROR] forbidden: the token lacks the scope codeq:queues:read (HTTP 403, request r-1)
-2 Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+2 Ask whoever issues the token for one that allows this. codeq auth whoami shows what the token has.
 = 1
 
 $ codeq queue stats render_video --producer-token ''

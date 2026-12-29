@@ -60,9 +60,12 @@ func TestWhatBecomesOfATaskOfTheWorker(t *testing.T) {
 // sees that. It does so also when that changes while it runs.
 func TestAWorkerThatIsRefusedEnds(t *testing.T) {
 	const (
-		expired = `401 {"error":"unauthorized","message":"the token has expired"}`
-		foreign = `403 {"error":"event_type_not_allowed","message":"the token does not allow render_video"}`
-		noScope = `403 {"error":"forbidden","message":"the token lacks the scope codeq:claim"}`
+		expired  = `401 {"error":"unauthorized","message":"the token has expired"}`
+		foreign  = `403 {"error":"event_type_not_allowed","message":"the token does not allow render_video"}`
+		noScope  = `403 {"error":"forbidden","message":"the token lacks the scope codeq:claim"}`
+		noEvents = `403 {"error":"forbidden","message":"the token has no eventTypes"}`
+
+		another = "Ask whoever issues the token for one that allows this. codeq auth whoami --worker shows what the token has.\n"
 	)
 	for name, tc := range map[string]struct {
 		claims []string
@@ -72,7 +75,8 @@ func TestAWorkerThatIsRefusedEnds(t *testing.T) {
 			"Run codeq auth login for a new token, or name another one with --worker-token or CODEQ_WORKER_TOKEN.\n"},
 		"the token ends":             {[]string{order7, noTask, expired}, "claim: unauthorized: the token has expired (HTTP 401, request r-1)\n"},
 		"the events are not allowed": {[]string{foreign}, "claim: event_type_not_allowed: the token does not allow render_video (HTTP 403, request r-1)\n"},
-		"the scope is missing":       {[]string{noScope}, "the scope codeq:claim (HTTP 403, request r-1)\nAsk whoever issues the token for the scope. codeq auth whoami --worker shows what the token has.\n"},
+		"the scope is missing":       {[]string{noScope}, "the scope codeq:claim (HTTP 403, request r-1)\n" + another},
+		"no event is allowed":        {[]string{noEvents}, "forbidden: the token has no eventTypes (HTTP 403, request r-1)\n" + another},
 	} {
 		done, _, _ := startWorker(t, "", "", "200 {}", tc.claims...)
 		if done.status != 1 || !strings.Contains(done.stderr, tc.says) {

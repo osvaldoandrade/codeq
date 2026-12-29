@@ -95,7 +95,7 @@ to do about it, another line says what:
 ```text
 $ codeq queue stats render_video
 [ERROR] forbidden: the token lacks the scope codeq:queues:read (HTTP 403, request r-1)
-Ask whoever issues the token for the scope. codeq auth whoami shows what the token has.
+Ask whoever issues the token for one that allows this. codeq auth whoami shows what the token has.
 ```
 
 What passes by itself needs no loop around the command. While no node leads the cluster

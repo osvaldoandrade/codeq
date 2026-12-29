@@ -158,7 +158,7 @@ func later(err error) string {
 }
 
 // anotherToken says how to get a token that the server accepts. lacking says that the one
-// that it has refused is a good one, and only lacks a scope.
+// that it has refused is a good one, which only lacks something, such as a scope.
 func (c *conn) anotherToken(lacking bool) string {
 	setting, whoami := "--producer-token or CODEQ_PRODUCER_TOKEN", "codeq auth whoami"
 	if c.asWorker {
@@ -166,7 +166,7 @@ func (c *conn) anotherToken(lacking bool) string {
 	}
 	switch {
 	case lacking:
-		return "Ask whoever issues the token for the scope. " + whoami + " shows what the token has."
+		return "Ask whoever issues the token for one that allows this. " + whoami + " shows what the token has."
 	case c.token == defaultProducer:
 		return "No token is set. Run codeq auth login, or name a token with " + setting + "."
 	default:
