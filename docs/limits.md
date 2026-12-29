@@ -134,8 +134,7 @@ What happens over the rate depends on the request:
   ack. The message has the seconds to wait.
 - A `Ready` on a worker stream is not refused. The server holds it until the
   tenant may claim again, so the workers get their tasks more slowly.
-- A webhook that says that a queue has tasks is dropped. The one that says how a
-  task has [ended](callbacks.md) waits.
+- A [callback](callbacks.md) waits until it may go out.
 
 Nothing else is limited. A worker can always send a heartbeat, a nack or a
 result for a task that it holds. Reads and the tasks that a schedule creates by

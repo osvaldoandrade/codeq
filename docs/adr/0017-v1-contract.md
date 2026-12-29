@@ -76,7 +76,7 @@ client that only prints it keeps working; it is now always a stable
 | `task_not_found`, `not_found` | 404 |
 | `task_not_in_progress`, `task_in_progress`, `task_not_in_dlq`, `task_already_finished`, `idempotency_conflict`, `task_id_conflict` | 409 |
 | `payload_too_large` | 413 |
-| `rate_limited`, `queue_full`, `storage_full` | 429 |
+| `rate_limited`, `queue_full`, `storage_capacity` | 429 |
 | `leader_unavailable` | 503 |
 
 Inside the server, errors are typed values in `internal/core` (ADR 0001,

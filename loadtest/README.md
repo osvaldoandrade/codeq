@@ -10,8 +10,8 @@ codeq ships two complementary perf harnesses:
   of a Raft cluster in `internal/bootstrap/server`
   ([figures and how to repeat them](../docs/performance.md))
   — drive the producer + worker streams directly against an embedded
-  `internal/bootstrap/server.Application` (loopback gRPC, no Docker). These are the
-  canonical numbers cited throughout the docs.
+  `internal/bootstrap/server.Application` (loopback gRPC, no Docker). The figures in
+  the documents come from them.
 
 Use k6 to check API-shaped regressions (request latency, error budget,
 JSON encoding cost). Use the Go benchmarks to check raw queue
@@ -135,25 +135,25 @@ The Pebble-backed harnesses read three env vars at boot:
 
 - `PHASE8_SHARDS` — number of intra-process Pebble shards (default `0`,
   meaning single shard). Set to `1`, `2`, `4`, `6`, or `8` to reproduce
-  the shard sweep. `4` is the recommended single-node default.
+  the shard sweep.
 - `PHASE6_BATCH` — worker `BatchSize` (default `0`, single-task claim).
-  `32` batches claims and ACKs, which is where the 83k full-cycle and
-  23k worker-saturation numbers come from. The harness raises
+  `32` batches claims and ACKs. The harness raises
   `limits.maxClaimBatch` to 100; a server refuses more than 10 by default.
 - `PHASE6_PROD_BATCH` — producer-side batch size of `TestProfile_FullCycle`
-  (default `0`). `8` is the configuration used for the 83k full-cycle baseline.
+  (default `0`).
 
-> **Note**: the 83k and 23k figures leave the completion out. The workers of
-> both harnesses sent completions without a result when the figures were taken,
-> and the server refused them. The harnesses complete their tasks now, so new
-> runs cannot be compared with these figures.
-
-### Reproducing the 83k tasks/s baseline
+### A full cycle in batches
 
 ```bash
 PHASE8_SHARDS=4 PHASE6_BATCH=32 PHASE6_PROD_BATCH=8 \
   go test -tags=bench -v -run='^TestProfile_FullCycle$' -count=1 -timeout=180s ./internal/bench/...
 ```
+
+Here a producer creates 8 tasks with a request. A worker asks for 32 at a time, and
+tells the server in one message what became of those that ended together. With v0.9.0
+that made 25,300 tasks per second on the runner of
+[performance](../docs/performance.md#a-cluster-with-and-without-the-syncs), where a
+single node did 19,400 with one shard and one task for each request.
 
 The same command writes CPU, alloc, block, and mutex profiles to
 `/tmp/codeq-profiles/`:
@@ -193,10 +193,7 @@ go test -tags=bench -run='^$' -bench=BenchmarkHTTP_CreateClaimComplete -benchtim
 
 Compare a run with one of another commit on the same machine. The
 [README](../README.md#deployment-modes-and-measured-throughput) and
-[performance](../docs/performance.md) name the machine of each of their figures. The
-83k above comes from a 12-core Linux host
-(kernel 5.15, WSL2-compatible), Go 1.25.0, local Pebble, loopback gRPC,
-no fsync (`fsyncOnCommit: false`, the default of a server without Raft).
+[performance](../docs/performance.md) name the machine of each of their figures.
 
 What to look for:
 

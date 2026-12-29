@@ -12,10 +12,17 @@ codeq is a durable, multitenant task queue server that delivers tasks at least
 once over HTTP and gRPC. The same binary runs as one fast local process or a
 replicated Raft cluster, with no external broker or database to operate.
 
+Next to the queues there are [topics](#publish-to-several-consumers) that give a message
+to several consumers, [an order](#limit-and-order-the-tasks-of-a-key) for the tasks that
+share a key, [recurring schedules](#recurring-schedules),
+[callbacks](#hear-how-a-task-ended) that a restart does not lose, a
+[web console](#web-console), [a command line](docs/cli.md) and
+[backups](#backup-and-restore) of a server that runs.
+
 | Mode          | Topology                          | Durability                       | Failure model                               |
 |---------------|-----------------------------------|----------------------------------|---------------------------------------------|
 | Single node   | 1 process, 1 Pebble DB            | WAL, synced every ~100 ms        | A crash loses the last ~100 ms of writes    |
-| Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
+| Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node                         |
 | Raft cluster  | 3 (or 5) processes, replicated FSM| Replicated log, synced on a majority before the answer | Tolerates `f = (N-1)/2` node failures; a crash of all nodes loses nothing |
 
 What a write waits for before it is acknowledged depends on the mode. With Raft
@@ -155,8 +162,11 @@ When `numShards` in `persistenceConfig` (the JSON object of
 `PERSISTENCE_CONFIG`) is greater than 1, the repository routes each task to
 shard `FNV-1a-64(taskID) % N`
 (`shardOf` in `internal/storage/adapter/pebble/sharded_task_repository.go`). Each shard
-owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
-buys write parallelism on multi-core hardware without crossing the network.
+owns its own Pebble DB, its own WAL, and its own group-commit coalescer.
+
+Begin with one shard. The priorities and the order of a queue hold within a shard only,
+and [several shards did not make the benchmarks faster](docs/performance.md#several-shards).
+Tasks that share a `concurrencyKey` are on one shard, so their limit and their order hold.
 
 Choose the number before the first start. It decides where every task is
 stored, so a server refuses to start on a data directory that was created with
@@ -184,8 +194,6 @@ the wait:
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch` and `applyLoop` in `internal/raft/db.go`).
-  This coalescing recovered 30–50% of Raft throughput, measured with
-  `fsyncOnCommit: false`.
 
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
@@ -203,32 +211,38 @@ machine, so run them on yours: [docs/performance.md](docs/performance.md) says h
 what each of them does, and what other disks and more shards change. A task counts
 when it was created, claimed and completed. All modes have one shard:
 
-| Mode                     | `fsyncOnCommit`   | Runner, 4 processors | Linux box, 12 cores |
-|--------------------------|-------------------|----------------------|---------------------|
-| Single node, gRPC stream | `false` (default) | **16,200 tasks/s**   | **76,639 tasks/s**  |
-| 3-node Raft, gRPC stream | `true` (default)  | **6,100 tasks/s**    |                     |
-| 3-node Raft, gRPC stream | `false`           | **6,400 tasks/s**    | **~9–10k tasks/s**  |
-| 3-node Raft, HTTP REST   | `true` (default)  | **1,900 tasks/s**    |                     |
-| 3-node Raft, HTTP REST   | `false`           | **3,900 tasks/s**    | **~3.9k tasks/s**   |
+| Mode                     | `fsyncOnCommit`   | Tasks per second |
+|--------------------------|-------------------|------------------|
+| Single node, gRPC stream | `false` (default) | **19,400**       |
+| 3-node Raft, gRPC stream | `true` (default)  | **9,000**        |
+| 3-node Raft, gRPC stream | `false`           | **8,800**        |
+| 3-node Raft, HTTP REST   | `true` (default)  | **2,000**        |
+| 3-node Raft, HTTP REST   | `false`           | **4,200**        |
 
-The runner is one of GitHub's (`ubuntu-latest`, Intel Xeon Platinum 8573C, 16 GB of
-memory, a sync takes 0.5 to 1 ms), measured on 2026-12-25. The Linux box was measured
-in May 2026. Its two gRPC figures leave the completion out: the workers of those
-benchmarks sent completions without a result then, and the server refused them. The
-benchmarks complete their tasks now, so the two columns cannot be compared.
+Each figure is the median of three runs of v0.9.0 on 2026-12-29 on one of GitHub's
+runners (`ubuntu-latest`) with 4 virtual processors (Intel Xeon Platinum 8573C) and
+16 GB of memory, where a sync takes 0.4 to 1 ms.
 
 Raft costs more than half of the throughput of a single node: every write goes to a
 majority over `:7000`, and each node writes it twice, to the replicated log and to
 the state. By default it also waits for three syncs, one after the other. Requests
-that are under way at the same time share them, so they cost little over gRPC, where
-the benchmark has hundreds, and half of the throughput over HTTP, where it has 32
-clients that wait for each answer. Three nodes on one drive are the worst case for
-that drive, because their syncs wait for each other. On a slower disk more is lost:
-where a sync took 1.2 to 1.5 ms, 71% of the throughput was left over gRPC and 30% over
-HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
+that are under way at the same time share them. Over gRPC, where the benchmark has
+hundreds, they cost nothing that it could measure on this disk, and over HTTP, where
+it has 32 clients that wait for each answer, half of the throughput. Three nodes on
+one drive are the worst case for that drive, because their syncs wait for each other.
+On a slower disk more is lost: where a sync took 1 to 1.6 ms, 65% of the throughput
+was left over gRPC and 28% over HTTP
+([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
 
-Pick Raft when you need fault tolerance (`f = 1` with `N = 3`); pick single-node,
-optionally sharded, when you need the most throughput on one box.
+Pick Raft when you need fault tolerance (`f = 1` with `N = 3`), and a single node when
+you need the most throughput on one machine.
+
+The [Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
+nodes and show what happens when the leader dies, and the
+[Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
+[Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
+nodes while it runs, how to stop one without a break for the clients, how to move the
+leadership, and how to go on when most of the nodes are lost for good.
 
 ## When to use codeq
 
@@ -317,6 +331,11 @@ dead-lettered.
 The [API reference](docs/api.md) has every route, with its parameters, its
 answers and their error codes. For every route of an administrator, such as the ones
 below, there is also [a command](docs/cli.md#requests-and-scopes) of `codeq`.
+
+A producer or a worker with many tasks uses a gRPC stream. One stream stays open for all
+of them, which costs the server less than a request for each task. The [Go SDK](#go-sdk)
+has a client for each side, and [docs/streams.md](docs/streams.md) is for clients in
+other languages.
 
 ### Give each worker a name
 
@@ -1080,11 +1099,6 @@ the administrative routes above do, with the token that you sign in with. It is 
 default and loads nothing from another server. [docs/console.md](docs/console.md)
 describes the views, the scopes they need and how the page is kept safe.
 
-For high-throughput producers and workers, use the gRPC streaming API — a
-long-lived bidirectional stream amortizes auth and pipelines acks. The
-[Go SDK](#go-sdk) has a client for each side, and [docs/streams.md](docs/streams.md)
-is for clients in other languages.
-
 ## Configuration
 
 The server reads the YAML file that `CODEQ_CONFIG_PATH` names, if it is set,
@@ -1116,7 +1130,7 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 
 # The same with the image, before you upgrade to it:
 docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.yml \
-  ghcr.io/osvaldoandrade/codeq-service:0.7.0 --validate
+  ghcr.io/osvaldoandrade/codeq-service:x.y.z --validate
 ```
 
 It prints the effective configuration, with its secrets masked, and exits with
@@ -1139,7 +1153,7 @@ go get github.com/osvaldoandrade/codeq/pkg/producerclient \
   github.com/osvaldoandrade/codeq/pkg/adminclient
 ```
 
-Most of the code below comes from three small programs in [examples](examples/README.md),
+Most of the code below comes from the small programs in [examples](examples/README.md),
 which you can run as they are.
 
 ### Create tasks
@@ -1204,7 +1218,8 @@ The client sends the message again until every subscription has its task or the 
 ends. `message.Tasks` is the number of these tasks. When no subscription accepts the
 message it is 0, which is no error. The workers of the subscription `billing` claim the
 command `orders:billing`, and find the ID of the message and the name of the subscription
-in `Task.MessageID` and `Task.Subscription`.
+in `Task.MessageID` and `Task.Subscription`. [examples/fanout](examples/fanout/main.go) has
+all of it in one program: the topic, two subscriptions and a worker for each.
 
 ### Run tasks
 
@@ -1337,14 +1352,9 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 | Task semantics (claim/lease/DLQ)    | Yes                            | Yes               | Yes               | Yes               | No (log only)            |
 | HA model                            | Raft consensus (f=1 with N=3)  | Redis repl        | Redis repl        | Broker-dep        | ISR + leader election    |
 | Client surface                      | Go (HTTP + gRPC, Go SDK)       | Go only           | Node only         | Python only       | Polyglot                 |
-| Single-node throughput (full cycle) | 76,639 tasks/s (gRPC)          | not measured here | not measured here | not measured here | n/a (no task semantics)  |
 
-Only the codeq number is from an in-tree benchmark
-(`internal/bench/profile_full_cycle_test.go`). It was measured with
-`fsyncOnCommit: false`, the default of a single node, on a Linux box with twelve
-cores, and it leaves the completion out
-([why](#deployment-modes-and-measured-throughput)). The other rows describe storage
-and topology, not throughput — measure each candidate on your own workload.
+The table describes storage and topology, not throughput. Measure each candidate on
+your own workload; [docs/performance.md](docs/performance.md) says how codeq is measured.
 
 ## Repo layout
 
@@ -1383,18 +1393,12 @@ pkg/                  public packages
   server/             public entry point that runs a server (cmd/server calls it)
   workerclient/       Go client for workers
 deploy/               docker-compose stacks and example configurations
+docs/                 the reference, one document for each subject
 examples/             example applications and integration patterns
 helm/codeq/           Helm chart: a single node or a Raft cluster
+loadtest/             load tests with k6, and how to run the benchmarks
 npm/                  npm distribution wrapper for the codeq CLI
 ```
-
-For high availability, use Raft replication: the
-[Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
-nodes and show what happens when the leader dies, and the
-[Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
-[Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
-nodes while it runs, how to stop one without a break for the clients, how to move the
-leadership, and how to go on when most of the nodes are lost for good.
 
 ## Install the CLI
 
@@ -1436,30 +1440,13 @@ release from v0.8.0 on publishes as `oci://ghcr.io/osvaldoandrade/charts/codeq`.
 
 ## Documentation
 
-The documents in [`docs/`](docs) change together with the code. The
-[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) explains more of the
-ideas behind it, but it was last changed in May 2026 and describes the server of that
-time. Where the two disagree, this repository is right, and
-[docs/wiki-review.md](docs/wiki-review.md) lists what is wrong on each page. The wiki
-has 43 pages across six sections:
-
-- [Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Overview) —
-  install, run locally, run in Docker, Docker Compose, Kubernetes.
-- [Concepts and Architecture](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Overview) —
-  tasks, queue model, sharding, leases, multi-tenancy, persistence engine,
-  consensus, failover, deployment modes.
-- [Sous Functions](https://github.com/osvaldoandrade/codeq/wiki/Sous-Functions-Overview) —
-  the FaaS layer ([github.com/osvaldoandrade/sous](https://github.com/osvaldoandrade/sous))
-  built on top of codeQ.
-- [CodeQ IO](https://github.com/osvaldoandrade/codeq/wiki/IO-Overview) —
-  gRPC producer/worker streams, REST API, persistence engine, group commit,
-  Raft replication, mux transport.
-- [Observability](https://github.com/osvaldoandrade/codeq/wiki/Observability-Overview) —
-  distributed tracing (OpenTelemetry), Prometheus metrics, pprof profiling,
-  structured logging.
-- [Performance](https://github.com/osvaldoandrade/codeq/wiki/Performance-Overview) —
-  measured throughput, the cost of HA, multi-shard scaling, tuning knobs, bench
-  harness.
+The documents in [`docs/`](docs) are the reference and change together with the code.
+The [codeQ wiki](https://github.com/osvaldoandrade/codeq/wiki) explains the ideas behind
+them: [what a task goes through](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Tasks-And-Results),
+[what a lease promises](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Leases-And-Ownership),
+[how a cluster replicates](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Consensus-And-Replication),
+[where to look when something is wrong](https://github.com/osvaldoandrade/codeq/wiki/Observability-Overview).
+It is a repository of its own. Where the two disagree, this one is right.
 
 The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
 server to: [docs/api.md](docs/api.md) says where to get it and how to read it. The

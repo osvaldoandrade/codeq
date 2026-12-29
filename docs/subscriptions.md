@@ -4,7 +4,8 @@ A task goes to one worker. A topic with subscriptions gives several consumers a
 copy each: billing, search and audit all get every order, and none of them waits
 for another. Each subscription is a queue of its own, so its copies are claimed,
 retried, dead-lettered and finished apart from those of the others.
-[ADR 0025](adr/0025-fan-out-topics.md) explains the design.
+[ADR 0025](adr/0025-fan-out-topics.md) explains the design, and
+[examples/fanout](../examples/fanout/main.go) is a small program in Go that does all of it.
 
 All of this needs [cluster version](upgrading.md#the-cluster-version) 4, which a
 cluster reaches by itself when every node runs v0.9.0. Until then these requests answer
