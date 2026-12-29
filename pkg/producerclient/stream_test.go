@@ -139,15 +139,8 @@ func TestACreateWithoutALeader(t *testing.T) {
 		call := st.produce(st.t.Context(), CreateRequest{})
 		s := st.open()
 		task := s.create()
-		began := time.Now()
 		s.answer(task, domain.ErrLeaderUnavailable)
-		next := st.open()
-		if next.Node == s.Node {
-			t.Error("the client has gone to the node that has refused the create")
-		}
-		if took := time.Since(began); took > 100*time.Millisecond {
-			t.Errorf("the client has gone to the next node after %v", took)
-		}
+		next := st.elsewhere(s)
 		again := next.create()
 		if again.TaskId != task.TaskId || again.Seq == task.Seq {
 			t.Errorf("the client sent %v again as %v", task, again)
@@ -372,10 +365,7 @@ func TestCancelOnAStream(t *testing.T) {
 		// It is sent again to another node, and after a stream that has ended.
 		over = cancel("")
 		acked(s, "", domain.ErrLeaderUnavailable)
-		other := st.open()
-		if other.Node == s.Node {
-			t.Error("the cancel went to the same node")
-		}
+		other := st.elsewhere(s)
 		other.Next()
 		other.End(codes.Unavailable)
 		acked(st.open(), "IN_PROGRESS", nil)
