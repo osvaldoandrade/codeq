@@ -41,8 +41,7 @@ func TestAVoterTakesTheEntriesAfterASnapshotAgain(t *testing.T) {
 			}
 			write(t, voters, 101, 110)
 
-			given, lose := behind.network.loseAnswer(behind.cfg.BindAddr)
-			defer lose()
+			given, lose := behind.network.loseAnswer(t, behind.cfg.BindAddr)
 			behind.start(t)
 			select {
 			case <-given:
