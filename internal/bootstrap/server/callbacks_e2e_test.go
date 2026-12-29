@@ -197,7 +197,14 @@ func TestACallbackIsAnEventE2E(t *testing.T) {
 // TestAPendingCallbackOutlivesARestartE2E: the server stops while it owes a
 // callback. The next one knows of it from its store and delivers it, as the same
 // event.
+//
+// The gauges it reads are those of the process, and every application in a process
+// writes them every 15 seconds. So the test has a process of its own: beside one
+// that another test has left running, it would read the count of that one.
 func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	const command = "event-after-a-restart"
 	dir := t.TempDir()
 	s := startWakeupServerAt(t, dir, 1, tellsReceivers(noLimit))
