@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -312,4 +316,49 @@ func TestATaskAtTheStopDoesNotWaitForAnAnswer(t *testing.T) {
 			t.Errorf("OnSettled was called with %v, want a", ends)
 		}
 	})
+}
+
+// A program can keep a Task for as long as it likes. That keeps nothing of the tasks that
+// were claimed with it.
+func TestATaskThatIsKeptKeepsNoOtherTask(t *testing.T) {
+	st := newStage(t, 1)
+	var kept Task
+	var freed atomic.Bool
+	st.run(Config{BatchSize: 2}, func(_ context.Context, task Task) Result {
+		switch task.ID {
+		case "a":
+			kept = task
+		case "b":
+			runtime.SetFinalizer(&task.Payload[0], func(*byte) { freed.Store(true) })
+		}
+		return Completed(nil)
+	})
+	s := st.node(1).open()
+	s.asked(1)
+	now := timestamppb.Now()
+	var tasks []*workerv1.Task
+	for _, id := range []string{"a", "b"} {
+		tasks = append(tasks, &workerv1.Task{
+			Id: id, Command: "WORK", Attempts: 1, ClaimedAt: now, LeaseUntil: timestamppb.New(now.AsTime().Add(time.Minute)),
+			Payload: []byte(`{"text":"` + strings.Repeat(id, 100) + `"}`), // large enough to be an object of its own
+		})
+	}
+	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_TaskBatch{TaskBatch: &workerv1.TaskBatch{Tasks: tasks}}})
+	s.results()
+	s.asked(2)
+	s.hand("c") // the place has other tasks now
+	s.results()
+	s.asked(3)
+	for range 200 {
+		if runtime.GC(); freed.Load() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !freed.Load() {
+		t.Error("the payload of b is still there, and only a is kept")
+	}
+	if kept.ID != "a" || len(kept.Payload) == 0 {
+		t.Errorf("the task that was kept is %+v", kept)
+	}
 }

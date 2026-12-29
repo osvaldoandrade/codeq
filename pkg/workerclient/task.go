@@ -58,9 +58,11 @@ type Task struct {
 	MessageID    string
 	Subscription string
 
-	// held is the delivery of the task, to which its progress goes. It is nil on a Task
-	// that a test has made.
-	held *holding
+	// run and delivery say which delivery of the task this is, for its progress. A Task
+	// that a test has made has no run. They do not lead to the tasks that were claimed
+	// with this one, so a program that keeps a Task keeps nothing of those.
+	run      *run
+	delivery uint64
 }
 
 // DeadLetter is a task that failed in another queue of the tenant. It is still
@@ -91,10 +93,10 @@ func (t Task) ReportProgress(ctx context.Context, v any) error {
 	if err != nil {
 		return fmt.Errorf("workerclient: the progress cannot be encoded: %w", err)
 	}
-	if t.held == nil {
+	if t.run == nil {
 		return nil
 	}
-	if err := t.held.report(ctx, value); err != nil {
+	if err := t.run.held.of(&t).report(ctx, value); err != nil {
 		return named(fmt.Errorf("report the progress: %w", err))
 	}
 	return nil

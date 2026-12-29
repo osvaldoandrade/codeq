@@ -46,6 +46,8 @@ type holdings struct {
 	// spare are timers of tasks that are gone. Most tasks are done long before their
 	// first renewal, and the next ones use their timers.
 	spare []*renewer
+	// deliveries counts the tasks that take has made known. A Task has its number.
+	deliveries uint64
 }
 
 // renewer is the timer that renews the lease of one task at a time.
@@ -121,7 +123,8 @@ func (hs *holdings) keep(taken []*holding) {
 		if older := hs.byID[id]; older != nil {
 			older.lose(errHandedOutAgain)
 		}
-		hs.byID[id] = h
+		hs.deliveries++
+		hs.byID[id], h.task.delivery = h, hs.deliveries
 		if c, early := hs.early[id]; early {
 			delete(hs.early, id)
 			if !c.old() {
@@ -130,6 +133,19 @@ func (hs *holdings) keep(taken []*holding) {
 		}
 		h.renewWith(hs.renewer())
 	}
+}
+
+// of returns the holding of a task as a handler has got it, for its progress. When the
+// worker does not hold that delivery any more, it returns one that nothing else knows:
+// the server is asked all the same, and says what has become of the task.
+func (hs *holdings) of(t *Task) *holding {
+	hs.mu.Lock()
+	h := hs.byID[t.ID]
+	hs.mu.Unlock()
+	if h != nil && h.task.delivery == t.delivery {
+		return h
+	}
+	return &holding{run: t.run, task: *t, end: func(error) {}}
 }
 
 // renewer returns a timer for the renewals of a task: one that a task before has not
@@ -282,7 +298,7 @@ func (h *holding) begin(r *run, lease time.Duration, at clock) {
 		h.deadline = at.local(*h.task.ExpiresAt)
 	}
 	h.ctx, h.end = context.WithCancelCause(inTraceOf(r.handling, &h.task))
-	h.task.held = h
+	h.task.run = r
 	// The lease began before the answer came, but not long before.
 	h.kept = at.here.Add(lease / 2)
 }

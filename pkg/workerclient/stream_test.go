@@ -110,7 +110,7 @@ func TestATaskArrivesWhole(t *testing.T) {
 	r := &run{handling: t.Context()}
 	taken := r.takeOff([]*workerv1.Task{{LeaseUntil: sent.LeaseUntil}, sent})
 	onStream := taken[1].task
-	onStream.held = nil
+	onStream.run, onStream.delivery = nil, 0
 	for _, h := range taken {
 		h.release()
 	}
