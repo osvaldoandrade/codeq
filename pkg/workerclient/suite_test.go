@@ -58,6 +58,37 @@ func TestWhatAHandlerIsTold(t *testing.T) {
 	}
 }
 
+// Each subscription of a topic has workers of its own, who are told which message a task was.
+func TestTheTasksOfAMessage(t *testing.T) {
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t)
+			for _, name := range []string{"orders", "orders/subscriptions/billing", "orders/subscriptions/search"} {
+				if status := s.Call(http.MethodPut, "/admin/topics/"+name, `{"priorityTiers":[0],"maxAttempts":3,"retentionSeconds":86400}`, nil); status != http.StatusCreated {
+					t.Fatalf("put %s: %d", name, status)
+				}
+			}
+			if status := s.Call(http.MethodPost, "/topics/orders/publish", `{"messageId":"order-1","payload":{"total":12}}`, nil); status != http.StatusAccepted {
+				t.Fatalf("publish: %d", status)
+			}
+			for _, subscription := range []string{"billing", "search"} {
+				tasks := make(chan workerclient.Task, 1)
+				w := s.work(connect, workerclient.Config{Commands: []string{"orders:" + subscription}}, func(_ context.Context, task workerclient.Task) workerclient.Result {
+					tasks <- task
+					return workerclient.Completed(nil)
+				})
+				if err := w.settledAs(t, "order-1:"+subscription); err != nil {
+					t.Fatal(err)
+				}
+				if got := <-tasks; got.MessageID != "order-1" || got.Subscription != subscription || got.Command != "orders:"+subscription || string(got.Payload) != `{"total":12}` {
+					t.Errorf("the handler of %s got %s", subscription, text(got))
+				}
+			}
+		})
+	}
+}
+
 func text(t workerclient.Task) string {
 	t.CreatedAt, t.LeaseUntil = time.Time{}, ""
 	out, _ := json.Marshal(t)

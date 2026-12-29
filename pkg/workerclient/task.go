@@ -52,6 +52,11 @@ type Task struct {
 	// ConcurrencyLimit is how many that are, when the producer said so and not the
 	// topic. 0 otherwise.
 	ConcurrencyLimit int
+	// MessageID is the ID of the message that became this task, and Subscription the
+	// subscription of the topic that got it. The tasks of the other subscriptions have
+	// the same MessageID. Both are empty for a task that nobody published to a topic.
+	MessageID    string
+	Subscription string
 
 	// report sends the progress of the task. It is nil on a Task that a test has
 	// made.
@@ -116,6 +121,8 @@ func taskOf(t *domain.Task) Task {
 		TraceState:       t.TraceState,
 		ConcurrencyKey:   t.ConcurrencyKey,
 		ConcurrencyLimit: t.ConcurrencyLimit,
+		MessageID:        t.MessageID,
+		Subscription:     t.Subscription,
 	}
 	if origin := t.DeadLetter; origin != nil {
 		task.DeadLetter = &DeadLetter{

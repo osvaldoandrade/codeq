@@ -407,6 +407,8 @@ func taskOnStream(p *workerv1.Task) Task {
 		TraceState:       p.GetTraceState(),
 		ConcurrencyKey:   p.GetConcurrencyKey(),
 		ConcurrencyLimit: int(p.GetConcurrencyLimit()),
+		MessageID:        p.GetMessageId(),
+		Subscription:     p.GetSubscription(),
 	}
 	if at := p.GetExpiresAt(); at != nil {
 		deadline := at.AsTime()

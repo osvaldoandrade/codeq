@@ -103,7 +103,7 @@ func TestATaskArrivesWhole(t *testing.T) {
 		Id: "t-1", Command: "render", Payload: []byte(`{"page":1}`), Priority: 3, Webhook: "https://example.com/hook",
 		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantId: "tenant", LeaseUntil: timestamppb.New(time.Date(2026, 12, 25, 10, 1, 0, 0, time.UTC)),
 		CreatedAt: timestamppb.New(at), ExpiresAt: timestamppb.New(at.Add(time.Hour)), Metadata: map[string]string{"owner": "billing"},
-		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2,
+		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2, MessageId: "order-1", Subscription: "print",
 		DeadLetter: &workerv1.DeadLetter{SourceCommand: "draw", TaskId: "t-0", Attempts: 5, Error: "no disk", FailedAt: timestamppb.New(at), Path: []string{"order", "print"}},
 	})
 	deadline := at.Add(time.Hour)
@@ -111,7 +111,7 @@ func TestATaskArrivesWhole(t *testing.T) {
 		ID: "t-1", Command: "render", Payload: `{"page":1}`, Priority: 3, Webhook: "https://example.com/hook",
 		Attempts: 2, MaxAttempts: 5, Deferrals: 1, MaxDeferrals: 7, TenantID: "tenant", LeaseUntil: "2026-12-25T10:01:00Z",
 		CreatedAt: at, ExpiresAt: &deadline, Metadata: map[string]string{"owner": "billing"},
-		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2,
+		TraceParent: "parent", TraceState: "state", ConcurrencyKey: "customer-7", ConcurrencyLimit: 2, MessageID: "order-1", Subscription: "print",
 		DeadLetter: &domain.DeadLetter{SourceCommand: "draw", TaskID: "t-0", Attempts: 5, Error: "no disk", FailedAt: at, Path: []domain.Command{"order", "print"}},
 	})
 	if !reflect.DeepEqual(onStream, overHTTP) {
