@@ -553,6 +553,7 @@ func (w *consoleWorld) liveLists() {
 	page.until("the second task", row(second))
 
 	// Nothing moves under a pointer that is on something to press.
+	page.until("a browser that has a mouse", "matchMedia('(hover: hover)').matches")
 	page.hover("a", second)
 	w.expect(w.call(http.MethodDelete, pathAdmin+"/tasks/"+first, w.admin(), nil), http.StatusNoContent, "", "delete")
 	page.shows("Changes wait until you move away")

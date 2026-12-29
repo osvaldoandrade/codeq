@@ -66,6 +66,10 @@ type chromeMessage struct {
 	} `json:"error,omitempty"`
 }
 
+// withMouse gives the pages a mouse. A runner has none, so there the browser would tell them
+// that nothing can hover, and the console would treat the pointer of a test as a finger.
+const withMouse = "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"
+
 // startChrome starts a browser and closes it when the test ends. A test that needs
 // a browser fails where there is none: skipped, it would look like a success.
 func startChrome(t *testing.T) *chrome {
@@ -85,7 +89,7 @@ func startChrome(t *testing.T) *chrome {
 		"--headless=new", "--remote-debugging-pipe", "--user-data-dir="+profile,
 		"--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
 		"--disable-background-networking", "--disable-component-update", "--disable-domain-reliability",
-		"--hide-scrollbars", "--force-color-profile=srgb", "about:blank")
+		"--hide-scrollbars", "--force-color-profile=srgb", withMouse, "about:blank")
 	process.ExtraFiles = []*os.File{commandsIn, answersIn}
 	if err := process.Start(); err != nil {
 		t.Fatalf("start the browser: %v", err)
