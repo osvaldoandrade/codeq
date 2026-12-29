@@ -115,7 +115,7 @@ func TestTheTaskToCancelComesFromItsLeader(t *testing.T) {
 		"another node": {elsewhere, 0},
 	} {
 		repo := &gatedTasks{gate: tc.leader}
-		svc := NewSchedulerService(repo, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
+		svc := NewSchedulerService(repo, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
 		task, err := svc.TaskToCancel(context.Background(), "t-1")
 		if !errors.Is(err, tc.leader) || (err == nil) != (task != nil) || repo.reads != tc.reads {
 			t.Errorf("%s: %+v, %v after %d reads; want %v after %d", name, task, err, repo.reads, tc.leader, tc.reads)

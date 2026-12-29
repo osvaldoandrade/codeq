@@ -41,7 +41,7 @@ workerAuthProvider: static
 workerAuthConfig:
   token: "your-worker-token-here"
   subject: "worker-1"
-  scopes: ["codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"]
+  scopes: ["codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"]
   eventTypes: ["GENERATE_MASTER", "GENERATE_CREATIVE"]
   raw:
     tenantId: "acme"
@@ -146,9 +146,9 @@ resultWebhookBaseBackoffSeconds: 5
 resultWebhookMaxBackoffSeconds: 300
 
 # Outbound policy for the URLs clients ask the server to call: the `webhook`
-# of a task or a schedule and the `callbackUrl` of a subscription. It is
-# applied when such a URL is registered (400 when refused) and again when
-# the server makes the call. See README.md in this directory.
+# of a task or a schedule. It is applied when such a URL is registered (400
+# when refused) and again when the server makes the call. See README.md in this
+# directory.
 webhooks:
   # Schemes a destination may use, among http and https. Default: both.
   # Env: WEBHOOKS_ALLOWED_SCHEMES (comma-separated).

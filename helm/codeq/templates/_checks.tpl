@@ -42,6 +42,11 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- if eq (toString .Values.config.allowProducerAsWorker) "true" -}}
 {{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
 {{- end -}}
+{{- range $setting := list "subscriptionMinIntervalSeconds" "subscriptionCleanupIntervalSeconds" -}}
+{{- if hasKey $.Values.config $setting -}}
+{{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" $setting) -}}
+{{- end -}}
+{{- end -}}
 {{- range $setting := list "webhookHmacSecret" "identityServiceApiKey" -}}
 {{- if index $.Values.config $setting -}}
 {{- fail (printf "config.%s is a secret, and config ends up in a ConfigMap. Set secrets.%s" $setting $setting) -}}

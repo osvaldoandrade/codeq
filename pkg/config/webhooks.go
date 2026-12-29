@@ -1,9 +1,9 @@
 package config
 
 // WebhooksConfig is the outbound policy for the URLs clients ask the server
-// to call: the webhook of a task or a schedule and the callback URL of a
-// subscription. The server applies it when such a URL is registered and
-// again when it makes the call (see internal/webhookpolicy).
+// to call: the webhook of a task or a schedule. The server applies it when
+// such a URL is registered and again when it makes the call (see
+// internal/webhookpolicy).
 type WebhooksConfig struct {
 	// AllowedSchemes lists the URL schemes a destination may use, among
 	// http and https. Unset allows both.

@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"testing"
@@ -19,7 +20,6 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -98,47 +98,61 @@ func TestShutdownWaitsForTheLoops(t *testing.T) {
 	}
 }
 
-// TestTheFirstStoreIsClosedLast: it holds the topics and the subscriptions. What
-// another shard has begun, here the notice of a copied dead letter, may still
-// ask for them.
+// heldTopics holds whoever asks for a topic, and answers only while the store of
+// the topics is open.
+type heldTopics struct {
+	*pebblestore.TopicStore
+	catalog *pebblestore.DB
+	gate    hold.Gate
+}
+
+func (h *heldTopics) Get(ctx context.Context, tenant, name string) (queuetopic.Topic, error) {
+	h.gate.Wait()
+	if err := h.catalog.Health(ctx); err != nil {
+		return queuetopic.Topic{}, err
+	}
+	return h.TopicStore.Get(ctx, tenant, name)
+}
+
+// TestTheFirstStoreIsClosedLast: it holds the topics. What another shard has
+// begun, here giving back a task that did not reach its worker, may still ask for
+// them: the task has no delivery left, and its topic can name a dead-letter topic.
 func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	const tenant, worker = "tenant-a", "worker-a"
-	ctx := context.Background()
+	ctx, limits := context.Background(), coretask.Limits{MaxAttempts: 1, MaxDeferrals: 1}
 	rt := newStoppable(t, 2)
-	catalog, shard := rt.dbs[0], rt.dbs[1]
-	topics := pebblestore.NewTopicStore(catalog)
-	for name, ref := range map[string]string{"render": "render-dlq", "render-dlq": ""} {
-		topic, err := queuetopic.New(tenant, name, queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: ref}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, _, err := topics.Upsert(ctx, topic); err != nil {
-			t.Fatal(err)
-		}
-	}
+	shard, topics := rt.dbs[1], &heldTopics{TopicStore: pebblestore.NewTopicStore(rt.dbs[0]), catalog: rt.dbs[0]}
 	shard.SetTopicPolicyReader(topics)
 	shard.SetPolicyEnforcement(func() bool { return true })
 	repo, err := pebblestore.OpenTaskRepository(shard, time.UTC, topicTestBackoffPolicy, 1, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered, release, health := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	repo.SetRoutedCallback(func(domain.Command, string) {
-		close(entered)
-		<-release
-		health <- catalog.Health(ctx)
-	})
-	task, err := repo.Enqueue(ctx, "render", `{}`, 0, "", 1, "", "", "", time.Time{}, tenant)
-	if err != nil {
+	if _, err := repo.Enqueue(ctx, "render", `{}`, 0, "", 1, "", "", "", time.Time{}, tenant); err != nil {
 		t.Fatal(err)
 	}
-	if _, held, err := repo.Claim(ctx, worker, []domain.Command{"render"}, 60, 50, 1, tenant); err != nil || !held {
-		t.Fatalf("claim: %v, %v", held, err)
+	claim := func() *domain.Task {
+		t.Helper()
+		task, held, err := repo.Claim(ctx, worker, []domain.Command{"render"}, 60, 50, 1, tenant)
+		if err != nil || !held {
+			t.Fatalf("claim: %v, %v", held, err)
+		}
+		return task
 	}
-	if _, err := repo.Nack(ctx, task.ID, worker, tenant, coretask.Nack{}, coretask.Limits{}); err != nil {
+	if _, err := repo.Release(ctx, claim(), limits); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	last := claim()
+	topics.gate.Close()
+	released := make(chan error, 1)
+	go func() {
+		returned, err := repo.Release(ctx, last, limits)
+		if err == nil && !returned.DeadLettered {
+			err = errors.New("the task waits for another delivery")
+		}
+		released <- err
+	}()
+	wait.Until(t, wait.DefaultTimeout, "the question for the topic", func() bool { return topics.gate.Waiting() == 1 })
 
 	closed := make(chan struct{})
 	go func() {
@@ -149,12 +163,12 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	}()
 	select {
 	case <-closed:
-		t.Fatal("the stores closed while a notice was on its way")
+		t.Fatal("the stores closed while a task was given back")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(release)
-	if err := <-health; err != nil {
-		t.Errorf("the first store while another shard still works: %v", err)
+	topics.gate.Open()
+	if err := <-released; err != nil {
+		t.Errorf("a task that was given back while the stores close: %v", err)
 	}
 	<-closed
 	_ = rt.limiter.Close()
@@ -234,20 +248,21 @@ func stopWhileHeld(t *testing.T, rt *pebbleRuntime, gate *hold.Gate, stop func()
 	<-stopped
 }
 
-// heldNotifier holds whoever announces a task.
-type heldNotifier struct{ gate *hold.Gate }
-
-func (n heldNotifier) NotifyQueueReady(context.Context, domain.Command, string) { n.gate.Wait() }
-
-// heldSubscriptions holds the cleanup in front of its read.
-type heldSubscriptions struct {
-	repository.SubscriptionRepository
+// heldWrite is a leader that holds a write before it takes it into its store.
+type heldWrite struct {
+	failingRaft
 	gate *hold.Gate
 }
 
-func (s heldSubscriptions) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
-	s.gate.Wait()
-	return s.SubscriptionRepository.CleanupExpired(ctx, limit, before)
+func (h *heldWrite) Replicate(repr []byte) error {
+	h.gate.Wait()
+	return h.failingRaft.Replicate(repr)
+}
+
+// holdWrites holds the next write to the first store.
+func holdWrites(rt *pebbleRuntime, gate *hold.Gate) {
+	first := rt.dbs[0]
+	first.AttachReplicator(&heldWrite{failingRaft{store: first.Raw(), takes: 10}, gate})
 }
 
 // heldReload holds the loop that follows the certificates once it has a new one.
@@ -272,7 +287,7 @@ func (h heldReload) Handle(_ context.Context, line slog.Record) error {
 // finishes what it has begun, and may read its store for that.
 func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 	for name, start := range map[string]func(*testing.T, *pebbleRuntime, *hold.Gate){
-		// The slot has its task and is not recorded yet.
+		// The slot gets its task and is not recorded yet.
 		"schedule runner": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
 			t.Helper()
 			anHourAgo := time.Now().Add(-time.Hour)
@@ -283,12 +298,17 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 			if _, _, err := pebblestore.NewScheduleStore(rt.dbs[0]).Upsert(context.Background(), due); err != nil {
 				t.Fatal(err)
 			}
-			rt.startSchedules(heldNotifier{gate}, nil)
+			holdWrites(rt, gate)
+			rt.startSchedules(nil)
 		},
-		"subscription cleanup": func(_ *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
-			rt.cfg.SubscriptionCleanupIntervalSeconds = 1
-			rt.subRepo = heldSubscriptions{rt.subRepo, gate}
-			rt.startSubscriptionCleanup()
+		"sweep of worker subscriptions": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
+			t.Helper()
+			if err := rt.dbs[0].Set([]byte("codeq/sub/s1"), []byte(`{"id":"s1"}`)); err != nil {
+				t.Fatal(err)
+			}
+			rt.gate.Raise(clusterversion.WorkerSubSweep.Since())
+			holdWrites(rt, gate)
+			rt.sweepWorkerSubscriptions()
 		},
 		// The new certificate is in use, and the loop has the other ones to read.
 		"certificates": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
@@ -398,7 +418,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			}
 			var gate hold.Gate
 			gate.Close()
-			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
 			workers, producers, err := tc.serve(rt, app, held)
 			if err != nil {
 				t.Fatal(err)

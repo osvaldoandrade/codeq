@@ -135,10 +135,10 @@ func TestClusterStoreAnswersAfterTheStoreClosed(t *testing.T) {
 // A snapshot lists its keys in order, and a node judges it by the first one.
 func TestTheClusterRecordIsTheFirstReplicatedKey(t *testing.T) {
 	prefixes := []string{
-		pTasks, pResults, pIdempo, pDedupe, pLease, pTTL, pQueue, pSub, pSubEvent, pSubThrottle, pSubRR,
+		pTasks, pResults, pIdempo, pDedupe, pLease, pTTL, pQueue,
 		pAbsolute, pAbsoluteRefs, pAbsoluteTopics, absoluteCountKey, topicKeyPrefix, scheduleKeyPrefix,
 	}
-	for _, prefix := range prefixes {
+	for _, prefix := range append(prefixes, workerSubscriptionPrefixes...) {
 		if prefix <= clusterKey {
 			t.Errorf("%q sorts before the cluster record %q", prefix, clusterKey)
 		}

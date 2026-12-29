@@ -514,7 +514,7 @@ func TestIDsOfPurgedTasksCanBeUsedAgain(t *testing.T) {
 			db.AttachReplicator(replicator)
 			repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 			create := func(id string, at place) {
-				if _, _, err := repo.EnqueueNamed(ctx, id, at.cmd, `{}`, at.prio, "", 3, time.Time{}, dlqTenant); err != nil {
+				if _, err := repo.EnqueueNamed(ctx, id, at.cmd, `{}`, at.prio, "", 3, time.Time{}, dlqTenant); err != nil {
 					t.Errorf("create %s: %v", id, err)
 				}
 			}

@@ -1,9 +1,8 @@
 // Package webhookpolicy is the outbound policy for the URLs clients ask the
-// server to call: the webhook of a task or a schedule and the callback URL
-// of a subscription. One Policy answers both questions the server has about
-// such a URL: may a client register it (Check, when a task, a schedule or a
-// subscription is created), and may the server connect to what it resolves
-// to (DialControl, when the call is made).
+// server to call: the webhook of a task or a schedule. One Policy answers both
+// questions the server has about such a URL: may a client register it (Check,
+// when a task or a schedule is created), and may the server connect to what it
+// resolves to (DialControl, when the call is made).
 //
 // A destination passes when
 //

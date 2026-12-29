@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,38 +76,6 @@ func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
 	if len(warnings) != 1 || warnings[0].Level != "WARN" || warnings[0].Setting != "allowProducerAsWorker" ||
 		!strings.HasPrefix(warnings[0].Msg, `configuration key "allowProducerAsWorker" was removed in v0.7.0: `) {
 		t.Errorf("warnings %+v, want one about allowProducerAsWorker", warnings)
-	}
-}
-
-// TestTheStartNamesTheSubscriptionSettings: v0.9.0 does not start with a setting
-// of the worker subscriptions, so the log of a start names each one that the
-// configuration has, in the file or as a variable.
-func TestTheStartNamesTheSubscriptionSettings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "codeq.yml")
-	if err := os.WriteFile(path, []byte("subscriptionCleanupIntervalSeconds: 300\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SUBSCRIPTION_MIN_INTERVAL_SECONDS", "7")
-	cfg, err := config.LoadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var log bytes.Buffer
-	warnAboutSettings(slog.New(slog.NewJSONHandler(&log, nil)), cfg)
-
-	var logged []string
-	for entries := json.NewDecoder(&log); entries.More(); {
-		var line deprecationWarning
-		if err := entries.Decode(&line); err != nil {
-			t.Fatal(err)
-		}
-		if line.Level != "WARN" || line.Event != "codeq_deprecated_setting" || !strings.Contains(line.Msg, "v0.9.0 refuses to start with it") {
-			t.Errorf("logged %+v, want a warning about what v0.9.0 does", line)
-		}
-		logged = append(logged, line.Setting)
-	}
-	if want := []string{"subscriptionMinIntervalSeconds", "subscriptionCleanupIntervalSeconds"}; !slices.Equal(logged, want) {
-		t.Errorf("the log names %q, want %q", logged, want)
 	}
 }
 

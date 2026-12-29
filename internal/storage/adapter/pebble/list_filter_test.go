@@ -191,7 +191,7 @@ func TestFilterReadsOnlyTheListedQueue(t *testing.T) {
 	filter := map[string]string{"owner": "billing"}
 	deadLetter := func(id string, cmd domain.Command, tenant string) {
 		t.Helper()
-		if _, _, err := repo.EnqueueNamed(domain.WithTaskMetadata(ctx, filter), id, cmd, `{}`, 5, "", 1, time.Time{}, tenant); err != nil {
+		if _, err := repo.EnqueueNamed(domain.WithTaskMetadata(ctx, filter), id, cmd, `{}`, 5, "", 1, time.Time{}, tenant); err != nil {
 			t.Fatal(err)
 		}
 		if task, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 1, tenant); err != nil || !ok || task.ID != id {

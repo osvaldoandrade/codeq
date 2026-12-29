@@ -214,11 +214,11 @@ settings.
 
 ## Outbound policy for callbacks
 
-Clients give the server URLs to call: the `webhook` of a task or a schedule
-and the `callbackUrl` of a subscription. The `webhooks` block decides which
-destinations are acceptable. The server applies it twice: when a client
-registers the URL (a refused destination answers `400`) and when it makes
-the call, against the address the host name resolved to at that moment.
+Clients give the server URLs to call: the `webhook` of a task or a schedule.
+The `webhooks` block decides which destinations are acceptable. The server
+applies it twice: when a client registers the URL (a refused destination
+answers `400`) and when it makes the call, against the address the host name
+resolved to at that moment.
 
 | Setting | Environment | Default | Meaning |
 |---|---|---|---|

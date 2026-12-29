@@ -60,7 +60,7 @@ type pebbleRuntime struct {
 	logger *slog.Logger
 	// webhookPolicy is the outbound policy for the URLs clients ask the
 	// server to call; webhook is the client that enforces it on every
-	// callback and notification.
+	// callback.
 	webhookPolicy *webhookpolicy.Policy
 	webhook       *http.Client
 	opts          []ApplicationOption
@@ -74,8 +74,6 @@ type pebbleRuntime struct {
 	resultShards  []*pebblestore.ResultRepository
 	taskRepo      repository.TaskRepository
 	resultRepo    repository.ResultRepository
-	subRepo       repository.SubscriptionRepository
-	subs          services.SubscriptionService
 	limiter       *ratelimit.InMemoryLimiter
 	topicStore    *pebblestore.TopicStore
 	queueStates   *pebblestore.QueueStateStore
@@ -623,7 +621,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	}
 	rt.taskRepo = rt.taskShards[0]
 	rt.resultRepo = rt.resultShards[0]
-	rt.subRepo = pebblestore.NewSubscriptionRepository(rt.dbs[0], rt.loc)
 	if rt.pc.NumShards > 1 {
 		shardedTasks, err := pebblestore.NewShardedTaskRepository(rt.taskShards)
 		if err != nil {
@@ -653,11 +650,11 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.workers = worker.NewSessions()
 	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
-	notifier, callback := rt.notificationServices()
-	rt.startReapers(notifier, callback)
-	rt.startSubscriptionCleanup()
+	callback := rt.newResultCallback()
+	rt.startReapers(callback)
+	rt.sweepWorkerSubscriptions()
 	scheduler := services.NewSchedulerService(
-		rt.taskRepo, notifier, callback, rt.loc, time.Now,
+		rt.taskRepo, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
@@ -672,8 +669,8 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
 	)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
-	app.Schedules = rt.startSchedules(notifier, callback)
-	app.Queues = rt.newQueueService(notifier)
+	app.Schedules = rt.startSchedules(callback)
+	app.Queues = rt.newQueueService()
 	app.downloads, app.endDownloads = context.WithCancel(rt.bgCtx)
 	app.Backups = rt.startBackups(app.downloads, app.Audit.Announce)
 	if err := rt.applyOptions(app); err != nil {
@@ -717,32 +714,29 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 	rt.stopTracing = nil
 }
 
-func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.ResultCallbackService) {
-	rt.subs = services.NewSubscriptionService(rt.subRepo, rt.webhookPolicy)
-	bucket := ratelimit.Bucket(rt.cfg.RateLimit.Webhook)
-	notifier := services.NewNotifierService(rt.subRepo, rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.SubscriptionMinIntervalSeconds, rt.limiter, bucket, rt.webhook,
-		services.WithPausedQueues(rt.queueStates.Paused))
-	callback := services.NewResultCallbackService(
+func (rt *pebbleRuntime) newResultCallback() services.ResultCallbackService {
+	return services.NewResultCallbackService(
 		rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.ResultWebhookMaxAttempts,
 		rt.cfg.ResultWebhookBaseBackoffSeconds, rt.cfg.ResultWebhookMaxBackoffSeconds,
-		rt.limiter, bucket, rt.webhook,
+		rt.limiter, ratelimit.Bucket(rt.cfg.RateLimit.Webhook), rt.webhook,
 	)
-	return notifier, callback
 }
 
-// startSubscriptionCleanup removes expired subscriptions in the background.
-func (rt *pebbleRuntime) startSubscriptionCleanup() {
-	cleanup := services.NewSubscriptionCleanupService(rt.subRepo, rt.logger, rt.cfg.SubscriptionCleanupIntervalSeconds)
-	rt.background(cleanup.Start)
+// sweepWorkerSubscriptions removes what the worker subscriptions of earlier
+// releases have stored. It waits for the cluster version of v0.9.0, because a
+// node of v0.8.0 still works with those records.
+func (rt *pebbleRuntime) sweepWorkerSubscriptions() {
+	enabled := func() bool { return rt.gate.Enabled(clusterversion.WorkerSubSweep) }
+	rt.background(pebblestore.NewWorkerSubscriptionSweep(rt.dbs[0], rt.logger, enabled).Start)
 }
 
 // newQueueService builds the service that pauses, resumes and purges queues. It
 // waits for the cluster version that introduces the record of a paused queue
 // (ADR 0020): a leader of an older release ignores the record and goes on
 // handing out the tasks.
-func (rt *pebbleRuntime) newQueueService(notifier services.NotifierService) *queuesapp.Service {
+func (rt *pebbleRuntime) newQueueService() *queuesapp.Service {
 	available := func() error { return rt.gate.Require(clusterversion.QueueState) }
-	return queuesapp.NewService(rt.queueStates, rt.taskRepo, notifier, available, rt.logger, time.Now)
+	return queuesapp.NewService(rt.queueStates, rt.taskRepo, available, rt.logger, time.Now)
 }
 
 // reaperOptions returns what the reapers of all shards have in common.
@@ -761,16 +755,13 @@ func (rt *pebbleRuntime) reaperOptions(callback services.ResultCallbackService) 
 	}
 }
 
-func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callback services.ResultCallbackService) {
+func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 	opts := rt.reaperOptions(callback)
 	for i, shardDB := range rt.dbs {
 		shardOpts := opts
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
 		repo.SetDeadLetterCallback(opts.DLQCallback)
-		repo.SetRoutedCallback(func(cmd domain.Command, tenantID string) {
-			notifier.NotifyQueueReady(rt.bgCtx, cmd, tenantID)
-		})
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader
@@ -788,7 +779,7 @@ func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callbac
 // what schedules gained in v0.7.0 waits for its own.
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
-func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
+func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService) *schedulesapp.Service {
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
 	store.SetLimits(declaredLimits(rt.cfg))
 	var tasks repository.TaskRepository = rt.taskShards[0]
@@ -802,7 +793,7 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	// create would give up every slot. It takes no declared limits for the same
 	// reason: a jitter may be longer than the delay a client can ask for.
 	creator := services.NewSchedulerService(
-		tasks, notifier, callback, rt.loc, time.Now,
+		tasks, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)
@@ -892,7 +883,6 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Engine:     engine,
 		Scheduler:  scheduler,
 		Results:    results,
-		Subs:       rt.subs,
 		Topics:     topics,
 		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), func() bool { return rt.gate.Enabled(clusterversion.AuditTrail) }, time.Now, rt.logger),
 		Logger:     rt.logger,
@@ -1201,8 +1191,8 @@ func (rt *pebbleRuntime) closeMux(msg string) {
 // compaction, for seconds on a busy node, and when the process ends meanwhile, what is in
 // its memory only is gone. An UnsyncedStopError says that a store could not be synced.
 //
-// It closes the first store last. That one holds the topics and subscriptions,
-// and what is still going on in the other shards may ask for them.
+// It closes the first store last. That one holds the topics, and what is still
+// going on in the other shards may ask for them.
 func (rt *pebbleRuntime) closeDBs(msg string) error {
 	rt.stopStorageSync()
 	_ = rt.syncStores() // the store keeps an error for the call below

@@ -3,7 +3,7 @@
 `codeq:topics:manage` is a reserved, narrow producer-token scope. It grants only
 PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName` and GET
 `/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
-tenant selector. It grants no task, result, worker, subscription, aggregate queue
+tenant selector. It grants no task, result, worker, aggregate queue
 listing or cleanup access, and it opens neither the producer stream nor the worker
 stream. Mixed scope tokens carrying this scope are rejected.
 [Scopes](security/scopes.md) lists the scopes for every other token.

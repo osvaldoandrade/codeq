@@ -16,7 +16,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -211,7 +210,6 @@ type voter struct {
 	repl      *logReplicator
 	tasks     *TaskRepository
 	results   *ResultRepository
-	subs      repository.SubscriptionRepository
 	schedules *ScheduleStore
 	topics    *TopicStore
 	scheduler services.SchedulerService
@@ -236,11 +234,10 @@ func serveVoter(db *DB) *voter {
 		db:        db,
 		tasks:     NewTaskRepository(db, time.UTC, "fixed", 1, 5),
 		results:   NewResultRepository(db, time.UTC),
-		subs:      NewSubscriptionRepository(db, time.UTC),
 		schedules: NewScheduleStore(db),
 		topics:    NewTopicStore(db),
 	}
-	v.scheduler = services.NewSchedulerService(v.tasks, nil, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
+	v.scheduler = services.NewSchedulerService(v.tasks, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
 	v.submit = services.NewResultsService(v.results, nil, nil, slog.New(slog.DiscardHandler), time.Now, time.UTC)
 	return v
 }
@@ -283,7 +280,7 @@ func (f *failover) elect() {
 
 func (v *voter) create(t *testing.T, id string) *domain.Task {
 	t.Helper()
-	task, _, err := v.tasks.EnqueueNamed(context.Background(), id, gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
+	task, err := v.tasks.EnqueueNamed(context.Background(), id, gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
 	if err != nil {
 		t.Fatalf("create %s: %v", id, err)
 	}
@@ -351,7 +348,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), catalogCases(), queueStateCases(), subscriptionCases()} {
+	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), catalogCases(), queueStateCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)
@@ -672,7 +669,7 @@ func requestedCases() []gateCase {
 func adminCases() []gateCase {
 	ctx := context.Background()
 	dead := func(r *gateRun) {
-		_, _, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
+		_, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
 		r.must(err)
 		r.before.claim(r.t, gateWorker)
 		if returned, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "broken"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
@@ -820,65 +817,6 @@ func catalogCases() []gateCase {
 			act: func(r *gateRun) {
 				if got := upsertTopic(r, r.after, 3); got != 3 {
 					r.t.Fatalf("upsert over version 2 stored version %d", got)
-				}
-			},
-		},
-	}
-}
-
-func subscriptionCases() []gateCase {
-	ctx := context.Background()
-	var id string
-	subscribe := func(ttl int) func(*gateRun) {
-		return func(r *gateRun) {
-			sub, err := r.before.subs.Create(ctx, domain.Subscription{TenantID: gateTenant, CallbackURL: "http://worker", EventTypes: []domain.Command{gateCommand}}, ttl)
-			r.must(err)
-			id = sub.ID
-		}
-	}
-	return []gateCase{
-		{name: "subscription heartbeat", acked: subscribe(60), act: func(r *gateRun) {
-			_, err := r.after.subs.Heartbeat(ctx, id, gateTenant, 60)
-			r.must(err)
-		}},
-		{
-			name:  "subscription sweep",
-			first: subscribe(1),
-			acked: func(r *gateRun) {
-				_, err := r.before.subs.Heartbeat(ctx, id, gateTenant, 3600)
-				r.must(err)
-			},
-			act: func(r *gateRun) {
-				if n, err := r.after.subs.CleanupExpired(ctx, 100, time.Now().Add(time.Minute)); err != nil || n != 0 {
-					r.t.Fatalf("the sweep removed %d renewed subscriptions, err=%v", n, err)
-				}
-				_, err := r.after.subs.Get(ctx, id)
-				r.must(err)
-			},
-		},
-		{
-			name: "notification throttle",
-			acked: func(r *gateRun) {
-				if ok, err := r.before.subs.AllowNotify(ctx, "s1", 3600); err != nil || !ok {
-					r.t.Fatalf("first notification: %v %v", ok, err)
-				}
-			},
-			act: func(r *gateRun) {
-				if ok, err := r.after.subs.AllowNotify(ctx, "s1", 3600); err != nil || ok {
-					r.t.Fatalf("second notification inside the interval: %v %v", ok, err)
-				}
-			},
-		},
-		{
-			name: "delivery group rotation",
-			acked: func(r *gateRun) {
-				if i, err := r.before.subs.NextGroupIndex(ctx, gateCommand, gateTenant, "g1", 2); err != nil || i != 0 {
-					r.t.Fatalf("first turn: %d %v", i, err)
-				}
-			},
-			act: func(r *gateRun) {
-				if i, err := r.after.subs.NextGroupIndex(ctx, gateCommand, gateTenant, "g1", 2); err != nil || i != 1 {
-					r.t.Fatalf("second turn went to member %d, err=%v", i, err)
 				}
 			},
 		},
@@ -1071,7 +1009,7 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 	v := f.after
 	for name, run := range map[string]func() error{
 		"named create": func() error {
-			_, _, err := v.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
+			_, err := v.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
 			return err
 		},
 		"idempotent create": func() error {
@@ -1105,11 +1043,6 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 		if err := run(); !errors.As(err, &hint) || hint.LeaderHTTPAddr() != "http://the-leader" {
 			t.Errorf("%s on a follower: %v, want a not-leader error with the leader's address", name, err)
 		}
-	}
-	// The leader's sweep removes expired subscriptions; a follower has
-	// nothing to report about it every minute.
-	if n, err := v.subs.CleanupExpired(ctx, 10, time.Now()); n != 0 || err != nil {
-		t.Errorf("subscription sweep on a follower: %d, %v", n, err)
 	}
 	if n := v.repl.barriers.Load(); n != 0 {
 		t.Errorf("a follower asked Raft for %d barriers", n)
@@ -1241,7 +1174,7 @@ func TestLeaderGateReportsAFailedBarrier(t *testing.T) {
 	if err := v.db.RequireCurrentLeader(context.Background()); !errors.Is(err, failure) {
 		t.Fatalf("gate = %v, want the barrier's failure", err)
 	}
-	if _, _, err := v.tasks.EnqueueNamed(context.Background(), "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); !errors.Is(err, failure) {
+	if _, err := v.tasks.EnqueueNamed(context.Background(), "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); !errors.Is(err, failure) {
 		t.Fatalf("create = %v, want the barrier's failure", err)
 	}
 	v.repl.onBarrier = func() error { v.repl.leading.Store(false); return failure }

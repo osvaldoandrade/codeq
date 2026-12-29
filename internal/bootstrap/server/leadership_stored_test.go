@@ -175,14 +175,14 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	must(err)
 	n.producer, n.worker = "127.0.0.1:"+strconv.Itoa(free[0]), "127.0.0.1:"+strconv.Itoa(free[1])
 	cfg := &config.Config{ProducerStreamAddr: n.producer, WorkerStreamAddr: n.worker, DefaultLeaseSeconds: 60}
-	scheduler := services.NewSchedulerService(n.tasks, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900,
+	scheduler := services.NewSchedulerService(n.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
 	app := &Application{
 		Config:    cfg,
 		Engine:    (&pebbleRuntime{cfg: cfg, logger: discard}).httpEngine(),
 		Scheduler: scheduler,
 		Results:   services.NewResultsService(results, nil, nil, discard, time.Now, time.UTC),
-		Queues:    queuesapp.NewService(queueStates, taskShards[0], nil, func() error { return nil }, discard, time.Now),
+		Queues:    queuesapp.NewService(queueStates, taskShards[0], func() error { return nil }, discard, time.Now),
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(dbs[0]), time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), func() bool { return true }, time.Now, discard),

@@ -443,11 +443,11 @@ func TestMoveDueDelayedRetiresExpiredRowsInOneCommit(t *testing.T) {
 	const n = 25
 	for _, id := range expiredIDs(n) {
 		ctx := domain.WithTaskExpiry(context.Background(), base.Add(time.Minute))
-		_, ready, err := repo.EnqueueWithReady(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, visible, "tenant-a")
+		task, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, visible, "tenant-a")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ready {
+		if task.LastKnownLocation != domain.LocationDelayed {
 			t.Fatalf("row %s was enqueued ready; the delayed fixture needs a later visibleAt", id)
 		}
 	}

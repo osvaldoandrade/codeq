@@ -28,12 +28,9 @@ type LeaderGate interface {
 type TaskRepository interface {
 	LeaderGate
 	Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error)
-	// EnqueueWithReady behaves like Enqueue but also reports whether this insert just
-	// transitioned the immediate pending queue from empty to non-empty.
-	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
-	// EnqueueMany is EnqueueWithReady for the creates of a batch, whose tasks are
-	// written together. Each create has the outcome that it would have if it came
-	// alone after the ones before it. It looks at RunAt and not at DelaySeconds.
+	// EnqueueMany is Enqueue for the creates of a batch, whose tasks are written
+	// together. Each create has the outcome that it would have if it came alone
+	// after the ones before it. It looks at RunAt and not at DelaySeconds.
 	EnqueueMany(creates []coretask.Create) []coretask.Created
 	// Claim leases a task to workerID. The task comes back without its attempt
 	// log, which is for those who follow the task and not for its worker.
@@ -146,30 +143,4 @@ type ResultRepository interface {
 	// two submissions for one task the first counts.
 	FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished
 	DecodeBase64(s string) ([]byte, error)
-}
-
-// SubscriptionRepository stores worker subscriptions for queue-ready
-// notifications. A subscription belongs to the tenant of the token that
-// created it (ADR 0018): every lookup made for a task names that task's
-// tenant and sees only subscriptions of that tenant. A subscription stored
-// without a tenant matches no task and no caller.
-type SubscriptionRepository interface {
-	Create(ctx context.Context, sub domain.Subscription, ttlSeconds int) (*domain.Subscription, error)
-	// Heartbeat extends a subscription of tenantID. A subscription of
-	// another tenant fails with the code of domain.ErrNotFound, as an
-	// unknown one does.
-	Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error)
-	Get(ctx context.Context, id string) (*domain.Subscription, error)
-	// ListActive returns the unexpired subscriptions of tenantID for cmd.
-	ListActive(ctx context.Context, cmd domain.Command, tenantID string, now time.Time) ([]domain.Subscription, error)
-	// HasActive reports, without reading storage, whether tenantID may have
-	// a subscription for cmd. False is definitive for the caller; true
-	// means ListActive decides.
-	HasActive(ctx context.Context, cmd domain.Command, tenantID string) bool
-	AllowNotify(ctx context.Context, id string, minIntervalSeconds int) (bool, error)
-	AllowNotifyBatch(ctx context.Context, subs []domain.Subscription) (map[string]bool, error)
-	// NextGroupIndex rotates over the mod members of a delivery group. A
-	// group ID is a name inside its tenant.
-	NextGroupIndex(ctx context.Context, cmd domain.Command, tenantID, groupID string, mod int) (int, error)
-	CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error)
 }

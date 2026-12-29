@@ -72,8 +72,8 @@ func TestWorkerRoutesAskForASubject(t *testing.T) {
 			refused(s.request(row, token), row)
 			asked++
 		}
-		if asked < 10 {
-			t.Fatalf("%d worker routes were called, want at least 10", asked)
+		if asked < 9 {
+			t.Fatalf("%d worker routes were called, want at least 9", asked)
 		}
 		// The operations of a lease holder, on a task that is held.
 		for op, call := range leaseRouteCalls(id) {

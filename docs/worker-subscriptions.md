@@ -1,16 +1,16 @@
-# Worker subscriptions are deprecated
+# Worker subscriptions are gone
 
-A worker can ask the server to call a URL when a queue has a task:
-`POST /v1/codeq/workers/subscriptions` subscribes, and
-`POST /v1/codeq/workers/subscriptions/{id}/heartbeat` renews the subscription.
-Both routes are deprecated in v0.8.0 and work as before. v0.9.0 removes them
+Up to v0.8.0 a worker could ask the server to call a URL when a queue has a task:
+`POST /v1/codeq/workers/subscriptions` subscribed, and
+`POST /v1/codeq/workers/subscriptions/{id}/heartbeat` renewed the subscription.
+v0.8.0 deprecated both routes and v0.9.0 has removed them: they answer `404`, and
+the server calls no worker any more
 ([ADR 0025](adr/0025-fan-out-topics.md)).
 
-The call carries no task and is sent once, so a worker has to claim after it and
-also when none comes. A claim that waits, or a worker stream, brings the task
+The call carried no task and was sent once, so a worker had to claim after it and
+also when none came. A claim that waits, or a worker stream, brings the task
 itself as soon as there is one, and the server needs no way to reach the worker.
-If neither can replace the call for you, say so in
-[#792](https://github.com/osvaldoandrade/codeq/issues/792) before v0.9.0.
+v0.8.0 has both, so your workers can change over before you upgrade.
 
 The callback for a result, `webhook` of a task, is something else and stays.
 
@@ -60,26 +60,30 @@ without a request for each. The server listens for streams when
 
 ## Before you upgrade to v0.9.0
 
-Find out whether a worker still subscribes:
+Find out whether a worker still subscribes. v0.8.0 tells you:
 
-- The server logs one warning per start, `codeq_deprecated_route`, when a worker
-  uses one of the two routes for the first time.
-- The metric `codeq_webhook_deliveries_total{kind="queue_ready"}` counts the
-  calls by command.
-- Every answer of the two routes, a refusal included, has a link to this page and
-  the date since when they are deprecated, 2026-12-25, in the form of
-  [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745):
-
-  ```
-  Deprecation: @1798156800
-  Link: <https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md>; rel="deprecation"; type="text/html"
-  ```
+- It logs one warning per start, `codeq_deprecated_route`, when a worker uses one
+  of the two routes for the first time.
+- Its metric `codeq_webhook_deliveries_total{kind="queue_ready"}` counts the calls
+  by command.
+- Every answer of the two routes has a `Deprecation` header, and one that links to
+  this page.
 
 Then clean up the configuration:
 
 - Delete `subscriptionMinIntervalSeconds` and `subscriptionCleanupIntervalSeconds`
   (`SUBSCRIPTION_MIN_INTERVAL_SECONDS`, `SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS`).
-  v0.9.0 refuses to start with either, whatever its value.
+  v0.9.0 does not start with either, whatever its value.
   `codeq-server --validate` names the ones you have. The Helm charts before v0.8.0
-  write both, so upgrade the chart no later than the server.
-- Tokens may keep the scope `codeq:subscribe`. From v0.9.0 on it opens nothing.
+  write both, so upgrade the chart no later than the server. The chart of v0.9.0
+  refuses values that have one of them.
+- Tokens may keep the scope `codeq:subscribe`. It opens nothing.
+
+## What the upgrade does
+
+While a cluster has nodes of both releases, a node of v0.9.0 answers `404` on the
+two routes, and a leader that still runs v0.8.0 goes on calling the workers that
+have subscribed. The subscriptions stay stored until the
+[cluster version](upgrading.md#the-cluster-version) is 4, when no node needs them.
+Then codeQ deletes all of them and logs `codeq_worker_subscriptions_removed` once. A
+backup of v0.8.0 can hold subscriptions too: they go in the same way after a restore.

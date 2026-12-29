@@ -84,7 +84,7 @@ codeq/
 ├── internal/             # Private implementation
 │   ├── core/            # Domain rules; no storage or transport imports
 │   ├── application/     # Use-cases
-│   ├── services/        # Scheduler, results, callbacks, subscriptions
+│   ├── services/        # Scheduler, results, callbacks
 │   ├── storage/         # Pebble adapter
 │   ├── server/          # HTTP handlers, gRPC servers, middleware
 │   ├── bootstrap/       # Wiring invoked by cmd/server

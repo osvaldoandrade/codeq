@@ -813,9 +813,7 @@ and delayed tasks go on, until the queue is full if it has a
 [quota](docs/limits.md#quotas), and a worker that holds a task can finish it. The
 pause lasts until somebody resumes the queue, through restarts and changes of
 leader.
-A claim that waits gets a task as soon as the queue is resumed. The deprecated
-[worker subscriptions](docs/worker-subscriptions.md) hear nothing during the
-pause and are notified at its end when tasks wait.
+A claim that waits gets a task as soon as the queue is resumed.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
@@ -1128,12 +1126,12 @@ internal/             unexported packages
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, audit, cluster, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, topics, schedules, audit, cluster, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
-  services/           scheduler, results, callbacks, subscriptions
-  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules, audit records
+  services/           scheduler, results, callbacks
+  storage/adapter/pebble/  Pebble persistence: tasks, results, topics, schedules, audit records
   storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
@@ -1238,7 +1236,7 @@ release, and what the release after it will change, is in
 [UPGRADING.md](UPGRADING.md): read it before an upgrade. How to upgrade a
 cluster without downtime, and until when you can go back, is in
 [docs/upgrading.md](docs/upgrading.md). What a worker does in place of the
-deprecated queue-ready subscriptions is in
+queue-ready subscriptions, which v0.9.0 removed, is in
 [docs/worker-subscriptions.md](docs/worker-subscriptions.md).
 
 What a token may do is in [docs/security/scopes.md](docs/security/scopes.md), and

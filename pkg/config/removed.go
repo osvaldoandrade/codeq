@@ -50,25 +50,30 @@ type removedSetting struct {
 const (
 	releaseV060     = "v0.6.0"
 	releaseV070     = "v0.7.0"
+	releaseV090     = "v0.9.0"
 	replacementRaft = "raft"
 )
 
 // The removed top-level keys of the configuration file.
 const (
-	keyCluster               = "cluster"
-	keySharding              = "sharding"
-	keyRedisAddr             = "redisAddr"
-	keyRedisPassword         = "redisPassword"
-	keyAllowProducerAsWorker = "allowProducerAsWorker"
+	keyCluster                     = "cluster"
+	keySharding                    = "sharding"
+	keyRedisAddr                   = "redisAddr"
+	keyRedisPassword               = "redisPassword"
+	keyAllowProducerAsWorker       = "allowProducerAsWorker"
+	keySubscriptionMinInterval     = "subscriptionMinIntervalSeconds"
+	keySubscriptionCleanupInterval = "subscriptionCleanupIntervalSeconds"
 )
 
 // The removed environment variables.
 const (
-	envClusterEnabled        = "CLUSTER_ENABLED"
-	envClusterSelfID         = "CLUSTER_SELF_ID"
-	envClusterGRPCAddr       = "CLUSTER_GRPC_ADDR"
-	envClusterNodes          = "CLUSTER_NODES"
-	envAllowProducerAsWorker = "ALLOW_PRODUCER_AS_WORKER"
+	envClusterEnabled              = "CLUSTER_ENABLED"
+	envClusterSelfID               = "CLUSTER_SELF_ID"
+	envClusterGRPCAddr             = "CLUSTER_GRPC_ADDR"
+	envClusterNodes                = "CLUSTER_NODES"
+	envAllowProducerAsWorker       = "ALLOW_PRODUCER_AS_WORKER"
+	envSubscriptionMinInterval     = "SUBSCRIPTION_MIN_INTERVAL_SECONDS"
+	envSubscriptionCleanupInterval = "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
 )
 
 // removedYAMLKeys are the top-level keys of the configuration file that no
@@ -87,8 +92,10 @@ var removedYAMLKeys = map[string]removedSetting{
 		hint: "it mapped commands and tenants to Redis shards and the server stopped reading it; " +
 			"delete this key (numShards in persistenceConfig splits a node into Pebble shards)",
 	},
-	keyRedisAddr:     removedRedisSetting,
-	keyRedisPassword: removedRedisSetting,
+	keyRedisAddr:                   removedRedisSetting,
+	keyRedisPassword:               removedRedisSetting,
+	keySubscriptionMinInterval:     removedSubscriptionSetting,
+	keySubscriptionCleanupInterval: removedSubscriptionSetting,
 }
 
 // removedRedisSetting is what the Redis connection keys report.
@@ -97,14 +104,32 @@ var removedRedisSetting = removedSetting{
 	hint:      "codeQ persists on Pebble and opens no Redis connection; delete this key",
 }
 
+// removedSubscriptionSetting is what the settings of the queue-ready worker
+// subscriptions report, as keys and as variables. Most who have them never chose
+// a value: the Helm chart wrote both up to v0.7.0.
+var removedSubscriptionSetting = removedSetting{
+	removedIn: releaseV090,
+	hint:      "the queue-ready worker subscriptions, which it belonged to, no longer exist; delete this setting",
+}
+
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
 // environments.
-var removedEnvVars = []string{envClusterEnabled, envClusterSelfID, envClusterGRPCAddr, envClusterNodes}
+var removedEnvVars = []struct {
+	name    string
+	removed removedSetting
+}{
+	{envClusterEnabled, removedClusterVariable},
+	{envClusterSelfID, removedClusterVariable},
+	{envClusterGRPCAddr, removedClusterVariable},
+	{envClusterNodes, removedClusterVariable},
+	{envSubscriptionMinInterval, removedSubscriptionSetting},
+	{envSubscriptionCleanupInterval, removedSubscriptionSetting},
+}
 
-// removedEnvSetting is what every entry of removedEnvVars reports.
-var removedEnvSetting = removedSetting{
+// removedClusterVariable is what every variable of the static ring reports.
+var removedClusterVariable = removedSetting{
 	removedIn:   releaseV060,
 	replacement: replacementRaft,
 	hint: "the static-ring cluster mode no longer exists; " +
@@ -115,11 +140,11 @@ var removedEnvSetting = removedSetting{
 // still sets. The keys of the file are looked at by checkKeys.
 func removedVariables() []error {
 	var errs []error
-	for _, name := range removedEnvVars {
+	for _, variable := range removedEnvVars {
 		// An empty variable sets nothing, as for every variable the
 		// loader reads.
-		if os.Getenv(name) != "" {
-			errs = append(errs, removedEnvSetting.errorFor(name, true))
+		if os.Getenv(variable.name) != "" {
+			errs = append(errs, variable.removed.errorFor(variable.name, true))
 		}
 	}
 	return errs
@@ -148,10 +173,11 @@ var (
 // off has to go together with the variable.
 //
 // Every other removed setting is refused whatever its value, "cluster:
-// {enabled: false}" included. The difference is deliberate: no installer ever
-// wrote a cluster key, but up to v0.6.0 the Helm chart and codeq install wrote
-// this setting whether or not anybody asked for it. Refusing their false would
-// stop operators who never chose it.
+// {enabled: false}" included. The difference is deliberate: up to the release
+// before the removal the Helm chart and codeq install wrote this setting
+// whether or not anybody asked for it, and refusing their false would stop
+// operators who never chose it. No installer ever wrote a cluster key, and the
+// chart left out those of the worker subscriptions a release before they went.
 func (c *Config) dropProducerAsWorker(inFile *bool) []error {
 	env := &environment{get: os.Getenv}
 	var inEnvironment *bool

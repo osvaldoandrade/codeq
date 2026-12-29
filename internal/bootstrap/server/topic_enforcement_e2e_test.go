@@ -357,26 +357,3 @@ func TestRaftPoliciesStartWithTheClusterVersion(t *testing.T) {
 	c.expectList("render", "ready") // the circle ends where the payload has been
 	c.expectList("render", "dlq", "as-before", "by-topic")
 }
-
-// TestCopiedDeadLettersNotifySubscriptions: every task of a dead-letter topic
-// comes from the server itself, so without this a subscription of it would
-// never be called.
-func TestCopiedDeadLettersNotifySubscriptions(t *testing.T) {
-	s := newBindingSuite(t)
-	for name, policy := range map[string]map[string]any{
-		"alerting":     {"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "alerting-dlq"},
-		"alerting-dlq": {"priorityTiers": []int{0}, "maxAttempts": 1},
-	} {
-		s.expect(s.call(http.MethodPut, pathAdmin+"/topics/"+name, staticProducerTok, policy), http.StatusCreated, "", "topic "+name)
-	}
-	copied, other := newHookReceiver(t), newHookReceiver(t)
-	s.subscribeE2E(staticWorkerTok, copied.url, "alerting-dlq")
-	s.subscribeE2E(staticWorkerTok, other.url, "elsewhere-dlq")
-	id := s.accountedTask("alerting", nil)
-	s.deliver("alerting", id, 1, 0)
-	s.giveBack("nack", id, map[string]any{}, `{"status":"dlq","delaySeconds":0}`)
-	wait.Until(t, wait.DefaultTimeout, "the subscription to be called", func() bool { return copied.hits.Load() == 1 })
-	if n := other.hits.Load(); n != 0 {
-		t.Errorf("the subscription of another queue was called %d times", n)
-	}
-}

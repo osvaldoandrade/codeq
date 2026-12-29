@@ -1,7 +1,7 @@
 # Tenant claim threat model
 
 Scope: validated token to tenant-scoped HTTP/gRPC queue access. Protected assets
-are task payloads, results, subscriptions, QueueTopic policies, rate limits, and
+are task payloads, results, QueueTopic policies, rate limits, and
 physical tenant prefixes. Trust changes at token producer to validator,
 validator to claim resolver, and resolved tenant to storage/provider keys.
 
@@ -19,7 +19,7 @@ validator to claim resolver, and resolved tenant to storage/provider keys.
 | Information disclosure | a 401 body or gRPC status echoes validator errors (JWKS URL, dial errors, issuer values) | fixed bodies: `unauthorized` with a fixed message (401) or `auth_unavailable` (503 + `Retry-After`); gRPC `Unauthenticated` / `Unavailable` with fixed messages; refresh logs and metrics carry only fixed outcomes and ages | `TestAuthFailuresUseFixedBodiesAndDistinctStatuses`, `authstatus` tests |
 | Elevation of privilege | subject fallback overrides a bad alias | fallback only when every supported alias is absent | blank/non-string tests |
 | Information disclosure | any token reads another tenant's task or result by ID | task reads require `task.tenantId` equal to the resolved tenant; foreign and missing tasks answer identically | binding-scope e2e and controller tests |
-| Elevation of privilege | a binding-scoped workload token reaches admin, another topic, webhooks, subscriptions, gRPC streams or worker promotion | ADR 0003 claim contract and route allow-list | binding-scope unit, middleware and e2e tests |
+| Elevation of privilege | a binding-scoped workload token reaches admin, another topic, webhooks, gRPC streams or worker promotion | ADR 0003 claim contract and route allow-list | binding-scope unit, middleware and e2e tests |
 | Information disclosure | any token reuses another tenant's `idempotencyKey` and receives that tenant's task (payload, `tenantId`) | every stored key carries the tenant of the token: `tid\x00key`, and `tid\x00eventType\x00key` for Publish binding tokens; NUL is refused in client keys, so no caller writes a component boundary; a replay requires `task.tenantId` equal to the caller's tenant and, for a binding token, the token's command; for one release a lookup that misses reads the key in the form v0.5.15 stored it (the client key alone) and accepts it only for a task of the caller's tenant | key-form tests and fuzz in `internal/core/task`, Pebble repository tests, controller tests, idempotency e2e on the production router |
 | Information disclosure | a follower forwards the bearer token to a host chosen by a request or a stale/forged leader hint (SSRF) | target must be the address of another node in `RAFT_PEER_HTTP_ADDRS` or, for a node that is not named there, in its member record, which takes `codeq:operator` to write; malformed peers excluded; no environment proxy; no redirects followed | leaderforward unit tests (unconfigured, trailing slash, self, empty, malformed, redirect) |
 | Spoofing / elevation of privilege | client sends `X-CodeQ-Forwarded` to skip checks on the leader | the header carries no authority; the leader re-runs authentication, the binding allow-list and controller rules; on a follower it only yields 503 | three-voter test: forged header with bad token is 401, cross-tenant heartbeat is `not_lease_owner` |
@@ -39,8 +39,7 @@ table says how the server keeps each one and which tests hold it to it.
 | --- | --- | --- |
 | The tenant of the token is part of every decision; an object of another tenant answers as a missing object does | handlers pass the token's tenant to the services, and a storage operation made for a tenant reads and changes only that tenant's entries. `GET /admin/queues` counts the caller's queues; `POST /admin/tasks/cleanup` removes finished tasks of the caller's tenant and refuses a `before` later than now. The sweep across tenants belongs to the background reaper alone | `tenant_scope` tests of the Pebble adapter, the services and the handlers; tenant-isolation e2e |
 | A lease belongs to a worker inside a tenant | heartbeat, progress, abandon, defer, nack and result compare the task's tenant with the caller's first, on HTTP and on the worker stream, so a task of another tenant answers as an unknown task whatever its state. The worker ID that a client sends in `X-Worker-Id`, or in `Hello` on the stream, is a label inside the tenant of its token. A binding-scoped token cannot choose one | Pebble, cluster, service and worker-stream `tenant_scope` tests; tenant-isolation e2e |
-| Keys and names a client chooses are scoped by tenant | idempotency keys, deduplication keys, topic names, schedule names and subscription groups are kept per tenant. Task IDs chosen by a client are the one exception, an open question of ADR 0018: a second tenant gets `409 task_id_conflict` and no task data | `internal/core/task` key-form tests, deduplication, topic and schedule tests, idempotency e2e |
-| A subscription belongs to the tenant that created it | the tenant is stored with the subscription; a task that becomes ready notifies only subscriptions of its tenant; only that tenant renews it; it covers only event types its token may claim. A subscription stored without a tenant matches no task and expires by its TTL | subscription repository, notifier and handler tests; tenant-isolation e2e |
+| Keys and names a client chooses are scoped by tenant | idempotency keys, deduplication keys, topic names and schedule names are kept per tenant. Task IDs chosen by a client are the one exception, an open question of ADR 0018: a second tenant gets `409 task_id_conflict` and no task data | `internal/core/task` key-form tests, deduplication, topic and schedule tests, idempotency e2e |
 | Nothing that widens access depends on a default | the `X-Role` header is honored only with `devAllowRoleHeader`, whatever `env` is, and the server warns at startup while it is on | middleware `role_header` tests; tenant-isolation e2e |
 
 The rules are also checked as a whole. `TestTenantIsolationConformance`
@@ -62,9 +61,9 @@ still name nothing of the first tenant.
 
 ## Callback destinations
 
-A URL that a client asks the server to call (the `webhook` of a task or a
-schedule, the `callbackUrl` of a subscription) passes the outbound policy of
-`webhooks.allowedSchemes`, `webhooks.allowedHosts` and
+A URL that a client asks the server to call, the `webhook` of a task or a
+schedule, passes the outbound policy of `webhooks.allowedSchemes`,
+`webhooks.allowedHosts` and
 `webhooks.denyPrivateNetworks`. The policy is applied when the URL is
 registered, where a refusal answers `400`, and again for every request the
 server sends, redirects included. With `denyPrivateNetworks` and no host
@@ -92,7 +91,7 @@ includes (ADR 0018, [scopes](scopes.md)).
   and command grant, keeps its validated raw claims, and the same resolver runs
   again at the worker boundary.
 - HTTP and both gRPC handshakes reject invalid tenant claims before scheduling,
-  claiming, results, subscriptions, or topic administration can execute.
+  claiming, results, or topic administration can execute.
 
 ## Review record
 

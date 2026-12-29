@@ -42,20 +42,13 @@ type Tasks interface {
 	// AwaitClaims waits for the claims that had a task in hand when it was
 	// called.
 	AwaitClaims(ctx context.Context) error
-	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	PurgeQueue(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int) (*domain.QueuePurge, error)
-}
-
-// Notifier tells the subscriptions of a queue that it has work.
-type Notifier interface {
-	NotifyQueueReady(ctx context.Context, cmd domain.Command, tenantID string)
 }
 
 // Service pauses, resumes and purges queues.
 type Service struct {
 	states    States
 	tasks     Tasks
-	notifier  Notifier
 	available func() error
 	logger    *slog.Logger
 	now       func() time.Time
@@ -64,8 +57,8 @@ type Service struct {
 // NewService builds the service. available returns an error while some node of
 // the cluster may not know the record that a pause writes. It is asked on every
 // call, because the answer changes while a cluster is upgraded.
-func NewService(states States, tasks Tasks, notifier Notifier, available func() error, logger *slog.Logger, now func() time.Time) *Service {
-	return &Service{states: states, tasks: tasks, notifier: notifier, available: available, logger: logger, now: now}
+func NewService(states States, tasks Tasks, available func() error, logger *slog.Logger, now func() time.Time) *Service {
+	return &Service{states: states, tasks: tasks, available: available, logger: logger, now: now}
 }
 
 // Available returns nil when the service can be used, and otherwise the error
@@ -102,9 +95,8 @@ func (s *Service) Pause(ctx context.Context, cmd domain.Command, tenantID, by, r
 	return pause, nil
 }
 
-// Resume lets the claims of a queue go on and tells its subscriptions, which
-// heard nothing during the pause, when tasks wait. To resume a queue that is not
-// paused changes nothing.
+// Resume lets the claims of a queue go on. To resume a queue that is not paused
+// changes nothing.
 func (s *Service) Resume(ctx context.Context, cmd domain.Command, tenantID, by, reason string) error {
 	reason, err := s.check(ctx, reason)
 	if err != nil {
@@ -120,24 +112,7 @@ func (s *Service) Resume(ctx context.Context, cmd domain.Command, tenantID, by, 
 	}
 	s.logger.InfoContext(ctx, "queue resumed", "event", "codeq_queue_resumed",
 		"command", string(cmd), "tenant", tenantID, "by", by, "reason", reason, "pausedAt", ended.PausedAt, "pausedBy", ended.PausedBy)
-	// Whoever asked may have left, and a second call would find nothing to
-	// resume and notify nobody.
-	s.notifyWaiting(context.WithoutCancel(ctx), cmd, tenantID)
 	return nil
-}
-
-// notifyWaiting tells the subscriptions of a queue about the tasks that wait
-// there. A notification is a hint, so a failure goes to the log only.
-func (s *Service) notifyWaiting(ctx context.Context, cmd domain.Command, tenantID string) {
-	page, err := s.tasks.ListTasks(ctx, cmd, tenantID, domain.QueueStateReady, nil, 1, "")
-	if err != nil {
-		s.logger.WarnContext(ctx, "the subscriptions of a resumed queue were not notified", "event", "codeq_queue_resume_not_notified",
-			"command", string(cmd), "tenant", tenantID, "error", err)
-		return
-	}
-	if len(page.Tasks) > 0 {
-		s.notifier.NotifyQueueReady(ctx, cmd, tenantID)
-	}
 }
 
 // Purge deletes tasks that wait in one state of a queue: ready, delayed or

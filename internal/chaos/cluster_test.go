@@ -321,7 +321,7 @@ func (c *Cluster) environment(id string, shards int) []string {
 		dial = append(dial, other+"="+c.raft[link{id, other}].Addr())
 		peerHTTP = append(peerHTTP, other+"=http://"+c.http[link{id, other}].Addr())
 	}
-	workerScopes := []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"}
+	workerScopes := []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"}
 	workers := make([]map[string]any, workerCount)
 	for i := range workers {
 		workers[i] = map[string]any{"type": "static", "config": map[string]any{

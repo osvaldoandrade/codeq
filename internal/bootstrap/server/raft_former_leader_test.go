@@ -660,9 +660,6 @@ var answersUnconfirmed = map[string]string{
 	"POST /v1/codeq/tasks/claim":       "a claim: the task it returns was leased with a commit, and when it finds none the worker asks again",
 	"POST /v1/codeq/tasks/claim/batch": "a claim, as above",
 
-	"POST /v1/codeq/workers/subscriptions":               "deprecated (#893), and v0.9.0 removes it",
-	"POST /v1/codeq/workers/subscriptions/:id/heartbeat": "deprecated (#893), and v0.9.0 removes it",
-
 	addsMember:     "changes the members of the group, which it fences with a write of its own",
 	removesMember:  "changes the members of the group, as above",
 	movesLead:      "hands the leadership over: the node that answers no longer leads, and says so itself",

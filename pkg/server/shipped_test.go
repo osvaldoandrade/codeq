@@ -426,21 +426,20 @@ func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
 	}
 }
 
-// The chart has no value for the settings of the deprecated worker subscriptions.
-// One that an operator has, for example in a copy of the values of an older
-// chart, reaches the server, which names it.
-func TestTheChartWritesTheSubscriptionSettingsOfAnOperatorOnly(t *testing.T) {
-	const minimum, cleanup = "subscriptionMinIntervalSeconds", "subscriptionCleanupIntervalSeconds"
-	validated(t, chart(t))
-
-	stdout, stderr, status := run(t, chart(t, "--set", "config."+minimum+"=5", "--set", "config."+cleanup+"=60"), "--validate")
-	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
-	if status != 0 || len(lines) != 2 ||
-		!strings.HasPrefix(lines[0], `[WARN] configuration key "`+minimum+`" `) ||
-		!strings.HasPrefix(lines[1], `[WARN] configuration key "`+cleanup+`" `) {
-		t.Fatalf("exit status %d, standard error:\n%s\nwant 0 and one warning about each setting", status, stderr)
+// The server does not start with a setting of the worker subscriptions, whatever
+// its value. The charts up to v0.7.0 had both, so an operator may have them in a
+// copy of those values. The chart refuses them before Helm stops the server.
+func TestTheChartRefusesTheSettingsOfWorkerSubscriptions(t *testing.T) {
+	for _, setting := range []string{"config.subscriptionMinIntervalSeconds", "config.subscriptionCleanupIntervalSeconds"} {
+		for _, value := range []string{"5", "60", "null"} {
+			refusal := refusalOf(t, "--set", setting+"="+value)
+			for _, part := range []string{setting + " was removed in v0.9.0", "whatever its value", "delete it", "UPGRADING.md"} {
+				if !strings.Contains(refusal, part) {
+					t.Errorf("%s=%s: helm refuses it with %q, want it to say %q", setting, value, refusal, part)
+				}
+			}
+		}
 	}
-	expect(t, settings(t, stdout), map[string]any{minimum: 5, cleanup: 60})
 }
 
 func TestTheChartInProduction(t *testing.T) {

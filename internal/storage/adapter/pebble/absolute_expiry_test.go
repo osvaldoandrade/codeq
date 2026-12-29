@@ -328,10 +328,10 @@ func TestAbsoluteExpiryReplayWindowAndIdempotencyCleanup(t *testing.T) {
 	}
 	deadline := db.expiryTime().Add(time.Hour)
 	retry := domain.WithTaskExpiry(ctx, deadline)
-	if _, _, e := repo.EnqueueNamed(retry, task.ID, task.Command, task.Payload, 3, "", 100, time.Time{}, task.TenantID); !errors.Is(e, domain.ErrTaskExpired) {
+	if _, e := repo.EnqueueNamed(retry, task.ID, task.Command, task.Payload, 3, "", 100, time.Time{}, task.TenantID); !errors.Is(e, domain.ErrTaskExpired) {
 		t.Fatalf("retired replay=%v", e)
 	}
-	if _, _, e := repo.EnqueueNamed(retry, task.ID, task.Command, `{"changed":true}`, 3, "", 100, time.Time{}, task.TenantID); !errors.Is(e, domain.ErrTaskIDConflict) {
+	if _, e := repo.EnqueueNamed(retry, task.ID, task.Command, `{"changed":true}`, 3, "", 100, time.Time{}, task.TenantID); !errors.Is(e, domain.ErrTaskIDConflict) {
 		t.Fatalf("retired changed=%v", e)
 	}
 	if e := db.replayRetired(task.ID, "tenant-b", task.Command, task.Payload); !errors.Is(e, domain.ErrTaskIDConflict) {

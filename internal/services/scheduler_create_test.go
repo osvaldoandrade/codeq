@@ -31,16 +31,8 @@ func (s *batchStore) EnqueueMany(creates []coretask.Create) []coretask.Created {
 	return s.TaskRepository.EnqueueMany(creates)
 }
 
-// bell is a notifier that notes the queues it is told about.
-type bell struct{ rung []string }
-
-func (b *bell) NotifyQueueReady(_ context.Context, cmd domain.Command, tenantID string) {
-	b.rung = append(b.rung, tenantID+"/"+string(cmd))
-}
-
-// TestABatchGivesEveryCreateWhatCreateTaskGivesIt: the same task or error, the same news for
-// the subscriptions, and a span that says the same. The store gets the creates that pass the
-// checks, all of them at once.
+// TestABatchGivesEveryCreateWhatCreateTaskGivesIt: the same task or error, and a span that
+// says the same. The store gets the creates that pass the checks, all of them at once.
 func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	recorded := spans.Record(t) // first: without it nothing reads the remote parent
 	ctx := context.Background()
@@ -76,11 +68,10 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	type world struct {
 		SchedulerService
 		store *batchStore
-		bell  *bell
 	}
 	newWorld := func() world {
-		w := world{store: &batchStore{TaskRepository: openPebbleStores(t).tasks}, bell: &bell{}}
-		w.SchedulerService = NewSchedulerService(w.store, w.bell, nil, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900,
+		w := world{store: &batchStore{TaskRepository: openPebbleStores(t).tasks}}
+		w.SchedulerService = NewSchedulerService(w.store, nil, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900,
 			WithLimits(limits.Limits{MaxDelaySeconds: 3600}), WithWebhookPolicy(denyPrivate(t)), WithConcurrencyKeys(func() error { return errors.New("not yet") }))
 		return w
 	}
@@ -131,9 +122,6 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	}
 	if !slices.Equal(together.store.batches, []int{len(creates) - refusedBefore}) {
 		t.Errorf("the store got batches of %v creates, want one of %d", together.store.batches, len(creates)-refusedBefore)
-	}
-	if !slices.Equal(together.bell.rung, alone.bell.rung) || len(alone.bell.rung) == 0 {
-		t.Errorf("the subscriptions hear of %v, and of %v where the creates come alone", together.bell.rung, alone.bell.rung)
 	}
 }
 

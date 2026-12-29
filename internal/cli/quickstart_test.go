@@ -240,8 +240,8 @@ func TestTheQuickStartOfTheREADMEDeliversATask(t *testing.T) {
 	}
 }
 
-// The deprecated subscription routes link to a page that says what a worker does
-// instead. The claim it shows has to get the task it shows.
+// v0.8.0 links from the routes of worker subscriptions to a page that says what a
+// worker does instead. The claim it shows has to get the task it shows.
 func TestTheClaimOnTheSubscriptionsPageGetsTheTask(t *testing.T) {
 	page, err := os.ReadFile(shipped.Path("docs", "worker-subscriptions.md"))
 	if err != nil {
