@@ -317,11 +317,14 @@ HELM_TAG  := helm
 HELM_ARGS ?=
 
 .PHONY: lint-helm test-helm
+# values.yaml leaves the identity provider of the producers to the operator, and the
+# chart installs nothing without one.
 lint-helm: ## Lint and render the Helm chart with each of its value files (needs helm).
 	@for values in helm/codeq/values*.yaml; do \
 		echo "$$values"; \
-		helm lint --strict --quiet helm/codeq --values "$$values" && \
-		helm template codeq helm/codeq --values "$$values" >/dev/null || exit 1; \
+		set -- helm/codeq --values "$$values" --set config.identityServiceUrl=https://issuer.example.com; \
+		helm lint --strict --quiet "$$@" && \
+		helm template codeq "$$@" >/dev/null || exit 1; \
 	done
 
 test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).

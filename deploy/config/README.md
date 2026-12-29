@@ -130,10 +130,19 @@ when it starts. In `prod` it refuses to start without:
   `jwks` provider. They are not needed when `workerAuthProvider` names another
   provider, or when `workerAuthConfig` configures the key set.
 
-Producers follow the same rule with `identityJwksUrl`, which defaults to a path
-below `identityServiceUrl`. The `jwks` provider also needs `identityAudience`
-for producers, in `dev` too: the audience of their tokens, `codeq-producer` for
-the ones `codeq auth login` asks for.
+## Who signs the tokens of producers
+
+The server has to know this, and does not start without it, in `dev` as little as
+in `prod`. One of these says it:
+
+| Setting | When |
+|---|---|
+| `identityServiceUrl` | The identity provider has its keys at `/v1/.well-known/jwks.json` below this URL, and its tokens name this URL as the issuer. |
+| `identityJwksUrl` and `identityIssuer` | Any other identity provider that signs JWTs. |
+| `producerAuthProvider` | The tokens are checked in another way: `static` has a fixed one, `multi` asks several providers, and a program can [bring its own](../../examples/custom-auth-plugin.md). `producerAuthConfig` has the settings of the provider. |
+
+The first two also need `identityAudience`, the audience of the tokens. It is
+`codeq-producer` for the ones that `codeq auth login` asks for.
 
 ## Logs
 

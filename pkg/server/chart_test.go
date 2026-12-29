@@ -261,11 +261,13 @@ func TestTheTokensInTheREADMEOfTheChart(t *testing.T) {
 		}
 		return path
 	}
+	// Each example has all that the chart asks for.
+	const nothingElse = "config.identityServiceUrl="
 	// All that production needs besides them is a secret for the webhooks.
-	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
+	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", nothingElse, "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
 		map[string]any{"env": "prod", "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"})
 
-	env := chart(t, "-f", values(examples[1]))
+	env := chart(t, "-f", values(examples[1]), "--set", nothingElse)
 	for name, value := range env {
 		t.Setenv(name, value)
 	}
@@ -505,6 +507,33 @@ func TestTheChartRefusesAClusterInPlaintext(t *testing.T) {
 	// A single node has no such port.
 	if raft := at(validated(t, chart(t)), "raft"); at(raft, "enabled") != false {
 		t.Errorf("a single node runs with raft = %v", raft)
+	}
+}
+
+// The server does not start until it knows who signs the tokens of producers. The chart
+// hears of it before Helm replaces a server that ran with the service that was built in.
+func TestTheChartNeedsAnIdentityProvider(t *testing.T) {
+	_, refusal := render(t, "codeq", nil)
+	for _, part := range []string{"config.identityServiceUrl is required", "config.identityJwksUrl with config.identityIssuer", "config.producerAuthProvider, such as static", `under "Tokens"`, "UPGRADING.md"} {
+		if !strings.Contains(refusal, part) {
+			t.Errorf("without values helm says %q, want it to say %q", refusal, part)
+		}
+	}
+	for name, args := range map[string][]string{
+		"the URL of a provider": {"--set", "config.identityServiceUrl=https://id.example.com"},
+		"the URL of a key set":  {"--set", "config.identityJwksUrl=https://id.example.com/jwks,config.identityIssuer=https://id.example.com"},
+		"another provider":      {"--set", "config.producerAuthProvider=static"},
+		"a cluster":             {"-f", shipped.Path("helm", "codeq", raftValues)},
+		"a variable":            {"--set", "extraEnv[0].name=LOG_LEVEL,extraEnv[0].value=warn,extraEnv[1].name=IDENTITY_SERVICE_URL,extraEnv[1].value=https://id.example.com"},
+		// Nobody but Kubernetes knows what is in it.
+		"variables from elsewhere": {"--set", "extraEnvFrom[0].secretRef.name=mine"},
+	} {
+		if _, refusal := render(t, "codeq", args); refusal != "" {
+			t.Errorf("%s: helm says %q", name, refusal)
+		}
+	}
+	if _, refusal := render(t, "codeq", []string{"--set", "extraEnv[0].name=LOG_LEVEL,extraEnv[0].value=warn"}); refusal == "" {
+		t.Error("a variable that names no identity provider is taken for one")
 	}
 }
 

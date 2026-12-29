@@ -48,6 +48,17 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- if hasKey .Values.config "localArtifactsDir" -}}
 {{- fail "config.localArtifactsDir was removed in v1.0.0, and the server does not start with it. The server stores no files any more: a worker sends the url of each one with its result. Delete the value. If your values do not have it, it comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
 {{- end -}}
+{{- /* The server does not start without one of these. A variable has it too: extraEnv says
+which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
+{{- $identity := or .Values.config.identityServiceUrl .Values.config.identityJwksUrl .Values.config.producerAuthProvider .Values.extraEnvFrom -}}
+{{- range .Values.extraEnv -}}
+{{- if has .name (list "IDENTITY_SERVICE_URL" "IDENTITY_JWKS_URL" "PRODUCER_AUTH_PROVIDER") -}}
+{{- $identity = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $identity -}}
+{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- end -}}
 {{- range $setting := list "webhookHmacSecret" "identityServiceApiKey" -}}
 {{- if index $.Values.config $setting -}}
 {{- fail (printf "config.%s is a secret, and config ends up in a ConfigMap. Set secrets.%s" $setting $setting) -}}

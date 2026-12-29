@@ -26,6 +26,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -277,13 +278,10 @@ func setDefaultLogger(logger *slog.Logger) {
 }
 
 // logConfiguration logs what was loaded: the settings that decide how the
-// server behaves and the ones it runs without.
+// server behaves.
 func logConfiguration(logger *slog.Logger, cfg *config.Config) {
-	if cfg.IdentityServiceURL == config.DefaultIdentityServiceURL {
-		logger.Warn("identityServiceUrl is the built-in default", "identityServiceUrl", cfg.IdentityServiceURL)
-	}
 	logger.Info("configuration loaded",
-		"env", cfg.Env, "port", cfg.Port, "persistence", cfg.PersistenceProvider, "identity", cfg.IdentityServiceURL,
+		"env", cfg.Env, "port", cfg.Port, "persistence", cfg.PersistenceProvider, "identity", cmp.Or(cfg.IdentityServiceURL, cfg.IdentityJwksURL),
 		"timezone", cfg.Timezone, "leaseSeconds", cfg.DefaultLeaseSeconds, "inspectLimit", cfg.RequeueInspectLimit)
 }
 

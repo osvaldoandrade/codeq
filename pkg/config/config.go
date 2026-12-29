@@ -15,10 +15,6 @@ import (
 	"time"
 )
 
-// DefaultIdentityServiceURL is the identity service of a configuration that
-// names none.
-const DefaultIdentityServiceURL = "http://api.codecompany.ai"
-
 // Config is the server configuration: the YAML file, overlaid by environment
 // variables, with defaults filled in. Validate reports every problem at once.
 //
@@ -37,16 +33,20 @@ type Config struct {
 	TracingOtlpEndpoint         string          `yaml:"tracingOtlpEndpoint"`
 	TracingOtlpInsecure         bool            `yaml:"tracingOtlpInsecure"`
 	TracingSampleRatio          float64         `yaml:"tracingSampleRatio"`
-	IdentityServiceURL          string          `yaml:"identityServiceUrl"`
-	IdentityServiceApiKey       string          `yaml:"identityServiceApiKey"`
-	IdentityJwksURL             string          `yaml:"identityJwksUrl"`
-	IdentityIssuer              string          `yaml:"identityIssuer"`
-	IdentityAudience            string          `yaml:"identityAudience"`
-	ProducerAuthProvider        string          `yaml:"producerAuthProvider"`
-	ProducerAuthConfig          json.RawMessage `yaml:"-"`
-	Timezone                    string          `yaml:"timezone"`
-	LogLevel                    string          `yaml:"logLevel"`
-	LogFormat                   string          `yaml:"logFormat"`
+	// IdentityServiceURL is who signs the tokens of producers. It is the default of
+	// IdentityIssuer and, with /v1/.well-known/jwks.json behind it, of
+	// IdentityJwksURL. A server starts only when it or IdentityJwksURL is set, or
+	// ProducerAuthProvider names a provider that needs neither.
+	IdentityServiceURL    string          `yaml:"identityServiceUrl"`
+	IdentityServiceApiKey string          `yaml:"identityServiceApiKey"`
+	IdentityJwksURL       string          `yaml:"identityJwksUrl"`
+	IdentityIssuer        string          `yaml:"identityIssuer"`
+	IdentityAudience      string          `yaml:"identityAudience"`
+	ProducerAuthProvider  string          `yaml:"producerAuthProvider"`
+	ProducerAuthConfig    json.RawMessage `yaml:"-"`
+	Timezone              string          `yaml:"timezone"`
+	LogLevel              string          `yaml:"logLevel"`
+	LogFormat             string          `yaml:"logFormat"`
 	// AccessLog writes a line for every HTTP request, whatever LogLevel says. It
 	// has no token and no payload in it (docs/observability.md). Env ACCESS_LOG.
 	AccessLog bool   `yaml:"accessLog"`
@@ -467,9 +467,6 @@ func applyDefaults(c *Config) {
 	if c.TracingSampleRatio <= 0 || c.TracingSampleRatio > 1 {
 		c.TracingSampleRatio = 1.0
 	}
-	if c.IdentityServiceURL == "" {
-		c.IdentityServiceURL = DefaultIdentityServiceURL
-	}
 	if c.IdentityJwksURL == "" && c.IdentityServiceURL != "" {
 		c.IdentityJwksURL = strings.TrimRight(c.IdentityServiceURL, "/") + "/v1/.well-known/jwks.json"
 	}
@@ -691,14 +688,16 @@ func validateIdentity(c *Config) []error {
 const keyWorkerJwksURL = "workerJwksUrl"
 
 // missingInProd reports the settings of a real installation that are empty.
-// In dev they may be.
+// In dev they may be. A configuration that names no provider for producers is not
+// among them: the server refuses it in dev too, unless the program that runs it
+// brings a validator, and only the server knows that.
 func missingInProd(c *Config) []error {
 	const (
 		otherWorkerProvider   = "unless workerAuthProvider selects a provider other than jwks"
 		otherProducerProvider = "unless producerAuthProvider selects a provider other than jwks"
 	)
 	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
-	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
+	producers := c.ProducerAuthProvider != "" && usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
 	webhooks := c.ResultWebhookWindowSeconds > 0
 	var errs []error
 	for _, setting := range []struct {

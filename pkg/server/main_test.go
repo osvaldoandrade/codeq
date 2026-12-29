@@ -202,12 +202,47 @@ raft: {enabled: true, selfId: a, bindAddr: "127.0.0.1:7000", heartbeatMS: 250}
 	}
 }
 
+// identity is what a configuration file has to say about the producers at least.
+const identity = "identityServiceUrl: https://id.example.com\nidentityAudience: codeq-producer\n"
+
+// No identity service is built in. A configuration that does not say who signs the
+// tokens of producers stops the start, in dev too and before anything is opened, and
+// the message names each setting that would do.
+func TestAServerNeedsAnIdentityProvider(t *testing.T) {
+	directory := t.TempDir()
+	const others = "identityAudience: codeq-producer\nwebhookHmacSecret: s\nworkerAuthProvider: static\nworkerAuthConfig: {token: w}\n"
+	for _, env := range []string{"dev", "prod"} {
+		data := filepath.Join(directory, env)
+		file := others + "env: " + env + "\nproducerStreamAddr: \"127.0.0.1:0\"\npersistenceConfig: {path: " + data + "}\n"
+		for first, args := range map[string][]string{"[ERROR] ": {"--validate"}, "[ERROR] init app: ": nil} {
+			_, stderr, status := run(t, map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, file)}, args...)
+			lines := strings.Split(strings.TrimSpace(stderr), "\n")
+			last := lines[len(lines)-1]
+			if status != 1 || strings.Count(stderr, "[ERROR]") != 1 || !strings.HasPrefix(last, first+"identityServiceUrl is required, or identityJwksUrl with identityIssuer: ") || !strings.Contains(last, "producerAuthProvider, such as static") {
+				t.Errorf("%s %q: exit status %d, errors:\n%s\nwant 1 and one error with the settings to choose from", env, args, status, stderr)
+			}
+		}
+		if _, err := os.Stat(data); !os.IsNotExist(err) {
+			t.Errorf("%s: the data directory was opened before the configuration was refused (stat: %v)", env, err)
+		}
+		for _, enough := range []string{
+			"identityServiceUrl: https://id.example.com\n",
+			"identityJwksUrl: https://id.example.com/jwks\nidentityIssuer: https://id.example.com\n",
+			"producerAuthProvider: static\nproducerAuthConfig: {token: p}\n",
+		} {
+			if _, stderr, status := run(t, map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, file+enough)}, "--validate"); status != 0 {
+				t.Errorf("%s with %q: exit status %d, errors:\n%s\nwant 0", env, enough, status, stderr)
+			}
+		}
+	}
+}
+
 // withProducerAsWorker returns the environments of a server that has
 // allowProducerAsWorker, which v0.7.0 removed, set to value: in its file, and as
 // a variable. The file also holds more. The key is what a message calls it.
 func withProducerAsWorker(t *testing.T, value, more string) map[string]map[string]string {
 	t.Helper()
-	file := "defaultLeaseSeconds: 77\nidentityAudience: codeq-producer\n" + more
+	file := "defaultLeaseSeconds: 77\n" + identity + more
 	return map[string]map[string]string{
 		`configuration key "allowProducerAsWorker"`:       {"CODEQ_CONFIG_PATH": writeFile(t, file+"allowProducerAsWorker: "+value+"\n")},
 		`environment variable "ALLOW_PRODUCER_AS_WORKER"`: {"CODEQ_CONFIG_PATH": writeFile(t, file), "ALLOW_PRODUCER_AS_WORKER": value},
@@ -269,7 +304,7 @@ func TestAllowProducerAsWorkerStopsTheStartWhenItIsOn(t *testing.T) {
 // reads of every one that is to go.
 func TestTheSettingsOfWorkerSubscriptionsStopTheStart(t *testing.T) {
 	const minimum, cleanup = "subscriptionMinIntervalSeconds", "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
-	env := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, "identityAudience: codeq-producer\n"+minimum+": 5\n"), cleanup: "60"}
+	env := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, identity+minimum+": 5\n"), cleanup: "60"}
 	for first, args := range map[string][]string{"[ERROR] ": {"--validate"}, "[ERROR] invalid configuration:\n[ERROR] ": nil} {
 		stdout, stderr, status := run(t, env, args...)
 		want := first + `configuration key "` + minimum + `" was removed in v0.9.0: `
@@ -287,7 +322,7 @@ func TestTheSettingsOfWorkerSubscriptionsStopTheStart(t *testing.T) {
 func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
 	data := filepath.Join(t.TempDir(), "pebble")
 	env := func(more map[string]string) map[string]string {
-		all := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, "identityAudience: codeq-producer\npersistenceConfig:\n  path: "+data+"\n"+
+		all := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, identity+"persistenceConfig:\n  path: "+data+"\n"+
 			"raft: {enabled: true, selfId: node-1, bindAddr: \"10.0.0.7:7000\"}\n")}
 		maps.Copy(all, more)
 		return all

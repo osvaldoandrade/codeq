@@ -137,8 +137,13 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	warnAboutSettings(rt.logger, cfg)
 	// The port of Raft is looked at, the policy is built and the certificates
 	// are read before any store opens, so a mistake in them stops the start
-	// without side effects.
+	// without side effects. So does a configuration without a provider for
+	// producers. An option that fails has its error when applyOptions gets to it.
 	if err = checkOpenRaft(rt.logger, cfg); err != nil {
+		return nil, err
+	}
+	given, _ := optionsOf(cfg, opts)
+	if err := checkProducers(cfg, given); err != nil {
 		return nil, err
 	}
 	policy, err := newWebhookPolicy(cfg)
@@ -995,7 +1000,7 @@ func installValidators(app *Application, cfg *config.Config) error {
 	scope := auth.NewScope()
 	return errors.Join(
 		installValidator(scope, &app.ProducerValidator, auth.ProviderConfig{Type: cfg.ProducerAuthProvider, Config: cfg.ProducerAuthConfig},
-			"producerAuthProvider", "producerAuthConfig or, without it, identityJwksUrl, identityIssuer and identityAudience"),
+			"producerAuthProvider", "producerAuthConfig or, without it, identityServiceUrl, identityJwksUrl, identityIssuer and identityAudience"),
 		installValidator(scope, &app.WorkerValidator, auth.ProviderConfig{Type: cfg.WorkerAuthProvider, Config: cfg.WorkerAuthConfig},
 			"workerAuthProvider", "workerAuthConfig or, without it, workerJwksUrl, workerIssuer and workerAudience"),
 	)

@@ -3,6 +3,7 @@
 package charttest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,9 +59,15 @@ func TestAsAPartOfAnotherChart(t *testing.T) {
 	n := newNamespace(t, "part")
 	n.platform("old-platform", shared.oldChart)
 	n.platform("platform", shipped.Path("helm", "codeq"))
-	values := func(server string) string { return "codeq: {" + strings.TrimSpace(imageValues(server)) + "}" }
-	n.write("old-values.yaml", values(oldServer))
-	n.write("my-values.yaml", values(currentServer))
+	values := func(server, more string) string {
+		return "codeq: {" + strings.TrimSpace(imageValues(server)) + more + "}"
+	}
+	n.write("old-values.yaml", values(oldServer, ""))
+	// The old chart had an identity service built in. This one installs nothing until the
+	// values say who signs the tokens of producers, and here these are fixed tokens.
+	n.write("my-values.yaml", values(currentServer, fmt.Sprintf(
+		", config: {producerAuthProvider: static, workerAuthProvider: static}, secrets: {producerAuthConfig: '%s', workerAuthConfig: '%s'}",
+		producerAuth, workerAuth)))
 
 	n.run("helm", "install", "codeq", "old-platform", "--values", "old-values.yaml")
 	upgrade := []string{"upgrade", "codeq", "platform", "--values", "my-values.yaml"}

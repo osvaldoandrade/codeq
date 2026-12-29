@@ -14,37 +14,58 @@ import (
 
 // CheckConfig reports what NewApplication would refuse in cfg and
 // cfg.Validate does not look at: an outbound policy that names a scheme or a
-// host that cannot be, an auth provider that does not exist or cannot be built
-// from its configuration, a gRPC listener without a provider for its callers,
-// Raft timings that contradict each other, an address that Raft cannot
-// announce or one that leaves a shard without a port. The error joins
-// everything it finds.
+// host that cannot be, no auth provider for producers, one that does not exist
+// or cannot be built from its configuration, a stream for workers without a
+// provider for them, Raft timings that contradict each other, an address that
+// Raft cannot announce or one that leaves a shard without a port. The error
+// joins everything it finds.
 //
 // It opens no store and no socket, so a configuration can be checked away
 // from the server that will run it. It does build the auth providers: none
 // of those that ship with the server connects to anything before it has a
 // token to check, but one that a program registers itself may.
 func CheckConfig(cfg *config.Config, opts ...ApplicationOption) error {
+	app, optionsErr := optionsOf(cfg, opts)
+	_, policyErr := newWebhookPolicy(cfg)
+	return errors.Join(optionsErr, policyErr, checkProducers(cfg, app), installValidators(app, cfg), checkWorkerStream(cfg, app), checkRaftConfig(cfg))
+}
+
+// optionsOf returns an application that has nothing but what the options set.
+func optionsOf(cfg *config.Config, opts []ApplicationOption) (*Application, error) {
 	app := &Application{Config: cfg}
-	errs := make([]error, 0, len(opts)+4)
+	errs := make([]error, 0, len(opts))
 	for _, opt := range opts {
 		errs = append(errs, opt(app))
 	}
-	_, policyErr := newWebhookPolicy(cfg)
-	return errors.Join(append(errs, policyErr, installValidators(app, cfg), checkStreamConfig(cfg, app), checkRaftConfig(cfg))...)
+	return app, errors.Join(errs...)
 }
 
-// checkStreamConfig looks for a provider by its name and not only for a validator:
+// errNoIdentity refuses a server that could check no token of a producer, and so
+// could take no task. The last sentence is for whoever upgrades: up to v0.9.0 the
+// same configuration started.
+var errNoIdentity = &config.ValueError{
+	Key: "identityServiceUrl",
+	Problem: "is required, or identityJwksUrl with identityIssuer: they say who signs the tokens of producers. " +
+		"To check the tokens in another way, name a provider in producerAuthProvider, such as static. " +
+		"Up to v0.9.0 the default was http://api.codecompany.ai",
+}
+
+// checkProducers returns an error when nothing says how to check the tokens of
+// producers: no setting, and no validator that a program has installed.
+func checkProducers(cfg *config.Config, app *Application) error {
+	if cfg.ProducerAuthProvider != "" || app.ProducerValidator != nil {
+		return nil
+	}
+	return errNoIdentity
+}
+
+// checkWorkerStream looks for a provider by its name and not only for a validator:
 // one that failed to build has its own error.
-func checkStreamConfig(cfg *config.Config, app *Application) error {
-	var errs []error
+func checkWorkerStream(cfg *config.Config, app *Application) error {
 	if strings.TrimSpace(cfg.WorkerStreamAddr) != "" && app.WorkerValidator == nil && cfg.WorkerAuthProvider == "" {
-		errs = append(errs, errNoWorkerValidator)
+		return errNoWorkerValidator
 	}
-	if strings.TrimSpace(cfg.ProducerStreamAddr) != "" && app.ProducerValidator == nil && cfg.ProducerAuthProvider == "" {
-		errs = append(errs, errNoProducerValidator)
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func checkRaftConfig(cfg *config.Config) error {

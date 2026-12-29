@@ -79,7 +79,7 @@ func TestCheckConfigFindsWhatNewApplicationWouldRefuse(t *testing.T) {
 			func(c *config.Config) {
 				c.ProducerAuthProvider, c.ProducerAuthConfig = "jwks", json.RawMessage(keySet)
 			},
-			[]string{`producerAuthProvider "jwks": audience is required (it is configured by producerAuthConfig or, without it, identityJwksUrl, identityIssuer and identityAudience)`},
+			[]string{`producerAuthProvider "jwks": audience is required (it is configured by producerAuthConfig or, without it, identityServiceUrl, identityJwksUrl, identityIssuer and identityAudience)`},
 		},
 		"a worker key set without an audience": {
 			func(c *config.Config) {
@@ -95,12 +95,22 @@ func TestCheckConfigFindsWhatNewApplicationWouldRefuse(t *testing.T) {
 			func(c *config.Config) { c.Webhooks.AllowedHosts = []string{"https://hooks.example.com"} },
 			[]string{`webhooks.allowedHosts: "https://hooks.example.com" is not a host name`},
 		},
+		// It needs no stream for that: over HTTP it could take no task either.
+		"no provider for producers": {
+			func(c *config.Config) { c.ProducerAuthProvider = "" },
+			[]string{"identityServiceUrl is required, or identityJwksUrl with identityIssuer: "},
+		},
+		"no provider for producers in prod": {
+			func(c *config.Config) { c.Env, c.WebhookHmacSecret, c.ProducerAuthProvider = "prod", "s", "" },
+			[]string{"identityServiceUrl is required, or identityJwksUrl with identityIssuer: "},
+		},
+		"no provider for workers": {func(c *config.Config) { c.WorkerAuthProvider = "" }, nil},
 		"streams that could authenticate nobody": {
 			func(c *config.Config) {
 				c.WorkerAuthProvider, c.ProducerAuthProvider = "", ""
 				c.WorkerStreamAddr, c.ProducerStreamAddr = "127.0.0.1:0", "127.0.0.1:0"
 			},
-			[]string{errNoWorkerValidator.Error(), errNoProducerValidator.Error()},
+			[]string{errNoIdentity.Error(), errNoWorkerValidator.Error()},
 		},
 		// The provider that failed has its error; the stream has none of its own.
 		"a stream whose provider failed": {
@@ -279,6 +289,19 @@ func TestCheckConfigKnowsTheInstalledValidators(t *testing.T) {
 	if err := CheckConfig(cfg, WithProducerValidator(fixedValidator{}), WithWorkerValidator(fixedValidator{})); err != nil {
 		t.Errorf("CheckConfig: %v", err)
 	}
+	// Nor does the configuration have to name one, and neither check nor start asks
+	// for the settings of an identity provider in prod.
+	cfg = checkable(t)
+	cfg.Env, cfg.WebhookHmacSecret, cfg.ProducerAuthProvider = "prod", "s", ""
+	if err := errors.Join(cfg.Validate(), CheckConfig(cfg, WithProducerValidator(fixedValidator{}))); err != nil {
+		t.Errorf("without a provider for producers: %v", err)
+	}
+	app, err := NewApplication(cfg, WithProducerValidator(fixedValidator{}))
+	if err != nil {
+		t.Fatalf("NewApplication without a provider for producers: %v", err)
+	}
+	_ = app.TracingShutdown(context.Background())
+
 	refused := errors.New("refused")
 	if err := CheckConfig(cfg, func(*Application) error { return refused }); !errors.Is(err, refused) {
 		t.Errorf("CheckConfig = %v, want the error of the option too", err)

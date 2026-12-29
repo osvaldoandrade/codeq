@@ -123,7 +123,10 @@ config:
   #   # nodes from port 7000. Without it the chart refuses such a cluster, and the
   #   # server does not start. See "TLS" in README.md.
   #   allowInsecure: true
-  identityServiceUrl: "http://api.codecompany.ai"
+  # Who signs the tokens of your producers. This is the one thing the chart cannot do
+  # without: the URL of an identity provider here, or identityJwksUrl and
+  # identityIssuer, or another producerAuthProvider. See "Tokens" in README.md.
+  identityServiceUrl: ""
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"
   logLevel: "info"

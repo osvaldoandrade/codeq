@@ -473,7 +473,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	if profile.DevAuth {
 		envMode = "dev"
 		logLevel = "debug"
-		identityURL = "http://api.codecompany.ai"
+		identityURL = ""
 		workerJwksURL = ""
 		workerIssuer = ""
 		producerAuthProvider = "static"

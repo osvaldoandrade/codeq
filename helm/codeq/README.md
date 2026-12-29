@@ -23,7 +23,8 @@ check who built it.
 
 ## Install
 
-A single node, with the values you change in `my-values.yaml`:
+A single node, with your values in `my-values.yaml`. All that has to be in it is who
+signs the [tokens](#tokens) of your producers:
 
 ```bash
 helm install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
@@ -113,8 +114,13 @@ config:
   workerIssuer: https://issuer.example.com
 ```
 
-To try codeQ without one, give it two fixed tokens. Anyone who has them can use
-the queues, so do not do this where it matters:
+The chart installs nothing until it knows who signs those of the producers. Without the
+settings of the workers the server starts and takes no worker. The tokens of producers
+have to be for `config.identityAudience`, which is `codeq-producer` unless you change it,
+and those of workers for `config.workerAudience`, `codeq-worker`.
+
+To try codeQ without an identity provider, give it two fixed tokens. Anyone who has
+them can use the queues, so do not do this where it matters:
 
 ```yaml
 config:

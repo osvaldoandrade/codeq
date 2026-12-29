@@ -396,17 +396,27 @@ func notesOf(t *testing.T, args ...string) string {
 	); err != nil {
 		t.Fatal(err)
 	}
-	manifests, refusal := renderChart(t, "codeq", chart, args)
+	manifests, refusal := renderChart(t, "codeq", chart, withProducers(args))
 	if refusal != "" {
 		t.Fatalf("the notes for %v: %s", args, refusal)
 	}
 	return fmt.Sprint(at(chartObjects(t, manifests)["ConfigMap/notes"], "data", "text"))
 }
 
+// identityProvider signs the tokens of the producers wherever a test does not say
+// otherwise: the chart installs nothing without one.
+const identityProvider = "https://issuer.example.com"
+
+// withProducers returns args with an identity provider for the producers before them. An
+// empty config.identityServiceUrl among args takes it away.
+func withProducers(args []string) []string {
+	return append([]string{"--set", "config.identityServiceUrl=" + identityProvider}, args...)
+}
+
 // manifestsOf returns the manifests of a release of the chart.
 func manifestsOf(t *testing.T, release string, args ...string) string {
 	t.Helper()
-	manifests, refusal := render(t, release, args)
+	manifests, refusal := render(t, release, withProducers(args))
 	if refusal != "" {
 		t.Fatalf("helm template %s %v: %s", release, args, refusal)
 	}
@@ -417,7 +427,7 @@ func manifestsOf(t *testing.T, release string, args ...string) string {
 // when the chart accepts them.
 func refusalOf(t *testing.T, args ...string) string {
 	t.Helper()
-	_, refusal := render(t, "codeq", args)
+	_, refusal := render(t, "codeq", withProducers(args))
 	if refusal == "" {
 		t.Fatalf("helm template %v: the chart accepts it", args)
 	}
@@ -455,6 +465,7 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	if err := yaml.Unmarshal(data, &values); err != nil || len(values.Config) < 15 {
 		t.Fatalf("values.yaml: %v, %v", values, err)
 	}
+	values.Config["identityServiceUrl"] = identityProvider
 	expect(t, got, values.Config)
 	expect(t, got, callbacksHaveADay)
 	block, _ := got["persistenceConfig"].(map[string]any)

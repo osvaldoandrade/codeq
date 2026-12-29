@@ -113,6 +113,10 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 	}
 }
 
+// signedTokens is the value that the chart cannot do without: who signs the tokens of
+// producers.
+const signedTokens = "config.identityServiceUrl=https://issuer.example.com"
+
 // renderChart returns what helm would send to Kubernetes for the chart. It
 // skips the test where helm is not installed, except in CI.
 func renderChart(t *testing.T, args ...string) string {
@@ -145,7 +149,7 @@ func renderRelease(t *testing.T, release string, args ...string) string {
 // the results.
 func TestHelmKeepsTheVolumesOfTheChart(t *testing.T) {
 	kept := map[string]string{}
-	manifests := yaml.NewDecoder(strings.NewReader(renderChart(t)))
+	manifests := yaml.NewDecoder(strings.NewReader(renderChart(t, "--set", signedTokens)))
 	for {
 		var object struct {
 			Kind     string `yaml:"kind"`
