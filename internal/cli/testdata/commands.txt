@@ -590,10 +590,10 @@ $ codeq queue resume render_video
 1 [OK] Queue resumed: render_video
 = 0
 
-$ codeq queue resume render_video
-> POST /v1/codeq/admin/queues/render_video/resume {}
+$ codeq queue resume render_video --reason 'the GPU nodes are back'
+> POST /v1/codeq/admin/queues/render_video/resume {"reason":"the GPU nodes are back"}
 + 503 {"error":"leader_unavailable","message":"no leader can take the request now; repeat it shortly"}
-> POST /v1/codeq/admin/queues/render_video/resume {}
+> POST /v1/codeq/admin/queues/render_video/resume {"reason":"the GPU nodes are back"}
 + 200 {"command":"render_video","paused":false}
 1 [OK] Queue resumed: render_video
 2 waiting: leader_unavailable: no leader can take the request now; repeat it shortly

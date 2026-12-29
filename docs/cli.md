@@ -718,6 +718,7 @@ codeq queue resume render_video
 codeq queue resume <queue> [flags]
 
   -o, --output format   json, which is the answer of the server as it is, yaml or table (default one line)
+      --reason string   Why, for the audit trail
 ```
 
 ### codeq queue stats

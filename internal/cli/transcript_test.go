@@ -206,7 +206,6 @@ var withoutCommand = map[string]string{
 // withoutFlag are the parameters and the fields that no command sends, and why.
 var withoutFlag = map[string]string{
 	"getTaskResult waitSeconds": "a command looks once",
-	"resumeQueue reason":        "its flag comes in a change of its own",
 	"nackTask backoff":          forTrying, "nackTask retryable": forTrying,
 	"submitResult workerId": forTrying, "submitResult artifacts": forTrying, "submitResult error": forTrying,
 	"putTopicSubscription absoluteExpiry": forTopics, "putTopicSubscription visibilityFloor": forTopics,

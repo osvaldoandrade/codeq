@@ -137,18 +137,21 @@ func (a *app) queuePauseCmd() *cobra.Command {
 }
 
 func (a *app) queueResumeCmd() *cobra.Command {
-	return prints(&cobra.Command{
+	var reason string
+	cmd := &cobra.Command{
 		Use:     "resume <queue>",
 		Short:   "End the pause of a queue",
 		Example: "codeq queue resume render_video",
 		Args:    cobra.ExactArgs(1),
 		RunE: a.online(func(c *conn, args []string) error {
-			if _, err := c.api.ResumeQueue(c.within(answerIn), args[0], ""); err != nil {
+			if _, err := c.api.ResumeQueue(c.within(answerIn), args[0], reason); err != nil {
 				return err
 			}
 			return c.done("Queue resumed: %s", args[0])
 		}),
-	}, "")
+	}
+	cmd.Flags().StringVar(&reason, "reason", "", "Why, for the audit trail")
+	return prints(cmd, "")
 }
 
 func (a *app) queuePurgeCmd() *cobra.Command {
