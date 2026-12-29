@@ -147,6 +147,7 @@ type answer struct {
 const (
 	leaderUnavailable  = "leader_unavailable"
 	featureUnavailable = "feature_unavailable"
+	quorumAtRisk       = "quorum_at_risk"
 )
 
 // outcome classifies an answer. 403, 404, 409 and feature_unavailable are
