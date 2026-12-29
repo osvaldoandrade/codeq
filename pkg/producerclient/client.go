@@ -156,7 +156,31 @@ func New(cfg Config) (*Client, error) {
 }
 
 // named returns err with the name of this package before it, as every method does.
-func named(err error) error { return fmt.Errorf("producerclient: %w", err) }
+func named(err error) error {
+	var wrong *remote.AddressError
+	if errors.As(err, &wrong) {
+		err = &AddressError{Field: wrong.Field, Reason: wrong.Reason, err: err}
+	}
+	return fmt.Errorf("producerclient: %w", err)
+}
+
+// AddressError says that an address in the Config is wrong: it is none, or something else
+// than codeQ answers there.
+type AddressError struct {
+	// Field is the field of Config that has the address, Addr or HTTPBaseURL.
+	Field string
+	// Reason says what is wrong and does not name the field, for a program whose users
+	// know the address by the name of a flag, for example.
+	Reason string
+
+	// err is the whole error: New finds what is wrong with the other fields too.
+	err error
+}
+
+func (e *AddressError) Error() string { return e.err.Error() }
+
+// Unwrap returns what else the error says.
+func (e *AddressError) Unwrap() error { return e.err }
 
 // Close ends the calls that still wait, with an error, and closes the connections.
 // A create whose call ends this way may have been applied. Calling Close again does

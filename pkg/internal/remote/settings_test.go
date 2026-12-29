@@ -38,6 +38,8 @@ func TestSettingsThatAreRefused(t *testing.T) {
 		"a password":                    {Settings{HTTPBaseURL: "http://me:pw-1@a", Token: "t"}, "nothing else"},
 		"a query":                       {Settings{HTTPBaseURL: "http://a?x=1", Token: "t"}, "nothing else"},
 		"the path of the API":           {Settings{HTTPBaseURL: "http://a/v1/codeq/", Token: "t"}, "the part before /v1/codeq"},
+		"a URL for a stream":            {Settings{Addr: "a:1,http://b:1", Token: "t", DialOptions: []grpc.DialOption{grpc.EmptyDialOption{}}}, "Addr: it is host:port, and not a URL"},
+		"a URL with TLS for a stream":   {Settings{Addr: "https://a:1", Token: "t"}, "Addr: it is host:port, and not a URL"},
 	}
 	for name, s := range settings {
 		_, err := s.Remote()
@@ -46,6 +48,9 @@ func TestSettingsThatAreRefused(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "pw-1") {
 			t.Errorf("%s: %v has the password", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %q is more than one error", name, err)
 		}
 	}
 }

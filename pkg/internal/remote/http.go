@@ -246,9 +246,9 @@ func fromStranger(node string, resp *http.Response) error {
 	case status == http.StatusRequestTimeout, status >= http.StatusInternalServerError:
 		return &Failure{Sent: true, Err: errors.New(text)}
 	case status/100 == 3:
-		return wrongAddress("%s; the client does not follow the redirect to %q", text, resp.Header.Get("Location"))
+		return WrongURL("%s; the client does not follow the redirect to %q", text, resp.Header.Get("Location"))
 	default:
-		return wrongAddress("%s; is that another server?", text)
+		return WrongURL("%s; is that another server?", text)
 	}
 }
 

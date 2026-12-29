@@ -119,7 +119,7 @@ type Client struct {
 // does.
 func New(cfg Config) (*Client, error) {
 	if len(remote.SplitAddresses(cfg.HTTPBaseURL)) == 0 {
-		return nil, named(&remote.AddressError{Reason: noAddress})
+		return nil, named(remote.WrongURL(noAddress))
 	}
 	server, err := remote.Settings{
 		HTTPBaseURL: cfg.HTTPBaseURL, Token: cfg.Token, TokenSource: cfg.TokenSource,

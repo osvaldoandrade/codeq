@@ -205,6 +205,37 @@ var (
 	ErrDraining = errors.New("workerclient: the server hands out no more tasks on this stream")
 )
 
+// AddressError says that the address in the Config is wrong: it is none, or something else
+// than codeQ answers there. New returns it for the first of the two. The second does not end
+// Run, which logs it and tries again: a proxy can answer like that until its server is there.
+type AddressError struct {
+	// Field is the field of Config that has the address, Addr or HTTPBaseURL.
+	Field string
+	// Reason says what is wrong and does not name the field, for a program whose users
+	// know the address by the name of a flag, for example.
+	Reason string
+
+	// err is the whole error: New finds what is wrong with the other fields too.
+	err error
+}
+
+func (e *AddressError) Error() string { return e.err.Error() }
+
+// Unwrap returns what else the error says.
+func (e *AddressError) Unwrap() error { return e.err }
+
+// exported returns err as the caller gets it, with an AddressError of this package.
+func exported(err error) error {
+	var wrong *remote.AddressError
+	if !errors.As(err, &wrong) {
+		return err
+	}
+	return &AddressError{Field: wrong.Field, Reason: wrong.Reason, err: err}
+}
+
+// named returns err with the name of this package before it.
+func named(err error) error { return fmt.Errorf("workerclient: %w", exported(err)) }
+
 // defaultDrainTimeout leaves 5 of the 30 seconds that Kubernetes gives a process to
 // what Run does after it.
 const defaultDrainTimeout = 25 * time.Second
@@ -238,7 +269,7 @@ func New(cfg Config) (*Client, error) {
 		TLS: cfg.TLS, Insecure: cfg.Insecure, DialOptions: cfg.DialOptions, HTTPTransport: cfg.HTTPTransport, Logger: cfg.Logger,
 	}.Remote()
 	if err != nil {
-		return nil, fmt.Errorf("workerclient: %w", err)
+		return nil, named(err)
 	}
 	c := &Client{cfg: cfg, remote: server, timing: usual}
 	c.open = func(r *run) transport {
@@ -325,7 +356,7 @@ func (c *Client) Run(ctx context.Context, h Handler) error {
 	}
 	defer returned()
 	if err := newRun(ctx, c, h).work(); err != nil {
-		return fmt.Errorf("workerclient: %w", err)
+		return named(err)
 	}
 	return nil
 }
@@ -336,7 +367,7 @@ func (c *Client) begin() (returned func(), err error) {
 	defer c.mu.Unlock()
 	switch {
 	case c.life.Err() != nil:
-		return nil, fmt.Errorf("workerclient: %w", remote.ErrClosed)
+		return nil, named(remote.ErrClosed)
 	case c.running != nil:
 		return nil, errors.New("workerclient: the client runs already: raise Config.Concurrency for more handlers")
 	}

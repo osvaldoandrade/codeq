@@ -90,7 +90,7 @@ func (t Task) ReportProgress(ctx context.Context, v any) error {
 		return nil
 	}
 	if err := t.report(ctx, value); err != nil {
-		return fmt.Errorf("workerclient: report the progress: %w", err)
+		return named(fmt.Errorf("report the progress: %w", err))
 	}
 	return nil
 }

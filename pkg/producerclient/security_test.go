@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -91,7 +92,7 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 			case (err == nil) != tc.connects:
 				t.Errorf("Produce returned %v, want a task = %v", err, tc.connects)
 			case tc.connects:
-			case !strings.Contains(err.Error(), "the last try: ") && !strings.Contains(err.Error(), "producerclient: HTTPBaseURL: "):
+			case !strings.Contains(err.Error(), "the last try: ") && !errors.As(err, new(*producerclient.AddressError)):
 				t.Errorf("Produce returned %v, want why there is no connection", err)
 			}
 			if tc.cfg.Addr != "" {

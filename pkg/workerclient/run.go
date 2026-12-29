@@ -329,6 +329,6 @@ func (r *run) conclude(e *ending) {
 		r.log.Warn("workerclient: a task did not end as its handler said", e.of.attrs(err)...)
 	}
 	if e.returned && r.cfg.OnSettled != nil {
-		r.cfg.OnSettled(e.of.task, err)
+		r.cfg.OnSettled(e.of.task, exported(err))
 	}
 }

@@ -149,7 +149,7 @@ func (l *Link[Out, In, K, A]) refusal(err error) error {
 	case codes.PermissionDenied:
 		return domain.ErrForbidden.Withf("%s: %s", l.Node, st.Message())
 	case codes.Unimplemented:
-		return fmt.Errorf("%s is not the %s stream of a codeQ server of v0.9.0 or later: %s", l.Node, l.of.protocol.Kind, st.Message())
+		return wrongAddr("%s is not the %s stream of a codeQ server of v0.9.0 or later: %s", l.Node, l.of.protocol.Kind, st.Message())
 	default:
 		return &Failure{Err: l.reason(err)}
 	}

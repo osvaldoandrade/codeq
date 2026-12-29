@@ -172,7 +172,7 @@ func (c *Client) RemoveMember(ctx context.Context, id string) (*MemberChange, er
 func (c *Client) ForceRemoveMember(ctx context.Context, id string) (*MemberChange, error) {
 	r := request(http.MethodDelete, memberPath, id).where("force", "true").change()
 	if c.api.Nodes().Len() > 1 {
-		r.err = &remote.AddressError{Reason: "a forced removal has to go to one node: give the address of that node alone"}
+		r.err = remote.WrongURL("a forced removal has to go to one node: give the address of that node alone")
 	}
 	return fetch[MemberChange](ctx, c, r)
 }

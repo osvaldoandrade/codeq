@@ -60,7 +60,7 @@ func (s Settings) Remote() (*Remote, error) {
 	r := &Remote{Tokens: NewTokens(s.Token, s.TokenSource), Logger: s.Logger, transport: s.HTTPTransport}
 	streams := SplitAddresses(s.Addr)
 	urls, err := baseURLs(s.HTTPBaseURL)
-	if err := errors.Join(err, s.contradictions(streams, urls)); err != nil {
+	if err := errors.Join(noURLs(streams), err, s.contradictions(streams, urls)); err != nil {
 		return nil, err
 	}
 	if len(streams) > 0 {
@@ -166,17 +166,33 @@ func (r *Remote) Close() {
 	}
 }
 
-// AddressError says that Settings.HTTPBaseURL is wrong: it is no base URL, or something else
+// AddressError says that an address in the Settings is wrong: it is none, or something else
 // than codeQ is there.
 type AddressError struct {
-	// Reason says why, and does not name the setting.
+	// Field is Addr or HTTPBaseURL.
+	Field string
+	// Reason says why, and does not name the field.
 	Reason string
 }
 
-func (e *AddressError) Error() string { return "HTTPBaseURL: " + e.Reason }
+func (e *AddressError) Error() string { return e.Field + ": " + e.Reason }
 
-func wrongAddress(format string, args ...any) error {
-	return &AddressError{Reason: fmt.Sprintf(format, args...)}
+func wrongAddr(format string, args ...any) error {
+	return &AddressError{Field: "Addr", Reason: fmt.Sprintf(format, args...)}
+}
+
+// WrongURL returns the error for a wrong HTTPBaseURL.
+func WrongURL(format string, args ...any) error {
+	return &AddressError{Field: "HTTPBaseURL", Reason: fmt.Sprintf(format, args...)}
+}
+
+// noURLs refuses a URL as the address of a stream. gRPC takes it for the name of a host, and
+// the client would look for that host without end.
+func noURLs(streams []string) error {
+	if hasScheme(streams, "http") || hasScheme(streams, "https") {
+		return wrongAddr("it is host:port, and not a URL")
+	}
+	return nil
 }
 
 // baseURLs returns the base URLs of a setting, without a slash at the end.
@@ -187,13 +203,13 @@ func baseURLs(setting string) ([]string, error) {
 		u, err := url.Parse(urls[i])
 		switch {
 		case err != nil: // its text has the URL, and that can have a password
-			return nil, wrongAddress("it is not a URL")
+			return nil, WrongURL("it is not a URL")
 		case u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
-			return nil, wrongAddress("it is not an http or https URL: %q", u.Redacted())
+			return nil, WrongURL("it is not an http or https URL: %q", u.Redacted())
 		case u.User != nil, u.RawQuery != "", u.Fragment != "":
-			return nil, wrongAddress("it can have a scheme, a host and a path, and nothing else: %q", u.Redacted())
+			return nil, WrongURL("it can have a scheme, a host and a path, and nothing else: %q", u.Redacted())
 		case strings.HasSuffix(u.Path, "/v1/codeq"):
-			return nil, wrongAddress("it is the part before /v1/codeq, which the client adds itself: %q", u.Redacted())
+			return nil, WrongURL("it is the part before /v1/codeq, which the client adds itself: %q", u.Redacted())
 		}
 	}
 	return urls, nil

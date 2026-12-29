@@ -1,16 +1,20 @@
 package workerclient
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
 
 func TestNewRefuses(t *testing.T) {
@@ -30,6 +34,7 @@ func TestNewRefuses(t *testing.T) {
 		"a command that is no text":     {Addr: "codeq:9091", Token: "t", Commands: []string{"WORK", "\xff"}},
 		"the path of the API in an URL": {HTTPBaseURL: "https://codeq/v1/codeq", Token: "t"},
 		"an address in place of a URL":  {HTTPBaseURL: "codeq:8080", Token: "t"},
+		"a URL in place of an address":  {Addr: "https://codeq:9091", Token: "t"},
 		"TLS to an http URL":            {HTTPBaseURL: "http://codeq", Token: "t", TLS: own},
 		"plaintext to an https URL":     {HTTPBaseURL: "https://codeq", Token: "t", Insecure: true},
 		"options for no stream":         {HTTPBaseURL: "https://codeq", Token: "t", DialOptions: plaintext},
@@ -88,4 +93,38 @@ func TestTheNameOfAWorker(t *testing.T) {
 			t.Errorf("the name of a worker on the host %q is %q", host, got)
 		}
 	}
+}
+
+// Whoever has a flag for each address tells its users which one is wrong.
+func TestAWrongAddress(t *testing.T) {
+	expect := func(what string, err error, field, reason string) {
+		t.Helper()
+		var wrong *AddressError
+		if !errors.As(err, &wrong) || wrong.Field != field || wrong.Reason != reason || !strings.Contains(err.Error(), field+": "+reason) {
+			t.Errorf("%s: the error is %v with %+v, want %s: %s", what, err, wrong, field, reason)
+		}
+	}
+	_, err := New(Config{Addr: "codeq:9091,http://codeq:9091", Token: "t"})
+	expect("a URL", err, "Addr", "it is host:port, and not a URL")
+	_, err = New(Config{HTTPBaseURL: "codeq:8080", Token: "t"})
+	expect("no URL", err, "HTTPBaseURL", `it is not an http or https URL: "codeq:8080"`)
+
+	// The first claim was answered, and then something else has taken the place of the server.
+	synctest.Test(t, func(t *testing.T) {
+		q := newQueue("a")
+		var reported error
+		w := q.run(t, Config{}, func(ctx context.Context, task Task) Result {
+			q.mu.Lock()
+			q.refuse = fails("", remote.WrongURL("is that another server?"), time.Hour)
+			q.mu.Unlock()
+			reported = task.ReportProgress(ctx, 1)
+			return Completed(nil)
+		})
+		after(time.Second)
+		expect("a report", reported, "HTTPBaseURL", "is that another server?")
+		if _, err := w.stop(); err != nil {
+			t.Errorf("Run returned %v", err)
+		}
+		expect("the end of the task", w.onlyEnd(t), "HTTPBaseURL", "is that another server?")
+	})
 }
