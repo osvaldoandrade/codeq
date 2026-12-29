@@ -50,10 +50,13 @@ resurrect existing records.
 
 `POST /v1/codeq/tasks` and each item of `/tasks/batch` accept `expiresAt` as a
 nonzero RFC3339Nano string. An absolute topic requires it. For a new task it must
-be after creation and no later than creation plus the topic retention. A stable
-named task ID retries the same command and payload, returning the original
+be after creation and no later than creation plus the topic retention. A create
+that names an earlier task, by its ID, its `idempotencyKey` or its
+`deduplicationKey`, retries the same command and payload: it returns the original
 `createdAt` and `expiresAt` even if the retry proposes a later deadline. Changed
-content or a conflicting tenant returns 409 (`task_id_conflict`).
+content or a conflicting tenant returns 409 (`task_id_conflict`). The answer to a
+retry is as durable as the first one: it waits for a commit that proves that the
+task lasts. The retries of a batch share one such commit for each shard.
 Missing/malformed/beyond-policy deadlines return 400 (`invalid_request`); an
 expired task identity returns 410 (`task_expired`). A storage member without
 `fsyncOnCommit` refuses the create with 503 (`feature_unavailable`). To every

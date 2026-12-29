@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -226,11 +227,13 @@ func TestAReadThatFailsForgetsNoDelayedTask(t *testing.T) {
 }
 
 // A create that is repeated with its idempotency key does not make a second task
-// because the first one could not be read. With two shards the key lies on another
-// one than its task, as releases before v0.5.16 stored it.
+// because the first one could not be read. In a store of several shards the task and its
+// key lie on another one than the create looks at first: a release before v0.5.16 has
+// stored them, and its form of the key hashes to another shard than the one of today.
+// (With two shards the tenant alone decides whether both forms share one.)
 func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
-	const cmd, key = domain.CmdGenerateMaster, "once"
-	for _, shards := range []int{1, 2} {
+	const cmd = domain.CmdGenerateMaster
+	for _, shards := range []int{1, 3} {
 		t.Run(fmt.Sprintf("shards=%d", shards), func(t *testing.T) {
 			for n, failed := int64(1), true; failed; n++ {
 				dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
@@ -246,26 +249,27 @@ func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
 				if shards == 1 {
 					enqueue = repos[0].Enqueue
 				}
-				create := func(key, id string) (*domain.Task, error) {
-					return enqueue(t.Context(), cmd, `{}`, 0, "", 5, key, "", id, time.Time{}, countTenant)
+				create := func(key string) (*domain.Task, error) {
+					return enqueue(t.Context(), cmd, `{}`, 0, "", 5, key, "", "", time.Time{}, countTenant)
 				}
-				at := tasks.shardOf(key)
-				first, err := create("", tasks.idOnShard((at+1)%shards))
-				if err == nil {
-					err = dbs[at].Set(KeyIdempo(key), []byte(first.ID))
+				var key, form string
+				for i := 0; form == "" || shards > 1 && tasks.shardOf(key) == tasks.shardOf(form); i++ {
+					key = fmt.Sprintf("once-%d", i)
+					form = coretask.TenantIdempotencyKey(countTenant, key)
 				}
+				first, err := create(key)
 				if err != nil {
 					t.Fatal(err)
 				}
 				heal := failLook(n, dbs...)
-				again, err := create(key, "")
+				again, err := create(form)
 				failed = heal()
 				switch {
 				case err == nil && again.ID != first.ID:
-					t.Errorf("after read %d has failed there is a second task", n)
+					t.Errorf("there is a second task; read %d failed: %v", n, failed)
 				case failed && errors.Is(err, domain.ErrLeaderUnavailable): // the client asks again
 				case err != nil:
-					t.Errorf("after read %d has failed: %v", n, err)
+					t.Errorf("read %d failed: %v, and the create says %v", n, failed, err)
 				}
 			}
 		})

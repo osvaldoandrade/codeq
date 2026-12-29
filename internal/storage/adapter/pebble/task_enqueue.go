@@ -67,14 +67,11 @@ func (r *TaskRepository) namedTask(c *coretask.Create) (*domain.Task, error) {
 		if task.TenantID != c.TenantID {
 			return nil, domain.ErrTaskIDConflict
 		}
-		if absolute || task.ExpiresAt != nil {
-			if task.ExpiresAt == nil || task.Command != c.Command || task.Payload != c.Payload {
-				return nil, domain.ErrTaskIDConflict
-			}
-			if err := r.db.checkTaskExpiry(&task); err != nil {
-				return nil, err
-			}
-			return r.confirmAbsoluteReplay(c.Context, &task)
+		if absolute && task.ExpiresAt == nil || coretask.AbsoluteReplayChanged(&task, c.Command, c.Payload) {
+			return nil, domain.ErrTaskIDConflict
+		}
+		if err := r.db.checkTaskExpiry(&task); err != nil {
+			return nil, err
 		}
 		return &task, nil
 	case !errors.Is(err, ErrNotFound):
@@ -125,8 +122,17 @@ func keysOf(c *coretask.Create) createKeys {
 // made. The caller holds the stripe of the key that c is looked up by.
 func (r *TaskRepository) create(id string, c *coretask.Create, keys createKeys) (*domain.Task, error) {
 	existing, a, err := r.decide(id, c, keys)
-	if existing != nil || err != nil {
-		return existing, err
+	switch {
+	case err != nil:
+		return nil, err
+	case existing != nil && existing.ExpiresAt != nil:
+		home := r.shardWith(existing.ID)
+		if err := home.fence(c.Context); err != nil {
+			return nil, err
+		}
+		return home.receipt(c.Context, existing.ID)
+	case existing != nil:
+		return existing, nil
 	}
 	defer a.place.giveBack() // unless it has become the task
 	created := r.settle(&a, r.commitArrivals([]*arrival{&a}))
@@ -153,7 +159,8 @@ type arrival struct {
 
 // decide returns the task that an earlier create has made for c. When there is none it
 // makes the new one, which has its place in the queue and is not written yet. The
-// caller holds the stripe of the key that c is looked up by, until the commit.
+// caller holds the stripe of the key that c is looked up by, until the commit. An
+// earlier task that has an absolute deadline needs a fence before anybody gets it.
 func (r *TaskRepository) decide(id string, c *coretask.Create, keys createKeys) (existing *domain.Task, a arrival, err error) {
 	epoch := r.db.leadershipEpoch()
 	if c.TaskID != "" {
@@ -277,67 +284,54 @@ func (r *TaskRepository) precheckCreate(c *coretask.Create, keys createKeys) (*d
 	if _, err := r.db.validateExpiryIntent(ctx, c.Command, c.TenantID); err != nil {
 		return nil, err
 	}
-	if keys.idempotency != "" {
-		if replay, found, err := r.replayIdempotencyKey(ctx, keys.idempotency, c.TenantID); found || err != nil {
-			if err == nil && coretask.AbsoluteReplayChanged(replay, c.Command, c.Payload) {
-				return nil, domain.ErrTaskIDConflict
-			}
-			return replay, err
-		}
+	var existing *domain.Task
+	var err error
+	switch {
+	case keys.idempotency != "":
+		existing, err = r.taskOfIdempotencyKey(ctx, keys.idempotency, c.TenantID)
+	case keys.dedupe != nil:
+		existing, err = r.waitingDuplicate(keys.dedupe)
 	}
-	if keys.dedupe == nil {
-		return nil, nil
-	}
-	existing, err := r.waitingDuplicate(keys.dedupe)
-	if err != nil {
-		return nil, err
-	}
-	return r.confirmWaitingReplay(ctx, existing, c.Command, c.Payload)
-}
-
-func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *domain.Task, cmd domain.Command, payload string) (*domain.Task, error) {
-	if existing == nil || existing.ExpiresAt == nil {
-		return existing, nil
-	}
-	if coretask.AbsoluteReplayChanged(existing, cmd, payload) {
+	if err == nil && coretask.AbsoluteReplayChanged(existing, c.Command, c.Payload) {
 		return nil, domain.ErrTaskIDConflict
 	}
-	return r.confirmAbsoluteReplay(ctx, existing)
+	return existing, err
 }
 
-// replayIdempotencyKey looks up the task an idempotency key maps to. If it
-// exists, found is true and the original task is returned to a caller of the
-// same tenant only; a caller of another tenant gets
-// domain.ErrIdempotencyConflict and never the task. A key that maps to a
-// deleted task is not found, and the caller recreates it.
+// taskOfIdempotencyKey returns the task an idempotency key maps to, or nil when there is
+// none: a key that maps to a deleted task is free, and the caller recreates it. Only a
+// caller of the same tenant gets the task. One of another tenant gets
+// domain.ErrIdempotencyConflict.
 //
 // A key in the tenant form (internal/core/task) that is not found is looked
 // up once more in the form releases up to v0.5.15 stored it in, the client
 // key alone, which every tenant shared. That mapping is accepted only when
 // its task belongs to tenantID; a mapping of another tenant is a miss, so two
 // tenants can use the same key. Nothing is written under the old form: the
-// create that follows a miss stores the tenant form. The second read lasts
-// one release, until mappings written before the upgrade have aged out.
-func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
+// create that follows a miss stores the tenant form. The second read ends with
+// v1.0.0, when mappings written before the upgrade have aged out.
+func (r *TaskRepository) taskOfIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, error) {
 	task, err := r.idempotentTask(ctx, idempotencyKey)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if task == nil {
-		legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
-		if !ok {
-			return nil, false, nil
-		}
-		task, err = r.idempotentTask(ctx, legacyKey)
-		if err != nil || task == nil || task.TenantID != tenantID {
-			return nil, false, err
-		}
+	if task != nil {
+		return repository.ReplayIdempotent(task, tenantID)
 	}
-	replay, err := repository.ReplayIdempotent(task, tenantID)
-	if err == nil && replay.ExpiresAt != nil {
-		replay, err = r.confirmAbsoluteReplay(ctx, replay)
+	legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
+	if !ok {
+		return nil, nil
 	}
-	return replay, true, err
+	// The old form hashes to another shard, which has the task as well.
+	home := r.shardWith(legacyKey)
+	if err := home.currentIfLeading(ctx); err != nil {
+		return nil, err
+	}
+	task, err = home.idempotentTask(ctx, legacyKey)
+	if err != nil || task == nil || task.TenantID != tenantID {
+		return nil, err
+	}
+	return task, nil
 }
 
 // idempotentTask returns the live task a stored idempotency key maps to, or

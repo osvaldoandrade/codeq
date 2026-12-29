@@ -31,7 +31,7 @@ func (s *ShardedTaskRepository) EnqueueMany(creates []coretask.Create) []coretas
 	b := &createBatch{
 		store: s, creates: creates, out: make([]coretask.Created, len(creates)),
 		routes: make([]createRoute, len(creates)), arrivals: make([][]*arrival, len(s.shards)), size: make([]int, len(s.shards)),
-		made: map[string]struct{}{},
+		made: map[string]struct{}{}, replays: make([][]int, len(s.shards)),
 	}
 	for i := range creates {
 		b.routes[i], b.out[i].Err = s.routeOf(&creates[i])
@@ -74,6 +74,10 @@ type createBatch struct {
 	arrivals [][]*arrival
 	size     []int
 	made     map[string]struct{}
+	// replays are the items that get a task of the shard with an absolute deadline
+	// which an earlier create has made. The next commit of the shard proves that these
+	// tasks last.
+	replays [][]int
 }
 
 // lock takes the stripes of the creates and returns what gives them back. Every batch
@@ -105,13 +109,13 @@ func (b *createBatch) decide(i int) {
 		// The create has to find what an earlier one of the batch has made.
 		b.commit()
 	}
-	existing, err := b.store.replayOf(c)
-	var a arrival
-	if existing == nil && err == nil {
-		existing, a, err = b.store.shards[route.shard].decide(route.id, c, route.keys)
-	}
+	existing, a, err := b.store.shards[route.shard].decide(route.id, c, route.keys)
 	if existing != nil || err != nil {
 		b.out[i] = coretask.Created{Task: existing, Err: err}
+		if err == nil && existing.ExpiresAt != nil {
+			home := b.store.shardOf(existing.ID)
+			b.replays[home] = append(b.replays[home], i)
+		}
 		return
 	}
 	a.item = i
@@ -131,30 +135,35 @@ func (b *createBatch) giveBack() {
 	}
 }
 
-// commit writes the arrivals.
+// commit writes the arrivals and ends the replays.
 func (b *createBatch) commit() {
 	b.write()
 	b.giveBack()
 	clear(b.arrivals)
 	clear(b.size)
 	clear(b.made)
+	clear(b.replays)
 }
 
-// write writes the arrivals of each shard, the last one on this goroutine and the others
-// beside it. So a batch for one shard needs no other goroutine, and a panic in its commit
-// comes to the server, which answers it as that of a single create.
+// write does the work of each shard, that of the last one on this goroutine and of the
+// others beside it. So a batch for one shard needs no other goroutine, and a panic in its
+// commit comes to the server, which answers it as that of a single create.
 func (b *createBatch) write() {
 	var wg sync.WaitGroup
 	defer wg.Wait() // before a panic goes on, too: the others still need the stripes and places
 	var last func()
-	for i, arrivals := range b.arrivals {
-		if len(arrivals) == 0 {
+	for i, shard := range b.store.shards {
+		arrivals, replays := b.arrivals[i], b.replays[i]
+		if len(arrivals) == 0 && len(replays) == 0 {
 			continue
 		}
 		if last != nil {
 			wg.Go(last)
 		}
-		last = func() { b.store.shards[i].createTogether(arrivals, b.out) }
+		last = func() {
+			committed := shard.createTogether(arrivals, b.out)
+			b.answerReplays(shard, replays, committed)
+		}
 	}
 	if last != nil {
 		last()
@@ -162,20 +171,40 @@ func (b *createBatch) write() {
 }
 
 // createTogether writes new tasks in one commit and puts the outcome of each create into
-// out.
+// out. It reports whether it has committed anything.
 //
 // A task with an absolute deadline can keep the others back, when the deadline has just
 // passed or the store holds as many such tasks as it may. Nothing is written then, and
 // each half is tried by itself. So in the end it keeps back only itself.
-func (r *TaskRepository) createTogether(arrivals []*arrival, out []coretask.Created) {
+func (r *TaskRepository) createTogether(arrivals []*arrival, out []coretask.Created) bool {
+	if len(arrivals) == 0 {
+		return false
+	}
 	err := r.commitArrivals(arrivals)
 	if half := len(arrivals) / 2; half > 0 && refusedForOne(err) {
-		r.createTogether(arrivals[:half], out)
-		r.createTogether(arrivals[half:], out)
-		return
+		first := r.createTogether(arrivals[:half], out)
+		return r.createTogether(arrivals[half:], out) || first
 	}
 	for _, a := range arrivals {
 		out[a.item] = r.settle(a, err)
+	}
+	return err == nil
+}
+
+// answerReplays gives the creates of items their tasks, which are in shard. proved says
+// that the shard has committed something since the batch found them. Otherwise all of
+// them share one fence.
+func (b *createBatch) answerReplays(shard *TaskRepository, items []int, proved bool) {
+	var err error
+	if len(items) > 0 && !proved {
+		err = shard.fence(b.creates[items[0]].Context)
+	}
+	for _, i := range items {
+		found := b.out[i].Task.ID
+		b.out[i] = coretask.Created{Err: err}
+		if err == nil {
+			b.out[i].Task, b.out[i].Err = shard.receipt(b.creates[i].Context, found)
+		}
 	}
 }
 

@@ -237,6 +237,9 @@ type batchTwins struct {
 	creates          int // so far
 	seen             map[string]int
 	log              []string
+	// due has the seconds in which a delayed task is due. No two tasks share one: their
+	// IDs would decide who is first, and the two nodes choose different ones.
+	due map[int64]bool
 }
 
 func (p *batchTwins) note(format string, args ...any) {
@@ -269,6 +272,10 @@ func (p *batchTwins) aCreate() coretask.Create {
 	}
 	if r.IntN(4) == 0 {
 		c.RunAt = p.batches.now().Add(time.Duration(r.IntN(60)-10) * time.Second)
+		for p.due[c.RunAt.Unix()] {
+			c.RunAt = c.RunAt.Add(time.Second)
+		}
+		p.due[c.RunAt.Unix()] = true
 	}
 	if r.IntN(5) == 0 {
 		ctx = coretask.WithServerAttempts(ctx)
@@ -284,9 +291,17 @@ func (p *batchTwins) aCreate() coretask.Create {
 func (p *batchTwins) createSome(t *testing.T) {
 	t.Helper()
 	creates := make([]coretask.Create, 1+p.r.IntN(14))
+	old := p.r.IntN(6) == 0
+	if old {
+		creates = creates[:1]
+	}
 	for i := range creates {
 		creates[i] = p.aCreate()
 		c := &creates[i]
+		if old {
+			// As releases up to v0.5.15 stored it: without the tenant.
+			c.TaskID, c.DeduplicationKey, c.IdempotencyKey = "", "", fmt.Sprint("key-", p.r.IntN(9))
+		}
 		key, limit := domain.RequestedConcurrency(c.Context)
 		p.note("create %s: %s of %q, id %q, idempotency %q, dedupe %q, line %q %d, priority %d, at %v, until %v",
 			domain.RequestedTaskMetadata(c.Context)[madeBy], c.Command, c.TenantID, c.TaskID, c.IdempotencyKey, c.DeduplicationKey, key, limit, c.Priority, c.RunAt, domain.RequestedTaskExpiry(c.Context))
@@ -311,33 +326,29 @@ func (p *batchTwins) createSome(t *testing.T) {
 	}
 }
 
-// changeSome does the same to the same task on both nodes: it cancels it, deletes it,
-// or lets an old release have left a mapping to it.
+// changeSome does the same to the same task on both nodes: it cancels it or deletes it.
 func (p *batchTwins) changeSome(t *testing.T) {
 	t.Helper()
 	numbers := slices.Sorted(maps.Values(p.singles.made))
 	if len(numbers) == 0 {
 		return
 	}
-	number, what, legacy := numbers[p.r.IntN(len(numbers))], p.r.IntN(5), fmt.Sprint("key-", p.r.IntN(9))
+	number, what := numbers[p.r.IntN(len(numbers))], p.r.IntN(2)
 	var outcomes [2]error
 	for i, w := range []*batchTwin{p.batches, p.singles} {
 		for id, made := range w.made {
 			if made != number {
 				continue
 			}
-			switch what {
-			case 0:
-				outcomes[i] = w.shards[w.tasks.shardOf(legacy)].db.Set(KeyIdempo(legacy), []byte(id))
-			case 1, 2:
+			if what == 0 {
 				outcomes[i] = w.tasks.DeleteTask(context.Background(), id)
-			default:
-				task, err := w.tasks.Get(context.Background(), id)
-				if err == nil {
-					_, err = w.tasks.CancelTask(context.Background(), cancelOf(task, cancelReason))
-				}
-				outcomes[i] = err
+				continue
 			}
+			task, err := w.tasks.Get(context.Background(), id)
+			if err == nil {
+				_, err = w.tasks.CancelTask(context.Background(), cancelOf(task, cancelReason))
+			}
+			outcomes[i] = err
 		}
 	}
 	p.note("change %d of the task of create %s: %v", what, number, outcomes[1])
@@ -469,7 +480,7 @@ func playBatches(t *testing.T, shards int, replicated bool, seed uint64) *batchT
 	}
 	quota := []int64{0, 9, 30}[seed%3]
 	p := &batchTwins{
-		r: rand.New(rand.NewPCG(seed, 934)), seen: map[string]int{},
+		r: rand.New(rand.NewPCG(seed, 934)), seen: map[string]int{}, due: map[int64]bool{},
 		batches: newBatchTwin(t, "in batches", shards, replicated, quota, budget),
 		singles: newBatchTwin(t, "one by one", shards, replicated, quota, budget),
 	}
