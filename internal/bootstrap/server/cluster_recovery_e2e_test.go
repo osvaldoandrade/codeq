@@ -21,6 +21,9 @@ import (
 // them. The third is told to go on alone when it starts the next time. It has
 // every task, and the cluster grows again from there.
 func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	l := startWorkload(t, c.nodes...)
@@ -91,6 +94,7 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 // behind. One is told of all three and starts again. It waits for the other one,
 // which was told of one and finds out about the rest.
 func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	four, five := c.newcomer("node-4", nil), c.newcomer("node-5", nil)
@@ -173,6 +177,7 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 // for the last one, which does not come back either. It says so to the operator, who
 // gives that one up as well.
 func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 1, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	four := c.newcomer("node-4", nil)
@@ -225,6 +230,7 @@ func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
 // keeps what it has, and the two stop as soon as it answers. While it runs they do
 // not start at all.
 func TestThoseLeftBehindStop(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	left, lost := c.nodes[0], c.nodes[1:]
 	kept := []string{c.createTask()}

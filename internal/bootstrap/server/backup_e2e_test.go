@@ -44,7 +44,7 @@ func operated(shards int) func(*config.Config) {
 // newLedCluster starts three nodes, and the first one leads every shard.
 func newLedCluster(t *testing.T, shards int) (c *memberCluster, leader, follower *versionNode) {
 	t.Helper()
-	c = newMemberCluster(t, shards, nil)
+	c = newMemberCluster(t, shards, lastingLead)
 	return c, c.leadsAll(c.nodes[0]), c.nodes[1]
 }
 
@@ -178,6 +178,7 @@ func (c content) hasTask(id string) bool {
 // and every task that was acknowledged before the capture, whichever node is
 // asked for it.
 func TestBackupOfALiveCluster(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	c, _, _ := newLedCluster(t, shards)
 	id := c.waitVersion(clusterversion.Build().Max)
@@ -268,6 +269,7 @@ func backupRecords(t *testing.T, n *versionNode) []audit.Record {
 // much. It is one record, on every node, also for a request that a follower passed on
 // and for a client that left in the middle.
 func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
+	parallelCluster(t)
 	c, leader, follower := newLedCluster(t, 2)
 	fill(t, leader, 40<<20)
 	expect := func(records []audit.Record, i int, answer backupAnswer, outcome audit.Outcome, code string) audit.Record {
@@ -355,6 +357,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // A client that does not read its backup holds up nobody but the next backup,
 // and that one only until the client leaves.
 func TestABackupNobodyReads(t *testing.T) {
+	parallelCluster(t)
 	_, leader, follower := newLedCluster(t, 1)
 	fill(t, leader, 40<<20)
 	for name, asked := range map[string]*versionNode{"from the leader": leader, "through a follower": follower} {
@@ -397,6 +400,7 @@ func TestABackupNobodyReads(t *testing.T) {
 // requests in flight. So it ends the backup, also one that it only passes on, while the
 // client reads nothing. The client sees that it did not get all of it.
 func TestANodeThatStopsEndsTheBackup(t *testing.T) {
+	parallelCluster(t)
 	_, leader, follower := newLedCluster(t, 1)
 	fill(t, leader, 40<<20)
 	for _, tc := range []struct {
@@ -426,6 +430,7 @@ func TestANodeThatStopsEndsTheBackup(t *testing.T) {
 // the leader, which takes the backup. The state in it is of that version, and stays so
 // where it is restored under the same setting.
 func TestABackupBeforeTheVersionRises(t *testing.T) {
+	parallelCluster(t)
 	below := clusterversion.ClusterBackup.Since() - 1
 	c := newMemberClusterAt(t, below, 1, pinAt(int(below)))
 	task, leader := c.createTask(), c.leaderOf(0, c.nodes...)
@@ -453,6 +458,7 @@ func TestABackupBeforeTheVersionRises(t *testing.T) {
 }
 
 func TestABackupNeedsOneLeader(t *testing.T) {
+	parallelCluster(t)
 	together := false
 	c := newMemberCluster(t, 2, func(cfg *config.Config) { cfg.Raft.KeepLeadersTogether = &together })
 	for group, n := range c.nodes[:2] {

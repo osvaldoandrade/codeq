@@ -33,6 +33,7 @@ func (n *versionNode) leads() bool { return slices.ContainsFunc(n.groups(), (*ra
 // for the others, whatever they send it, until it was removed and added. It needs
 // no restart and no other directory for that.
 func TestANodeThatLostItsDiskIsDownUntilItIsAdded(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	for group := range c.shards {

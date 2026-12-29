@@ -180,7 +180,7 @@ func (v *raftVoter) leadAndPause(t *testing.T, voters []*raftVoter) (resume func
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		_ = leaderOf(t, voters).TransferLeadership(ctx, v.cfg.SelfID)
-		resume = v.network.pause(v.cfg.BindAddr)
+		resume = v.network.pause(t, v.cfg.BindAddr)
 		if !v.IsLeader() {
 			resume()
 			return false

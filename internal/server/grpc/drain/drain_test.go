@@ -82,6 +82,10 @@ func TestANoticeReachesTheStreamsOfItsTime(t *testing.T) {
 		if given(later) || !given(after) {
 			t.Error("a renewed notice counts for the streams before it, and for no later one")
 		}
+		n.Renew() // nobody has been told to end since the last one
+		if n.Give(time.Now()); !given(later) {
+			t.Error("the notice did not come to a stream that was open when another one was renewed")
+		}
 		if open, _ := n.Streams(); open != 3 {
 			t.Errorf("%d streams are open, want 3", open)
 		}

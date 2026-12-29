@@ -3,7 +3,6 @@ package raft
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -129,8 +128,7 @@ func TestAFormerLeaderIsNotConfirmed(t *testing.T) {
 func TestALeaderThatReachesNobodyIsNotConfirmed(t *testing.T) {
 	voters := startVoters(t, 3, false)
 	write(t, voters, 1, 5)
-	former, resume := standStill(t, voters)
-	defer resume()
+	former, _ := standStill(t, voters)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
@@ -190,8 +188,7 @@ func TestARoundEndsWithTheLeadership(t *testing.T) {
 		t.Fatalf("the leader with two of its four followers: %v", err)
 	}
 
-	arrive := leader.network.hold(leader.cfg.BindAddr, silent.cfg.BindAddr)
-	defer arrive()
+	leader.network.hold(t, leader.cfg.BindAddr, silent.cfg.BindAddr)
 	before := leader.network.requests(silent.cfg.BindAddr)
 	asked := make(chan error, 1)
 	began := time.Now()
@@ -276,7 +273,8 @@ func answeredBefore(t *testing.T) (former, answering, other *raftVoter, arrive, 
 	write(t, voters, 1, 5)
 	former = voters[0]
 	former.stop(t)
-	former.cfg.HeartbeatMS, former.cfg.ElectionMS, former.cfg.LeaderLeaseMS = 60_000, 60_000, 60_000
+	// The first heartbeat that nobody asks for comes a minute after it leads.
+	former.cfg.HeartbeatMS, former.cfg.ElectionMS, former.cfg.LeaderLeaseMS = 600_000, 600_000, 600_000
 	former.start(t)
 	ctx := testContext(t)
 	wait.Until(t, wait.DefaultTimeout, former.cfg.SelfID+" to lead", func() bool {
@@ -290,19 +288,23 @@ func answeredBefore(t *testing.T) (former, answering, other *raftVoter, arrive, 
 
 	// A verification makes the leader send a heartbeat to both. The other
 	// follower confirms it, and the answer of this one stays on its way.
-	arrive = former.network.hold(former.cfg.BindAddr, answering.cfg.BindAddr)
+	arrive = former.network.hold(t, former.cfg.BindAddr, answering.cfg.BindAddr)
+	toThis, toOther := former.heartbeatsTo(answering), former.heartbeatsTo(other)
 	if err := await(ctx, former.raft.VerifyLeader()); err != nil {
 		t.Fatalf("the leader of a healthy group: %v", err)
 	}
-	wait.Until(t, wait.DefaultTimeout, "an answer to be on its way", func() bool {
-		return former.network.answersOnTheirWay() > 0
+	// Any answer of the other follower ends the verification, and the heartbeats can be
+	// still to come then. The leader sends a follower one heartbeat at a time. If one of
+	// these waited in the pause, the next verification would send that follower none.
+	wait.Until(t, wait.DefaultTimeout, "both followers to answer the heartbeat", func() bool {
+		return former.heartbeatsTo(answering).answered > toThis.answered && former.heartbeatsTo(other).answered > toOther.answered
 	})
-	resume = sync.OnceFunc(former.network.pause(former.cfg.BindAddr))
+	resume = former.network.pause(t, former.cfg.BindAddr)
 	write(t, rest, 6, 10)
 	if !former.IsLeader() {
 		t.Fatal("the former leader has noticed something, so this test shows nothing")
 	}
-	return former, answering, other, sync.OnceFunc(arrive), resume
+	return former, answering, other, arrive, resume
 }
 
 // hashicorp/raft takes the answer to a heartbeat that left before a
@@ -310,15 +312,14 @@ func answeredBefore(t *testing.T) (former, answering, other *raftVoter, arrive, 
 // fails, VerifyLeader alone confirms a leadership, and ConfirmLeadership has
 // nothing left to add.
 func TestTheLibraryCountsAnAnswerFromBeforeTheVerification(t *testing.T) {
-	former, _, other, arrive, resume := answeredBefore(t)
-	defer resume()
-	asked := former.network.requests(other.cfg.BindAddr)
+	former, _, other, arrive, _ := answeredBefore(t)
+	asked := former.heartbeatsTo(other).sent
 	verified := make(chan error, 1)
 	go func() { verified <- former.raft.VerifyLeader().Error() }()
 	// The verification is registered once its heartbeat to the other follower
 	// leaves, which it cannot: the leader stands still.
 	wait.Until(t, wait.DefaultTimeout, "the verification to ask", func() bool {
-		return former.network.requests(other.cfg.BindAddr) > asked
+		return former.heartbeatsTo(other).sent > asked
 	})
 	arrive()
 	select {
@@ -336,19 +337,18 @@ func TestTheLibraryCountsAnAnswerFromBeforeTheVerification(t *testing.T) {
 // accepted a request that left before the confirmation began.
 func TestAnAnswerFromBeforeTheCallDoesNotConfirm(t *testing.T) {
 	former, answering, other, arrive, resume := answeredBefore(t)
-	defer resume()
-	asked := former.network.requests(other.cfg.BindAddr)
+	asked := former.heartbeatsTo(other).sent
 	confirmed := make(chan error, 1)
 	go func() { confirmed <- former.ConfirmLeadership(context.Background()) }()
 	wait.Until(t, wait.DefaultTimeout, "the confirmation to ask", func() bool {
-		return former.network.requests(other.cfg.BindAddr) > asked
+		return former.heartbeatsTo(other).sent > asked
 	})
-	again := former.network.requests(answering.cfg.BindAddr)
+	again := former.heartbeatsTo(answering).sent
 	arrive()
-	// The follower is asked a second time, which only a confirmation does that
-	// was not content with its first answer.
+	// The leader has counted the answer once it sends the follower the next
+	// heartbeat.
 	wait.Until(t, wait.DefaultTimeout, "the follower to be asked again", func() bool {
-		return former.network.requests(answering.cfg.BindAddr) > again
+		return former.heartbeatsTo(answering).sent > again
 	})
 	select {
 	case err := <-confirmed:

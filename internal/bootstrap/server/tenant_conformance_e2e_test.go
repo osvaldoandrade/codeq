@@ -535,6 +535,7 @@ func (w *isolationWorld) runCase(name string, run func(*isolationWorld)) {
 }
 
 func TestTenantIsolationConformance(t *testing.T) {
+	t.Parallel()
 	w := newIsolationWorld(t)
 	cases := isolationCases()
 

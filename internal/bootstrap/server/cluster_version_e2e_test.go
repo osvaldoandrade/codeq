@@ -103,11 +103,9 @@ func (c *versionCluster) config(n *versionNode) *config.Config {
 	cfg := newTopicPebbleConfig(c.t, n.dir)
 	cfg.Raft = config.RaftConfig{
 		Enabled: true, SelfID: n.id, BindAddr: c.raftPeers[n.id], Bootstrap: n == c.nodes[0], Peers: c.raftPeers, PeerHTTPAddrs: c.httpPeers,
-		// The defaults of a real cluster: a lead that is lost because the machine was
-		// busy for 50 ms makes a test about something else fail with an unknown outcome.
-		HeartbeatMS: 1000, ElectionMS: 1000, LeaderLeaseMS: 500,
 		MuxEnabled: true, CommitMS: 10, ApplyTimeoutSeconds: 3,
 	}
+	steadyTimeouts(&cfg.Raft)
 	return cfg
 }
 
@@ -262,6 +260,9 @@ func pinAt(v int) func(*config.Config) {
 // one member runs the previous release, and rises by itself when the last one
 // arrives. The catalogs open with it.
 func TestTheClusterVersionRisesOnceEveryMemberReportsTheNewBuild(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	// The bootstrap node starts last, so that its peers listen already.
@@ -339,6 +340,7 @@ func startBehindAnOldLeader(t *testing.T) (c *versionCluster, old *versionNode, 
 // A pin on any member holds the whole cluster, whoever leads, and the pinned
 // cluster writes nothing the previous release does not know.
 func TestAPinOnOneMemberHoldsTheClusterVersion(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	pinned := c.nodes[2]
 	c.start(c.nodes[1], current, nil)
@@ -373,6 +375,9 @@ func TestAPinOnOneMemberHoldsTheClusterVersion(t *testing.T) {
 // that has seen the raise, and not on an empty one, where it learns of the
 // raise from the leader.
 func TestAnOlderBuildCannotJoinARaisedCluster(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	c.start(c.nodes[1], current, nil)
 	c.start(c.nodes[2], current, nil)
@@ -406,6 +411,7 @@ func TestAnOlderBuildCannotJoinARaisedCluster(t *testing.T) {
 
 // A volume of another cluster is refused before Raft can mix the two logs.
 func TestANodeOfAnotherClusterRefusesToJoin(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	c.start(c.nodes[1], current, nil)
 	c.start(c.nodes[2], current, nil)
@@ -445,6 +451,7 @@ func TestANodeOfAnotherClusterRefusesToJoin(t *testing.T) {
 // Every shard of every node names the cluster, although only the first shard
 // holds the record.
 func TestEveryShardIsMarkedWithTheCluster(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	sharded := func(cfg *config.Config) {
 		cfg.PersistenceConfig = raftStorage(persistencePath(t, cfg), 3, false)

@@ -144,6 +144,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 // each one hands out the tasks of the shards it leads. All of them stop once
 // the pause has reached them, and all go on after the resume.
 func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
+	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 4, httpPeers: true, base: staticForwardConfig})
 	c.waitPauses()
 	first := c.waitLeaderOfAll(15 * time.Second)
@@ -191,6 +192,9 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 // either, so the other nodes refuse the request themselves instead of passing
 // its 404 on. Once the last member has the new build, every node takes it.
 func TestQueueControlOpensWithTheLastUpgradedMember(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c, old, upgraded := startBehindAnOldLeader(t)
 	control := func(n *versionNode, action string) (int, string) {
 		return doJSON(t, context.Background(), http.MethodPost, n.server.URL+pathQueue+"/"+action, fwdToken, nil, nil)

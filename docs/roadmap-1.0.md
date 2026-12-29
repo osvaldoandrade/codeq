@@ -101,6 +101,8 @@ first: the other features add replicated records and need its gate.
 
 ## v0.8.0: operations
 
+Released: [v0.8.0](https://github.com/osvaldoandrade/codeq/releases/tag/v0.8.0).
+
 Tracking issue: #806.
 
 What it takes to run a cluster in production.

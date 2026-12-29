@@ -25,6 +25,9 @@ type queueState struct {
 	paused                          bool
 }
 
+// queueGaugeNames are the metrics that these tests read from a node.
+var queueGaugeNames = []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused", "codeq_queue_depth"}
+
 // scraped is one scrape of each of some nodes.
 type scraped []metric.Samples
 
@@ -32,7 +35,7 @@ func scrapeAll(t *testing.T, nodes ...finishedClient) scraped {
 	t.Helper()
 	var all scraped
 	for _, n := range nodes {
-		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.url, "/v1/codeq")))
+		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.url, "/v1/codeq"), queueGaugeNames...))
 	}
 	return all
 }
@@ -163,6 +166,7 @@ func queueWays() map[string]queueWay {
 // route has, also after a restart. The old gauge went wrong with every task that went
 // back to its queue.
 func TestTheQueueGaugesSayWhatTheAdminRouteSays(t *testing.T) {
+	t.Parallel()
 	for _, shards := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
 			dir := t.TempDir()
@@ -209,6 +213,7 @@ func everySecond(cfg *config.Config) { cfg.Metrics.SampleIntervalSeconds = 1 }
 // A queue that nobody works on gets older by the second. The wait of its tasks comes to
 // the histogram when somebody takes them, and then nothing is left that waits.
 func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
+	t.Parallel()
 	const command = "BackedUp"
 	c := newFinishedClient(t, startWakeupServerAt(t, t.TempDir(), 2, everySecond).url)
 	waits := func(what string) float64 {
@@ -244,6 +249,7 @@ func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
 // it still runs and remembers the tasks: they would count twice as soon as another one
 // leads.
 func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
+	parallelCluster(t)
 	const shards, tasks, command, paused = 2, 8, "Led", "Halted"
 	cluster := newVersionCluster(t)
 	start := func(n *versionNode) {
@@ -286,7 +292,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	})
 	alone := scrapeAll(t, c)
 	for series := range alone[0] {
-		for _, gauge := range []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused", "codeq_queue_depth"} {
+		for _, gauge := range queueGaugeNames {
 			if strings.HasPrefix(series, gauge+"{") {
 				t.Errorf("a node that leads nothing reports %s", series)
 			}

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	hraft "github.com/hashicorp/raft"
+
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
@@ -193,16 +195,20 @@ func TestNobodyReadsAStoreThatASnapshotFills(t *testing.T) {
 	node.awaitReport(t, http.StatusOK, ready)
 
 	// With its state machine at a stop the node takes no more of the log at some
-	// point, and the leader cuts what the node lacks.
+	// point, and the leader cuts what the node lacks. The entries that are on their
+	// way still arrive, so it has to lack more than those. A node that is only slow
+	// for a moment lacks nothing in the end, and gets no snapshot.
+	onTheirWay := hraft.DefaultMaxRPCsInFlight * hraft.DefaultConfig().MaxAppendEntries
 	s.apply[node.id].Close()
-	for written := 0; leader.group().Progress().LastIndex < node.group().Progress().LastIndex+10; written++ {
-		if written > 20_000 {
+	for cut := uint64(0); cut <= node.group().Progress().LastIndex+uint64(onTheirWay); {
+		if cut > 20_000 {
 			t.Fatal("the node takes the whole log although it applies nothing")
 		}
-		leader.lengthen(t, 1)
-	}
-	if err := leader.group().Snapshot(); err != nil {
-		t.Fatal(err)
+		leader.lengthen(t, onTheirWay)
+		cut = leader.group().Progress().LastIndex - 1 // TrailingLogs keeps the last one
+		if err := leader.group().Snapshot(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	load.Close()
 	s.apply[node.id].Open()

@@ -314,6 +314,7 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 // nothing to answer with, and after it has what the cluster was the day it
 // left; it also remembers the leader of that day.
 func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	task := c.createTask()
 	streams, err := ports.Free(2)
@@ -360,6 +361,9 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	serves()
 
 	streamsEnded := clientsOnStreams(t, n)
+	// The node believes what it is once it has seen that twice. The streams from before
+	// have to hear of the removal as well.
+	time.Sleep(3 * standingInterval)
 	c.remove(c.nodes[0], n.id)
 	expectAnswer(membership.Removed)
 	expectNoMember(t, n, membership.Removed, "it was removed")

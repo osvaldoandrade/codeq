@@ -193,6 +193,9 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   is either too short on a loaded CI runner or wasted time everywhere else.
 - **Mark pure tests parallel.** A test that touches no process-wide state
   (environment, global registries, fixed ports) starts with `t.Parallel()`.
+  In `internal/bootstrap/server` a test with several nodes starts with
+  `parallelCluster(t)` instead, and a test that does touch such state can have
+  a process of its own: see `parallel_test.go` there.
 - **Performance scenarios carry `//go:build bench`**, so a plain
   `go test ./...` never runs them. Run one with `go test -tags=bench ...`.
 - **Fault-injection scenarios carry `//go:build chaos`** for the same

@@ -64,6 +64,7 @@ func loggedByChild(t *testing.T, helper, event string) []deprecationWarning {
 // starts, and its log names the setting in one warning. Without the setting
 // there is none.
 func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
+	t.Parallel()
 	if helper := os.Getenv(deprecationHelperEnv); helper != "" {
 		startWithProducerAsWorker(t, helper)
 		return

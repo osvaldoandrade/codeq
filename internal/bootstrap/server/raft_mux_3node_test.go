@@ -19,6 +19,7 @@ import (
 // replicate, kill node, failover, all 60 tasks consistent on
 // survivors — but with the mux transport.
 func TestRaft_Mux_3Node_4Shard(t *testing.T) {
+	parallelCluster(t)
 	const numShards = 4
 	const numNodes = 3
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"testing"
 	"time"
 
 	hraft "github.com/hashicorp/raft"
@@ -15,6 +16,9 @@ import (
 
 // memoryNetwork connects voters without sockets. A test needs no free ports,
 // and a voter that is down cannot lose its address to another process.
+//
+// What pause, hold and loseAnswer keep waiting goes on at the end of the test at the
+// latest, before the voters stop: one that stops waits for every request it has made.
 type memoryNetwork struct {
 	mu    sync.Mutex
 	nodes map[string]*endpoint
@@ -23,6 +27,8 @@ type memoryNetwork struct {
 	// asked counts the requests that were sent to an address, and offered the
 	// snapshots among them.
 	asked, offered map[string]int
+	// beats counts the heartbeats from one voter to another.
+	beats map[route]heartbeats
 	// paused is the address of a voter whose process stands still, or "", and
 	// resumed is closed when it goes on.
 	paused  string
@@ -36,6 +42,13 @@ type memoryNetwork struct {
 	// losing, when set, is an answer that will not arrive.
 	losing *lostAnswer
 }
+
+// route is the way from one voter to another.
+type route struct{ from, to string }
+
+// heartbeats counts those that a voter is sending or has sent, and those that were
+// answered, whether the answer has arrived or is still on its way.
+type heartbeats struct{ sent, answered int }
 
 // lostAnswer is the answer to the first request with entries that a voter gets.
 type lostAnswer struct {
@@ -67,11 +80,13 @@ func (n *memoryNetwork) join(address string) *endpoint {
 }
 
 func (e *endpoint) Dial(to hraft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	if err := e.network.send(e.address, string(to)); err != nil {
+	// A voter that stands still gets a connection too, and waits with the request: the
+	// network has to see one to know whether it is a heartbeat.
+	if err := e.network.reach(string(to)); err != nil {
 		return nil, err
 	}
 	pipe, far := net.Pipe()
-	near := &memoryConn{Conn: pipe, network: e.network, from: e.address, to: string(to)}
+	near := &memoryConn{Conn: pipe, network: e.network, route: route{e.address, string(to)}}
 	e.network.mu.Lock()
 	peer := e.network.nodes[string(to)]
 	if peer != nil {
@@ -95,31 +110,41 @@ func (e *endpoint) Dial(to hraft.ServerAddress, timeout time.Duration) (net.Conn
 // pause stops the voter at an address, as far as the others can tell: it does not
 // answer them. What it is about to send waits. The function that is returned lets
 // it go on where it was.
-func (n *memoryNetwork) pause(address string) (resume func()) {
+func (n *memoryNetwork) pause(t *testing.T, address string) (resume func()) {
+	t.Helper()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.paused, n.resumed = address, make(chan struct{})
-	return func() {
+	resume = sync.OnceFunc(func() {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.paused = ""
 		close(n.resumed)
-	}
+	})
+	t.Cleanup(resume)
+	return resume
 }
 
 // send returns when a request may go from one address to another.
 func (n *memoryNetwork) send(from, to string) error {
 	n.mu.Lock()
+	paused, resumed := n.paused, n.resumed
+	n.mu.Unlock()
+	if paused == from {
+		<-resumed
+	}
+	return n.reach(to)
+}
+
+// reach counts a request to an address. It fails when the voter there stands still.
+func (n *memoryNetwork) reach(to string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.asked == nil {
 		n.asked = map[string]int{}
 	}
 	n.asked[to]++
-	paused, resumed := n.paused, n.resumed
-	n.mu.Unlock()
-	switch paused {
-	case from:
-		<-resumed
-	case to:
+	if n.paused == to {
 		return fmt.Errorf("%s does not answer", to)
 	}
 	return nil
@@ -127,16 +152,19 @@ func (n *memoryNetwork) send(from, to string) error {
 
 // hold keeps what some voters answer another on its way: the voter that asked
 // reads nothing of it. The function that is returned lets it all arrive.
-func (n *memoryNetwork) hold(asking string, answering ...string) (release func()) {
+func (n *memoryNetwork) hold(t *testing.T, asking string, answering ...string) (release func()) {
+	t.Helper()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.asking, n.held, n.arrived, n.waiting = asking, answering, make(chan struct{}), 0
-	return func() {
+	release = sync.OnceFunc(func() {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.asking, n.held = "", nil
 		close(n.arrived)
-	}
+	})
+	t.Cleanup(release)
+	return release
 }
 
 // answersOnTheirWay returns how many answers hold keeps back now.
@@ -162,12 +190,15 @@ func (n *memoryNetwork) arrive(asking, answering string) {
 // loseAnswer lets the next request with entries reach a voter, and breaks the
 // connection before its answer arrives. The channel is closed when the voter has
 // answered. Whoever asked waits for the answer until the function is called.
-func (n *memoryNetwork) loseAnswer(voter string) (given <-chan struct{}, lose func()) {
+func (n *memoryNetwork) loseAnswer(t *testing.T, voter string) (given <-chan struct{}, lose func()) {
+	t.Helper()
 	answer := &lostAnswer{voter: voter, given: make(chan struct{}), lost: make(chan struct{})}
+	lose = sync.OnceFunc(func() { close(answer.lost) })
+	t.Cleanup(lose)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.losing = answer
-	return answer.given, sync.OnceFunc(func() { close(answer.lost) })
+	return answer.given, lose
 }
 
 // asks remembers that a voter got a request with entries over a connection.
@@ -198,6 +229,37 @@ func (n *memoryNetwork) requests(address string) int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.asked[address]
+}
+
+// beat remembers that a voter sends a heartbeat over a connection.
+func (n *memoryNetwork) beat(conn *memoryConn) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.beats == nil {
+		n.beats = map[route]heartbeats{}
+	}
+	count := n.beats[conn.route]
+	count.sent++
+	n.beats[conn.route], conn.beating = count, true
+}
+
+// answer remembers that the last request over a connection was answered, if it is a
+// heartbeat.
+func (n *memoryNetwork) answer(conn *memoryConn) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if conn.beating {
+		count := n.beats[conn.route]
+		count.answered++
+		n.beats[conn.route], conn.beating = count, false
+	}
+}
+
+// heartbeatsTo counts the heartbeats of this voter to another one.
+func (v *raftVoter) heartbeatsTo(other *raftVoter) heartbeats {
+	v.network.mu.Lock()
+	defer v.network.mu.Unlock()
+	return v.network.beats[route{v.cfg.BindAddr, other.cfg.BindAddr}]
 }
 
 func (n *memoryNetwork) snapshots(address string) int {
@@ -233,16 +295,21 @@ func (n *memoryNetwork) starves(address string) bool {
 // sends requests.
 type memoryConn struct {
 	net.Conn
-	network  *memoryNetwork
-	from, to string
+	network *memoryNetwork
+	route
+	beating bool // the last request is a heartbeat without an answer; guarded by network.mu
 }
 
 func (c *memoryConn) Write(request []byte) (int, error) {
+	// Raft sends the names of the fields along with a request. A heartbeat has no
+	// entries and does not say where the log goes on.
+	entries := bytes.Contains(request, []byte("AppendedAt"))
+	if !entries && bytes.Contains(request, []byte("PrevLogEntry\x00")) {
+		c.network.beat(c)
+	}
 	if err := c.network.send(c.from, c.to); err != nil {
 		return 0, err
 	}
-	// Raft sends the names of the fields along with a request.
-	entries := bytes.Contains(request, []byte("AppendedAt"))
 	if entries && c.network.starves(c.to) {
 		return len(request), nil
 	}
@@ -261,6 +328,7 @@ func (c *memoryConn) Write(request []byte) (int, error) {
 func (c *memoryConn) Read(answer []byte) (int, error) {
 	n, err := c.Conn.Read(answer)
 	if n > 0 {
+		c.network.answer(c)
 		c.network.arrive(c.from, c.to)
 	}
 	if losing := c.network.loses(c); losing != nil {

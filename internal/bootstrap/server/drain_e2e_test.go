@@ -96,7 +96,7 @@ func startSharded(t *testing.T, shards int, changes ...func(*config.Config)) (c 
 // repeats a create that has failed once, on another node, and that is always enough.
 func TestARollingRestartUnderLoad(t *testing.T) {
 	const shards = 4
-	c, sharded := startSharded(t, shards)
+	c, sharded := startSharded(t, shards, lastingLead)
 	load := startWorkload(t, c.nodes...)
 	for range c.nodes {
 		leader := c.gather(shards)
@@ -214,6 +214,7 @@ func TestANodeWithoutAQuorumStopsAtOnce(t *testing.T) {
 // its own or on the way from the leader. The client sees that it does not have all of it.
 // The record of the backup gets its end while the node still leads.
 func TestAStopBreaksABackupOff(t *testing.T) {
+	parallelCluster(t)
 	c, leader, follower := newLedCluster(t, 2)
 	fill(t, leader, 40<<20)
 	other := c.nodes[2]

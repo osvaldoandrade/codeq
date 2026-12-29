@@ -397,6 +397,7 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 // outcome, and nothing invites a blind retry of it. The writes after it are
 // refused before they are written, with a Retry-After.
 func TestLeaderThatLosesItsQuorumE2E(t *testing.T) {
+	parallelCluster(t)
 	// The leader keeps its lease for a second after the last contact, so it
 	// still takes the write that no follower confirms.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig, raft: func(cfg *config.RaftConfig) {

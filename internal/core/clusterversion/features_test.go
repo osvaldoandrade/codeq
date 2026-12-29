@@ -30,6 +30,7 @@ type closedVersion struct {
 var closed = []closedVersion{
 	{version: 1, release: "0.6.0", features: []string{"schedule-catalog", "topic-catalog"}},
 	{version: 2, release: "0.7.0", features: []string{"cancellation", "concurrency-keys", "dispatch-limits", "finished-index", "queue-policy", "queue-state", "schedules-v2"}},
+	{version: 3, release: "0.8.0", features: []string{"audit-trail", "cluster-backup", "cluster-members", "schedule-reasons", "worker-names"}},
 }
 
 // open is the version that new features take.

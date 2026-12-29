@@ -96,7 +96,7 @@ var introduced []Feature
 
 // The features, by the cluster version that introduces them. Version 1 is
 // v0.6.0, which can apply both catalogs, each behind a configuration key of its
-// own. Version 2 is v0.7.0. Both are closed. Version 3 is v0.8.0 and open.
+// own. Version 2 is v0.7.0 and version 3 is v0.8.0. All of them are closed.
 var (
 	TopicCatalog    = introduce(1, "topic-catalog", "topic administration answers 503")
 	ScheduleCatalog = introduce(1, "schedule-catalog", "schedule administration answers 503 and no schedule fires")

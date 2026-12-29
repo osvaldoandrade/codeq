@@ -3,6 +3,7 @@ package ports
 import (
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -36,7 +37,7 @@ func TestFreeReturnsPortsAServerCanUse(t *testing.T) {
 }
 
 func TestRowReturnsPortsThatFollowEachOther(t *testing.T) {
-	// Often enough to pass the end of the block, and with a port in the way.
+	// Often enough to pass the end of a block, and with a port in the way.
 	first, err := Row(1)
 	if err != nil {
 		t.Fatal(err)
@@ -46,14 +47,15 @@ func TestRowReturnsPortsThatFollowEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	next-- // the search goes on with this port
 	const n = 12
 	for range blockSize / 4 {
 		row, err := Row(n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if row <= own.first || row+n > own.first+blockSize {
-			t.Fatalf("Row(%d) = %d, outside the block %d-%d", n, row, own.first+1, own.first+blockSize-1)
+		if !slices.ContainsFunc(own, func(b block) bool { return b.first < row && row+n <= b.first+blockSize }) {
+			t.Fatalf("Row(%d) = %d, which is not in one block of this process", n, row)
 		}
 		if row <= first && first < row+n {
 			t.Fatalf("Row(%d) = %d, although a server listens on %d", n, row, first)
@@ -76,17 +78,38 @@ func TestFreePassesOverAPortInUse(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer l.Close()
-			// Every port of the block comes by.
-			for range blockSize {
-				again, err := Free(1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if again[0] == got[0] {
-					t.Fatalf("port %d was given out while a server listens on it", got[0])
-				}
+			next-- // the search goes on with this port
+			again, err := Free(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again[0] == got[0] {
+				t.Fatalf("port %d was given out while a server listens on it", got[0])
 			}
 		})
+	}
+}
+
+// A server that is down keeps its port, however many the tests beside it ask for.
+func TestAPortComesUpAgainOnlyAfterManyOthers(t *testing.T) {
+	given := map[int]bool{}
+	for range (most - 1) * usable {
+		got, err := Free(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if given[got[0]] {
+			t.Fatalf("port %d comes up again after %d others", got[0], len(given))
+		}
+		given[got[0]] = true
+	}
+	for range 2 * usable {
+		if _, err := Free(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(own) != most {
+		t.Errorf("the process has %d blocks, want %d", len(own), most)
 	}
 }
 

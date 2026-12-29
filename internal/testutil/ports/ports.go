@@ -12,20 +12,25 @@ import (
 
 // The range lies below the one the kernel hands out to outgoing connections
 // (from 32768 on Linux and from 49152 on macOS). It is cut into blocks, and a
-// test process gives out the ports of one that no other test process has.
+// test process gives out the ports of blocks that no other test process has.
 const (
 	low       = 20000
 	high      = 30000
 	blockSize = 100
 	blocks    = (high - low) / blockSize
+	// usable is how many ports of a block a process gives out. The first one is the
+	// guard.
+	usable = blockSize - 1
+	// most is how many blocks a process takes, so that there are some for the others.
+	most = blocks / 10
 )
 
 var (
 	mu sync.Mutex
-	// own is the block of this process, from its first use to the end of the
+	// own has the blocks of this process, each from its first use to the end of the
 	// process.
-	own block
-	// next is where the search in the block goes on.
+	own []block
+	// next is where the search in these blocks goes on.
 	next int
 )
 
@@ -52,22 +57,23 @@ func loopback(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 // Free returns n ports nothing listens on. No client socket of this machine
 // can land on them, and no other test process gets them, so a server that is
 // down keeps its port in practice: a port the kernel chose can be gone before the
-// server listens again. The block is searched in order, so a port comes up again
-// only after all others.
+// server listens again. A port comes up again only after all others that this process
+// can have.
 func Free(n int) ([]int, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if err := needBlock(); err != nil {
-		return nil, err
-	}
 	var out []int
-	for tries := 1; len(out) < n && tries < blockSize; tries++ {
-		if port := candidate(); unused(port) {
+	for tries := 0; len(out) < n && tries < usable; tries++ {
+		port, err := candidate()
+		if err != nil {
+			return nil, err
+		}
+		if unused(port) {
 			out = append(out, port)
 		}
 	}
 	if len(out) < n {
-		return nil, fmt.Errorf("found only %d of %d free ports in %d-%d", len(out), n, own.first+1, own.first+blockSize-1)
+		return nil, fmt.Errorf("found only %d of %d free ports in %d tries", len(out), n, usable)
 	}
 	return out, nil
 }
@@ -77,12 +83,13 @@ func Free(n int) ([]int, error) {
 func Row(n int) (int, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if err := needBlock(); err != nil {
-		return 0, err
-	}
 	first, length := 0, 0
-	for range 2 * blockSize {
-		switch port := candidate(); {
+	for range 2 * usable {
+		port, err := candidate()
+		if err != nil {
+			return 0, err
+		}
+		switch {
 		case !unused(port):
 			length = 0
 		case length > 0 && port == first+length:
@@ -94,23 +101,25 @@ func Row(n int) (int, error) {
 			return first, nil
 		}
 	}
-	return 0, fmt.Errorf("found no %d free ports in a row in %d-%d", n, own.first+1, own.first+blockSize-1)
+	return 0, fmt.Errorf("found no %d free ports in a row in %d tries", n, 2*usable)
 }
 
-// needBlock sees to it that this process has a block.
-func needBlock() (err error) {
-	if own.guard == nil {
+// candidate returns the port that comes next. A process that has given out all ports of
+// its blocks takes another one. Tests that run side by side can need a hundred ports in ten
+// seconds, and a server of one of them can be down for longer than that.
+func candidate() (int, error) {
+	if next == len(own)*usable && len(own) < most {
 		// Test binaries run side by side with neighboring process IDs.
-		own, err = takeBlock(os.Getpid())
+		more, err := takeBlock(os.Getpid())
+		if err == nil {
+			own = append(own, more)
+		} else if len(own) == 0 {
+			return 0, err
+		}
 	}
-	return err
-}
-
-// candidate returns the port of the block that comes next.
-func candidate() int {
-	port := own.first + 1 + next%(blockSize-1)
-	next++
-	return port
+	at := next % (len(own) * usable)
+	next = at + 1
+	return own[at/usable].first + 1 + at%usable, nil
 }
 
 // unused reports whether a server can listen on the port, on every interface as

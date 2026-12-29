@@ -19,6 +19,7 @@ import (
 // waited and ran all the same, for the tasks of every shard. The nodes share this
 // process and with it the histograms, so what is read here is the whole cluster.
 func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
+	parallelCluster(t)
 	const shards, tasks, command = 2, 6, "timed"
 	cluster := newVersionCluster(t)
 	for _, n := range slices.Backward(cluster.nodes) { // the node that bootstraps goes last

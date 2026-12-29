@@ -20,7 +20,8 @@ type raftScrape struct{ metric.Samples }
 
 func scrapeRaft(t *testing.T, n *versionNode) raftScrape {
 	t.Helper()
-	return raftScrape{metric.Scrape(t, n.server.URL)}
+	return raftScrape{metric.Scrape(t, n.server.URL, "codeq_raft_is_leader", "codeq_raft_peers", "codeq_raft_term", "codeq_raft_commit_index",
+		"codeq_raft_applied_index", "codeq_raft_last_contact_seconds", "codeq_raft_last_snapshot_age_seconds")}
 }
 
 // raft returns a Raft metric of one shard and fails the test when the scrape
@@ -97,6 +98,7 @@ func (c *versionCluster) waitCaughtUp(shards int) {
 // cluster share a process. A new leader is in the first scrape after its
 // election, and a node that comes back reports where it stands.
 func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	c := newVersionCluster(t)
 	for _, n := range slices.Backward(c.nodes) { // the node that bootstraps goes last

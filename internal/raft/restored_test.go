@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,12 +97,19 @@ func (v *raftVoter) snapshotNames(t *testing.T) []string {
 	return found
 }
 
-// add makes v a voter of the group that leader leads.
-func (v *raftVoter) add(t *testing.T, leader *raftVoter) {
+// add makes v a voter of a group that its first voter leads, and returns when all of them
+// know each other. The entries that name the voters come after a snapshot, so the state can
+// be complete before. A voter that stops then refuses the ones it does not know when it is
+// back.
+func (v *raftVoter) add(t *testing.T, group ...*raftVoter) {
 	t.Helper()
+	leader := group[0]
 	err := leader.raft.AddVoter(hraft.ServerID(v.cfg.SelfID), hraft.ServerAddress(v.cfg.BindAddr), 0, wait.DefaultTimeout).Error()
 	if err != nil {
 		t.Fatalf("add %s: %v", v.cfg.SelfID, err)
+	}
+	for _, voter := range slices.Concat(group, []*raftVoter{v}) {
+		voter.awaitVotes(t, votes(t, leader.DB))
 	}
 }
 
@@ -140,7 +148,7 @@ func TestMembersOfARestoredNodeGetTheBackup(t *testing.T) {
 	for i := 2; i <= 3; i++ {
 		added := memberAt(t, network, i)
 		added.start(t)
-		added.add(t, first)
+		added.add(t, group...)
 		added.awaitState(t, written(130))
 		group = append(group, added)
 	}
@@ -424,10 +432,10 @@ func TestARestoredGroupDoesNotHearThoseItLost(t *testing.T) {
 	history := membership.History{Began: left.cfg.Since}
 	left.start(t)
 	leaderOf(t, voters[:1])
-	for _, v := range lost {
+	for i, v := range lost {
 		v.cfg.Since = left.cfg.Since
 		v.start(t)
-		v.add(t, left)
+		v.add(t, voters[:i+1]...)
 		v.awaitState(t, written(20))
 	}
 	loseTheOthers(t, voters, left)
