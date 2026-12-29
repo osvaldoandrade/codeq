@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
 
@@ -195,17 +196,19 @@ func (r *run) place() {
 		if len(tasks) == 0 {
 			return
 		}
+		// Their endings are one piece of memory, as they are told together.
+		endings := make([]ending, len(tasks))
 		for i, h := range tasks {
-			p.handle(h, i < len(tasks)-1)
+			p.handle(h, &endings[i], i < len(tasks)-1)
 		}
 		p.tell()
 	}
 }
 
-// handle runs the handler for a task and takes note of how it has ended. more says that
-// the claim has brought other tasks, which come after this one.
-func (p *place) handle(h *holding, more bool) {
-	e, slow := p.work(h, more)
+// handle runs the handler for a task and takes note of how it has ended, in room. more
+// says that the claim has brought other tasks, which come after this one.
+func (p *place) handle(h *holding, room *ending, more bool) {
+	e, slow := p.work(h, room, more)
 	switch {
 	case e == nil:
 	case p.gathers == nil:
@@ -435,6 +438,9 @@ const (
 // take makes the tasks that the server has handed out those of the worker.
 func (r *run) take(got []delivery) []*holding { return r.held.take(r, got) }
 
+// takeOff is take for the tasks that a stream has brought.
+func (r *run) takeOff(tasks []*workerv1.Task) []*holding { return r.held.takeOff(r, tasks) }
+
 // giveBack returns tasks to the server that no place waits for.
 func (r *run) giveBack(got []*holding) {
 	for _, h := range got {
@@ -443,8 +449,9 @@ func (r *run) giveBack(got []*holding) {
 }
 
 // work runs the handler for a task, unless there is no need for it any more. It
-// returns nothing when there is nothing to say either. slow and more are those of invoke.
-func (p *place) work(h *holding, more bool) (e *ending, slow bool) {
+// returns nothing when there is nothing to say either, and room is for what there is.
+// slow and more are those of invoke.
+func (p *place) work(h *holding, room *ending, more bool) (e *ending, slow bool) {
 	r := p.run
 	switch {
 	case h.isLost() != nil:
@@ -452,16 +459,19 @@ func (p *place) work(h *holding, more bool) (e *ending, slow bool) {
 		h.release()
 		return nil, false
 	case r.stopping.Err() != nil:
-		return &ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}, false
+		*room = ending{of: h, tell: outcome{kind: resultDeferred, reason: notBegun}}
+		return room, false
 	case h.isCancelled():
-		return &ending{of: h, tell: outcome{kind: resultCancelled}}, false
+		*room = ending{of: h, tell: outcome{kind: resultCancelled}}
+		return room, false
 	}
-	e = &ending{of: h, returned: true}
-	returned, slow := p.invoke(e, more)
+	*room = ending{of: h, returned: true}
+	returned, slow := p.invoke(room, more)
 	h.end(nil)
 	if returned {
-		return r.checked(e), slow
+		return r.checked(room), slow
 	}
+	// The handler still has the room.
 	return &ending{
 		of: h, tell: outcome{kind: resultDeferred, reason: notDone},
 		why: fmt.Errorf("its handler has not returned: %w", context.Cause(r.handling)),

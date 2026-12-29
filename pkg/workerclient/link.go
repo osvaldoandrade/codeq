@@ -3,6 +3,7 @@ package workerclient
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -63,64 +64,92 @@ func greeting(first *workerv1.ServerEvent) (most int64, err error) {
 
 // acknowledged hands the acks in an event to the messages that they answer. It reports
 // false when the event is about something else.
-func acknowledged(l *link, event *workerv1.ServerEvent) bool {
-	answered := func(of about, a ack) { l.Answered(key{of, a.GetTaskId()}, a) }
+func (t *overStream) acknowledged(l *link, event *workerv1.ServerEvent) bool {
+	var of about
+	var one ack
 	switch e := event.Event.(type) {
-	case *workerv1.ServerEvent_ResultAck:
-		answered(aboutSettling, e.ResultAck)
 	case *workerv1.ServerEvent_ResultAckBatch:
+		t.Lock()
+		defer t.Unlock()
+		now := time.Now()
 		for _, a := range e.ResultAckBatch.GetAcks() {
-			answered(aboutSettling, a)
+			l.Heard(now, key{aboutSettling, a.GetTaskId()}, a)
 		}
+		return true
+	case *workerv1.ServerEvent_ResultAck:
+		of, one = aboutSettling, e.ResultAck
 	case *workerv1.ServerEvent_NackAck:
-		answered(aboutSettling, e.NackAck)
+		of, one = aboutSettling, e.NackAck
 	case *workerv1.ServerEvent_DeferAck:
-		answered(aboutSettling, e.DeferAck)
+		of, one = aboutSettling, e.DeferAck
 	case *workerv1.ServerEvent_HeartbeatAck:
-		answered(aboutLease, e.HeartbeatAck)
+		of, one = aboutLease, e.HeartbeatAck
 	case *workerv1.ServerEvent_ProgressAck:
-		answered(aboutProgress, e.ProgressAck)
+		of, one = aboutProgress, e.ProgressAck
 	default:
 		return false
 	}
+	l.Answered(key{of, one.GetTaskId()}, one)
 	return true
 }
 
-// together returns what goes out for the messages, with several results in one of them. The
-// server then stores these in one go. alone says that it does not take them so.
-func together(messages []*message, alone bool) []*workerv1.WorkerEvent {
-	var events []*workerv1.WorkerEvent
-	var results []*message
-	size := 0
-	flush := func() {
-		switch len(results) {
-		case 0:
-			return
-		case 1:
-			events = append(events, results[0].Body)
-		default:
-			batch := &workerv1.ResultBatch{Results: make([]*workerv1.Result, len(results))}
-			for i, m := range results {
-				batch.Results[i], m.InBatch = m.Body.GetResult(), true
-			}
-			events = append(events, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: batch}})
-		}
-		results, size = nil, 0
-	}
+// together returns what goes out for the messages, after events, with several results in
+// one of them. The server then stores these in one go. alone says that it does not take
+// them so.
+func together(messages []*message, alone bool, events []*workerv1.WorkerEvent) []*workerv1.WorkerEvent {
+	results := 0
 	for _, m := range messages {
-		result := m.Body.GetResult()
-		if result == nil || alone {
+		if m.Body.GetResult() == nil || alone {
 			events = append(events, m.Body)
 			continue
 		}
-		bytes := len(result.ResultJson) + len(result.Error)
-		if len(results) == maxInBatch || size+bytes > maxBatchBytes {
-			flush()
-		}
-		results, size = append(results, m), size+bytes
+		results++
 	}
-	flush()
+	for at := 0; results > 0; {
+		// The next message has the results from at on, as many as it takes.
+		n, size, end := 0, 0, at
+		for ; end < len(messages) && n < maxInBatch; end++ {
+			result := messages[end].Body.GetResult()
+			if result == nil {
+				continue
+			}
+			bytes := len(result.ResultJson) + len(result.Error)
+			if n > 0 && size+bytes > maxBatchBytes {
+				break
+			}
+			n, size = n+1, size+bytes
+		}
+		events = append(events, joined(messages[at:end], n))
+		at, results = end, results-n
+	}
 	return events
+}
+
+// several is a message with several results, in one piece.
+type several struct {
+	event workerv1.WorkerEvent
+	is    workerv1.WorkerEvent_ResultBatch
+	batch workerv1.ResultBatch
+}
+
+// joined returns what goes out for the n results among these messages: the one itself, or
+// a message with all of them.
+func joined(messages []*message, n int) *workerv1.WorkerEvent {
+	out := &several{}
+	if n > 1 {
+		out.batch.Results = make([]*workerv1.Result, 0, n)
+	}
+	for _, m := range messages {
+		switch result := m.Body.GetResult(); {
+		case result == nil:
+		case n == 1:
+			return m.Body
+		default:
+			out.batch.Results, m.InBatch = append(out.batch.Results, result), true
+		}
+	}
+	out.is.ResultBatch, out.event.Event = &out.batch, &out.is
+	return &out.event
 }
 
 // final reports whether the error of opening a stream says that no other try helps.

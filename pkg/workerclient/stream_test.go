@@ -467,7 +467,7 @@ func TestTogether(t *testing.T) {
 		"a server that wants no": {[]*message{result("a", 1), ready, result("b", 1)}, true, []int{1, 0, 1}},
 	} {
 		var got []int
-		for _, event := range together(c.messages, c.alone) {
+		for _, event := range together(c.messages, c.alone, nil) {
 			switch {
 			case event.GetReady() != nil:
 				got = append(got, 0)

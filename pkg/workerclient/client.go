@@ -226,6 +226,9 @@ func (e *AddressError) Unwrap() error { return e.err }
 
 // exported returns err as the caller gets it, with an AddressError of this package.
 func exported(err error) error {
+	if err == nil {
+		return nil
+	}
 	var wrong *remote.AddressError
 	if !errors.As(err, &wrong) {
 		return err
@@ -274,7 +277,7 @@ func New(cfg Config) (*Client, error) {
 	c := &Client{cfg: cfg, remote: server, timing: usual}
 	c.open = func(r *run) transport {
 		if server.Streams != nil {
-			return newOverStream(r, server)
+			return newOverStream(r, server, openStream)
 		}
 		return newOverHTTP(r, server)
 	}
