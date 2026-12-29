@@ -15,8 +15,12 @@ type Action string
 
 // The actions that leave a record. docs/audit.md lists them for clients.
 var (
-	TopicUpsert    = declare("topic.upsert")
-	TopicDelete    = declare("topic.delete")
+	TopicUpsert = declare("topic.upsert")
+	TopicDelete = declare("topic.delete")
+
+	SubscriptionUpsert = declare("subscription.upsert")
+	SubscriptionDelete = declare("subscription.delete")
+
 	ScheduleUpsert = declare("schedule.upsert")
 	ScheduleDelete = declare("schedule.delete")
 	ScheduleRun    = declare("schedule.run")
@@ -116,7 +120,7 @@ const (
 	// DetailState is the state whose tasks a purge deleted.
 	DetailState = "state"
 	// DetailPurged, DetailRequeued and DetailDeleted count the tasks of a bulk
-	// action.
+	// action. The first also counts what the deletion of a subscription purges.
 	DetailPurged   = "purged"
 	DetailRequeued = "requeued"
 	DetailDeleted  = "deleted"

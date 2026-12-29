@@ -158,6 +158,14 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "one malformed item", path: pathTasksBatch, token: admin, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "c"}, 1}}, code: domain.ErrInvalidRequest},
 			{name: "reserved command", path: pathTasksBatch, token: producer, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "cf-reserved"}}}, code: domain.ErrEventTypeNotAllowed},
 		},
+		"POST /v1/codeq/topics/:topicName/publish": {
+			{name: "unknown topic", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1}, code: domain.ErrNotFound},
+			{name: "no payload", path: publishPath("none"), token: admin, body: map[string]any{}, code: domain.ErrInvalidRequest},
+			{name: "a key of a create", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1, keyIdempotency: "k"}, code: domain.ErrInvalidRequest},
+			{name: "the ID of a task", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1, fwdTaskID: "t"}, code: domain.ErrInvalidRequest},
+			{name: "body over the limit", path: publishPath("none"), token: admin, body: bearing(config.DefaultMaxBodyBytes + 1), code: domain.ErrPayloadTooLarge},
+			{name: "reserved topic", path: publishPath("cf-reserved"), token: producer, body: map[string]any{keyPayload: 1}, code: domain.ErrEventTypeNotAllowed},
+		},
 		"POST /v1/codeq/tasks/:id/cancel": {
 			{name: "unknown task", path: cancel("no-such-task"), token: admin, code: domain.ErrTaskNotFound},
 			{name: "task of another tenant", path: cancel(tasks.foreign), token: admin, code: domain.ErrTaskNotFound},
@@ -212,6 +220,25 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		},
 		"DELETE /v1/codeq/admin/topics/:topicName": {
 			{name: "no deletion policy", path: topics + "/none", token: admin, code: domain.ErrInvalidRequest},
+		},
+		"GET /v1/codeq/admin/topics/:topicName/subscriptions": {
+			{name: "unknown topic", path: topics + "/none/subscriptions", token: admin, code: domain.ErrNotFound},
+			{name: "limit out of range", path: topics + "/none/subscriptions?limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: topics + "/none/subscriptions?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "unknown parameter", path: topics + "/none/subscriptions?name=billing", token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit given twice", path: topics + "/none/subscriptions?limit=1&limit=2", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: topics + "/none/subscriptions", token: producer, code: domain.ErrForbidden},
+		},
+		"PUT /v1/codeq/admin/topics/:topicName/subscriptions/:name": {
+			{name: "unknown topic", path: subscriptionPath("none", "billing"), token: admin, body: policy, code: domain.ErrNotFound},
+			{name: "malformed body", path: subscriptionPath("none", "billing"), token: admin, body: malformed, code: domain.ErrInvalidRequest},
+			{name: "invalid name", path: subscriptionPath("none", "Not_A_Label"), token: admin, body: policy, code: domain.ErrValidationFailed},
+		},
+		"GET /v1/codeq/admin/topics/:topicName/subscriptions/:name": {
+			{name: "unknown subscription", path: subscriptionPath("none", "billing"), token: admin, code: domain.ErrNotFound},
+		},
+		"DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name": {
+			{name: "no deletion policy", path: subscriptionPath("none", "billing"), token: admin, code: domain.ErrInvalidRequest},
 		},
 		"PUT /v1/codeq/admin/schedules/:name": {
 			{name: "malformed body", path: schedules + "/nightly", token: admin, body: malformed, code: domain.ErrInvalidRequest},

@@ -60,6 +60,10 @@ type Application struct {
 	// WorkerNames reports whether the header X-Worker-Id counts. Without it no
 	// request can name its worker.
 	WorkerNames func() bool
+	// TopicSubscriptions are the receivers of a topic (ADR 0025).
+	TopicSubscriptions *topicsapp.Subscriptions
+	// Messages publishes to the topics (ADR 0025).
+	Messages *topicsapp.Publisher
 	// RaftGroups, when non-nil, is the per-shard raft state in raft
 	// mode. Index = shardIdx. Empty when raft is disabled.
 	RaftGroups []RaftGroupStatus

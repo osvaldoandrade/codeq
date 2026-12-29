@@ -162,7 +162,7 @@ func (s *newLeaderSuite) raise(t *testing.T) {
 // at the moment it has won an election and has applied nothing of what the
 // previous leader acknowledged. Every write is decided from a read, so each
 // one must wait and then be answered as the previous leader would have: the
-// acknowledged tasks for repeated creates, and no refusal for the holder of a
+// acknowledged tasks for repeated creates and messages, and no refusal for the holder of a
 // lease, or an operator or a producer who names a task the store does not show
 // yet (#814).
 func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
@@ -187,6 +187,10 @@ func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 	for by, body := range creates {
 		acked[by] = s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", body)
 	}
+	const policy, publish = `{"priorityTiers":[0],"maxAttempts":1}`, `{"payload":{},"messageId":"message"}`
+	s.must(t, old, http.StatusCreated, http.MethodPut, "/admin/topics/orders", policy)
+	s.must(t, old, http.StatusCreated, http.MethodPut, "/admin/topics/orders/subscriptions/billing", policy)
+	published := s.must(t, old, http.StatusAccepted, http.MethodPost, "/topics/orders/publish", publish)
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"UNWANTED","payload":{},"taskId":"unwanted"}`)
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", held)
 	s.must(t, old, http.StatusOK, http.MethodPost, "/tasks/claim", `{"commands":["HELD"],"leaseSeconds":300}`)
@@ -211,6 +215,7 @@ func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 		{"result", "/tasks/held/result", `{"status":"COMPLETED","result":{"ok":true}}`, http.StatusOK},
 		{"requeue", "/admin/tasks/broken/requeue", "", http.StatusOK},
 		{"cancel", "/tasks/unwanted/cancel", "", http.StatusOK},
+		{"publish", "/topics/orders/publish", publish, http.StatusAccepted},
 	}
 	for by, body := range creates {
 		writes = append(writes, write{by, "/tasks", body, http.StatusAccepted})
@@ -240,15 +245,20 @@ func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 			t.Errorf("%s: %d %s (err=%v), want %d", w.name, got.status, got.body, got.err, w.status)
 			continue
 		}
+		if w.name == "publish" && got.body != published.body {
+			t.Errorf("the message became %s, want the acknowledged %s", got.body, published.body)
+		}
 		if first, isCreate := acked[w.name]; isCreate {
 			if a, b := got.task(), first.task(); a.ID != b.ID || !a.CreatedAt.Equal(b.CreatedAt) {
 				t.Errorf("create by %s made task %s at %s, want the acknowledged %s of %s", w.name, a.ID, a.CreatedAt, b.ID, b.CreatedAt)
 			}
 		}
 	}
-	var stats struct{ Ready int }
-	got := s.must(t, next, http.StatusOK, http.MethodGet, "/admin/queues/SYNC", "")
-	if err := json.Unmarshal([]byte(got.body), &stats); err != nil || stats.Ready != len(creates) {
-		t.Errorf("%s ready tasks (err=%v), want one per create", got.body, err)
+	for queue, want := range map[string]int{"SYNC": len(creates), "orders:billing": 1} {
+		var stats struct{ Ready int }
+		got := s.must(t, next, http.StatusOK, http.MethodGet, "/admin/queues/"+queue, "")
+		if err := json.Unmarshal([]byte(got.body), &stats); err != nil || stats.Ready != want {
+			t.Errorf("%s: %s ready tasks (err=%v), want %d", queue, got.body, err, want)
+		}
 	}
 }

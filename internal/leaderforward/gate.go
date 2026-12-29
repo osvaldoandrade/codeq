@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -45,6 +46,10 @@ type requestState struct {
 	idle time.Duration
 	// limit bounds the forward in progress.
 	limit *limit
+	// publish marks a request that publishes a message to a topic, and messageID is
+	// the ID of the message once this node knows it.
+	publish   bool
+	messageID string
 }
 
 // routeKind selects the pre-dispatch leadership rule of a route.
@@ -124,10 +129,18 @@ func (f *Forwarder) Claim() gin.HandlerFunc {
 	})
 }
 
+// Publish gates the route that publishes a message to a topic. It is Single, and it
+// gives a message without an ID one before the request goes to the leader. When the
+// answer of the leader is lost, the publisher needs the ID to repeat the message
+// without storing it twice, and this node has to tell it.
+func (f *Forwarder) Publish() gin.HandlerFunc {
+	return f.middleware(kindSingle, true, func(_ *gin.Context, st *requestState) { st.publish = true })
+}
+
 // middleware builds the gate of a route. hold says whether a request waits for a
-// leader, and the answer of this node for its leadership to be confirmed. timing, if
-// any, says how long the answer to a request may take.
-func (f *Forwarder) middleware(kind routeKind, hold bool, timing func(*gin.Context, *requestState)) gin.HandlerFunc {
+// leader, and the answer of this node for its leadership to be confirmed. note, if
+// any, keeps what the forwarder has to know of such a request.
+func (f *Forwarder) middleware(kind routeKind, hold bool, note func(*gin.Context, *requestState)) gin.HandlerFunc {
 	if f == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -142,8 +155,8 @@ func (f *Forwarder) middleware(kind routeKind, hold bool, timing func(*gin.Conte
 			apierror.Write(c, apierror.Body(err))
 			return
 		}
-		if timing != nil {
-			timing(c, st)
+		if note != nil {
+			note(c, st)
 		}
 		c.Set(stateContextKey, st)
 		f.dispatch(c, kind, st)
@@ -308,23 +321,65 @@ func (st *requestState) spendWait(now time.Time) {
 		return
 	}
 	st.waitSeconds = max(st.waitSeconds-spent, 0)
-	st.body = withWaitSeconds(st.body, st.waitSeconds)
+	st.body = withField(st.body, "waitSeconds", strconv.Itoa(st.waitSeconds))
 }
 
-// withWaitSeconds sets waitSeconds in the body of a claim and keeps every
-// other field as it was sent.
-func withWaitSeconds(body []byte, seconds int) []byte {
-	const field = "waitSeconds"
+// nameMessage finds out the ID of the message that the request publishes, and
+// writes one into a body without: the one of NameMessage, or else a new one.
+func (st *requestState) nameMessage() {
+	if !st.publish {
+		return
+	}
+	var named struct {
+		MessageID string `json:"messageId"`
+	}
+	if json.Unmarshal(st.body, &named) != nil {
+		return // the leader refuses it
+	}
+	if named.MessageID != "" {
+		st.messageID = named.MessageID
+		return
+	}
+	if st.messageID == "" {
+		st.messageID = uuid.NewString()
+	}
+	st.body = withField(st.body, messageField, strconv.Quote(st.messageID))
+}
+
+// NameMessage is for the handler of a publish, once it has worked on the message
+// under an ID. When this node turns out not to lead after all, the message goes to
+// the leader under the same ID, and what is stored of it already is not stored again.
+func NameMessage(c *gin.Context, id string) {
+	if st := stateFrom(c); st != nil {
+		st.messageID = id
+	}
+}
+
+// messageField names the message in the body of a publish and in its answer.
+const messageField = "messageId"
+
+// MessageField is the field of an error answer that names the message a publisher
+// sent. An answer without it has stored nothing of the message.
+func MessageField(id string) gin.H {
+	if id == "" {
+		return nil
+	}
+	return gin.H{messageField: id}
+}
+
+// withField sets one field of a JSON object and keeps every other one as it was
+// sent. value is JSON. A body that is no object stays as it is.
+func withField(body []byte, field, value string) []byte {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
 		return body
 	}
 	for name := range fields {
-		if strings.EqualFold(name, field) { // as the claim handler reads it
+		if strings.EqualFold(name, field) { // as the handlers read it
 			delete(fields, name)
 		}
 	}
-	fields[field] = json.RawMessage(strconv.Itoa(seconds))
+	fields[field] = json.RawMessage(value)
 	out, err := json.Marshal(fields)
 	if err != nil {
 		return body

@@ -19,6 +19,7 @@ import (
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -223,10 +224,11 @@ func TestOpenAPINamesTokensAndScopes(t *testing.T) {
 		}
 
 		for scope, widened := range wideningScopes {
-			if widened == route {
+			if widened, _, _ = strings.Cut(widened, "?"); widened == route {
 				scopes = append(scopes, scope)
 			}
 		}
+		slices.Sort(scopes)
 		var inText []string
 		for _, match := range named.FindAllStringSubmatch(o.Description, -1) {
 			if match[1] != auth.ScopeAdmin { // the introduction says what it opens
@@ -263,6 +265,11 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"TopicPage":           queuetopic.Page{},
 		"Topic.policy":        queuetopic.Policy{}, // a request may leave more out
 		"Retry":               queuetopic.Retry{},
+		"PublishedMessage":    fanout.Published{},
+		"MessageTask":         fanout.Copy{},
+		"SubscriptionFilter":  queuetopic.Filter{},
+		"TopicSubscription":   queuetopic.Subscription{},
+		"SubscriptionPage":    queuetopic.SubscriptionPage{},
 		"ScheduleSpec":        schedule.Spec{},
 		"CatchUp":             schedule.CatchUp{},
 		"Schedule":            schedule.Schedule{},
@@ -383,12 +390,19 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 			return ""
 		}
 	}
+	topic := stored(topicPath("payments-events"), topicBody(1))
+	subscribed := func() string {
+		topic()
+		return stored(subscriptionPath("payments-events", "billing"), topicBody(1))()
+	}
 	before := map[string]func() string{
 		"claimTask": created, "claimTasks": created, "getTask": created, "cancelTask": created, "deleteTask": created,
 		"heartbeatTask": claimed, "reportProgress": claimed, "submitResult": claimed, "submitResult cancelled": withdrawn,
 		"nackTask": claimed, "deferTask": claimed, "abandonTask": claimed,
+		"putTopicSubscription": topic, "getTopicSubscription": subscribed, "listTopicSubscriptions": subscribed,
+		"deleteTopicSubscription": subscribed, "publishMessage": subscribed,
 		"getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
-		"getTopic":          stored(topicPath("payments-events"), topicBody(1)),
+		"getTopic":          topic,
 		"getSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 		"runSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 		"redeliverCallback": unheard,
@@ -515,8 +529,10 @@ func TestOpenAPIForbidsUnknownFieldsAsTheServerDoes(t *testing.T) {
 				}
 			}
 		}
-		// One example of a schedule has a catchUp, and one of a topic has a retry.
-		if want := len(o.Request.Examples) + 1; (o.ID == "putSchedule" || o.ID == "putTopic") && forbidden != want {
+		// One example of a schedule has a catchUp, one of a topic has a retry, and
+		// one of a subscription has a filter.
+		strict := []string{"putSchedule", "putTopic", "putTopicSubscription"}
+		if want := len(o.Request.Examples) + 1; slices.Contains(strict, o.ID) && forbidden != want {
 			t.Errorf("%s forbids the unknown field in %d places, want all %d", o.ID, forbidden, want)
 		}
 	}

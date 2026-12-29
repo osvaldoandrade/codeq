@@ -129,6 +129,11 @@ message Task {
   // concurrency_limit is how many that are, when the producer said so and not the
   // topic. 0 otherwise.
   int32 concurrency_limit = 22;
+  // message_id is the message that became this task, and subscription the
+  // subscription of the topic that got it. Both are empty for a task that was not
+  // published to a topic.
+  string message_id = 23;
+  string subscription = 24;
   // claimed_at is when the worker got the task, and lease_until when its lease ends.
   // The time between them is the length of the lease, whatever the clock of the
   // worker says.

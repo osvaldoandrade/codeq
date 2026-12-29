@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
@@ -49,7 +50,7 @@ func TestCreateTaskRefusesAWebhookThePolicyDoesNotAllow(t *testing.T) {
 		t.Fatalf("refused creates left %+v in the queue (%v)", stats, err)
 	}
 	// The shape check still answers first, with its own message.
-	if _, err := svc.CreateTask(ctx, "render", `{}`, 0, "ftp://example.com", 3, "", "", "", time.Time{}, 0, scopeTenantA); !errors.Is(err, errInvalidWebhook) {
+	if _, err := svc.CreateTask(ctx, "render", `{}`, 0, "ftp://example.com", 3, "", "", "", time.Time{}, 0, scopeTenantA); !errors.Is(err, coretask.ErrInvalidWebhook) {
 		t.Fatalf("malformed webhook: %v", err)
 	}
 	for _, webhook := range []string{"", "https://hooks.example.com/a", "http://8.8.8.8/hook"} {

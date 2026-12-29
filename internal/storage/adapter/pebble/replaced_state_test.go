@@ -35,6 +35,7 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 	db := openTestDB(t)
 	tasks, results := NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC)
 	schedules, members, cluster := NewScheduleStore(db), NewMemberStore(db), NewClusterStore(db, nil)
+	topics := NewTopicStore(db)
 	const tenant, cmd = "acme", domain.CmdGenerateMaster
 	task, err := tasks.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, tenant)
 	if err != nil {
@@ -43,6 +44,8 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 	if err := members.Put(ctx, membership.Member{ID: "node-1", HTTPAddr: "http://node-1"}); err != nil {
 		t.Fatal(err)
 	}
+	storeTopic(t, topics, mustTopic(t, tenant, 1, testNow))
+	storeSubscription(t, topics, subscriptionOf(t, tenant, "billing", 1, testNow))
 	reads := map[string]func() error{
 		"Get": func() error { _, err := db.Get(KeyTask(task.ID)); return err },
 		"Has": func() error { _, err := db.Has(KeyTask(task.ID)); return err },
@@ -73,8 +76,17 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 		},
 		"the schedules":       func() error { _, err := schedules.List(ctx, tenant); return err },
 		"a page of schedules": func() error { _, err := schedules.ListPage(ctx, tenant, 10, ""); return err },
-		"a page of topics":    func() error { _, err := NewTopicStore(db).List(ctx, tenant, 10, ""); return err },
-		"the audit trail":     func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
+		"a page of topics":    func() error { _, err := topics.List(ctx, tenant, 10, ""); return err },
+		"a page of subscriptions": func() error {
+			_, err := topics.Subscriptions(ctx, tenant, "events", 10, "")
+			return err
+		},
+		"a subscription": func() error { _, err := topics.GetSubscription(ctx, tenant, "events", "billing"); return err },
+		"the subscriptions of a publish": func() error {
+			_, err := topics.readSubscriptions(ctx, tenant, "events")
+			return err
+		},
+		"the audit trail": func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
 		"the callbacks": func() error {
 			_, err := NewOutbox(db).List(ctx, tenant, callback.StatePending, 10, "")
 			return err

@@ -18,7 +18,9 @@ import (
 // It returns false for a request that the server refuses for good, and for one
 // that may have been applied although it failed: ErrOutcomeUnknown,
 // ErrLeaderForwardTimeout, ErrLeaderForwardInterrupted, ErrInternal, and every
-// error without a code, such as a connection that broke.
+// error without a code, such as a connection that broke. After
+// ErrPublishIncomplete it is false as well, because the next request has to name
+// the message.
 func RetryAfter(err error) (wait time.Duration, ok bool) {
 	var e *Error
 	if errors.Is(err, ErrOutcomeUnknown) || !errors.As(err, &e) {

@@ -118,3 +118,36 @@ func TestChecksDoNotAllocate(t *testing.T) {
 		t.Fatalf("%v allocations, want none", allocs)
 	}
 }
+
+func TestVisibleAt(t *testing.T) {
+	clock := func() time.Time { return now }
+	later := now.Add(30 * time.Second)
+	for name, tc := range map[string]struct {
+		delay int
+		runAt time.Time
+		want  time.Time
+	}{
+		"at once":                  {},
+		"a negative delay is none": {delay: -5},
+		"a delay":                  {delay: 30, want: later},
+		"a time":                   {runAt: later, want: later},
+		"the time wins":            {delay: 5, runAt: later, want: later},
+		"a time that has passed":   {delay: 5, runAt: now.Add(-time.Hour), want: now.Add(-time.Hour)},
+	} {
+		if got, err := some.VisibleAt(tc.delay, tc.runAt, clock); err != nil || !got.Equal(tc.want) {
+			t.Errorf("%s: %v, %v; want %v", name, got, err, tc.want)
+		}
+	}
+	for name, tc := range map[string]struct {
+		delay int
+		runAt time.Time
+	}{
+		"a delay over the limit":                     {delay: 61},
+		"a time over the limit":                      {runAt: now.Add(2 * time.Minute)},
+		"a delay over the limit, though a time wins": {delay: 61, runAt: later},
+	} {
+		if got, err := some.VisibleAt(tc.delay, tc.runAt, clock); !errors.Is(err, domain.ErrInvalidRequest) || !got.IsZero() {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}

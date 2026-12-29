@@ -82,7 +82,7 @@ func (s *schedulerService) beginCreate(c *coretask.Create) (trace.Span, error) {
 		return span, err
 	}
 	var err error
-	if c.RunAt, err = s.visibleAt(c.RunAt, c.DelaySeconds); err != nil {
+	if c.RunAt, err = s.limits.VisibleAt(c.DelaySeconds, c.RunAt, s.now); err != nil {
 		return span, err
 	}
 	if err := s.validateRequested(ctx); err != nil {

@@ -132,6 +132,8 @@ var stops = map[string]bool{
 	domain.ErrNotReady.Code:           true,
 	// The new member still catches up, and the same request goes on from there.
 	domain.ErrMemberNotReady.Code: true,
+	// So does a publish, which is no administrative action.
+	domain.ErrPublishIncomplete.Code: true,
 
 	// The leader has the request, or may have it, and writes the record.
 	domain.ErrLeaderForwardInterrupted.Code: true,

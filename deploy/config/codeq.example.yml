@@ -118,6 +118,9 @@ limits:
   # Env: LIMITS_MAX_SCHEDULES_PER_TENANT, LIMITS_MAX_TOPICS_PER_TENANT.
   maxSchedulesPerTenant: 0
   maxTopicsPerTenant: 0
+  # Subscriptions of one topic, from 1 to 100. A message is stored once for each
+  # of them. Env: LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC.
+  maxSubscriptionsPerTopic: 16
 
 # === Audit trail ===
 # How long the record of an administrative action is kept: 90 days, the
@@ -214,8 +217,9 @@ rateLimit:
 # === Metrics ===
 # See docs/observability.md.
 metrics:
-  # How many commands have series of their own in GET /metrics. Those that come
-  # later count together, under "_other". Env: METRICS_MAX_SERIES.
+  # How many commands have series of their own in GET /metrics, and how many
+  # topics. Those that come later count together, under "_other". Env:
+  # METRICS_MAX_SERIES.
   maxSeries: 2000
   # Give the gauges of the queues the label "tenant". Whoever can read the metrics
   # sees the tenants then. Env: METRICS_TENANT_LABEL.

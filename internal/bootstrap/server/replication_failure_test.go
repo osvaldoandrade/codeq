@@ -24,7 +24,9 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
@@ -212,23 +214,26 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
 	db.SetCallbackOutbox(func() bool { return true })
-	outbox := pebblestore.NewOutbox(db)
-	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
+	topics, outbox := pebblestore.NewTopicStore(db), pebblestore.NewOutbox(db)
+	discard, broken, always := slog.New(slog.DiscardHandler), &failingRaft{}, func() error { return nil }
 	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
-		services.WithCancellation(func() error { return nil }))
+		services.WithCancellation(always))
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
 		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
-		Queues:        queuesapp.NewService(queueStates, tasks, func() error { return nil }, discard, time.Now),
-		Topics:        topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
+		Queues:        queuesapp.NewService(queueStates, tasks, always, discard, time.Now),
+		Topics:        topicsapp.NewService(topics, time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
 		Members:       newFailingMembers(db, broken, discard),
-		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, func() error { return nil }),
+		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, always),
 		Logger:        discard,
 		LeaderForward: forwarder,
+
+		TopicSubscriptions: topicsapp.NewSubscriptions(topics, tasks, always, discard, time.Now),
+		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, tasks), nil, limits.Limits{}, always, time.Now),
 		ProducerValidator: claimsByToken{
 			"admin":    {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant}},
 			"operator": {Subject: "operator", Scopes: []string{"codeq:operator"}, Raw: map[string]any{"tenantId": tenant}},
@@ -273,6 +278,11 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	must(err)
 	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
 	must(err)
+	ordered := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: "dlq"}
+	_, _, _, err = app.Topics.Upsert(ctx, tenant, fanTopic, ordered)
+	must(err)
+	_, _, err = app.TopicSubscriptions.Upsert(ctx, tenant, fanTopic, fanBilling, ordered, nil)
+	must(err)
 
 	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: broken, trail: app.Audit}
 	if forwarder == nil {
@@ -283,6 +293,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	out.writes = map[string]writeRequest{
 		"POST /v1/codeq/tasks":                             {pathTasks, "admin", map[string]any{keyCommand: command, keyPayload: 1}},
 		"POST /v1/codeq/tasks/batch":                       {pathTasksBatch, "admin", map[string]any{keyTasks: []any{map[string]any{keyCommand: command, keyPayload: 1}, map[string]any{keyCommand: command, keyPayload: 2}}}},
+		"POST /v1/codeq/topics/:topicName/publish":         {publishPath(fanTopic), "admin", map[string]any{keyPayload: 1, keyMessageID: "m-1"}},
 		"POST /v1/codeq/tasks/:id/cancel":                  {pathTasks + "/" + waiting + "/cancel", "admin", nil},
 		"POST /v1/codeq/tasks/claim":                       {pathClaim, worker, map[string]any{keyCommands: []string{command}}},
 		"POST /v1/codeq/tasks/claim/batch":                 {pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 1}},
@@ -306,6 +317,9 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		"POST /v1/codeq/admin/queues/:command/purge":       {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
 		"POST /v1/codeq/admin/tasks/cleanup":               {pathCleanup, "admin", nil},
 		"POST /v1/codeq/admin/callbacks/:id/redeliver":     {pathCallbacks + "/" + undelivered + "/redeliver", "admin", nil},
+
+		"PUT /v1/codeq/admin/topics/:topicName/subscriptions/:name":    {subscriptionPath(fanTopic, fanAudit), "admin", policy},
+		"DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name": {subscriptionPath(fanTopic, fanBilling) + confirmDelete, "admin", nil},
 
 		addsMember:    {pathAdmin + "/cluster/members", "operator", membership.Member{ID: "node-4", RaftAddr: "node-4:7000", HTTPAddr: "http://node-4"}},
 		removesMember: {pathAdmin + "/cluster/members/node-3", "operator", nil},
@@ -401,8 +415,13 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 				}
 				continue
 			}
-			if rec.Code != tc.status || rec.Body.String() != string(body) || rec.Header().Get("Retry-After") != tc.retryAfter {
-				t.Errorf("%s, %s: %d %s (Retry-After %q); want %d %s (Retry-After %q)", key, tc.name, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), tc.status, body, tc.retryAfter)
+			want := string(body)
+			// What may be stored has a name, so that the publisher can repeat it.
+			if key == "POST /v1/codeq/topics/:topicName/publish" && tc.want == domain.ErrOutcomeUnknown {
+				want = strings.TrimSuffix(want, "}") + `,"messageId":"m-1"}`
+			}
+			if rec.Code != tc.status || rec.Body.String() != want || rec.Header().Get("Retry-After") != tc.retryAfter {
+				t.Errorf("%s, %s: %d %s (Retry-After %q); want %d %s (Retry-After %q)", key, tc.name, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), tc.status, want, tc.retryAfter)
 			}
 		}
 	}

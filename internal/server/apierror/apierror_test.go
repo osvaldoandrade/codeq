@@ -188,6 +188,7 @@ func TestWriteKeepsCausesForTheLog(t *testing.T) {
 		{"a storage failure", cause, domain.ErrInternal, "ERROR"},
 		{"a code nobody declared", &domain.Error{Code: "made_up", Message: cause.Error()}, domain.ErrInternal, "ERROR"},
 		{"an unknown outcome", fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, cause), domain.ErrOutcomeUnknown, "WARN"},
+		{"half a message", fmt.Errorf("%w (%w)", domain.ErrPublishIncomplete, cause), domain.ErrPublishIncomplete, "WARN"},
 	} {
 		rec, log := serve(t, func(c *gin.Context) { Write(c, tc.err) })
 		body, _ := json.Marshal(tc.want)
@@ -290,6 +291,7 @@ func TestStreamDescribesAFailureAndLogsItsCause(t *testing.T) {
 		{"a refusal", t.Context(), fmt.Errorf("nack: %w", domain.ErrTaskNotInProgress), domain.ErrTaskNotInProgress, false},
 		{"a failure of the server", t.Context(), disk, domain.ErrInternal, true},
 		{"an unknown outcome", t.Context(), fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, disk), domain.ErrOutcomeUnknown, true},
+		{"half a message", t.Context(), fmt.Errorf("%w (%w)", domain.ErrPublishIncomplete, disk), domain.ErrPublishIncomplete, true},
 		{"a failure after the stream ended", gone, disk, domain.ErrInternal, true},
 		{"the end of the stream itself", gone, gone.Err(), domain.ErrInternal, false},
 	} {

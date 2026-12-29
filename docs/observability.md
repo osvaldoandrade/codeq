@@ -99,6 +99,20 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
 
+## Published messages
+
+| Metric | What it tells |
+|---|---|
+| `codeq_topic_published_total{topic}` | How many messages were [published](subscriptions.md#publishing) to a topic |
+| `codeq_topic_fanout_tasks_total{topic}` | How many tasks they became, one for each subscription that got the message |
+
+- When the first grows and the second does not, no subscription gets the messages.
+  The topic has none, or their filters leave all of the messages out.
+- A repeat of a message counts only when it stores something.
+- Everything else about the tasks is under the command of the queue they are in,
+  `<topic>:<name>`. So `codeq_queue_oldest_ready_age_seconds` says which subscription is
+  behind.
+
 ## Callbacks
 
 A [callback](callbacks.md) tells the producer of a task how it has ended.
@@ -402,8 +416,9 @@ the event `codeq_schedule_slot_missed` or `codeq_schedule_slot_refused`.
 
 ### CodeqTooManyCommands
 
-More commands than `metrics.maxSeries` were seen, or more queues of tenants when they
-have series of their own, and the rest counts together. See the next section.
+More commands than `metrics.maxSeries` were seen, more topics, or more queues of tenants
+when they have series of their own, and the rest counts together. The label `label` says
+which. See the next section.
 
 ## Series per command
 
@@ -422,6 +437,11 @@ metrics have it as the server saw it first.
 different for every task, such as an ID, which belongs into the payload or the
 metadata of the task.
 
+The topics of [published messages](#published-messages) are bounded in the same way:
+the first `metrics.maxSeries` have series of their own, and the others count under the
+topic `_other`, with `codeq_metrics_folded_total{label="topic"}`. Topics of two tenants
+that have one name count together.
+
 With `metrics.tenantLabel: true` the three metrics about [queues](#queues) also have
 the label `tenant`. Everybody who can read `/metrics` then sees the IDs of the
 tenants. Each command of each tenant takes five series, and `metrics.maxSeries` bounds
@@ -431,7 +451,7 @@ with tasks.
 
 | Setting | Environment | Default | Meaning |
 |---|---|---|---|
-| `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, from 1 to 1000000. |
+| `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, and how many topics, from 1 to 1000000. |
 | `metrics.tenantLabel` | `METRICS_TENANT_LABEL` | `false` | Whether the metrics about queues tell the tenants apart. |
 | `metrics.sampleIntervalSeconds` | `METRICS_SAMPLE_INTERVAL_SECONDS` | `15` | How many seconds pass between two looks at the queues, from 1 to 3600. |
 

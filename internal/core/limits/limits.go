@@ -82,6 +82,23 @@ func (l Limits) Delay(delaySeconds int, runAt, now time.Time) error {
 	return nil
 }
 
+// VisibleAt returns when a new task becomes claimable: runAt wins over
+// delaySeconds, and the zero time means at once. Both are held to the limit of
+// Delay, also when runAt wins.
+func (l Limits) VisibleAt(delaySeconds int, runAt time.Time, clock func() time.Time) (time.Time, error) {
+	if runAt.IsZero() && delaySeconds <= 0 {
+		return time.Time{}, nil
+	}
+	now := clock()
+	if err := l.Delay(delaySeconds, runAt, now); err != nil {
+		return time.Time{}, err
+	}
+	if !runAt.IsZero() {
+		return runAt, nil
+	}
+	return now.Add(time.Duration(delaySeconds) * time.Second), nil
+}
+
 // ClaimLease refuses a claim that asks for a lease longer than
 // MaxLeaseSeconds.
 func (l Limits) ClaimLease(leaseSeconds int) error {

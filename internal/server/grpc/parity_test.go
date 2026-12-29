@@ -18,9 +18,10 @@ import (
 // events has, for every operation of a producer or a worker, the message that asks
 // for the same on its stream.
 var events = map[string]proto.Message{
-	"createTask":  &producerv1.CreateTask{},
-	"createTasks": &producerv1.CreateTaskBatch{},
-	"cancelTask":  &producerv1.CancelTask{},
+	"createTask":     &producerv1.CreateTask{},
+	"createTasks":    &producerv1.CreateTaskBatch{},
+	"cancelTask":     &producerv1.CancelTask{},
+	"publishMessage": &producerv1.Publish{},
 
 	"claimTask":      &workerv1.Ready{},
 	"claimTasks":     &workerv1.Ready{},
@@ -40,13 +41,20 @@ var onlyOverHTTP = map[string]string{
 	"deleteTask":    "it is for administrators",
 	"requeueTask":   "it is for administrators",
 	"cleanupTasks":  "it is for administrators",
+
+	"listTopicSubscriptions":  "it is for administrators",
+	"getTopicSubscription":    "it is for administrators",
+	"putTopicSubscription":    "it is for administrators",
+	"deleteTopicSubscription": "it is for administrators",
 }
 
 func TestEveryOperationOfAProducerOrAWorkerIsOnAStream(t *testing.T) {
 	t.Parallel()
 	known := map[string]bool{}
 	for _, operation := range openapi.API(t).Operations {
-		if !slices.ContainsFunc(operation.Tags, func(tag string) bool { return slices.Contains([]string{"tasks", "results", "workers"}, tag) }) {
+		if !slices.ContainsFunc(operation.Tags, func(tag string) bool {
+			return slices.Contains([]string{"tasks", "messages", "results", "workers"}, tag)
+		}) {
 			continue
 		}
 		known[operation.ID] = true
@@ -76,7 +84,7 @@ func TestEveryOperationOfAProducerOrAWorkerIsOnAStream(t *testing.T) {
 func sent(message proto.Message) bool {
 	var events protoreflect.FieldDescriptors
 	switch message.(type) {
-	case *producerv1.CreateTask, *producerv1.CreateTaskBatch, *producerv1.CancelTask:
+	case *producerv1.CreateTask, *producerv1.CreateTaskBatch, *producerv1.CancelTask, *producerv1.Publish:
 		events = (&producerv1.ProducerEvent{}).ProtoReflect().Descriptor().Fields()
 	default:
 		events = (&workerv1.WorkerEvent{}).ProtoReflect().Descriptor().Fields()
@@ -104,10 +112,15 @@ func TestTheMessagesHaveTheFieldsOfTheHTTPAPI(t *testing.T) {
 	}{
 		{schema: "CreateTasksItem", message: &producerv1.CreateTask{}},
 		{schema: "CancelTask", message: &producerv1.CancelTask{}},
+		{schema: "PublishMessage", message: &producerv1.Publish{}},
+		{schema: "PublishedMessage", message: &producerv1.PublishAck{}, without: map[string]string{
+			"tasks": "the ack counts them",
+		}},
 		{schema: "Task", message: &workerv1.Task{}, without: map[string]string{
 			"error": neverYet, "finishedAt": neverYet, "cancelRequestedAt": neverYet, "cancelReason": neverYet,
 			"lastKnownLocation": internal, "resultKey": internal,
 			"attemptLog": "the answer to a claim leaves it out too",
+			"recipients": "the answer to a claim leaves it out too",
 		}},
 		{schema: "DeadLetter", message: &workerv1.DeadLetter{}},
 		{schema: "ClaimTask", message: &workerv1.Ready{}, without: map[string]string{"waitSeconds": waits}},

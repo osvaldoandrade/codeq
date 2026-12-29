@@ -157,6 +157,11 @@ schedule that did not change, a bulk action that found nothing.
 7. **A node that is not confirmed is a node that does not lead.** The request is
    forwarded to the leader, or answered `503 leader_unavailable`, which is safe
    to repeat: nothing was written. It is never `outcome_unknown`.
+8. **A commit proves the lead of its own shard and of no other** (added for
+   #791). A publish reads the subscriptions in the first shard and writes tasks to
+   others, and a held answer cannot take back what is stored by then. So it
+   confirms the shards that it has read before its first write (`shardReads` in the
+   store, ADR 0025 answer 20). The deletion of a subscription does the same.
 
 A route that writes has a gate that holds its answer or is named with its reason
 in `answersUnconfirmed` (`internal/bootstrap/server`), and a message of a stream

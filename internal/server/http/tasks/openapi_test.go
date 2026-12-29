@@ -6,7 +6,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -18,6 +21,7 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"CreateTask":               createReq{},
 		"CreateTasks":              batchCreateReq{},
 		"CreatedTasks.results":     batchCreateResult{},
+		"PublishMessage":           messageReq{},
 		"CancelTask":               cancelReq{},
 		"Cleanup":                  cleanupReq{},
 		"SubmitResults":            batchSubmitReq{},
@@ -48,15 +52,22 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 func TestOpenAPIAllowsTheNamesOfTheServer(t *testing.T) {
 	document := openapi.API(t)
 	create := document.Find(http.MethodPost, "/v1/codeq/tasks")
+	publish := document.Find(http.MethodPost, "/v1/codeq/topics/orders/publish")
+	subscribe := document.Find(http.MethodPut, "/v1/codeq/admin/topics/orders/subscriptions/billing")
 	list := document.Find(http.MethodGet, "/v1/codeq/admin/queues/send/tasks")
-	inBody := func(field string, value any) error {
-		request := map[string]any{"command": "send", "payload": 1}
+	with := func(operation *openapi.Operation, request map[string]any, field string, value any) error {
 		request[field] = value
 		data, err := json.Marshal(request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return create.CheckRequest(nil, data)
+		return operation.CheckRequest(nil, data)
+	}
+	inBody := func(field string, value any) error {
+		return with(create, map[string]any{"command": "send", "payload": 1}, field, value)
+	}
+	inMessage := func(field string, value any) error {
+		return with(publish, map[string]any{"payload": 1}, field, value)
 	}
 	rules := map[string]struct {
 		document func(name string) error
@@ -84,10 +95,33 @@ func TestOpenAPIAllowsTheNamesOfTheServer(t *testing.T) {
 			},
 			func(name string) bool { return domain.ValidateMetadataFilter(map[string]string{name: "x"}) == nil },
 		},
+		"the ID of a message": {
+			func(name string) error { return inMessage("messageId", name) },
+			fanout.ValidID,
+		},
+		"the concurrency key of a message": {
+			func(name string) error { return inMessage("concurrencyKey", name) },
+			func(name string) bool { return name != "" && domain.ValidateConcurrency(name, 0) == nil },
+		},
+		"a key of the metadata of a message": {
+			func(name string) error { return inMessage("metadata", map[string]string{name: "x"}) },
+			func(name string) bool { return domain.ValidateMetadata(map[string]string{name: "x"}) == nil },
+		},
+		"a key that a subscription asks for": {
+			func(name string) error {
+				filter := map[string]any{"metadata": map[string]string{name: "x"}}
+				return with(subscribe, map[string]any{"priorityTiers": []int{0}, "maxAttempts": 5}, "filter", filter)
+			},
+			func(name string) bool {
+				policy, filter := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 5}, &queuetopic.Filter{Metadata: map[string]string{name: "x"}}
+				_, err := queuetopic.NewSubscription("acme", "orders", "billing", policy, filter, time.Time{})
+				return err == nil
+			},
+		},
 	}
 
 	names := []string{"", "codeq.reserved"}
-	for _, length := range []int{1, 2, 63, 64, 65, 127, 128, 129, 199, 200, 201, 300} {
+	for _, length := range []int{1, 2, 63, 64, 65, 127, 128, 129, 135, 136, 137, 199, 200, 201, 300} {
 		names = append(names, strings.Repeat("a", length))
 	}
 	for char := rune(0); char < 0x180; char++ {

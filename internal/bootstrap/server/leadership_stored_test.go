@@ -26,6 +26,7 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -82,7 +83,7 @@ func (g *unsure) answers(fn func(g *unsure) error) { g.majority.Store(&fn) }
 
 func (g *unsure) ConfirmLeadership(context.Context) error {
 	g.asked.Add(1)
-	if answer := g.majority.Load(); answer != nil {
+	if answer := g.majority.Load(); answer != nil && *answer != nil {
 		return (*answer)(g)
 	}
 	return nil
@@ -171,6 +172,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	}
 	queueStates, err := pebblestore.OpenQueueStateStore(dbs[0])
 	must(err)
+	topics, always := pebblestore.NewTopicStore(dbs[0], dbs[1:]...), func() error { return nil }
 	n.tasks, err = pebblestore.NewShardedTaskRepository(taskShards)
 	must(err)
 	results, err := pebblestore.NewShardedResultRepository(resultShards)
@@ -180,14 +182,14 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	n.producer, n.worker = "127.0.0.1:"+strconv.Itoa(free[0]), "127.0.0.1:"+strconv.Itoa(free[1])
 	cfg := &config.Config{ProducerStreamAddr: n.producer, WorkerStreamAddr: n.worker, DefaultLeaseSeconds: 60}
 	scheduler := services.NewSchedulerService(n.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900,
-		services.WithCancellation(func() error { return nil }))
+		services.WithCancellation(always))
 	app := &Application{
 		Config:    cfg,
 		Engine:    (&pebbleRuntime{cfg: cfg, logger: discard}).httpEngine(),
 		Scheduler: scheduler,
 		Results:   services.NewResultsService(results, nil, nil, discard, time.Now, time.UTC),
-		Queues:    queuesapp.NewService(queueStates, taskShards[0], func() error { return nil }, discard, time.Now),
-		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(dbs[0]), time.Now),
+		Queues:    queuesapp.NewService(queueStates, taskShards[0], always, discard, time.Now),
+		Topics:    topicsapp.NewService(topics, time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), func() bool { return true }, time.Now, discard),
 		Callbacks: callbacksapp.NewService(n.outboxes, func() error { return nil }),
@@ -200,12 +202,15 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"},
 		}},
 		LeaderForward: leaderforward.New(leaderforward.Config{SelfID: "node-1", Groups: leadership, Logger: discard}),
+
+		TopicSubscriptions: topicsapp.NewSubscriptions(topics, n.tasks, always, discard, time.Now),
+		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, taskShards...), nil, limits.Limits{}, always, time.Now),
 	}
 	SetupMappings(app)
 	n.engine = openapi.Check(t, app.Engine)
 	for _, start := range []func() (*grpcServerHandle, error){
 		func() (*grpcServerHandle, error) {
-			return startProducerStreamServer(cfg, app.Scheduler, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, app.LeaderForward.Groups(), discard)
+			return startProducerStreamServer(cfg, app.Scheduler, app.Messages, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, app.LeaderForward.Groups(), discard)
 		},
 		func() (*grpcServerHandle, error) {
 			return startWorkerStreamServer(cfg, app.Scheduler, app.Results, nil, app.WorkerValidator, app.ProducerValidator, nil, nil, app.Readiness, nil, app.LeaderForward.Groups(), discard)
@@ -708,6 +713,8 @@ func TestAWriteKeepsItsAnswerWhenTheLeadershipEndsRightAfter(t *testing.T) {
 		body         any
 	}{
 		{http.MethodPut, pathAdmin + "/topics/old-topic", formerPolicy(5)},
+		{http.MethodPut, topicPath(fanTopic), formerPolicy(5)},
+		{http.MethodPut, subscriptionPath(fanTopic, fanBilling), formerPolicy(5)},
 		{http.MethodPut, pathSchedules + "/old-schedule", formerCron("@yearly")},
 		{http.MethodPost, pathAdminQueues + "/UNSURE_PAUSED/pause", nil},
 	}
@@ -740,6 +747,9 @@ func TestAWriteKeepsItsAnswerWhenTheLeadershipEndsRightAfter(t *testing.T) {
 		{"the redelivery of a callback", "producer", http.MethodPost, pathCallbacks + "/" + undelivered + "/redeliver", nil},
 		{"a new topic", "producer", http.MethodPut, pathAdmin + "/topics/new-topic", formerPolicy(5)},
 		{"the deletion of a topic", "producer", http.MethodDelete, pathAdmin + "/topics/old-topic?deletionPolicy=Delete", nil},
+		{"a publish", "producer", http.MethodPost, publishPath(fanTopic), map[string]any{keyPayload: 1}},
+		{"a new subscription", "producer", http.MethodPut, subscriptionPath(fanTopic, fanAudit), formerPolicy(5)},
+		{"the deletion of a subscription", "producer", http.MethodDelete, subscriptionPath(fanTopic, fanAudit) + confirmDelete, nil},
 		{"a new schedule", "producer", http.MethodPut, pathSchedules + "/new-schedule", formerCron("@yearly")},
 		{"the deletion of a schedule", "producer", http.MethodDelete, pathSchedules + "/old-schedule", nil},
 	}

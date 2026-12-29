@@ -141,7 +141,7 @@ func TestTheExamplesFit(t *testing.T) {
 // Every operation has a name of its own, one of the tags, and a text for people.
 func TestEveryOperationIsExplained(t *testing.T) {
 	d := API(t)
-	if want := []string{"tasks", "results", "workers", "queues", "topics", "schedules", "callbacks", "audit", "cluster", "health"}; !slices.Equal(d.Tags, want) {
+	if want := []string{"tasks", "results", "workers", "queues", "topics", "messages", "schedules", "callbacks", "audit", "cluster", "health"}; !slices.Equal(d.Tags, want) {
 		t.Errorf("tags = %q, want %q", d.Tags, want)
 	}
 	routes, used := map[string]string{}, map[string]bool{}

@@ -31,6 +31,8 @@ type database interface {
 // raft mode the DB rejects followers and replicates the resulting Pebble batch,
 // and a new leader reads the catalog only once it holds what the previous
 // leaders committed.
+//
+// It holds the topics and their subscriptions (topic_subscriptions.go).
 type TopicStore struct {
 	db       database
 	declared limits.Limits
@@ -38,6 +40,10 @@ type TopicStore struct {
 	policyMu sync.RWMutex
 	custody  func(context.Context, string, string) (bool, error)
 	durable  func() bool
+	// shards hold the tasks. The first one holds the catalog too.
+	shards []*DB
+	// publishing comes before the other locks.
+	publishing topicLocks
 	// cache answers Get. Upsert and Delete decide from the store itself.
 	cache *topicCache
 	// enforced reports whether policies are enforced, and so whether the
@@ -48,7 +54,7 @@ type TopicStore struct {
 // NewTopicStore builds a tenant-scoped topic catalog over Pebble.
 func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	dbs := append([]*DB{db}, otherShards...)
-	return &TopicStore{db: db, cache: db.topicCache(), enforced: db.enforcesPolicies, durable: func() bool {
+	return &TopicStore{db: db, shards: dbs, cache: db.topicCache(), enforced: db.enforcesPolicies, durable: func() bool {
 		for _, shard := range dbs {
 			if !shard.DurableWrites() {
 				return false
@@ -66,8 +72,8 @@ func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	}}
 }
 
-// SetLimits makes Upsert apply the quota of topics. It must run before the store
-// is used.
+// SetLimits makes the store apply the quotas of topics and of their
+// subscriptions. It must run before the store is used.
 func (s *TopicStore) SetLimits(declared limits.Limits) { s.declared = declared }
 
 // AcquireAbsolutePolicyRead keeps a local acceptance's final policy check and
@@ -79,6 +85,9 @@ func (s *TopicStore) AcquireAbsolutePolicyRead() func() {
 
 // Upsert atomically creates, updates, or confirms an identical topic policy.
 func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queuetopic.Topic, bool, bool, error) {
+	publishing := s.publishing.of(desired.TenantID, desired.TopicName)
+	publishing.Lock()
+	defer publishing.Unlock()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	if desired.Policy.AbsoluteExpiry && (s.durable == nil || !s.durable()) {
@@ -111,6 +120,11 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 	}
 	if err := s.checkDeadLetterTopic(desired); err != nil {
 		return queuetopic.Topic{}, false, false, err
+	}
+	if desired.Policy.AbsoluteExpiry {
+		if err := s.requireNoSubscriptions(ctx, desired.TenantID, desired.TopicName); err != nil {
+			return queuetopic.Topic{}, false, false, err
+		}
 	}
 
 	created := !exists
@@ -188,6 +202,8 @@ func (s *TopicStore) preserveAbsolutePolicy(ctx context.Context, current queueto
 }
 
 // Get returns one topic within the authenticated tenant, or a NotFoundError.
+// Under the command of a subscription's queue it returns the subscription, which
+// governs that queue as a topic governs the queue of its name.
 // The task path asks for the topic of a queue on every create, so the answer
 // comes from memory once the store has given it (topicCache). The caller must
 // not change what the topic points to.
@@ -198,14 +214,13 @@ func (s *TopicStore) Get(ctx context.Context, tenantID, name string) (queuetopic
 	wanted := topicName{tenant: tenantID, name: name}
 	entry, writes, found := s.cache.get(wanted)
 	if !found {
-		topicID := queuetopic.PhysicalID(tenantID, name)
-		topic, exists, err := s.read(topicID)
+		topic, exists, err := s.readGoverned(tenantID, name)
 		if err != nil {
 			return queuetopic.Topic{}, err
 		}
 		entry.topic = topic
 		if !exists {
-			entry.missing = &queuetopic.NotFoundError{TopicID: topicID}
+			entry.missing = &queuetopic.NotFoundError{TopicID: queuetopic.PhysicalID(tenantID, name)}
 		}
 		s.cache.keep(wanted, entry, writes)
 	}
@@ -217,13 +232,17 @@ func (s *TopicStore) Get(ctx context.Context, tenantID, name string) (queuetopic
 
 // List returns one page of the topics of a tenant (catalogPage).
 func (s *TopicStore) List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
-	topics, next, err := catalogPage(ctx, s.db, topicKeyPrefix, tenantID, limit, cursor, decodeTopic)
+	topics, next, err := catalogPage(ctx, s.db, topicKeyPrefix, tenantIDs(tenantID), limit, cursor, decodeTopic)
 	return queuetopic.Page{Topics: topics, NextCursor: next}, err
 }
 
 // Delete removes a topic catalog entry idempotently. Followers are rejected
-// even when the key is already absent so they never acknowledge local writes.
+// even when the key is already absent so they never acknowledge local writes. A
+// topic that has subscriptions is kept.
 func (s *TopicStore) Delete(ctx context.Context, tenantID, name string) error {
+	publishing := s.publishing.of(tenantID, name)
+	publishing.Lock()
+	defer publishing.Unlock()
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	if err := s.checkWrite(ctx); err != nil {
@@ -232,6 +251,9 @@ func (s *TopicStore) Delete(ctx context.Context, tenantID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkWrite(ctx); err != nil {
+		return err
+	}
+	if err := s.requireNoSubscriptions(ctx, tenantID, name); err != nil {
 		return err
 	}
 	topicID := queuetopic.PhysicalID(tenantID, name)

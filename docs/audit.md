@@ -1,10 +1,10 @@
 # Audit trail
 
-codeQ records what administrators do: who changed a topic, who changed or ran a
-schedule, who paused or purged a queue, who requeued, cancelled or deleted tasks,
-who had a callback sent again, who added or removed a node of the cluster, when, and
-what came of it. The records are replicated like the tasks, so they survive a restart
-and a change of leader.
+codeQ records what administrators do: who changed a topic or its subscriptions, who
+changed or ran a schedule, who paused or purged a queue, who requeued, cancelled or
+deleted tasks, who had a callback sent again, who added or removed a node of the
+cluster, when, and what came of it. The records are replicated like the tasks, so they
+survive a restart and a change of leader.
 
 ## Reading it
 
@@ -68,7 +68,7 @@ leader, as in every other read.
 | `requestId` | The `X-Request-Id` of the request. The log lines of the request have it too. Empty for a message on a gRPC stream |
 | `outcome` | `succeeded`, `refused`, `partial` or `unknown`, [see below](#what-leaves-a-record) |
 | `code` | The [error code](errors.md) that the client got. A success has none |
-| `versionBefore`, `versionAfter` | The versions of a topic or a schedule. One that did not exist before, or is gone after, has none |
+| `versionBefore`, `versionAfter` | The versions of a topic, a subscription or a schedule. One that did not exist before, or is gone after, has none |
 | `detail` | A few facts that belong to the action |
 
 A record never holds a payload, a result, a token, a webhook or the message of a
@@ -86,6 +86,8 @@ there.
 |---|---|---|---|
 | `topic.upsert` | `PUT /v1/codeq/admin/topics/{topicName}` | The topic | |
 | `topic.delete` | `DELETE /v1/codeq/admin/topics/{topicName}` | The topic | |
+| `subscription.upsert` | `PUT /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | The command of its queue, `<topic>:<name>` | |
+| `subscription.delete` | `DELETE /v1/codeq/admin/topics/{topicName}/subscriptions/{name}` | The command of its queue, `<topic>:<name>` | `purged`, the number of tasks that were deleted with it: 0 without `purge=true` |
 | `schedule.upsert` | `PUT /v1/codeq/admin/schedules/{name}` | The schedule | `command`, and `paused` as it is after the action |
 | `schedule.delete` | `DELETE /v1/codeq/admin/schedules/{name}` | The schedule | |
 | `schedule.run` | `POST /v1/codeq/admin/schedules/{name}/run` | The schedule | `command`, and `taskId`, the task that the run created |
@@ -120,15 +122,15 @@ Later releases add actions. A name keeps its spelling and its meaning.
 |---|---|
 | `succeeded` | The action changed something |
 | `refused` | A rule of codeQ refused the action, for example because a worker holds the task. `code` says which one |
-| `partial` | A purge, a cleanup, a requeue of a dead-letter queue or a change of the cluster works in steps, and one of them failed. `detail` counts what the steps before it did. A request that goes on from there has a record of its own. Or a backup ended before all of it was sent, and `detail` says how much was |
+| `partial` | A purge, a cleanup, a requeue of a dead-letter queue, the deletion of a subscription with its tasks or a change of the cluster works in steps, and one of them failed. `detail` counts what the steps before it did. A request that goes on from there has a record of its own. Or a backup ended before all of it was sent, and `detail` says how much was |
 | `unknown` | The client got `outcome_unknown`. `detail` counts what is known to be done. Or a backup is being sent, or its node was lost before the end |
 
 These leave none:
 
 - An action that changed nothing: a `PUT` of what is there already, a `DELETE`
-  of a topic or a schedule that does not exist, a pause of a queue that is
-  paused already, a second cancel of a task, a redelivery of a callback that the
-  server is still sending, a bulk action that found no task. A controller that
+  of a topic, a subscription or a schedule that does not exist, a pause of a queue
+  that is paused already, a second cancel of a task, a redelivery of a callback that
+  the server is still sending, a bulk action that found no task. A controller that
   repeats its writes does not fill the trail.
 - A request that never reached the action, because its token was not valid or
   lacked the scope, codeQ could not accept it as it was (`invalid_request`), or
@@ -141,16 +143,16 @@ and the request ID that the follower saw.
 
 ## How far you can rely on it
 
-A change of a topic, a schedule or a single task, a pause, a resume and the
-redelivery of a callback are one replicated write together with their record: either
-both are there or neither is.
+A change of a topic, a subscription, a schedule or a single task, a pause, a resume
+and the redelivery of a callback are one replicated write together with their record:
+either both are there or neither is.
 If a client got `outcome_unknown` for such a request, the trail tells whether it
 took effect.
 
-The record of a bulk action, of a run of a schedule, of a change of the cluster and
-of a refusal is written right after the action, before the request ends. If that
-write fails, the action stays as it is and the client is not told. The server then
-logs the whole record as an error and counts it in
+The record of a bulk action, of a deletion that purged tasks, of a run of a schedule,
+of a change of the cluster and of a refusal is written right after the action, before
+the request ends. If that write fails, the action stays as it is and the client is not
+told. The server then logs the whole record as an error and counts it in
 `codeq_audit_write_failures_total`. The alert
 [`CodeqAuditRecordLost`](observability.md#codeqauditrecordlost) watches that counter.
 

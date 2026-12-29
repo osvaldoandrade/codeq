@@ -325,7 +325,9 @@ later each time, up to ten minutes. The metric
 To leave every shard where it was elected, for example to spread the work of the
 leaders, set `raft.keepLeadersTogether: false` (`RAFT_KEEP_LEADERS_TOGETHER`) on every
 node. Then a worker has to ask every node: one that leads a part of the shards has only
-their tasks, and one that leads none answers a claim with `503`.
+their tasks, and one that leads none answers a claim with `503`. A message to a topic
+with [subscriptions](subscriptions.md#several-shards) is refused with `503` too, unless
+one node leads the first shard and all those that get a task of it.
 
 ## The addresses of the nodes
 

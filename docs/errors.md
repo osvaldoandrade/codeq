@@ -11,8 +11,9 @@ Every HTTP response with a status of 400 or above has this body:
 - `message` says the same in words, for people. It may change in any release.
 - Some answers have more fields. `validation_failed` names the refused
   `field`, `rate_limited` has `scope`, `operation` and `retryAfterSeconds`, a
-  refused batch create has the `index` of the item that refused it, and a
-  failed readiness probe has the result of its checks.
+  refused batch create has the `index` of the item that refused it, a failed
+  [publish](subscriptions.md#when-a-publish-fails) has the `messageId` to repeat it
+  with, and a failed readiness probe has the result of its checks.
 
 A client should treat a code it does not know by its status: later releases
 may add codes.
@@ -38,8 +39,9 @@ may add codes.
 | `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
-| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. |
-| `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
+| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. For a [publish](subscriptions.md#repeating-a-publish): the ID belongs to a message with another payload or other metadata, or a task of the message would get an ID that is taken. |
+| `topic_in_use` | 409 | The topic still has subscriptions, so it cannot be deleted and `absoluteExpiry` cannot be turned on. Or it has an absolute deadline and still holds tasks, or the records that refuse their replay, so it cannot be deleted and `absoluteExpiry` cannot be turned off. |
+| `subscription_in_use` | 409 | Tasks still wait in the [subscription](subscriptions.md#deleting), so it cannot be deleted. `purge=true` deletes them with it, and gets this answer when more of them wait than one request deletes: send it again. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. If that node runs, it may only have been slow: [repeat the request](cluster-operations.md#remove-a-node) a few seconds later. |
 | `backup_in_progress` | 409 | The node is taking a [backup](recovery.md) already. It takes one at a time. |
@@ -49,7 +51,7 @@ may add codes.
 | `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
 | `rate_limited` | 429 | The tenant sends more requests than its [rate limit](limits.md#rate-limits) allows. A worker stream answers it to a `Ready` when it [holds too many](limits.md#on-the-streams) open. |
 | `queue_full` | 429 | The queue, one command of one tenant, holds as many waiting tasks as [`limits.maxQueuedPerQueue`](limits.md#quotas) allows. Only new tasks are refused: a nack, a requeue or the end of a lease always puts a task back. |
-| `quota_exceeded` | 429 | The tenant has as many topics or schedules as it may ([quotas](limits.md#quotas)). Only a new one is refused; storing one that exists always works. |
+| `quota_exceeded` | 429 | The tenant has as many topics or schedules as it may, or the topic as many subscriptions ([quotas](limits.md#quotas)). Only a new one is refused; storing one that exists always works. |
 | `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks and [backups](recovery.md) are refused, so the queue drains ([storage safety](storage-safety.md)). |
 | `absolute_expiry_capacity` | 429 | The budget for tasks with an absolute deadline is used up ([absolute expiry](absolute-expiry.md)). |
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
@@ -57,6 +59,7 @@ may add codes.
 | `leader_unavailable` | 503 | Raft: no leader can take the request now, the node that got it could not confirm with a majority that it still leads, or it has no tasks to answer from: it is empty and does not know yet whether it is new, waits to be added to the cluster, was removed, or is loading a snapshot of the shard. The write was not applied. Below cluster version 3 only the leader takes a [backup](recovery.md#which-node-takes-it), and the message names it. |
 | `not_leader` | 503 | Streams only: the node leads no shard of the Raft cluster, so it has no tasks to hand out and takes none. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
+| `publish_incomplete` | 503 | Some subscriptions of the topic have the message of a [publish](subscriptions.md#when-a-publish-fails), and others may be without it. The message of the error says why. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
 | `member_not_ready` | 503 | Raft: the node that is being added does not answer yet, or has not caught up with the log yet. |
@@ -69,7 +72,8 @@ may add codes.
 |---|---|
 | `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`, or in `retry_after` on a [stream](#streams). Nothing was written. After `not_leader` another node can take it at once. |
 | `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
-| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
+| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Send a publish again with the `messageId` of the answer. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
+| `publish_incomplete` | Yes, with the `messageId` of the answer, until the answer is `202`. A repeat stores only what is missing. The answer has no `Retry-After`: wait a second, and longer each time. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 
@@ -154,6 +158,9 @@ asks for, its answer has a `Refusal`:
 The refusal is in the `refusal` of the ack, whose `ok` is false then, in the
 `ReadyRefused` that answers a `Ready`, or in a `ServerError` when the failure belongs to
 no message of the client.
+
+A `PublishAck` with a refusal has a `message_id` in the cases in which the answer over
+HTTP has a `messageId`, and it means the same.
 
 The server forgets a `Ready` that it refuses. A worker sends another one when
 `retry_after` is over, or it gets no more tasks. Without a `retry_after`, wait a little,

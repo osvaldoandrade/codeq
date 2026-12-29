@@ -159,8 +159,11 @@ var (
 	// one with another content where an ID can be used once. The caller gets
 	// neither the task nor its data.
 	ErrTaskIDConflict = newCode("task_id_conflict", "the task ID is taken")
-	// ErrTopicInUse: the topic still holds tasks that depend on its policy.
-	ErrTopicInUse = newCode("topic_in_use", "the topic still holds tasks that depend on its policy")
+	// ErrTopicInUse: the topic still has subscriptions, or holds tasks that
+	// depend on its policy.
+	ErrTopicInUse = newCode("topic_in_use", "the topic still has subscriptions, or tasks that depend on its policy")
+	// ErrSubscriptionInUse: tasks still wait in the queue of the subscription.
+	ErrSubscriptionInUse = newCode("subscription_in_use", "tasks still wait in the subscription")
 	// ErrMemberRefused: the node cannot take the part in the cluster that the
 	// request gives it.
 	ErrMemberRefused = newCode("member_refused", "the node cannot be a member of this cluster as the request describes it")
@@ -216,6 +219,10 @@ var (
 	ErrNotLeader = newCode("not_leader", "this node leads no shard of the cluster; open the stream on the leader")
 	// ErrAuthUnavailable: the token could not be checked.
 	ErrAuthUnavailable = newCode("auth_unavailable", "the token cannot be checked now; retry shortly")
+	// ErrPublishIncomplete: a message that was published to a topic is stored for
+	// some of its subscriptions and may be missing for the others. Publishing it
+	// again under the same ID stores what is missing.
+	ErrPublishIncomplete = newCode("publish_incomplete", "the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The
 	// message names the setting that turns it on, or the cluster version it
 	// needs.

@@ -34,6 +34,8 @@ type tenant struct {
 	// lines has the tasks of a queue that share a concurrency key, in their
 	// order. A worker holds the first one.
 	lines map[string][]string
+	// published is the answer to the message of the tenant.
+	published string
 }
 
 // The queues of the tenant, most of them with the task of the same name.
@@ -100,7 +102,22 @@ func settle(c finishedClient) *tenant {
 		}
 		u.claim(u.lines[queue][0], queue, 3600)
 	}
+
+	// A message for two subscriptions, of which one is done with it.
+	policy := `{"priorityTiers":[0],"maxAttempts":4,"deadLetterTopicRef":"render-dlq"}`
+	for _, path := range []string{topicPath(fanTopic), subscriptionPath(fanTopic, fanBilling), subscriptionPath(fanTopic, fanAudit)} {
+		u.call(http.StatusCreated, http.MethodPut, strings.TrimPrefix(path, "/v1/codeq"), policy, nil)
+	}
+	u.published = u.publish("order-1")
+	u.claim("order-1:"+fanBilling, fanQueue, 60)
+	u.end("order-1:"+fanBilling, "result", completedBody)
 	return u
+}
+
+// publish gives a message to the topic with the subscriptions.
+func (u *tenant) publish(id string) (answer string) {
+	u.t.Helper()
+	return u.call(http.StatusAccepted, http.MethodPost, "/topics/"+fanTopic+"/publish", `{"messageId":"`+id+`","payload":{"total":12.50}}`, nil)
 }
 
 // createWith creates a task with a key and returns its ID.
@@ -126,8 +143,8 @@ func (u *tenant) sees() map[string]string {
 	// How many tasks wait for their key is counted when a claim looks for one.
 	u.getsNothing(queueKeyed)
 	u.getsNothing(queueOrdered)
-	paths := []string{"/admin/topics/render", "/admin/schedules", "/admin/schedules/yearly", "/tasks/done/result"}
-	for _, id := range []string{"done", "failed", "cancelled", queueHeld, queuePaused, queueAgain, "delayed", "waiting"} {
+	paths := []string{"/admin/topics/render", "/admin/topics/orders/subscriptions", "/admin/schedules", "/admin/schedules/yearly", "/tasks/done/result"}
+	for _, id := range []string{"done", "failed", "cancelled", queueHeld, queuePaused, queueAgain, "delayed", "waiting", "order-1:billing", "order-1:audit"} {
 		paths = append(paths, "/tasks/"+id)
 	}
 	for _, ids := range [][]string{slices.Collect(maps.Values(u.keys)), u.lines[queueKeyed], u.lines[queueOrdered]} {
@@ -135,7 +152,7 @@ func (u *tenant) sees() map[string]string {
 			paths = append(paths, "/tasks/"+id)
 		}
 	}
-	for _, queue := range []string{queueRender, queueHeld, queuePaused, queueAgain, queueKeyed, queueOrdered, "yearly"} {
+	for _, queue := range []string{queueRender, queueHeld, queuePaused, queueAgain, queueKeyed, queueOrdered, fanQueue, fanAuditQueue, "yearly"} {
 		paths = append(paths, "/admin/queues/"+queue)
 		for _, state := range append([]string{keyReady, "delayed", keyInProgress, "dlq"}, finishedListings...) {
 			paths = append(paths, "/admin/queues/"+queue+"/tasks?state="+state)
@@ -199,6 +216,16 @@ func (u *tenant) goOn() {
 			u.end(id, "result", completedBody)
 		}
 	}
+	// A message that was published before is known, and a new one reaches both
+	// subscriptions.
+	if got := u.publish("order-1"); got != u.published {
+		u.t.Errorf("the repeat of a publish was answered %s, want %s", got, u.published)
+	}
+	u.getsNothing(fanQueue)
+	u.claim("order-1:"+fanAudit, fanAuditQueue, 60)
+	u.publish("order-2")
+	u.claim("order-2:"+fanBilling, fanQueue, 60)
+	u.claim("order-2:"+fanAudit, fanAuditQueue, 60)
 	// The topic decides about new tasks.
 	u.call(http.StatusBadRequest, http.MethodPost, "/tasks", `{"command":"render","payload":{},"priority":2}`, nil)
 }

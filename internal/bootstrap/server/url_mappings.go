@@ -59,6 +59,9 @@ func SetupMappings(app *Application) {
 	{
 		producer.POST("/tasks", payload, fwd.Single(), limitCreate, taskshttp.NewCreateTaskController(app.Scheduler).Handle)
 		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
+		// A publish is the create of a topic: the same producers may use it, and
+		// the same limits hold for it.
+		producer.POST("/topics/:topicName/publish", middleware.RequireAvailable(app.Messages.Available), payload, fwd.Publish(), middleware.RateLimit(app.RateLimits, ratelimit.Publish), taskshttp.NewPublishController(app.Messages).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
 		// it knows the command; codeq:tasks:cancel opens the other commands. The
 		// cancel of a token with that scope is in the audit trail, and a producer
@@ -99,6 +102,13 @@ func SetupMappings(app *Application) {
 		topics.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
 		topics.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
 
+		// The subscriptions of a topic (ADR 0025) belong to whoever manages the
+		// topic.
+		subscribable := middleware.RequireAvailable(app.TopicSubscriptions.Available)
+		subscriptionHandler := topicshttp.NewSubscriptionHandler(app.TopicSubscriptions)
+		topics.PUT("/topics/:topicName/subscriptions/:name", subscribable, control, fwd.Single(), subscriptionHandler.Upsert)
+		topics.DELETE("/topics/:topicName/subscriptions/:name", subscribable, middleware.QueueScopeToPurge(), control, fwd.Single(), subscriptionHandler.Delete)
+
 		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
 		scheduleService := app.Schedules
 		if scheduleService == nil {
@@ -119,6 +129,8 @@ func SetupMappings(app *Application) {
 		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 		topicReads.GET("/topics", topicHandler.List)
 		topicReads.GET("/topics/:topicName", topicHandler.Get)
+		topicReads.GET("/topics/:topicName/subscriptions", subscribable, subscriptionHandler.List)
+		topicReads.GET("/topics/:topicName/subscriptions/:name", subscribable, subscriptionHandler.Get)
 		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))

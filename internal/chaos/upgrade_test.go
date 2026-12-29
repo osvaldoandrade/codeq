@@ -421,6 +421,23 @@ func (u *upgrade) requireCatalogs(open bool) {
 	}
 }
 
+// requireSubscriptions records a problem for every node of this build that answers a
+// new subscription, or a publish, in another way than it should: with 503 until the
+// version that opens them, and with a success from then on. The topic is the one of
+// requireCatalogs.
+func (u *upgrade) requireSubscriptions(open bool) {
+	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 5}
+	for _, id := range u.running(u.current) {
+		subscription := u.api.send(id, http.MethodPut, "/v1/codeq/admin/topics/upgrade/subscriptions/audit", producerToken, policy, requestTimeout).status
+		publish := u.api.send(id, http.MethodPost, "/v1/codeq/topics/upgrade/publish", producerToken, map[string]any{"messageId": id, "payload": 1}, requestTimeout).status
+		closed := subscription == http.StatusServiceUnavailable && publish == http.StatusServiceUnavailable
+		works := subscription/100 == 2 && publish/100 == 2
+		if (open && !works) || (!open && !closed) {
+			u.problem("%s answered a subscription with %d and a publish with %d; open: %t", id, subscription, publish, open)
+		}
+	}
+}
+
 // requireTrail records a problem for every node of this build whose audit trail
 // is not as it should be: empty until the version that opens it, although topics
 // and schedules were written, and with a record of such a write from then on.
@@ -523,12 +540,14 @@ func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
 			}
 			u.requireVersion(u.start)
 			u.requireCatalogs(open)
+			u.requireSubscriptions(u.start >= clusterversion.Subscriptions.Since())
 			u.requireTrail(u.start >= clusterversion.AuditTrail.Since())
 		}
 		if !u.ok() || !u.awaitVersion(clusterversion.Build().Max) {
 			return
 		}
 		u.requireCatalogs(true)
+		u.requireSubscriptions(true)
 		if u.createTheRest() {
 			u.requireTrail(true)
 			u.phase("three new nodes after the raise")

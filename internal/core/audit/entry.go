@@ -151,7 +151,9 @@ func (e *Entry) detail(name string, value any) {
 // Stage gives write the record of an action that is one commit, to be put in
 // the batch of that commit. The trail then holds the record if and only if the
 // action took effect, whatever the client gets to know about it. write is not
-// called when there is no record to keep, or when a batch already has it.
+// called when there is no record to keep, or when a batch already has it. Nor is
+// it when the action has counted what earlier commits of it changed: the trail has
+// to tell about those also when this one fails.
 //
 // A record that write cannot put in the batch does not stop the action. It is
 // written after it, like that of an action that takes several commits.
@@ -161,7 +163,7 @@ func (e *Entry) Stage(write func(Record) error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.kept || e.unchanged || e.staged {
+	if !e.kept || e.unchanged || e.staged || e.changes > 0 {
 		return
 	}
 	e.record.Outcome = Succeeded

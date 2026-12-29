@@ -14,18 +14,23 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
+	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -357,6 +362,17 @@ func (h heldWork) CreateTasks(creates []coretask.Create) []coretask.Created {
 	return h.SchedulerService.CreateTasks(creates)
 }
 
+// heldMessages holds a publish in the same way.
+type heldMessages struct {
+	producer.MessagePublisher
+	gate *hold.Gate
+}
+
+func (h heldMessages) Publish(ctx context.Context, m fanout.Message, runAt time.Time, delaySeconds int) (fanout.Published, error) {
+	h.gate.Wait()
+	return h.MessagePublisher.Publish(ctx, m, runAt, delaySeconds)
+}
+
 // TestShutdownWaitsForTheWorkOfAStream: a client stays connected, so a shutdown
 // cuts its stream when the time is up. What the stream has in progress still
 // uses the stores.
@@ -365,12 +381,12 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 	plain := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	type stream = *grpcServerHandle
 	for name, tc := range map[string]struct {
-		serve func(*pebbleRuntime, *Application, services.SchedulerService) (worker, producer stream, err error)
+		serve func(*pebbleRuntime, *Application, heldWork) (worker, producer stream, err error)
 		// use sends the stream one request and returns when it is cut.
 		use func(t *testing.T, addr string)
 	}{
 		"claim": {
-			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
 				rt.cfg.WorkerStreamAddr = addr
 				srv, err := startWorkerStreamServer(rt.cfg, held, nil, nil, app.WorkerValidator, nil, worker.NewSessions(), nil, app.Readiness, nil, nil, rt.logger)
 				return srv, nil, err
@@ -387,9 +403,9 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			},
 		},
 		"create": {
-			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
 				rt.cfg.ProducerStreamAddr = addr
-				srv, err := startProducerStreamServer(rt.cfg, held, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
+				srv, err := startProducerStreamServer(rt.cfg, held, nil, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
 				return nil, srv, err
 			},
 			use: func(t *testing.T, addr string) {
@@ -406,6 +422,24 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 					return
 				}
 				_, _ = session.Produce(context.Background(), producerclient.CreateRequest{Command: "render", Payload: []byte(`{}`)})
+			},
+		},
+		"publish": {
+			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
+				rt.cfg.ProducerStreamAddr = addr
+				messages := topicsapp.NewPublisher(pebblestore.NewPublisher(pebblestore.NewTopicStore(rt.dbs[0]), rt.taskShards...),
+					nil, limits.Limits{}, func() error { return nil }, time.Now)
+				srv, err := startProducerStreamServer(rt.cfg, held, heldMessages{messages, held.gate}, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
+				return nil, srv, err
+			},
+			use: func(t *testing.T, addr string) {
+				t.Helper()
+				send, err := publisherAt(context.Background(), t, addr, token)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = send(&producerv1.Publish{Topic: "orders", Payload: []byte(`{}`)})
 			},
 		},
 	} {

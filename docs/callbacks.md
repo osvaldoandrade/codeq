@@ -12,7 +12,8 @@ curl -X POST http://localhost:8080/v1/codeq/tasks \
   -d '{"command":"GENERATE_MASTER","payload":{"jobId":"j-123"},"webhook":"https://app.example.com/codeq"}'
 ```
 
-A [schedule](schedules.md) can name the `webhook` of its tasks too. The operator
+A [schedule](schedules.md) can name the `webhook` of its tasks too, and so can a
+message that is [published to a topic](subscriptions.md#publishing). The operator
 decides which destinations are allowed
 ([outbound policy](../deploy/config/README.md#outbound-policy-for-callbacks)), and
 a create with any other URL answers `400 invalid_request`.
@@ -61,6 +62,12 @@ with `GET /v1/codeq/tasks/{id}/result?waitSeconds=30`.
   has succeeded.
 
 A task that is deleted or purged has not ended, and sends nothing.
+
+A message that is published to a topic becomes a task for each
+[subscription](subscriptions.md), and every one of them sends an event of its own.
+`task.id` is `<messageId>:<subscription>` there, and `task.command` is
+`<topic>:<subscription>`. None of them is `task.expired`, because a message has no
+deadline.
 
 Later releases can add fields, and types of events. Ignore the ones you do not
 know.

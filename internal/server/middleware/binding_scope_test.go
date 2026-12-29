@@ -129,6 +129,10 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	topics := admin(RequireScope(auth.ScopeTopicsManage))
 	topics.PUT("/topics/:topicName", ok)
 	topics.DELETE("/topics/:topicName", ok)
+	topics.GET("/topics/:topicName/subscriptions", ok)
+	topics.PUT("/topics/:topicName/subscriptions/:name", ok)
+	topics.GET("/topics/:topicName/subscriptions/:name", ok)
+	topics.DELETE("/topics/:topicName/subscriptions/:name", QueueScopeToPurge(), ok)
 	return f
 }
 
@@ -177,6 +181,10 @@ var bindingRouteMatrix = []routeCase{
 	{http.MethodPut, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodGet, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodDelete, pathTopic, http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodGet, pathTopic + "/subscriptions", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodPut, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodGet, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
+	{http.MethodDelete, pathTopic + "/subscriptions/billing", http.StatusForbidden, http.StatusUnauthorized},
 }
 
 func TestBindingRouteAllowList(t *testing.T) {

@@ -155,20 +155,25 @@ func (w *auditWorld) fill() {
 
 // Routes of the administrative writes.
 const (
-	putTopicRoute       = "PUT /v1/codeq/admin/topics/:topicName"
-	deleteTopicRoute    = "DELETE /v1/codeq/admin/topics/:topicName"
-	putScheduleRoute    = "PUT /v1/codeq/admin/schedules/:name"
-	deleteScheduleRoute = "DELETE /v1/codeq/admin/schedules/:name"
-	runScheduleRoute    = "POST /v1/codeq/admin/schedules/:name/run"
-	requeueTaskRoute    = "POST /v1/codeq/admin/tasks/:id/requeue"
-	deleteTaskRoute     = "DELETE /v1/codeq/admin/tasks/:id"
-	pauseQueueRoute     = "POST /v1/codeq/admin/queues/:command/pause"
-	resumeQueueRoute    = "POST /v1/codeq/admin/queues/:command/resume"
-	purgeQueueRoute     = "POST /v1/codeq/admin/queues/:command/purge"
-	requeueDLQRoute     = "POST /v1/codeq/admin/queues/:command/dlq/requeue"
-	cleanupRoute        = "POST /v1/codeq/admin/tasks/cleanup"
-	cancelTaskRoute     = "POST /v1/codeq/tasks/:id/cancel"
-	redeliverRoute      = "POST /v1/codeq/admin/callbacks/:id/redeliver"
+	putTopicRoute           = "PUT /v1/codeq/admin/topics/:topicName"
+	deleteTopicRoute        = "DELETE /v1/codeq/admin/topics/:topicName"
+	putSubscriptionRoute    = "PUT /v1/codeq/admin/topics/:topicName/subscriptions/:name"
+	deleteSubscriptionRoute = "DELETE /v1/codeq/admin/topics/:topicName/subscriptions/:name"
+	putScheduleRoute        = "PUT /v1/codeq/admin/schedules/:name"
+	deleteScheduleRoute     = "DELETE /v1/codeq/admin/schedules/:name"
+	runScheduleRoute        = "POST /v1/codeq/admin/schedules/:name/run"
+	requeueTaskRoute        = "POST /v1/codeq/admin/tasks/:id/requeue"
+	deleteTaskRoute         = "DELETE /v1/codeq/admin/tasks/:id"
+	pauseQueueRoute         = "POST /v1/codeq/admin/queues/:command/pause"
+	resumeQueueRoute        = "POST /v1/codeq/admin/queues/:command/resume"
+	purgeQueueRoute         = "POST /v1/codeq/admin/queues/:command/purge"
+	requeueDLQRoute         = "POST /v1/codeq/admin/queues/:command/dlq/requeue"
+	cleanupRoute            = "POST /v1/codeq/admin/tasks/cleanup"
+	cancelTaskRoute         = "POST /v1/codeq/tasks/:id/cancel"
+	redeliverRoute          = "POST /v1/codeq/admin/callbacks/:id/redeliver"
+
+	// No administrative one: a publish leaves no record, whoever sends it.
+	publishRoute = "POST /v1/codeq/topics/:topicName/publish"
 )
 
 // clusterWrites are the ones about the cluster. An administrator of a tenant
@@ -204,6 +209,8 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 	refusal := func(action audit.Action, target, code string, detail map[string]any) audit.Record {
 		return audit.Record{Action: action, Target: target, Outcome: audit.Refused, Code: code, Detail: detail}
 	}
+	ledger := topic + "billing/subscriptions/ledger"
+	message := map[string]any{keyPayload: map[string]any{"secret": auditSecret}, keyMetadata: map[string]string{"note": auditSecret}, keyWebhook: w.webhook}
 	return []auditStep{
 		// The server's own sweep takes the same task half a minute after the
 		// start, so this comes first.
@@ -216,6 +223,20 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 		{putTopicRoute, topic + "billing", topicBody(30), http.StatusOK, audit.Record{Action: audit.TopicUpsert, Target: "billing", VersionBefore: 1, VersionAfter: 2}},
 		{putTopicRoute, topic + "Not_A_Topic", topicBody(20), http.StatusUnprocessableEntity, refusal(audit.TopicUpsert, "Not_A_Topic", "validation_failed", nil)},
 		{putTopicRoute, topic + "billing", json.RawMessage(`[1]`), http.StatusBadRequest, audit.Record{}},
+
+		{putSubscriptionRoute, ledger, topicBody(20), http.StatusCreated, audit.Record{Action: audit.SubscriptionUpsert, Target: "billing:ledger", VersionAfter: 1}},
+		{putSubscriptionRoute, ledger, topicBody(20), http.StatusOK, audit.Record{}},
+		{putSubscriptionRoute, ledger, topicBody(30), http.StatusOK, audit.Record{Action: audit.SubscriptionUpsert, Target: "billing:ledger", VersionBefore: 1, VersionAfter: 2}},
+		{putSubscriptionRoute, topic + "billing/subscriptions/Not_A_Name", topicBody(20), http.StatusUnprocessableEntity, refusal(audit.SubscriptionUpsert, "billing:Not_A_Name", "validation_failed", nil)},
+		{putSubscriptionRoute, topic + "shipping/subscriptions/ledger", topicBody(20), http.StatusNotFound, refusal(audit.SubscriptionUpsert, "shipping:ledger", "not_found", nil)},
+		{putSubscriptionRoute, ledger, json.RawMessage(`[1]`), http.StatusBadRequest, audit.Record{}},
+		{deleteTopicRoute, topic + "billing" + removal, nil, http.StatusConflict, refusal(audit.TopicDelete, "billing", "topic_in_use", nil)},
+		{publishRoute, publishPath("billing"), message, http.StatusAccepted, audit.Record{}},
+		{deleteSubscriptionRoute, ledger + removal, nil, http.StatusConflict, refusal(audit.SubscriptionDelete, "billing:ledger", "subscription_in_use", map[string]any{"purged": 0})},
+		{deleteSubscriptionRoute, ledger + removal + "&purge=true", nil, http.StatusNoContent, audit.Record{Action: audit.SubscriptionDelete, Target: "billing:ledger", VersionBefore: 2, Detail: map[string]any{"purged": 1}}},
+		{deleteSubscriptionRoute, ledger + removal + "&purge=true", nil, http.StatusNoContent, audit.Record{}},
+		{deleteSubscriptionRoute, ledger, nil, http.StatusBadRequest, audit.Record{}},
+
 		{deleteTopicRoute, topic + "billing" + removal, nil, http.StatusNoContent, audit.Record{Action: audit.TopicDelete, Target: "billing", VersionBefore: 2}},
 		{deleteTopicRoute, topic + "billing" + removal, nil, http.StatusNoContent, audit.Record{}},
 

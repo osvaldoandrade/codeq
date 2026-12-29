@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -35,9 +36,39 @@ type Created struct {
 	Err  error
 }
 
-// This file holds what whoever takes a create tells storage about its values.
-// The policy of the queue is decided there, together with the write: only then
-// does the node know that it leads and holds the latest policy.
+// This file holds what whoever takes a create checks of its values, and what it
+// tells storage about them. The policy of the queue is decided there, together
+// with the write: only then does the node know that it leads and holds the latest
+// policy.
+
+var (
+	// ErrInvalidWebhook refuses a webhook that the server could not call.
+	ErrInvalidWebhook = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
+	// ErrInvalidMaxDeferrals refuses a negative bound of the deferrals.
+	ErrInvalidMaxDeferrals = domain.ErrInvalidRequest.Withf("invalid 'maxDeferrals' (must be >= 0; 0 means the default of the server)")
+)
+
+// CheckWebhook requires that the webhook of a new task is an absolute http(s)
+// URL. An empty one means that the task has none.
+func CheckWebhook(webhook string) error {
+	if webhook == "" {
+		return nil
+	}
+	u, err := url.Parse(webhook)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ErrInvalidWebhook
+	}
+	return nil
+}
+
+// CheckRequested refuses a bound of the deferrals or metadata that no new task may
+// have.
+func CheckRequested(maxDeferrals int, metadata map[string]string) error {
+	if maxDeferrals < 0 {
+		return ErrInvalidMaxDeferrals
+	}
+	return domain.ValidateMetadata(metadata)
+}
 
 type (
 	serverAttemptsKey   struct{}

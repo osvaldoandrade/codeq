@@ -127,6 +127,16 @@ type Task struct {
 	// DeadLetter says which task this one was made of. It is absent on a task
 	// that a producer or a schedule created.
 	DeadLetter *DeadLetter `json:"deadLetter,omitempty"`
+	// MessageID and Subscription are there on the copy of a message that was
+	// published to a topic (ADR 0025): the ID of the message, and the name of the
+	// subscription the copy is for.
+	MessageID    string `json:"messageId,omitempty"`
+	Subscription string `json:"subscription,omitempty"`
+	// Recipients names every subscription the message was for. The copies of one
+	// inner list were stored together, and the lists one after the other. A
+	// repeated publish finds in it what is left to do. A claim returns the task
+	// without it.
+	Recipients [][]string `json:"recipients,omitempty"`
 	// AttemptLog holds the last attempts that ended, the oldest first. It
 	// survives a requeue from the dead-letter queue. A claim returns the task
 	// without it.
