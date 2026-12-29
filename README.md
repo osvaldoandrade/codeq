@@ -1109,7 +1109,7 @@ The module has a client for each side of a queue:
 |---|---|
 | `pkg/producerclient` | creates tasks, waits for their results and cancels them |
 | `pkg/workerclient` | claims tasks and runs your function for each of them |
-| `pkg/adminclient` | administers a server: topics, schedules, queues, dead letters, the audit trail, the members of a cluster and backups |
+| `pkg/adminclient` | administers a server: topics, schedules, queues, dead letters, callbacks, the audit trail, the members of a cluster and backups |
 
 ```bash
 go get github.com/osvaldoandrade/codeq/pkg/producerclient \
