@@ -263,14 +263,18 @@ func (c *memberCluster) giveLead(group int, to *versionNode, among ...*versionNo
 }
 
 // trail returns the audit records that a node has, the oldest first, once the
-// newest is one of an action on a target.
-func (c *memberCluster) trail(on *versionNode, action audit.Action, target string) []audit.Record {
+// newest is one of an action on a target with a given outcome.
+func (c *memberCluster) trail(on *versionNode, action audit.Action, target string, outcome audit.Outcome) []audit.Record {
 	c.t.Helper()
 	var page audit.Page
 	wait.Until(c.t, 20*time.Second, fmt.Sprintf("the record of %s %s on %s", action, target, on.id), func() bool {
 		page = audit.Page{}
 		status, _ := c.operate(on, http.MethodGet, pathAudit+"?limit=500", nil, &page)
-		return status == http.StatusOK && len(page.Records) > 0 && page.Records[0].Action == action && page.Records[0].Target == target
+		if status != http.StatusOK || len(page.Records) == 0 {
+			return false
+		}
+		newest := page.Records[0]
+		return newest.Action == action && newest.Target == target && newest.Outcome == outcome
 	})
 	expectDocumentedFacts(c.t, page.Records)
 	for _, r := range page.Records {
@@ -351,8 +355,12 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 			l.expectKept(t, c.leaderOf(0, c.nodes...))
 
 			// Each change has left one record, on whichever node it has ended. Only a
-			// transfer was asked for as often as an election got in its way.
-			trail := c.trail(two, audit.ClusterMemberRemove, four.id)
+			// transfer was asked for as often as an election got in its way. The removal
+			// was asked for again when a voter was too slow for it. Such an attempt has a
+			// record of its own, as refused, or as partial once it has changed a group.
+			trail := slices.DeleteFunc(c.trail(two, audit.ClusterMemberRemove, four.id, audit.Succeeded), func(r audit.Record) bool {
+				return r.Action == audit.ClusterMemberRemove && r.Target == four.id && r.Outcome != audit.Succeeded
+			})
 			added, transferred, removed := trail[0], trail[1:len(trail)-1], trail[len(trail)-1]
 			if want := "node-4 succeeded map[groups:2 raftAddr:" + memberOf(four).RaftAddr + "]"; added.Action != audit.ClusterMemberAdd || did(added) != want {
 				t.Errorf("the trail begins with %+v, want %s", added, want)
@@ -430,7 +438,7 @@ func TestARemovalLeavesAQuorum(t *testing.T) {
 	c.expectMembers(one, one)
 	refused(one, one.id, "?force=true", "node-1 is the only voter")
 	c.waitWrites()
-	trail := c.trail(one, audit.ClusterMemberRemove, one.id)
+	trail := c.trail(one, audit.ClusterMemberRemove, one.id, audit.Refused)
 	if last := trail[len(trail)-1]; did(last) != "node-1 refused map[force:true] quorum_at_risk" {
 		t.Errorf("the refusal has left %+v", last)
 	}
@@ -541,17 +549,16 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 			l := startWorkload(t, c.nodes...)
 			late := holdStep(leads, tc.step)
 			path, body := request(tc.first)
-			answer := c.stopBefore(late, func() {
+			ended := c.stopBefore(late, func() {
 				c.giveLead(0, decides, c.nodes...)
 				c.giveLead(1, leads, c.nodes...)
-			}, func() int {
-				status, _ := rawJSON(l.client, tc.first, asked.server.URL+path, body)
-				return status
+			}, func() (int, string) {
+				return rawJSON(l.client, tc.first, asked.server.URL+path, body)
 			})
 			decides.server.CloseClientConnections()
 			decides.stop()
-			if status := <-answer; status < http.StatusInternalServerError {
-				t.Fatalf("the change has ended with %d", status)
+			if last := <-ended; last.status < http.StatusInternalServerError {
+				t.Fatalf("the change has ended with %d %s", last.status, last.answer)
 			}
 
 			// It votes in one group of two, and that is enough to serve.
@@ -574,20 +581,31 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 	}
 }
 
+// changeEnd is how a request for a change was answered.
+type changeEnd struct {
+	status int
+	answer string
+}
+
 // stopBefore asks for a change until it gets to a late step. arrange brings the
 // leads to where they have to be, and is repeated when an election has moved one.
-func (c *memberCluster) stopBefore(late *lateStep, arrange func(), ask func() int) (answer chan int) {
+// A change that was refused because a voter was too slow is asked for again too.
+func (c *memberCluster) stopBefore(late *lateStep, arrange func(), ask func() (status int, answer string)) (ended chan changeEnd) {
 	c.t.Helper()
-	answer = make(chan int, 1)
-	for {
+	ended = make(chan changeEnd, 1)
+	for deadline := time.Now().Add(2 * time.Minute); ; {
 		arrange()
-		go func() { answer <- ask() }()
+		go func() {
+			status, answer := ask()
+			ended <- changeEnd{status, answer}
+		}()
 		select {
 		case <-late.arrived:
-			return answer
-		case status := <-answer:
-			if status != http.StatusServiceUnavailable {
-				c.t.Fatalf("the change has ended with %d before the second group", status)
+			return ended
+		case last := <-ended:
+			again := last.status == http.StatusServiceUnavailable || tooSlow(last.status, last.answer)
+			if !again || time.Now().After(deadline) {
+				c.t.Fatalf("the change has ended with %d %s before the second group", last.status, last.answer)
 			}
 		case <-time.After(60 * time.Second):
 			c.t.Fatal("the change does not get to the second group")
