@@ -272,9 +272,10 @@ only the statuses and codes that its handler, or a middleware before it, can ans
 reads from the release tag (`git fetch --tags`). An addition passes, and so does a
 higher limit, also in an answer: the document tells clients to expect both. A change
 that breaks a client fails, such as a route or a field that is gone, a new required
-field, or a value that the server no longer takes. Take it back, or announce it in a
-`breaking` or `removed` [fragment](#changelog) that names the operation as the check
-prints it, like `GET /v1/codeq/admin/queues`.
+field, or a value that the server no longer takes. Take it back, and
+[deprecate](#deprecating-something) what is in the way. In a major release, announce it
+in a `breaking` or `removed` [fragment](#changelog) that names the operation as the
+check prints it, like `GET /v1/codeq/admin/queues`.
 
 [oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and
 `internal/tools/changelog/api.go` has those that codeQ judges in another way. The
@@ -449,8 +450,9 @@ the changelog.
 - A `breaking` or `removed` fragment about the HTTP API names the operation, like
   `GET /v1/codeq/admin/queues`. `make api-check` looks for that name.
 - A change that breaks what [docs/compatibility.md](docs/compatibility.md) covers
-  waits for a major release. Until then a `deprecated` fragment announces it. The
-  pull request that makes the change has a `breaking` or `removed` fragment.
+  waits for a major release, and until then a `deprecated` fragment
+  [announces it](#deprecating-something). The pull request that makes the change has a
+  `breaking` or `removed` fragment.
 - What else a later release changes for its users, such as the version of
   Kubernetes that it needs, is announced one release ahead with an `upcoming`
   fragment.
@@ -458,13 +460,37 @@ the changelog.
 `make changelog-check` validates the fragments and is part of `make ci`.
 [`changelog.d/README.md`](changelog.d/README.md) has the details.
 
+### Deprecating something
+
+What [docs/compatibility.md](docs/compatibility.md#how-something-goes-away) covers goes
+away only in a major release, and only after a minor release has called it deprecated.
+Until then it works as before. The pull request that deprecates something says since
+which release, and what to use instead, where whoever uses the thing sees it:
+
+| What goes away | Where it says so |
+| --- | --- |
+| An operation, a parameter or a field of the HTTP API | `deprecated: true` in the document, and `Deprecated: since v1.3.0, use ...` in its description. Each answer of the operation has the headers `Deprecation` and `Link` |
+| A name of a package under `pkg/` | `// Deprecated: since v1.3.0, use ...` as the last paragraph of its comment |
+| A message or a field of a stream | `deprecated = true` in the `.proto` file, and the same sentence in its comment |
+| A setting | `Config.Deprecations` in `pkg/config/deprecations.go` returns it. The server and `codeq-server --validate` warn of it then |
+| A command or a flag of `codeq` | The command prints a warning on the standard error, and the help says it too |
+
+It also adds a fragment `deprecated-<issue>-<slug>.md` with the name in backticks, as
+somebody would look for it: `GET /v1/codeq/admin/queues`, `priority` or
+`producerclient.Client.Produce`.
+
+`TestWhatIsDeprecatedIsAnnounced` in `internal/tools/changelog` fails for a Go name and
+for a part of the OpenAPI document that lacks one of the two. Nothing checks the other
+three.
+
 ### PR Review Criteria
 
 - Code compiles and tests pass
 - Changes are focused and scoped
 - Code follows style guidelines
 - Documentation is updated
-- No breaking changes (or clearly documented)
+- Nothing breaks that [docs/compatibility.md](docs/compatibility.md) covers, except in a
+  major release
 - Commit history is clean
 
 ### CI/CD Checks
