@@ -99,7 +99,8 @@ func (r *rows[T]) page(entries []T, next string, last bool) error {
 	if err := r.table.flush(); err != nil || !last || next == "" {
 		return err
 	}
-	_, err := fmt.Fprintf(r.conn.stderr, "There is more. Go on with --cursor %s\n", shellQuote(printable(next)))
+	// The server gives a cursor whenever a page is full, also when nothing is left.
+	_, err := fmt.Fprintf(r.conn.stderr, "There can be more. Go on with --cursor %s\n", shellQuote(printable(next)))
 	return err
 }
 

@@ -244,7 +244,7 @@ $ codeq task list render_video --state inProgress --metadata kind=invoice --meta
 + 200 {"tasks":[{"id":"4ba7c340-fc2a-4aa5-90f3-f56cd4edac61","command":"render_video","payload":"{}","status":"IN_PROGRESS","lastKnownLocation":"INPROG_SET","workerId":"renderer-7f9c4d5b6-x2x9k","leaseUntil":"2026-12-25T10:07:01Z","attempts":1,"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T10:00:00.4Z","updatedAt":"2026-12-25T10:00:00.4Z"}],"nextCursor":"Y29kZXE+/x=="}
 1 ID                                    ATTEMPTS  LEASE UNTIL           WORKER
 1 4ba7c340-fc2a-4aa5-90f3-f56cd4edac61  1         2026-12-25T10:07:01Z  renderer-7f9c4d5b6-x2x9k
-2 There is more. Go on with --cursor Y29kZXE+/x==
+2 There can be more. Go on with --cursor Y29kZXE+/x==
 = 0
 
 $ codeq task list render_video --state failed --limit 1 --cursor 'Y29kZXE+/x=='
@@ -518,7 +518,7 @@ $ codeq queue list --all-tenants --limit 2
 1 TENANT    QUEUE         READY  DELAYED  IN PROGRESS  DLQ  PAUSED
 1 acme      render_video  112    3        20           1    -
 1 umbrella  render_video  0      0        0            4    -
-2 There is more. Go on with --cursor q2
+2 There can be more. Go on with --cursor q2
 = 0
 
 $ codeq queue stats render_video
@@ -754,7 +754,7 @@ $ codeq callback list --limit 1 --cursor eyJwIjoiMCJ9
 + 200 {"callbacks":[{"id":"evt-1d07a3be8469f2c5-order-7","type":"task.failed","state":"failed","taskId":"order-7","command":"render_video","webhook":"https://other.example.com/results","occurredAt":"2026-12-25T10:00:21.4Z","attempts":1,"lastAttemptAt":"2026-12-25T10:00:21.6Z","lastError":"destination not allowed: 10.0.0.7 is a private address"}],"nextCursor":"eyJwIjoiMSJ9"}
 1 CALLBACK                      LAST ATTEMPT
 1 evt-1d07a3be8469f2c5-order-7  2026-12-25T10:00:21Z destination not allowed: 10.0.0.7 is a private address
-2 There is more. Go on with --cursor eyJwIjoiMSJ9
+2 There can be more. Go on with --cursor eyJwIjoiMSJ9
 = 0
 
 $ codeq callback redeliver evt-1d07a3be8469f2c5-order-7
@@ -792,7 +792,7 @@ $ codeq topic list --limit 1 --cursor Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUub3JkZXJz
 + 200 {"topics":[{"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[1,3,5],"maxAttempts":5,"deadLetterTopicRef":""},"version":4,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T11:00:00Z"}],"nextCursor":"Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUucmVuZGVyX3ZpZGVv"}
 1 TOPIC         VERSION  ATTEMPTS  PRIORITIES  UPDATED
 1 render_video  4        5         1,3,5       2026-12-25T11:00:00Z
-2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUucmVuZGVyX3ZpZGVv
+2 There can be more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWNzL2FjbWUucmVuZGVyX3ZpZGVv
 = 0
 
 $ codeq topic get render_video
@@ -924,7 +924,7 @@ $ codeq topic subscription list orders --limit 1 --cursor Y29kZXEvYWRtaW4vdG9waW
 + 200 {"subscriptions":[{"tenantId":"acme","topicName":"orders","name":"billing","command":"orders:billing","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:01Z"}],"nextCursor":"Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczpiaWxsaW5n"}
 1 SUBSCRIPTION  QUEUE           VERSION  ATTEMPTS  FILTER
 1 billing       orders:billing  2        3         -
-2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczpiaWxsaW5n
+2 There can be more. Go on with --cursor Y29kZXEvYWRtaW4vdG9waWMtc3Vic2NyaXB0aW9ucy9hY21lLm9yZGVyczpiaWxsaW5n
 = 0
 
 $ codeq topic subscription get orders billing
@@ -1038,7 +1038,7 @@ $ codeq schedule list --limit 1 --cursor Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUuaW5
 + 200 {"schedules":[{"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"SYNC"},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}],"nextCursor":"Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUubmlnaHRseQ"}
 1 SCHEDULE  QUEUE  NEXT RUN              CRON
 1 nightly   SYNC   2026-12-26T06:00:00Z  0 3 * * *
-2 There is more. Go on with --cursor Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUubmlnaHRseQ
+2 There can be more. Go on with --cursor Y29kZXEvYWRtaW4vc2NoZWR1bGVzL2FjbWUubmlnaHRseQ
 = 0
 
 $ codeq schedule get nightly
@@ -1327,7 +1327,7 @@ $ codeq audit list --since 2026-12-24T00:00:00Z --until 2026-12-25T00:00:00+01:0
 + 200 {"records":[{"id":"5b1c7f0a-5c0e-4a53-a1a2-8f3f0d8b7d10","at":"2026-12-24T10:05:12.4Z","tenantId":"acme","actor":"ops@acme.example","action":"queue.pause","target":"render_video","requestId":"9f86d081884c7d659a2feaa0c55ad015","outcome":"succeeded","detail":{"reason":"the GPU nodes are down"}}],"nextCursor":"a2"}
 1 TENANT  TIME                  ACTION       OUTCOME    ACTOR             TARGET
 1 acme    2026-12-24T10:05:12Z  queue.pause  succeeded  ops@acme.example  render_video
-2 There is more. Go on with --cursor a2
+2 There can be more. Go on with --cursor a2
 = 0
 
 # ------------------------------------------------------------------------------------------------
