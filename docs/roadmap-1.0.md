@@ -123,6 +123,8 @@ What it takes to run a cluster in production.
 
 ## v0.9.0: fan-out, clients and console
 
+Released: [v0.9.0](https://github.com/osvaldoandrade/codeq/releases/tag/v0.9.0).
+
 Tracking issue: #807.
 
 The larger features, built on the contract of the earlier releases.

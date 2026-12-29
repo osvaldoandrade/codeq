@@ -9,17 +9,7 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
-## [0.9.0-rc.1] - 2026-12-29
-
-This is the first candidate of v0.9.0. One repair is still to come before v0.9.0. The
-new Go clients, `pkg/producerclient` and `pkg/workerclient`, need about half as much
-processor time again for a task as those of v0.8.0, and nearly twice as much when claims
-and creates travel in batches. Where a client and the server share four processors, 6 to
-9 % fewer tasks are completed per second, and 16 to 23 % fewer with batches. The server
-needs no more than before.
-
-v0.9.0 closes the cluster version 4. Until then what that version means can still
-change, so do not use this candidate for data that you want to keep.
+## [0.9.0] - 2026-12-29
 
 ### Breaking changes
 
@@ -131,6 +121,94 @@ change, so do not use this candidate for data that you want to keep.
   always means that the token is missing or not valid. If your worker gets a new token
   after a `401`, see to it that it reports a `403` as an error: a new token of the same
   kind does not help ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
+- A result callback follows only the redirects `307` and `308`. After a `301`, `302`
+  or `303` the server used to send a `GET` without a body to the new URL and to count
+  its `2xx` as a delivery. Such an answer is now a failed attempt: name the final URL
+  as the `webhook`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- **Upgrade your servers first, and then build your programs with the Go clients of this
+  release.** On the gRPC streams the clients use the names of v0.9.0, which an older server
+  does not know. Over HTTP they work with v0.8.0 as well. Programs that were built with
+  v0.8.0 go on working with a server of this release
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `Run` of `pkg/workerclient` goes on until its context ends, and returns `nil` then, not
+  `context.Canceled`. When the connection breaks or its node stops, it connects again and
+  reports the tasks in hand there, where it used to return. It returns an error only when
+  the server refuses the token or a setting for good. If your program calls `Run` in a loop,
+  let the loop end once `ctx.Err() != nil`. A client has one `Run` at a time and refuses a
+  second one ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- When its context ends, `Run` takes no more tasks and waits up to 25 seconds for the
+  handlers, whose contexts used to end at once. What is not done by then goes back to the
+  queue. If something kills your program less than 30 seconds after it has told it to stop,
+  set `Config.DrainTimeout` ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- The worker client renews the leases of its tasks. **The token of a worker needs the scope
+  `codeq:heartbeat` for that, and `codeq:nack` to give a task back unused**, for which
+  `Abandon` needed `codeq:abandon`. A handler that hangs keeps its task, so give the work in
+  it a time limit ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- Without a `WorkerID` the worker client makes a name of the host and a random part. Before,
+  the server took the subject of the token. A `WorkerID` has 1 to 255 printable ASCII
+  characters and no space at either end
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- What a handler does wrong has other consequences in the worker client. The empty
+  `workerclient.Result{}` completed the task, and now gives it back as `NackWithBackoff`
+  does. So does a panic, which ended the program; it is in the log with its stack. A result
+  that is no JSON object, or larger than the server takes, now fails the task at once,
+  because the next delivery would do the work for the same end
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- A server whose Raft port listens without TLS on an address that other machines can
+  reach does not start, as v0.8.0 announced. Such an address is a wildcard like
+  `:7000`, the address of an interface, or a name other than `localhost`. The server
+  ends with status 1 before it opens its data directory, and says which address it
+  is:
+
+  ```
+  [ERROR] invalid configuration:
+  [ERROR] raft.allowInsecure is not true, and Raft would listen without TLS at raft.bindAddr ":7000", which is off loopback: nothing encrypts what it replicates there, and nothing identifies a peer. Give the nodes certificates (tls.raft, see docs/security/transport.md), or set raft.allowInsecure: true where something else protects the port
+  ```
+
+  A server without Raft is not concerned. Neither is a node whose `raft.bindAddr` is
+  on loopback, or whose `tls.raft.mode` is `permissive` or `strict`. To see before the
+  upgrade whether a node is concerned, look for `codeq_raft_plaintext` in its log:
+  v0.8.0 writes that warning at every start of such a node. Or run
+  `codeq-server --validate` of v0.9.0 with the configuration of the node. It prints
+  the second line above and exits with status 1, and starts nothing.
+
+  Then do one of these on every node before you upgrade. v0.8.0 knows both:
+  - give the nodes certificates
+    ([how, in a cluster that runs](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/transport.md#move-a-running-cluster-to-tls));
+  - or, if something else protects the port, such as a service mesh or a network of
+    its own, set `raft.allowInsecure: true` (`RAFT_ALLOW_INSECURE=true`), which says
+    that plaintext is meant.
+
+  A Go program gets the error from `config.Config.Validate`, as a `*config.ValueError`
+  with the key `raft.allowInsecure`
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
+- In a rolling upgrade of a cluster that has neither certificates nor the setting, the
+  first node that gets v0.9.0 does not start: it ends at once with the error above,
+  and whatever starts it again gets the same. The nodes that still run v0.8.0 go on. A
+  cluster of three keeps its majority and serves with two nodes, and nothing was
+  written to the data directory of the third. Give that node the setting or the
+  certificates and start it again, or start v0.8.0 on it again; then change the other
+  nodes before you go on
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
+- The Helm chart refuses to install or upgrade a cluster (`replicaCount` 3 or 5) whose
+  values have neither `tls.raft.mode` nor `config.raft.allowInsecure: true`. Its nodes
+  listen on port 7000 of their pods, which every pod can reach. `helm upgrade` fails
+  with a message that names both values, and changes nothing, so a cluster that was
+  installed with the chart of v0.8.0 goes on as it is. Add one of the two to your
+  values and upgrade again;
+  [TLS in the README of the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#tls)
+  has both. The chart sees neither `RAFT_ALLOW_INSECURE` nor `TLS_RAFT_MODE` in
+  `extraEnv`: put them into the values. A release that keeps the chart of v0.8.0 and
+  only changes `image.tag` has no such check: its first new pod stays in
+  `CrashLoopBackOff`, with the error in its log, while the others serve.
+  `values-raft.yaml` and the values that `codeq install` writes for the sizes `medium`
+  and `large` now set `config.raft.allowInsecure: true`, with a comment that says what
+  has to protect the port then. A single node is not concerned
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
+- The server no longer logs `codeq_raft_plaintext`. Whatever watched the log for it has
+  nothing to find in v0.9.0
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
 
 ### Added
 
@@ -387,11 +465,6 @@ change, so do not use this candidate for data that you want to keep.
   after 20 minutes that a receiver is down. Load `deploy/observability/alerting-rules.yml`
   again to have it
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
-- A result callback follows only the redirects `307` and `308`. After a `301`, `302`
-  or `303` the server used to send a `GET` without a body to the new URL and to count
-  its `2xx` as a delivery. Such an answer is now a failed attempt: name the final URL
-  as the `webhook`
-  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - A node delivers at most 256 callbacks at the same time, and at most 64 to one host
   and port. A receiver that does not answer gets one at a time and does not hold
   back the callbacks to others
@@ -410,25 +483,6 @@ change, so do not use this candidate for data that you want to keep.
   routes answer `503 feature_unavailable`, and a node that restarts for the upgrade
   loses the callbacks it has not delivered, as before
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
-- **Upgrade your servers first, and then build your programs with the Go clients of this
-  release.** On the gRPC streams the clients use the names of v0.9.0, which an older server
-  does not know. Over HTTP they work with v0.8.0 as well. Programs that were built with
-  v0.8.0 go on working with a server of this release
-  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- `Run` of `pkg/workerclient` goes on until its context ends, and returns `nil` then, not
-  `context.Canceled`. When the connection breaks or its node stops, it connects again and
-  reports the tasks in hand there, where it used to return. It returns an error only when
-  the server refuses the token or a setting for good. If your program calls `Run` in a loop,
-  let the loop end once `ctx.Err() != nil`. A client has one `Run` at a time and refuses a
-  second one ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- When its context ends, `Run` takes no more tasks and waits up to 25 seconds for the
-  handlers, whose contexts used to end at once. What is not done by then goes back to the
-  queue. If something kills your program less than 30 seconds after it has told it to stop,
-  set `Config.DrainTimeout` ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- The worker client renews the leases of its tasks. **The token of a worker needs the scope
-  `codeq:heartbeat` for that, and `codeq:nack` to give a task back unused**, for which
-  `Abandon` needed `codeq:abandon`. A handler that hangs keeps its task, so give the work in
-  it a time limit ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
 - `LeaseSeconds` of the worker client no longer has to cover the longest task. It is how
   long it takes until another worker gets the tasks of one that is gone. With at least 60
   seconds, and at least 30 more than `shutdown.gracePeriodSeconds` of the server, a node
@@ -436,16 +490,6 @@ change, so do not use this candidate for data that you want to keep.
   next leader. If you raised the grace period for long tasks, you can lower it again
   ([how long a stop takes](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#how-long-a-stop-takes),
   [#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- Without a `WorkerID` the worker client makes a name of the host and a random part. Before,
-  the server took the subject of the token. A `WorkerID` has 1 to 255 printable ASCII
-  characters and no space at either end
-  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- What a handler does wrong has other consequences in the worker client. The empty
-  `workerclient.Result{}` completed the task, and now gives it back as `NackWithBackoff`
-  does. So does a panic, which ended the program; it is in the log with its stack. A result
-  that is no JSON object, or larger than the server takes, now fails the task at once,
-  because the next delivery would do the work for the same end
-  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
 - `codeq install`, the Compose files and the Helm chart open the gRPC streams: workers on
   port 9091 and producers on 9092. The server itself still opens a stream only when it has
   an address for it. With Compose, `CODEQ_WORKER_STREAM_PORT` and
@@ -579,6 +623,25 @@ change, so do not use this candidate for data that you want to keep.
   of thousands of lines a second into the log. The node waits between two tries now, up to a
   second, and writes one line for all of them
   ([#993](https://github.com/osvaldoandrade/codeq/issues/993)).
+- A leader whose process had stood still, while the others elected another leader,
+  could keep a write of its own that the cluster never agreed on, and its state
+  differed from that of the others from then on
+  ([#1007](https://github.com/osvaldoandrade/codeq/issues/1007)). hashicorp/raft
+  handles a heartbeat beside its main loop. The heartbeat of the new leader gave the
+  former one the new term before it knew that it led no more, the next write it was
+  handed went into its log under that term, and the entry of the new leader at that
+  place then passed for a copy of it. The first heartbeat of a term now goes through
+  the main loop, where a leader ends before it writes another entry. It took a process
+  that got no CPU for longer than an election, such as a container that is throttled or
+  a virtual machine that is frozen, and a write that waited for it when it ran again.
+  Every release with Raft had it.
+- A node that kept such an entry does not repair itself. It shows in what only that
+  node has: one ready task too many in what `GET /v1/codeq/admin/queues/{command}`
+  answers there, for good, or a task that no other node returns. If one node of a
+  cluster differs from the others in that way,
+  [replace it](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#replace-a-node):
+  remove it, start it empty and add it again
+  ([#1007](https://github.com/osvaldoandrade/codeq/issues/1007)).
 
 ### Announced for the next release
 

@@ -185,19 +185,3 @@ difference: a comment is no change, and a new field is one.
    ```
 4. The new commit needs green long tests and a green CI of its own, as every release
    does. Then cut it.
-
-## The first candidate of v0.9.0
-
-v0.9.0-rc.1 is the first release that goes through the steps below. They are tested with
-stand-ins, and only a real run shows that GitHub plays its part. Take this section out
-when they have worked.
-
-| What is new | When it does not work |
-|---|---|
-| Cut Release and the gate find the run of the long tests by its title. This can be seen earlier: the first nightly run on `main` that has the new workflow has to be called "Long tests". | They say that the long tests have not run, although they are green. Correct the `run-name` of `chaos-nightly.yml`. When the candidate cannot wait for a run with the right title, cut it with `urgent`, and the link of the green run as the reason. |
-| Cut Release pushes an annotated tag. With the token of a workflow it has pushed plain ones so far. | Cut Release fails at `tag`, and there is neither a tag nor a release. Push the tag yourself, which starts the Release workflow with the same checks: `git tag -a v0.9.0-rc.1 -m v0.9.0-rc.1 <commit>`, then `git push origin v0.9.0-rc.1`. |
-| The jobs `gate`, `draft` and `publish` read an annotated tag through the API of GitHub. | The job that fails names the tag. Nobody has got the release by then. Correct it on `main` and start the Release workflow there [for the same tag](../CONTRIBUTING.md#when-a-run-fails). |
-
-v0.9.0 itself is then the first final release that is put together from the sections of
-its candidates. Compare its section in `CHANGELOG.md` and in `UPGRADING.md` with theirs
-before you commit it.
