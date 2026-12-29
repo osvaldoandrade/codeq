@@ -25,9 +25,12 @@ const (
 	nothingBreaks      = "No incompatible changes."
 )
 
-// releaseHeading matches the heading of a CHANGELOG.md section and captures
-// its version: "## [0.5.16] - 2026-12-26".
-var releaseHeading = regexp.MustCompile(`^## \[([^\]]+)\]`)
+// The headings of a section, which capture its version: "## [0.5.16] - 2026-12-26"
+// in CHANGELOG.md and "## 0.5.16" in UPGRADING.md.
+var (
+	releaseHeading = regexp.MustCompile(`^## \[([^\]]+)\]`)
+	upgradeHeading = regexp.MustCompile(`^## (\S+)\s*$`)
+)
 
 // errNoFragments stops a release that would publish an empty section.
 var errNoFragments = errors.New(fragmentsDir + " has no fragments: there is nothing to release")
@@ -72,19 +75,17 @@ type document struct {
 }
 
 // release moves the fragments into a new section of CHANGELOG.md and of
-// UPGRADING.md, and gives the Helm chart the version of the release. Every
-// document is built, and opened for writing, before any is changed, and the
-// fragments are deleted last: a release that is refused, or that cannot write a
-// document, changes nothing.
+// UPGRADING.md, and gives the Helm chart the version of the release. A final
+// release also takes over the sections of its candidates. Every document is
+// built, and opened for writing, before any is changed, and the fragments are
+// deleted last: a release that is refused, or that cannot write a document,
+// changes nothing.
 func release(repo *os.Root, opts options, stdout io.Writer) error {
 	fragments, err := loadFragments(repo)
 	if err != nil {
 		return err
 	}
-	if len(fragments) == 0 {
-		return errNoFragments
-	}
-	documents, err := releaseDocuments(repo, opts, fragments)
+	documents, candidates, err := releaseDocuments(repo, opts, fragments)
 	if err != nil {
 		return err
 	}
@@ -97,40 +98,59 @@ func release(repo *os.Root, opts options, stdout io.Writer) error {
 		}
 	}
 	fmt.Fprintf(stdout, "%s and %s: added the section of %s (%s) from %s, now deleted\n",
-		changelogFile, upgradingFile, opts.version, opts.date, countFragments(len(fragments)))
+		changelogFile, upgradingFile, opts.version, opts.date, sourcesOf(candidates.versions, fragments))
+	printIntroductions(stdout, candidates.introductions)
 	fmt.Fprintf(stdout, "%s: the chart installs %s\n", chartFile, opts.version)
 	return nil
 }
 
 // releaseDocuments returns both documents with the section of the release
-// added, and the metadata of the chart with its version. It writes nothing.
-func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]document, error) {
-	changelog, err := readLines(repo, changelogFile)
+// added, and the metadata of the chart with its version. It writes nothing. It
+// also returns which candidates of the release are in that section.
+func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]document, *takenOver, error) {
+	changelog, candidates, err := withoutCandidates(repo, changelogLayout(), opts.version)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	upgrading, err := readLines(repo, upgradingFile)
+	upgrading, inUpgrading, err := withoutCandidates(repo, upgradingLayout(), opts.version)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	chart, err := readLines(repo, chartFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if changelog, err = addChangelogSection(changelog, opts.version, opts.date, fragments); err != nil {
-		return nil, err
+	if !slices.Equal(candidates.versions, inUpgrading.versions) {
+		return nil, nil, &differentCandidates{version: opts.version, changelog: candidates.versions, upgrading: inUpgrading.versions}
 	}
-	if upgrading, err = addUpgradeSection(upgrading, opts.version, fragments); err != nil {
-		return nil, err
+	if len(fragments) == 0 && len(candidates.versions) == 0 {
+		return nil, nil, errNoFragments
+	}
+	if changelog, err = addChangelogSection(changelog, opts.version, opts.date, slices.Concat(candidates.lists, fragments)); err != nil {
+		return nil, nil, err
+	}
+	if upgrading, err = addUpgradeSection(upgrading, opts.version, slices.Concat(inUpgrading.lists, fragments)); err != nil {
+		return nil, nil, err
 	}
 	if err = setChartVersion(chart, opts.version); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	candidates.introductions = slices.Concat(candidates.introductions, inUpgrading.introductions)
 	return []document{
 		{name: changelogFile, lines: changelog},
 		{name: upgradingFile, lines: upgrading},
 		{name: chartFile, lines: chart},
-	}, nil
+	}, candidates, nil
+}
+
+// withoutCandidates reads a document and takes the sections of the candidates of
+// a version out of it.
+func withoutCandidates(repo *os.Root, l layout, version string) ([]string, *takenOver, error) {
+	doc, err := readLines(repo, l.file)
+	if err != nil {
+		return nil, nil, err
+	}
+	return l.takeOver(doc, version)
 }
 
 // setChartVersion writes a version into the lines of a Chart.yaml: as the one
@@ -150,8 +170,12 @@ func setChartVersion(chart []string, version string) error {
 // one, below the title and the introduction. Only the categories that have
 // fragments get a subsection.
 func addChangelogSection(doc []string, version, date string, fragments []fragment) ([]string, error) {
-	if _, _, found := findRelease(doc, version); found {
-		return nil, &duplicateSection{file: changelogFile, version: version}
+	// A candidate comes before its final release, never after it.
+	final, _, _ := strings.Cut(version, candidateMark)
+	for _, written := range []string{version, final} {
+		if _, _, found := findRelease(doc, written); found {
+			return nil, &duplicateSection{file: changelogFile, version: written}
+		}
 	}
 	section := []string{"## [" + version + "] - " + date}
 	for _, c := range categories {
@@ -193,18 +217,12 @@ func addUpgradeSection(doc []string, version string, fragments []fragment) ([]st
 // doc[start] is its heading and doc[end] the heading of the release before
 // it, or the end of the document.
 func findRelease(doc []string, version string) (start, end int, found bool) {
-	start = slices.IndexFunc(doc, func(line string) bool {
-		match := releaseHeading.FindStringSubmatch(line)
-		return match != nil && match[1] == version
-	})
-	if start < 0 {
-		return 0, 0, false
+	for _, s := range spans(doc, releaseHeading) {
+		if s.version == version {
+			return s.start, s.end, true
+		}
 	}
-	end = len(doc)
-	if next := slices.IndexFunc(doc[start+1:], releaseHeading.MatchString); next >= 0 {
-		end = start + 1 + next
-	}
-	return start, end, true
+	return 0, 0, false
 }
 
 // insertSection puts section before doc[at], with exactly one blank line on

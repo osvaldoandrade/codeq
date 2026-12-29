@@ -18,9 +18,19 @@ func TestWrongCommandLine(t *testing.T) {
 		"an argument":        {[]string{commandCI, "--commit", testCommit, "now"}, `unexpected argument "now"`},
 		"no commit":          {[]string{commandCI}, `--commit is missing or malformed: ""`},
 		"a short commit":     {[]string{commandCI, "--commit", testCommit[:12]}, "--commit is missing or malformed"},
-		"a branch":           {[]string{commandImage, "--commit", testCommit, "--tag", "main"}, `--tag is missing or malformed: "main"`},
-		"no v":               {[]string{commandImage, "--commit", testCommit, "--tag", "1.2.3"}, "--tag is missing or malformed"},
-		"another suffix":     {[]string{commandImage, "--commit", testCommit, "--tag", "v1.2.3-beta.1"}, "--tag is missing or malformed"},
+		"no ref":             {[]string{commandLongTests, "--commit", testCommit}, `--ref is missing or malformed: ""`},
+		"a blank reason":     {[]string{commandLongTests, "--commit", testCommit, "--ref", "main", "--urgent", " "}, `--urgent is missing or malformed: " "`},
+		"a reason of two lines": {
+			[]string{commandLongTests, "--commit", testCommit, "--ref", "main", "--urgent", "a fix\nfor all"},
+			`--urgent is missing or malformed: "a fix\nfor all"`,
+		},
+		"not the tag of a release": {
+			[]string{commandLongTests, "--commit", testCommit, "--ref", "main", "--tag", "main"},
+			`--tag is missing or malformed: "main"`,
+		},
+		"a branch":       {[]string{commandImage, "--commit", testCommit, "--tag", "main"}, `--tag is missing or malformed: "main"`},
+		"no v":           {[]string{commandImage, "--commit", testCommit, "--tag", "1.2.3"}, "--tag is missing or malformed"},
+		"another suffix": {[]string{commandImage, "--commit", testCommit, "--tag", "v1.2.3-beta.1"}, "--tag is missing or malformed"},
 		"an image with a tag": {
 			[]string{commandImage, "--commit", testCommit, "--tag", testTag, "--image", testImage + ":1.2.3"},
 			"--image is missing or malformed",

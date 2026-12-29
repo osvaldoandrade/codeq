@@ -213,7 +213,7 @@ func TestDraftIsRefused(t *testing.T) {
 		reason string
 	}{
 		"the tag names another commit": {before: func(f *fakeGitHub) { f.tags[testTag] = oldCommit }, reason: "names commit " + oldCommit},
-		"there is no tag":              {before: func(f *fakeGitHub) { delete(f.tags, testTag) }, reason: "No commit found"},
+		"there is no tag":              {before: func(f *fakeGitHub) { delete(f.tags, testTag) }, reason: "the tag v1.2.3: "},
 		"no text":                      {notes: " \n", reason: "the text of the release on the standard input is empty"},
 		"no file":                      {files: map[string]string{}, reason: "there is no file in"},
 		"an empty file":                {files: map[string]string{"codeq-linux-amd64": ""}, reason: "codeq-linux-amd64 is empty"},
@@ -318,7 +318,7 @@ func TestPublicationIsRefused(t *testing.T) {
 	}{
 		"there is no draft": {func(f *fakeGitHub) { f.releases = nil }, "there is no release and no draft of v1.2.3"},
 		"the tag moved":     {func(f *fakeGitHub) { f.tags[testTag] = oldCommit }, "names commit " + oldCommit},
-		"the tag is gone":   {func(f *fakeGitHub) { delete(f.tags, testTag) }, "No commit found"},
+		"the tag is gone":   {func(f *fakeGitHub) { delete(f.tags, testTag) }, "the tag v1.2.3: "},
 		"the image is gone": {func(f *fakeGitHub) { delete(f.manifests, digestOf(indexOf(testCommit))) }, "MANIFEST_UNKNOWN"},
 		"the version has another image": {
 			func(f *fakeGitHub) { f.images["1.2.3"] = digestOf(indexOf(oldCommit)) },

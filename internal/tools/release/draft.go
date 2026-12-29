@@ -62,7 +62,7 @@ func draftRelease(ctx context.Context, env *environment, opts options) error {
 	if err != nil {
 		return err
 	}
-	if err := env.github.requireTag(ctx, opts.version.tag, opts.commit); err != nil {
+	if _, err := env.github.requireTag(ctx, opts.version.tag, opts.commit); err != nil {
 		return err
 	}
 	found, err := env.github.releaseOf(ctx, opts.version.tag)

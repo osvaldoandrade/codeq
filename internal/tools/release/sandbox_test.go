@@ -213,8 +213,10 @@ type outcome struct {
 	stderr string
 }
 
-// commandTimeout is far more than a script needs, on a busy machine too.
-const commandTimeout = time.Minute
+// commandTimeout ends a script that hangs. It is far more than one needs: in a new
+// checkout, whose programs macOS examines one by one, and on a machine that is busy
+// with other things, a script has taken more than a minute.
+const commandTimeout = 4 * time.Minute
 
 // run starts a command in the root of the sandbox. The command leads a process
 // group of its own, and the whole group is killed when the command has ended,

@@ -485,6 +485,10 @@ Ensure all checks pass before requesting review. A commit is released only when
 every job has succeeded on it, so no job of this workflow may be skipped or be
 allowed to fail.
 
+The **Chaos (nightly)** workflow runs what takes too long for a pull request, on
+`main` once a day and on any branch or tag when somebody starts it. A release needs
+it as well; see [The long tests](#the-long-tests).
+
 ### Cutting a release
 
 For maintainers. A release `x.y.z` is cut from `main`, and a fix for an older
@@ -497,24 +501,31 @@ minor release from its branch `release/x.y`:
    This adds the section of the release to `CHANGELOG.md` and to
    `UPGRADING.md`, deletes the fragments it used, and writes the version into
    `helm/codeq/Chart.yaml`.
-   For a minor release, also close its cluster version in the golden list of
+   For a minor release, and from 1.0.0 on for each of its candidates, also close
+   the cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
    Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
    nothing fails when it is wrong.
 2. Commit the result, open a pull request and merge it.
-3. Run the **Cut Release** workflow on that branch, with the version:
+3. Start [the long tests](#the-long-tests) on that commit, and leave the branch
+   there until they are green:
+   ````bash
+   gh workflow run chaos-nightly.yml --ref main
+   ````
+4. Run the **Cut Release** workflow on that branch, with the version:
    ````bash
    gh workflow run cut-release.yml --ref main -f version=x.y.z
    ````
-   It checks that `CHANGELOG.md` has the section and that CI is green on the
-   head of the branch, and waits for a run that has not ended. Then it pushes
-   the tag `vx.y.z` and starts the **Release** workflow. A tag that you push by
-   hand starts that workflow too, and has to pass the same checks.
+   It checks that `CHANGELOG.md` has the section and that the long tests and CI
+   are green on the head of the branch, and waits for a run of CI that has not
+   ended. Then it pushes the tag `vx.y.z`, an annotated one, and starts the
+   **Release** workflow. A tag that you push by hand starts that workflow too, and
+   has to pass the same checks.
 
-A branch has the workflows of the release it starts from, and those of v0.7.0 are
-older than this procedure: they do not ask for a green CI, and they make every
-final version the latest one. Before you release a fix from `release/0.7`,
-cherry-pick the pull request that closed
+A branch has the workflows of the release it starts from. Those of v0.8 do not ask
+for the long tests. Those of v0.7.0 are older than this procedure: they do not ask
+for a green CI either, and they make every final version the latest one. Before you
+release a fix from `release/0.7`, cherry-pick the pull request that closed
 [#800](https://github.com/osvaldoandrade/codeq/issues/800) into it.
 
 The Release workflow is one chain. A job starts only when those before it have
@@ -523,7 +534,7 @@ succeeded:
 | Job | What it does |
 | --- | --- |
 | `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
-| `gate` | Needs a run of CI on exactly this commit in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. |
+| `gate` | Needs a run of the long tests and one of CI on exactly this commit, in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. When the long tests have not, ends and says how to start them, unless the tag says why this release [cannot wait](#the-long-tests). |
 | `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. The OpenAPI document of the commit joins the binaries. |
 | `chart` | Packages the Helm chart with the version of the release. It is a file of the release from here on, like the binaries. |
 | `sbom` | Writes a bill of materials for each binary and for the image. |
@@ -534,6 +545,42 @@ succeeded:
 | `install` | Installs the new release with `install.sh`, on Linux and on macOS. |
 | `publish-chart` | Pushes the chart to the registry, as `charts/codeq`. |
 | `publish-npm` | Publishes the npm package; see [below](#the-npm-package). |
+
+#### The long tests
+
+They are the jobs of the **Chaos (nightly)** workflow
+([`docs/resilience.md`](docs/resilience.md) says what they do). Every version needs
+them, a release candidate and a fix release too: what they find are lost and
+repeated tasks, and a small change can cause those as well as a large one.
+
+- What counts is a run on exactly the commit of the release, with the default
+  times. The seed is free. The title of a run says whether it counts: "Long tests",
+  or "Long tests with other times". One that the clock has started counts as well.
+- `main` can go on while they run: push the commit as the branch `release/x.y`, and
+  start both workflows there. If it has gone on already, look for the run of Cut
+  Release that ended because of the missing tests: it keeps its commit, so repeat it
+  when they are green (`gh run rerun <run>`).
+- **They have failed.** Find out why first; the run names the scenario and the seed.
+  With a new seed each time, a run can also find a defect that is older than the last
+  change. What is wrong in the code is fixed: the release then has another commit, and
+  that needs a run of its own. Repeat the run that failed
+  (`gh run rerun <run> --failed`, which keeps the seed) only when codeQ is not the
+  cause: the runner was lost, a download failed, or the scenario failed with
+  `environment:`. A new run does not help, because with another seed it does not take
+  back what this one has found.
+- **The release cannot wait.** The fix of a security hole is public from the push on,
+  and every hour until the release helps the wrong people. Only for such a release,
+  say why it does not wait for the long tests; it still needs a green CI:
+  ````bash
+  gh workflow run cut-release.yml --ref main -f version=x.y.z -f urgent="a security fix"
+  ````
+  The reason goes into the message of the tag and into the summary of the release run.
+  Everybody can read it there, so it must not describe the hole. Start the long tests
+  on the tag right after the release (`gh workflow run chaos-nightly.yml --ref vx.y.z`);
+  what they find then is repaired in the next patch release. If they have failed on the
+  commit already, this release stops as well, so that somebody looks at it. When what
+  they found is no reason to hold the fix back, such as a defect that the last release
+  has too, repeat that run: the release goes on while it is running.
 
 #### When a run fails
 
@@ -552,6 +599,7 @@ published, and changes nothing about a release that is.
   `gh workflow run release.yml --ref main -f tag=vx.y.z`. It still builds the
   source of the tag. The signatures then name `refs/heads/main` in place of the
   tag, so say in the text of the release that this is the ref to verify it with.
+  For a fix release, do this on its branch `release/x.y`.
 - **`install`, `publish-chart` or `publish-npm` fails again.** The release is out
   by then. What is broken in it is fixed by the next patch release: a version is
   never published twice.
@@ -560,16 +608,32 @@ published, and changes nothing about a release that is.
 
 A release candidate is a version such as `x.y.z-rc.1`. It is published as a
 prerelease and does not become `latest`: the server image keeps that tag on
-the last final release, and the npm package is published under the dist-tag
-`next`. Like any version, it needs its own section in `CHANGELOG.md` before it
-is cut. `make changelog-release` moves the fragments into that section, so the
-section of the final release lists only what came after the candidate; #803
-decides how the two should share them.
+the last final release. npm gets no version while [its job](#the-npm-package) is
+turned off. Once it is on, a candidate goes there under the dist-tag `next`, and
+`npm install` without a version still takes the last final one.
+
+Like any version, a candidate needs its own section in `CHANGELOG.md` before it
+is cut. The first one uses up the fragments, and the section of the second one
+says what came after the first. `make changelog-release VERSION=x.y.z` then puts
+the sections of the candidates of `x.y.z` together in that of the final release,
+in `CHANGELOG.md` and in `UPGRADING.md`, so the final release needs no fragment
+of its own. Read the section before you commit it, and take out what repaired
+only a candidate. A few words that you wrote above the changes of a candidate are
+left out, and the command prints them.
+
+What 1.0.0 needs besides, and how far that is, is in
+[its checklist](docs/release-1.0-checklist.md). Go through it with each of its
+candidates.
 
 #### The npm package
 
 The job `publish-npm` runs only when the repository variable `PUBLISH_NPM` is
-`true`. A release is complete, and its run green, without it. To turn it on:
+`true`. It is not set today, so the job is skipped, for a candidate as for a final
+release. The run is green all the same, and npm keeps the versions it has.
+
+The job has never published a real release. Turn it on before a candidate rather
+than before a final release: whatever is wrong then is under `next`, where only
+those find it who ask for it. To turn it on:
 
 1. On npmjs.com, add a trusted publisher in the settings of the package
    `@osvaldoandrade/codeq`: GitHub Actions, the repository

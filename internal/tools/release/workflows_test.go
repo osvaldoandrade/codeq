@@ -20,7 +20,9 @@ type workflow struct {
 	path string
 	text string
 
+	RunName     string             `yaml:"run-name"`
 	On          yaml.Node          `yaml:"on"`
+	Env         map[string]string  `yaml:"env"`
 	Permissions *map[string]string `yaml:"permissions"`
 	Jobs        map[string]job     `yaml:"jobs"`
 	Runs        struct {
@@ -29,6 +31,7 @@ type workflow struct {
 }
 
 type job struct {
+	Name            string             `yaml:"name"`
 	If              string             `yaml:"if"`
 	Needs           names              `yaml:"needs"`
 	Permissions     *map[string]string `yaml:"permissions"`
@@ -37,6 +40,7 @@ type job struct {
 }
 
 type step struct {
+	If              string            `yaml:"if"`
 	Uses            string            `yaml:"uses"`
 	With            map[string]string `yaml:"with"`
 	Run             string            `yaml:"run"`
@@ -74,6 +78,36 @@ func (w workflow) triggers() []string {
 	}
 }
 
+// input is an input of a run that is started by hand.
+type input struct {
+	name  string
+	value string // the default one
+}
+
+// inputs returns the inputs of the workflow in their order.
+func (w workflow) inputs(t *testing.T) []input {
+	t.Helper()
+	var on struct {
+		ByHand struct {
+			Inputs yaml.Node `yaml:"inputs"`
+		} `yaml:"workflow_dispatch"`
+	}
+	if err := w.On.Decode(&on); err != nil {
+		t.Fatalf("%s: %v", w.path, err)
+	}
+	var all []input
+	for i := 0; i < len(on.ByHand.Inputs.Content); i += 2 {
+		var content struct {
+			Default string `yaml:"default"`
+		}
+		if err := on.ByHand.Inputs.Content[i+1].Decode(&content); err != nil {
+			t.Fatalf("%s: %v", w.path, err)
+		}
+		all = append(all, input{name: on.ByHand.Inputs.Content[i].Value, value: content.Default})
+	}
+	return all
+}
+
 // commandsOf returns the shell of the steps.
 func commandsOf(steps []step) string {
 	var all strings.Builder
@@ -81,6 +115,20 @@ func commandsOf(steps []step) string {
 		all.WriteString(s.Run + "\n")
 	}
 	return all.String()
+}
+
+// requiredCommands returns the shell that ran without a failure when every job of
+// the workflow had success. It fails the test for a job that can end otherwise.
+func (w workflow) requiredCommands(t *testing.T) string {
+	t.Helper()
+	var steps []step
+	for name, j := range w.Jobs {
+		if j.If != "" || j.ContinueOnError != nil {
+			t.Errorf("%s: the job %s can be skipped or may fail", w.path, name)
+		}
+		steps = append(steps, j.Steps...)
+	}
+	return commandsOf(slices.DeleteFunc(steps, func(s step) bool { return s.If != "" || s.ContinueOnError != nil }))
 }
 
 func readWorkflow(t *testing.T, elem ...string) workflow {
@@ -222,7 +270,6 @@ func TestReleaseIsMadeInOrder(t *testing.T) {
 	t.Parallel()
 	w := readWorkflow(t, workflowsDir, "release.yml")
 	requireContains(t, commandsOf(w.Jobs["plan"].Steps), "./internal/tools/changelog notes ")
-	requireContains(t, commandsOf(w.Jobs["gate"].Steps), "./internal/tools/release ci --commit ")
 
 	// What a job must not start without.
 	before := map[string][]string{
@@ -256,6 +303,60 @@ func TestReleaseIsMadeInOrder(t *testing.T) {
 			t.Errorf("there is no job %s", name)
 		}
 	}
+}
+
+// Both workflows ask for the results of the tests, before the tag is pushed and
+// before something is built from it. The long tests come first: without a result
+// of theirs it is of no use to wait for CI.
+func TestReleaseAsksForTheResultsOfTheTests(t *testing.T) {
+	t.Parallel()
+	const tool = "go run ./internal/tools/release "
+	cut, release := readWorkflow(t, workflowsDir, "cut-release.yml"), readWorkflow(t, workflowsDir, "release.yml")
+	for _, c := range []struct {
+		w       workflow
+		job     string
+		waiting string // a job that must not start without it
+		calls   []string
+	}{
+		{cut, "check", "tag", []string{
+			tool + `long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --urgent "$URGENT"`,
+			tool + `ci --commit "$GITHUB_SHA"`,
+		}},
+		{release, "gate", "binaries", []string{
+			tool + `long-tests --commit "$COMMIT" --ref "$TAG" --tag "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"`,
+			tool + `ci --commit "$COMMIT" --start "$TAG"`,
+		}},
+	} {
+		var calls []string
+		for _, s := range c.w.Jobs[c.job].Steps {
+			if strings.HasPrefix(s.Run, tool+"long-tests ") || strings.HasPrefix(s.Run, tool+"ci ") {
+				calls = append(calls, s.Run)
+			}
+			if s.If != "" {
+				t.Errorf("%s: a step of %s can be skipped: %s", c.w.path, c.job, s.If)
+			}
+		}
+		if !slices.Equal(calls, c.calls) {
+			t.Errorf("%s: the job %s runs %q, want %q", c.w.path, c.job, calls, c.calls)
+		}
+		if !slices.Contains(c.w.needed(c.waiting), c.job) {
+			t.Errorf("%s: the job %s does not wait for %s", c.w.path, c.waiting, c.job)
+		}
+	}
+}
+
+// The reason why a release does not wait for the long tests is checked before the
+// tag is pushed, and goes into its message. Nobody has to give one.
+func TestReasonOfAnUrgentReleaseGoesIntoTheTag(t *testing.T) {
+	t.Parallel()
+	w := readWorkflow(t, workflowsDir, "cut-release.yml")
+	if want := []input{{name: "version"}, {name: "urgent"}}; !slices.Equal(w.inputs(t), want) {
+		t.Errorf("the inputs are %v, want %v", w.inputs(t), want)
+	}
+	if got := w.Env["URGENT"]; got != "${{ inputs.urgent }}" {
+		t.Errorf("URGENT is %q", got)
+	}
+	requireContains(t, commandsOf(w.Jobs["tag"].Steps), `scripts/release/push-tag.sh "$TAG" "$URGENT"`+"\n")
 }
 
 // The gate lets a commit pass. The tag can move to another one while the release
@@ -316,19 +417,7 @@ func TestReleaseTakesNothingForGranted(t *testing.T) {
 // the end-to-end tests and the fault injection.
 func TestCIRunsTheWholeSuite(t *testing.T) {
 	t.Parallel()
-	w := readWorkflow(t, workflowsDir, "ci.yml")
-	var all strings.Builder
-	for name, j := range w.Jobs {
-		if j.If != "" || j.ContinueOnError != nil {
-			t.Errorf("the job %s can be skipped or may fail", name)
-		}
-		for _, s := range j.Steps {
-			if s.ContinueOnError == nil {
-				all.WriteString(s.Run + "\n")
-			}
-		}
-	}
-	commands := all.String()
+	commands := readWorkflow(t, workflowsDir, ciWorkflow).requiredCommands(t)
 
 	makefile, err := os.ReadFile(shipped.Path("Makefile"))
 	if err != nil {
@@ -365,5 +454,45 @@ func TestCIRunsTheWholeSuite(t *testing.T) {
 	}
 	if strings.Contains(commands, "-short") {
 		t.Error("CI leaves out the long tests")
+	}
+}
+
+// What CI leaves out because it takes hours runs in the workflow whose result a
+// release needs as well.
+func TestNightlyRunsTheLongTests(t *testing.T) {
+	t.Parallel()
+	commands := readWorkflow(t, workflowsDir, nightlyWorkflow).requiredCommands(t)
+	for _, target := range []string{"test-chaos-long"} {
+		if !regexp.MustCompile(`make ` + target + `[ \n]`).MatchString(commands) {
+			t.Errorf("%s does not run make %s", nightlyWorkflow, target)
+		}
+	}
+}
+
+// A run with shorter times is good for trying something out, and not for a
+// release. Only the title of a run tells them apart. The defaults are in the jobs
+// as well: a run that the clock starts has no inputs.
+func TestTitleSaysWhetherTheLongTestsHadTheirTime(t *testing.T) {
+	t.Parallel()
+	w := readWorkflow(t, workflowsDir, nightlyWorkflow)
+	var defaults []string
+	for _, in := range w.inputs(t) {
+		if in.name == "seed" {
+			continue // any seed will do
+		}
+		defaults = append(defaults, "(inputs."+in.name+" || '"+in.value+"') == '"+in.value+"'")
+		uses := regexp.MustCompile(`inputs\.`+in.name+`\b( \|\| '([^']*)')?`).FindAllStringSubmatch(w.text, -1)
+		if len(uses) < 2 {
+			t.Errorf("the input %s is not used in a job", in.name)
+		}
+		for _, use := range uses {
+			if use[2] != in.value {
+				t.Errorf("%q has another default than the input %s: %q", use[0], in.name, in.value)
+			}
+		}
+	}
+	want := "${{ " + strings.Join(defaults, " && ") + " && '" + wholeRun + "' || '" + wholeRun + " with other times' }}"
+	if len(defaults) == 0 || w.RunName != want {
+		t.Errorf("the title of a run is\n%s\nwant\n%s", w.RunName, want)
 	}
 }
