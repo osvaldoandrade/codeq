@@ -12,7 +12,9 @@ const (
 	topicPath  = topicsPath + "/{topicName}"
 )
 
-// Topic says how the server treats the queue with its name.
+// Topic says how the server treats the queue with its name. That name is the command of
+// the tasks in lower case. So only a command of at most 63 letters, digits and dashes can
+// have a topic: send-invoice can, and send_invoice cannot.
 type Topic struct {
 	ID       string      `json:"topicId"`
 	TenantID string      `json:"tenantId"`
