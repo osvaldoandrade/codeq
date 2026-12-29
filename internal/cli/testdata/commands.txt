@@ -128,6 +128,13 @@ $ codeq task create --event render_video --payload '{}'
 2 The server has not done it. The same command can succeed in 5s.
 = 1
 
+$ codeq task create --event render_video --payload '{}' --task-id order-7
+> POST /v1/codeq/tasks {"command":"render_video","payload":{},"taskId":"order-7"}
++ 308 https://codeq.example.com/v1/codeq/tasks
+2 [ERROR] --base-url: http://localhost:8080 answered 308 Permanent Redirect without an error of codeQ; the client does not follow the redirect to "https://codeq.example.com/v1/codeq/tasks"
+2 Set --base-url or CODEQ_BASE_URL to https://codeq.example.com.
+= 1
+
 $ codeq task get order-7
 > GET /v1/codeq/tasks/order-7
 + 200 {"id":"order-7","command":"render_video","payload":"{\"n\":12345678901234567890}","priority":5,"metadata":{"owner":"billing"},"progress":{"processed":3,"total":9007199254740993},"status":"IN_PROGRESS","workerId":"worker-3","leaseUntil":"2026-12-25T10:07:01Z","attempts":2,"attemptLog":[{"n":1,"workerId":"worker-7","claimedAt":"2026-12-25T10:00:00.2Z","endedAt":"2026-12-25T10:00:03.7Z","outcome":"nack","error":"no disk"}],"maxAttempts":5,"tenantId":"acme","createdAt":"2026-12-25T09:59:58.1Z","updatedAt":"2026-12-25T10:00:09.1Z"}

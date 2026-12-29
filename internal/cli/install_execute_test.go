@@ -63,14 +63,15 @@ func TestTheCommandsUseTheInstalledServer(t *testing.T) {
 
 	// The profile of another server is not lost, and the output says what makes one for this
 	// server.
-	for flags, before := range map[string]string{
-		"--base-url https://codeq.example.com":                        "codeq.example.com Bearer producer-token",
-		"--base-url http://localhost:8080 --producer-token tok":       "localhost:8080 Bearer tok",
-		"--base-url http://localhost:8080 --worker-token of-a-worker": "localhost:8080 Bearer of-a-worker",
+	for before, p := range map[string]profile{
+		"codeq.example.com Bearer producer-token": {BaseURL: "https://codeq.example.com"},
+		"localhost:8080 Bearer of-a-producer":     {BaseURL: "http://localhost:8080", ProducerToken: "of-a-producer"},
+		"localhost:8080 Bearer of-a-worker":       {WorkerToken: "of-a-worker"},
+		"localhost:8080 Bearer of-both":           {Token: "of-both"},
 	} {
 		withoutSettings(t)
-		if done := (shell{}).codeq(t, "init --no-prompt "+flags); done.status != 0 {
-			t.Fatalf("codeq init: %+v", done)
+		if err := saveConfig(cliConfig{CurrentProfile: "work", Profiles: map[string]profile{"work": p}}, configPath()); err != nil {
+			t.Fatal(err)
 		}
 		done := install(t, "exit 0", "--target docker")
 		if got := asked(t, "auth whoami --worker"); got != before {
@@ -83,6 +84,18 @@ func TestTheCommandsUseTheInstalledServer(t *testing.T) {
 		if got := asked(t, "queue stats render_video"); got != devServer {
 			t.Errorf("after codeq %s the commands ask %q, want %q", advice, got, devServer)
 		}
+	}
+
+	// An installation with a profile of its own has the commands use that.
+	withoutSettings(t)
+	if err := saveConfig(cliConfig{CurrentProfile: "work", Profiles: map[string]profile{"work": {ProducerToken: "tok"}}}, configPath()); err != nil {
+		t.Fatal(err)
+	}
+	if done := install(t, "exit 0", "--target docker --profile local"); done.status != 0 {
+		t.Fatalf("codeq install: %+v", done)
+	}
+	if got := asked(t, "queue stats render_video"); got != devServer {
+		t.Errorf("after an installation with --profile codeq asks %q, want %q", got, devServer)
 	}
 }
 
@@ -105,9 +118,9 @@ func TestTheQuestionsOfTheInstaller(t *testing.T) {
 			"Server image [" + localImage + "]: ",
 		},
 		"production in Kubernetes": {
-			"nomad\nk8s\nhuge\nmedium\nout\nqueue\napps\nchart\n\nqueue.acme.io\nhttps://id.acme.io\n\nhttps://id.acme.io/jwks\nhttps://id.acme.io\n\n\nmaybe\ny\n",
+			"nomad\nk8s\nhuge\nmedium\nout\njobs\napps\nchart\n\njobs.acme.io\nhttps://id.acme.io\n\nhttps://id.acme.io/jwks\nhttps://id.acme.io\n\n\nmaybe\ny\n",
 			installOptions{
-				Target: "kubernetes", Size: "medium", OutputDir: "out", Release: "queue", Namespace: "apps", Chart: "chart", Domain: "queue.acme.io",
+				Target: "kubernetes", Size: "medium", OutputDir: "out", Release: "jobs", Namespace: "apps", Chart: "chart", Domain: "jobs.acme.io",
 				IdentityServiceURL: "https://id.acme.io", IdentityAudience: defaultIdentityAudience, WorkerJwksURL: "https://id.acme.io/jwks",
 				WorkerIssuer: "https://id.acme.io", WorkerAudience: "codeq-worker", Execute: true,
 			},
@@ -150,7 +163,7 @@ func TestAnInstallationWithoutAProfile(t *testing.T) {
 
 // The command that makes a server in Kubernetes reachable names the service of the chart.
 func TestTheWayToAServerInKubernetes(t *testing.T) {
-	for _, release := range []string{"codeq", "queue"} {
+	for _, release := range []string{"codeq", "jobs"} {
 		services := map[string]int{} // the port for HTTP of each
 		manifests := yaml.NewDecoder(strings.NewReader(renderRelease(t, release)))
 		for {

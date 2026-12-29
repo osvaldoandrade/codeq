@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestWhatADocumentSays(t *testing.T) {
 		"numbers that JSON writes in another way": {"[0x10, +1, .5]", "[16,1,0.5]"},
 		"times are texts":                         {"{at: 2026-12-24T00:00:00Z, day: 2026-12-24}", `{"at":"2026-12-24T00:00:00Z","day":"2026-12-24"}`},
 		"only true and false are not texts":       {`[true, no, on, "false"]`, `[true,"no","on","false"]`},
-		"nothing":                                 {"a:\nb: ~\nc: null\nd: ''", `{"a":null,"b":null,"c":null,"d":""}`},
+		"no value":                                {"a:\nb: ~\nc: null\nd: ''", `{"a":null,"b":null,"c":null,"d":""}`},
 		"a text in quotes":                        {`["0 3 * * *", '7', "a\tb"]`, `["0 3 * * *","7","a\tb"]`},
 		"a text of several lines":                 {"a: |\n  one\n  two\nb: >\n  three\n  four\n", `{"a":"one\ntwo\n","b":"three four\n"}`},
 		"the fields keep their order":             {"b: 1\na: {d: 1, c: 2}", `{"b":1,"a":{"d":1,"c":2}}`},
@@ -35,7 +36,7 @@ func TestTheDocumentsOfAFile(t *testing.T) {
 		"empty ones do not count":   {"---\n# nothing\n---\na: 1\n---\n---\n", `{"a":1}`},
 		"JSON, one after the other": {`{"a": 1}{"b": 2}` + "\n" + `{"c": 3}`, `{"a":1} {"b":2} {"c":3}`},
 		"JSON between separators":   {`{"a": 1}` + "\n---\n" + `{"b": 2}`, `{"a":1} {"b":2}`},
-		"nothing":                   {"", ""},
+		"an empty file":             {"", ""},
 		"a comment":                 {"# nothing\n", ""},
 	} {
 		found, err := documents([]byte(tc.file))
@@ -51,10 +52,10 @@ func TestTheDocumentsOfAFile(t *testing.T) {
 
 // What a document cannot say to the server is an error that names the place.
 func TestADocumentThatCannotBeUsed(t *testing.T) {
-	endless := "a: &a [x, x, x, x, x, x, x, x, x, x]\n"
-	for _, name := range []string{"b", "c", "d", "e", "f", "g"} {
-		before := string(name[0] - 1)
-		endless += name + ": &" + name + " [" + strings.Repeat("*"+before+", ", 9) + "*" + before + "]\n"
+	var endless strings.Builder // each field has the one before it ten times
+	endless.WriteString("a: &a [x, x, x, x, x, x, x, x, x, x]\n")
+	for name := 'b'; name <= 'g'; name++ {
+		fmt.Fprintf(&endless, "%c: &%[1]c [%s*%c]\n", name, strings.Repeat("*"+string(name-1)+", ", 9), name-1)
 	}
 	for name, tc := range map[string]struct{ file, want string }{
 		"a field twice":                {"a: 1\nb: 2\na: 3\n", "document 1: line 3: a is there twice"},
@@ -68,7 +69,7 @@ func TestADocumentThatCannotBeUsed(t *testing.T) {
 		"a tag of somebody":            {"a:\n  !Ref b\n", "document 1: line 2: a value with the tag !Ref cannot be used here"},
 		"deeper than anybody can read": {strings.Repeat("[", deepest+2) + strings.Repeat("]", deepest+2), "document 1: line 1: the document is too deep or too large"},
 		"an alias within itself":       {"a: &a\n  b: *a\n", "the document is too deep or too large"},
-		"aliases without an end":       {endless, "the document is too deep or too large"},
+		"aliases without an end":       {endless.String(), "the document is too deep or too large"},
 		"no YAML":                      {"a: [1\n", "document 1: yaml: line 1: did not find expected ',' or ']'"},
 	} {
 		if found, err := documents([]byte(tc.file)); err == nil || !strings.HasSuffix(err.Error(), tc.want) {
