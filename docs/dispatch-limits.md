@@ -186,7 +186,7 @@ are dispatched without limits, whichever node leads. A policy with
 of them is used:
 
 ```json
-{"command":"render","ready":112,"delayed":0,"inProgress":20,"dlq":0,"inFlight":20,"maxInFlight":20}
+{"command":"render","ready":112,"delayed":0,"inProgress":20,"dlq":0,"readyByPriority":[{"priority":0,"count":112}],"paused":false,"inFlight":20,"maxInFlight":20}
 ```
 
 | Field | Meaning |
