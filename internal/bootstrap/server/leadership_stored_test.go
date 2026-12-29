@@ -671,8 +671,7 @@ var _ auth.Validator = claimsByToken(nil)
 // A node hands the leadership of a shard over in the middle of traffic. For a
 // request whose write a majority took just before, that changes nothing: the
 // write is in the store and the answer says so. It is not given to the new
-// leader to be done again, where the deletion of a topic would be answered
-// with topic_not_found and a purge with nothing purged.
+// leader to be done again, where a purge would be answered with nothing purged.
 //
 // The node of this test has no other to give a request to, so one that it
 // gave away comes back as leader_unavailable.
