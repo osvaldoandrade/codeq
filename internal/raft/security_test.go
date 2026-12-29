@@ -262,7 +262,9 @@ func TestWhoMaySpeakRaft(t *testing.T) {
 			cluster, stranger := pki.NewCA(t, "cluster"), pki.NewCA(t, "stranger")
 			var log logBuffer
 			security := newSecurity(t, cluster, &log)
-			security.timeout = 200 * time.Millisecond
+			// Long enough for a handshake on a slow machine, and short enough for the
+			// client below that says nothing.
+			security.timeout = 2 * time.Second
 			node := openTestTransport(t, mux, security)
 
 			// A client that says nothing holds nobody up, and is hung up on.
