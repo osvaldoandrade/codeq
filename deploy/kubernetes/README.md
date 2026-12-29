@@ -7,3 +7,8 @@ questions and writes the values for it:
 ```bash
 codeq install --target kubernetes --size medium
 ```
+
+The sizes `medium` and `large` are clusters. Their values say that the nodes
+replicate in plaintext (`config.raft.allowInsecure: true`), and the command warns
+about it: decide whether that is meant, or give the nodes
+[certificates](../../helm/codeq/README.md#tls).
