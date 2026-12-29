@@ -205,8 +205,11 @@ type sieve struct {
 	networkTransport
 	hears    func(request any) error
 	requests chan hraft.RPC
-	closing  sync.Once
-	closed   chan struct{}
+	// settled is the highest term of a heartbeat that the main loop of Raft has
+	// answered. The term of Raft is at least that, and never goes back.
+	settled atomic.Uint64
+	closing sync.Once
+	closed  chan struct{}
 }
 
 func newSieve(t networkTransport, hears func(request any) error) *sieve {
@@ -239,15 +242,54 @@ func (s *sieve) run() {
 func (s *sieve) Consumer() <-chan hraft.RPC { return s.requests }
 
 // SetHeartbeatHandler hands Raft the heartbeats that it gets. They do not come
-// through Consumer.
+// through Consumer, except the first of a term.
+//
+// hashicorp/raft handles a heartbeat in the goroutine of its connection, beside
+// the main loop, and one of a later term raises the term there. The loop of a
+// leader does not hear of that: it waits for work, and gives the next entry it is
+// handed the term that the node knows by then, which is the term of another
+// leader. The entries of that leader then pass for copies of it, because an index
+// and a term name one entry, and the node keeps and applies an entry that nobody
+// else has. A process that stood still while the others elected a leader finds
+// such a heartbeat and writes of its clients waiting when it runs again.
+//
+// So a heartbeat that may raise the term goes to the main loop, like every other
+// request that can. A leader ends its loop there, before it looks at another
+// entry. All later heartbeats of the term change nothing that the loop relies on,
+// and take the short way as before.
 func (s *sieve) SetHeartbeatHandler(handle func(hraft.RPC)) {
 	s.networkTransport.SetHeartbeatHandler(func(heartbeat hraft.RPC) {
 		if err := s.hears(heartbeat.Command); err != nil {
 			refuse(heartbeat, err)
 			return
 		}
+		if term, _ := termOf(heartbeat.Command); term > s.settled.Load() {
+			s.settle(heartbeat, term)
+			return
+		}
 		handle(heartbeat)
 	})
+}
+
+// settle hands a heartbeat of a term to the main loop of Raft and passes its answer
+// on. After an answer the term of Raft is that of the heartbeat, or a later one.
+func (s *sieve) settle(heartbeat hraft.RPC, term uint64) {
+	answers := make(chan hraft.RPCResponse, 1)
+	select {
+	case s.requests <- hraft.RPC{Command: heartbeat.Command, RespChan: answers}:
+	case <-s.closed:
+		return
+	}
+	select {
+	case answer := <-answers:
+		for answer.Error == nil {
+			if settled := s.settled.Load(); term <= settled || s.settled.CompareAndSwap(settled, term) {
+				break
+			}
+		}
+		heartbeat.RespChan <- answer
+	case <-s.closed:
+	}
 }
 
 // Close ends the transport. A request that is on its way to Raft gets no answer.
