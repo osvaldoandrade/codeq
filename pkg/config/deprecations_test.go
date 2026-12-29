@@ -177,8 +177,8 @@ func TestTheCatalogSettingsAreDeprecated(t *testing.T) {
 	}
 	for i, start := range []string{
 		`configuration key "allowProducerAsWorker" was removed in v0.7.0: `,
-		`configuration key "raft.topicCatalogProtocol" (RAFT_TOPIC_CATALOG_PROTOCOL) is deprecated and v0.8.0 ignores it: `,
-		`configuration key "raft.scheduleCatalogProtocol" (RAFT_SCHEDULE_CATALOG_PROTOCOL) is deprecated and v0.8.0 ignores it: `,
+		`configuration key "raft.topicCatalogProtocol" (RAFT_TOPIC_CATALOG_PROTOCOL) is deprecated and v1.0.0 does not start with it: `,
+		`configuration key "raft.scheduleCatalogProtocol" (RAFT_SCHEDULE_CATALOG_PROTOCOL) is deprecated and v1.0.0 does not start with it: `,
 	} {
 		if d := got[i]; !strings.HasPrefix(d.Message, start) || !strings.Contains(start, `"`+d.Setting+`"`) {
 			t.Errorf("%+v, want a message that begins %q", d, start)

@@ -196,10 +196,10 @@ has waited to be added (`has data format 2`).
 ### The catalog protocol settings
 
 `raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` turned the two
-catalogs on before the cluster version did. v0.7.0 honors them as before: a
-node that sets one to `v1` has the catalog on at any cluster version. It logs a
-warning for each, `codeq-server --validate` names them too, and the next release
-ignores them. Delete them once `clusterVersion` is 1 or above.
+catalogs on before the cluster version did. They still work in v0.9.0: a node that
+sets one to `v1` has the catalog on at any cluster version. It logs a warning for
+each, and `codeq-server --validate` names them too. v1.0.0 does not start with them, so
+delete them once `clusterVersion` is 1 or above.
 
 ## A node without Raft
 
