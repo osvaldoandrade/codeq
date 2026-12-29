@@ -316,9 +316,11 @@ The commands of `codeq` are in `internal/cli`. For a new one, or a new flag:
 3. Write the help into [docs/cli.md](docs/cli.md):
    `go test ./internal/cli -run TestTheManual -update`.
 
-A script that works today works with the next release too. Names, flags, exit statuses and
-what a command prints without `--output` stay as they are: `TestScriptsForV080GoOn` runs
-the commands of v0.8.0 and compares with what they printed.
+[docs/compatibility.md](docs/compatibility.md#the-command-line) promises the names, the
+flags, the exit statuses and the JSON. Scripts read what a command prints for people too,
+so do not change that without a reason: `TestScriptsForV080GoOn` runs the commands of
+v0.8.0 and compares with what they printed. Its list `differs` has the differences that
+are meant.
 
 ### Manual Testing
 
@@ -449,9 +451,12 @@ the changelog.
   and, when it matters, what the reader has to do.
 - A `breaking` or `removed` fragment about the HTTP API names the operation, like
   `GET /v1/codeq/admin/queues`. `make api-check` looks for that name.
-- A change that breaks clients or operators is announced one release ahead:
-  an `upcoming` fragment in the release before it, and a `breaking` fragment
-  in the pull request that makes the change.
+- A change that breaks what [docs/compatibility.md](docs/compatibility.md) covers
+  waits for a major release. Until then a `deprecated` fragment announces it. The
+  pull request that makes the change has a `breaking` or `removed` fragment.
+- What else a later release changes for its users, such as the version of
+  Kubernetes that it needs, is announced one release ahead with an `upcoming`
+  fragment.
 
 `make changelog-check` validates the fragments and is part of `make ci`.
 [`changelog.d/README.md`](changelog.d/README.md) has the details.

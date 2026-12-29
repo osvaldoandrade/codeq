@@ -69,8 +69,8 @@ A message that is published to a topic becomes a task for each
 `<topic>:<subscription>`. None of them is `task.expired`, because a message has no
 deadline.
 
-Later releases can add fields, and types of events. Ignore the ones you do not
-know.
+Later releases can add fields, and types of events
+([compatibility](compatibility.md#callbacks)). Ignore the ones you do not know.
 
 The [OpenAPI document](api.md) describes the event as the webhook `taskEnded`, with
 its headers and the schema `TaskEvent`. Tools that know OpenAPI 3.1 make the types of

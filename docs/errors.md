@@ -16,7 +16,7 @@ Every HTTP response with a status of 400 or above has this body:
   with, and a failed readiness probe has the result of its checks.
 
 A client should treat a code it does not know by its status: later releases
-may add codes.
+may add codes ([compatibility](compatibility.md#the-http-api)).
 
 ## Codes
 

@@ -16,6 +16,10 @@ format of Prometheus and without a token.
 The [local development stack](../deploy/docker-compose/local-dev/README.md) starts
 Prometheus and Grafana with both.
 
+A metric keeps its name and its labels in later releases. The two files can change with
+each release, so take them over together with the server
+([compatibility](compatibility.md#metrics)).
+
 ## Several nodes
 
 Scrape every node of a cluster and not the load balancer in front of it: each node

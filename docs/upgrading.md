@@ -23,7 +23,9 @@ The contract holds between releases. A build of the main branch in between
 carries no such promise, and neither does a release candidate of a version before
 v1.0.0: start it on an empty data directory, and do not take that directory to the
 release. From v1.0.0 on the contract holds for candidates as well: from the previous
-minor release to a candidate, from there to the next one, and to the release.
+minor release to a candidate, from there to the next one, and to the release. What else
+a release keeps, such as the API and the settings, is in
+[Compatibility](compatibility.md).
 
 CI holds each change to this: the job `upgrade` runs a three-node cluster
 under load through an upgrade from the latest release, and through a rollback

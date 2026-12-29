@@ -70,6 +70,8 @@ info:
     values to an `enum` in one: ignore a field that you do not know, and accept such
     a value. A limit can rise in a later release: a length, a number of items, a
     largest number. Do not check answers against it.
+    [Compatibility](https://github.com/osvaldoandrade/codeq/blob/main/docs/compatibility.md)
+    says what else a later release may do, and what stays.
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
@@ -1402,8 +1404,9 @@ paths:
         Stores the policy of the topic. The first request creates the topic and
         answers `201`. A request with another policy replaces it, raises
         `version` and answers `200`. A request with the same policy changes
-        nothing and answers `200`. It needs the scope `codeq:admin`, or
-        `codeq:topics:manage` in the token of a topic controller.
+        nothing and answers `200`. Nothing compares the versions, so the last
+        request wins. It needs the scope `codeq:admin`, or `codeq:topics:manage` in
+        the token of a topic controller.
 
         The policy applies to the tasks whose command is the name of the topic, in
         upper or lower case, alone or after the tenant and a dot:
@@ -1687,8 +1690,9 @@ paths:
         Stores the policy of the subscription and its filter. The first request
         creates the subscription and answers `201`. A request with another policy or
         another filter replaces both, raises `version` and answers `200`. A request
-        with the same ones changes nothing and answers `200`. It needs the scope
-        `codeq:admin`, or `codeq:topics:manage` in the token of a topic controller.
+        with the same ones changes nothing and answers `200`. Nothing compares the
+        versions, so the last request wins. It needs the scope `codeq:admin`, or
+        `codeq:topics:manage` in the token of a topic controller.
 
         The subscription gets the messages that are published from then on. Its queue
         has the command `<topic>:<name>`, and the policy applies to the tasks in this
@@ -1895,8 +1899,8 @@ paths:
         Stores a cron rule and the task to create at each of its slots. The first
         request creates the schedule and answers `201`. A request with another
         spec replaces it, raises `version` and answers `200`. A request with the
-        same spec changes nothing and answers `200`. It needs the scope
-        `codeq:schedules:manage`.
+        same spec changes nothing and answers `200`. Nothing compares the versions,
+        so the last request wins. It needs the scope `codeq:schedules:manage`.
 
         A slot that fires creates exactly one task, also across restarts and
         changes of the leader. `catchUp` says which slots still fire when nobody

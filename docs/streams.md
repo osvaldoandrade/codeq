@@ -25,8 +25,9 @@ page is for whoever writes a client in another language, or has one from before 
 Each has one method, `Stream`, in which both sides send messages until one of them ends
 it. Generate your client from the two files. They say what every message and field does.
 
-A release adds messages and fields to them, and changes none that is there. So a client
-ignores an event and a field that it does not know.
+A release adds messages and fields to them, and changes none that is there
+([compatibility](compatibility.md#the-grpc-streams)). So a client ignores an event and a
+field that it does not know.
 
 The ports also answer the health checks of gRPC and have its reflection
 ([README](../README.md#architecture)).
