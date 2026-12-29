@@ -183,14 +183,16 @@ func TestPublishCountsWhatItStored(t *testing.T) {
 	} {
 		f := newPublisherFixture()
 		f.store.out, f.store.err = tc.out, tc.err
+		// The counters are those of the process, in which the test can run twice.
+		messages, copied := counted(t, "codeq_topic_published_total", name), counted(t, "codeq_topic_fanout_tasks_total", name)
 		out, err := f.Publish(t.Context(), fanout.Message{ID: "m-1", TenantID: "payments", Topic: name}, time.Time{}, 0)
 		if !errors.Is(err, tc.err) || out.MessageID != "m-1" {
 			t.Errorf("%s: %+v, %v", name, out, err)
 		}
-		if got := counted(t, "codeq_topic_published_total", name); got != tc.messages {
+		if got := counted(t, "codeq_topic_published_total", name) - messages; got != tc.messages {
 			t.Errorf("%s: %v messages were counted, want %v", name, got, tc.messages)
 		}
-		if got := counted(t, "codeq_topic_fanout_tasks_total", name); got != tc.copy {
+		if got := counted(t, "codeq_topic_fanout_tasks_total", name) - copied; got != tc.copy {
 			t.Errorf("%s: %v tasks were counted, want %v", name, got, tc.copy)
 		}
 	}
