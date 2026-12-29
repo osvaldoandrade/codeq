@@ -36,6 +36,12 @@ const (
 	// receiver recorded it. The outcome is the answer of the receiver, and
 	// Unknown when it has given none.
 	KindCallback Kind = "callback"
+	// KindPublish is a POST /topics/{topic}/publish.
+	KindPublish Kind = "publish"
+	// KindSubscribe is a PUT /admin/topics/{topic}/subscriptions/{name}, and
+	// KindUnsubscribe the DELETE of it, which leaves the tasks that wait.
+	KindSubscribe   Kind = "subscribe"
+	KindUnsubscribe Kind = "unsubscribe"
 	// KindFault is a change the nemesis made to the cluster.
 	KindFault Kind = "fault"
 	// KindOneLeader is a time in which Node led every shard, from Start to End. No
@@ -85,6 +91,10 @@ const (
 // from the 404 of a server that does not have the route.
 const codeTaskNotFound = "task_not_found"
 
+// featureUnavailable is the error code of a cluster that does not offer a request
+// before all its nodes run a later release.
+const featureUnavailable = "feature_unavailable"
+
 // FaultFinalHeal is the fault the harness records once every fault is
 // undone and no further one follows.
 const FaultFinalHeal = "final-heal"
@@ -116,6 +126,18 @@ type Task struct {
 	// release before v0.7.0 ignores those of a create.
 	ConcurrencyKey   string `json:"concurrencyKey,omitempty"`
 	ConcurrencyLimit int    `json:"concurrencyLimit,omitempty"`
+	// Message is the key of the publish that made the task. The workload puts it
+	// in the payload, as it does with Logical, so every task of a message names
+	// its message whatever ID the server gave it.
+	Message string `json:"message,omitempty"`
+	// MessageID and Subscription are what the server says of the task of a
+	// message: the ID of the message, and the subscription the task is for.
+	MessageID    string `json:"messageId,omitempty"`
+	Subscription string `json:"subscription,omitempty"`
+	// Recipients are the subscriptions the message was for, as the task records
+	// them: the names of the tasks that were stored together with a comma between
+	// them, and a bar between such groups. A claim returns the task without them.
+	Recipients string `json:"recipients,omitempty"`
 }
 
 // same reports whether two views describe the same stored task.
@@ -155,6 +177,29 @@ type Event struct {
 	Digest string `json:"digest"`
 }
 
+// Published is what the answer to a publish says of its message.
+type Published struct {
+	MessageID string `json:"messageId"`
+	// Tasks are the tasks that the message has become. An error answer names
+	// the message and no task.
+	Tasks []Copy `json:"tasks,omitempty"`
+}
+
+// Copy names the task that a message has become for one subscription.
+type Copy struct {
+	Subscription string `json:"subscription"`
+	ID           string `json:"id"`
+}
+
+// names returns the subscriptions that the answer names, in their order.
+func (p *Published) names() []string {
+	names := make([]string, len(p.Tasks))
+	for i, task := range p.Tasks {
+		names[i] = task.Subscription
+	}
+	return names
+}
+
 // ScheduleView is the firing state of a schedule at one read.
 type ScheduleView struct {
 	// LastRunAt is the slot fired last; zero before the first one.
@@ -189,7 +234,8 @@ type Op struct {
 	Status  int       `json:"status,omitempty"`
 	Error   string    `json:"error,omitempty"`
 
-	// Logical is the key of a create; retries of one create share it.
+	// Logical is the key of a create, or of the message of a publish; the
+	// retries of one share it.
 	Logical string `json:"logical,omitempty"`
 	// Command is the command of a create, or the one that the schedule of a
 	// read enqueues into. Every schedule of a run has a command of its own.
@@ -230,6 +276,22 @@ type Op struct {
 	// knows of it: that it has arrived, that it is owed, or not even that its task
 	// had ended.
 	InDoubt bool `json:"inDoubt,omitempty"`
+
+	// Topic is the topic of a publish or of a change of a subscription, and
+	// Subscription the name of the subscription that is changed.
+	Topic        string `json:"topic,omitempty"`
+	Subscription string `json:"subscription,omitempty"`
+	// MessageID is the ID a publish named. One that names none leaves the choice
+	// to the server.
+	MessageID string `json:"messageId,omitempty"`
+	// Metadata is the metadata of the message of a publish, and Filter what a
+	// subscription asks of it: it gets the messages that have all of these pairs.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	Filter   map[string]string `json:"filter,omitempty"`
+	// Published is what the answer to a publish said of the message: with a 2xx
+	// the tasks it has become, and with an error at most its ID. It is nil when
+	// the answer did not name the message.
+	Published *Published `json:"published,omitempty"`
 
 	// Fault names what the nemesis did and Target to what.
 	Fault  string `json:"fault,omitempty"`

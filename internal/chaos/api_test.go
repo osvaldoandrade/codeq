@@ -146,10 +146,9 @@ type answer struct {
 // is no leader to write now, the cluster does not offer the request, or the
 // data volume of the leader takes no new task.
 const (
-	leaderUnavailable  = "leader_unavailable"
-	featureUnavailable = "feature_unavailable"
-	quorumAtRisk       = "quorum_at_risk"
-	storageCapacity    = "storage_capacity"
+	leaderUnavailable = "leader_unavailable"
+	quorumAtRisk      = "quorum_at_risk"
+	storageCapacity   = "storage_capacity"
 )
 
 // outcome classifies an answer. 403, 404, 409 and feature_unavailable are

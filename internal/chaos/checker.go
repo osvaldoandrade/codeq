@@ -48,7 +48,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I13, as docs/resilience.md numbers them.
+	// Invariant is I1 to I14, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -118,6 +118,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkCancels()      // I11
 	c.checkKeys()         // I12
 	c.checkCallbacks()    // I13
+	c.checkFanOut()       // I14
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -147,6 +148,9 @@ type checker struct {
 	// views maps a task to every view of it: create, claim and cancel
 	// answers, then one per node of the final state.
 	views map[string][]Task
+	// fan is what the run did with topics that have subscriptions, once somebody
+	// has asked for it.
+	fan *fanOut
 
 	out   []Violation
 	notes []Note
@@ -198,7 +202,7 @@ func (c *checker) index(op *Op) {
 			return
 		}
 		c.callbacks[op.TaskID] = append(c.callbacks[op.TaskID], op)
-	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader:
+	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader, KindPublish, KindSubscribe, KindUnsubscribe:
 	}
 }
 
