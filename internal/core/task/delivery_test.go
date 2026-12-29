@@ -70,6 +70,25 @@ func TestReturnedDeferrals(t *testing.T) {
 	}
 }
 
+// TestReturnedStatus: the words are answers of the HTTP API and of the worker stream.
+func TestReturnedStatus(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		returned Returned
+		// want is the status, and the one after a defer.
+		want string
+	}{
+		{Returned{}, "requeued requeued"},
+		{Returned{Deferred: true}, "requeued deferred"},
+		{Returned{DeadLettered: true}, "dlq dlq"},
+		{Returned{Cancelled: true}, "cancelled cancelled"},
+	} {
+		if got := tt.returned.Status() + " " + tt.returned.DeferStatus(); got != tt.want {
+			t.Errorf("%+v: %s, want %s", tt.returned, got, tt.want)
+		}
+	}
+}
+
 // TestALeaseTextIsTheSameAfterTheWayThroughATime: a worker stream gets the time, and
 // what the server learns from it has to match the text in the store.
 func TestALeaseTextIsTheSameAfterTheWayThroughATime(t *testing.T) {
