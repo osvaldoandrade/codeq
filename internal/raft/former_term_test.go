@@ -72,10 +72,12 @@ func TestAFormerLeaderWritesNothingUnderTheNextTerm(t *testing.T) {
 
 // The first heartbeat of a term goes to the main loop of Raft, which may have to
 // end a leadership for it. Once the loop has answered one, the others of that term
-// and of earlier ones take the short way, where no busy loop holds them up.
+// and of earlier ones take the short way, where no busy loop holds them up. So do
+// those of the term that the node started in.
 func TestOnlyAHeartbeatOfANewTermWaitsForTheMainLoop(t *testing.T) {
 	inner := &handlerOf{}
 	s := &sieve{networkTransport: inner, hears: func(any) error { return nil }, requests: make(chan hraft.RPC), closed: make(chan struct{})}
+	s.settled.Store(5)
 	short := 0
 	s.SetHeartbeatHandler(func(beat hraft.RPC) {
 		short++
@@ -108,6 +110,7 @@ func TestOnlyAHeartbeatOfANewTermWaitsForTheMainLoop(t *testing.T) {
 		failed error
 		loop   bool
 	}{
+		{term: 5},
 		{term: 7, failed: errors.New("the loop did not look at it"), loop: true},
 		{term: 7, loop: true}, // nothing says yet that Raft knows the term
 		{term: 7},
@@ -120,8 +123,8 @@ func TestOnlyAHeartbeatOfANewTermWaitsForTheMainLoop(t *testing.T) {
 			t.Fatalf("a heartbeat of term %d went through the main loop: %v, want %v", beat.term, got, beat.loop)
 		}
 	}
-	if short != 4 {
-		t.Fatalf("%d heartbeats took the short way, want 4", short)
+	if short != 5 {
+		t.Fatalf("%d heartbeats took the short way, want 5", short)
 	}
 
 	// A node that closes leaves no connection waiting for its main loop.

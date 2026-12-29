@@ -370,7 +370,11 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		d.hearing.arrive(cfg.Since)
 	}
 	d.hearing.join = d.joinSnapshot
-	trans, err := openHearing(cfg, &d.hearing)
+	term, err := files.stable.GetUint64(termKey)
+	if err != nil {
+		return nil, fmt.Errorf("stored term: %w", err)
+	}
+	trans, err := openHearing(cfg, &d.hearing, term)
 	if err != nil {
 		return nil, err
 	}

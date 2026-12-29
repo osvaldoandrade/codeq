@@ -206,14 +206,18 @@ type sieve struct {
 	hears    func(request any) error
 	requests chan hraft.RPC
 	// settled is the highest term of a heartbeat that the main loop of Raft has
-	// answered. The term of Raft is at least that, and never goes back.
+	// answered, or the term the node started in. The term of Raft is at least
+	// that, and never goes back.
 	settled atomic.Uint64
 	closing sync.Once
 	closed  chan struct{}
 }
 
-func newSieve(t networkTransport, hears func(request any) error) *sieve {
+// newSieve returns the sieve of a node that starts in the given term, or in a later
+// one.
+func newSieve(t networkTransport, hears func(request any) error, term uint64) *sieve {
 	s := &sieve{networkTransport: t, hears: hears, requests: make(chan hraft.RPC), closed: make(chan struct{})}
+	s.settled.Store(term)
 	// goroutine: ends with Close.
 	go s.run()
 	return s
