@@ -81,9 +81,10 @@ func (c *Client) PauseQueue(ctx context.Context, command, reason string) (*domai
 	return fetch[domain.QueuePause](ctx, c, request(http.MethodPost, queuePath+"/pause", command).with(because{reason}))
 }
 
-// ResumeQueue ends a pause.
-func (c *Client) ResumeQueue(ctx context.Context, command string) (*domain.QueuePause, error) {
-	return fetch[domain.QueuePause](ctx, c, request(http.MethodPost, queuePath+"/resume", command))
+// ResumeQueue ends a pause. reason is for people and can be empty. The audit trail has it,
+// as it has that of the pause.
+func (c *Client) ResumeQueue(ctx context.Context, command, reason string) (*domain.QueuePause, error) {
+	return fetch[domain.QueuePause](ctx, c, request(http.MethodPost, queuePath+"/resume", command).with(because{reason}))
 }
 
 // PurgeQueue deletes tasks of a queue that nobody works on: the ready, the delayed or

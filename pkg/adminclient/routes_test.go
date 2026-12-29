@@ -174,9 +174,11 @@ var routes = map[string]route{
 	},
 	"ResumeQueue": {
 		operation: "resumeQueue",
-		call:      func(ctx context.Context, c *Client) (any, error) { return c.ResumeQueue(ctx, "GENERATE_MASTER") },
-		request:   `POST /v1/codeq/admin/queues/GENERATE_MASTER/resume`,
-		result:    `{"paused":false}`,
+		call: func(ctx context.Context, c *Client) (any, error) {
+			return c.ResumeQueue(ctx, "GENERATE_MASTER", "the provider is back")
+		},
+		request: `POST /v1/codeq/admin/queues/GENERATE_MASTER/resume {"reason":"the provider is back"}`,
+		result:  `{"paused":false}`,
 	},
 	"PurgeQueue": {
 		operation: "purgeQueue",

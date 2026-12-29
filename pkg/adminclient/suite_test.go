@@ -184,7 +184,7 @@ func TestQueues(t *testing.T) {
 	if stats := must(c.QueueStats(ctx, command))(t); !stats.Paused || stats.PauseReason != "no paper" {
 		t.Errorf("the queue is %+v", stats)
 	}
-	if pause := must(c.ResumeQueue(ctx, command))(t); pause.Paused || pause.PausedAt != nil {
+	if pause := must(c.ResumeQueue(ctx, command, ""))(t); pause.Paused || pause.PausedAt != nil {
 		t.Errorf("the pause is %+v", pause)
 	}
 
@@ -363,7 +363,7 @@ func TestAudit(t *testing.T) {
 	must(c.PutTopic(ctx, "orders", policy))(t)
 	must(c.PauseQueue(ctx, "MAIL", "no paper"))(t)
 	must(c.PurgeQueue(ctx, "MAIL", domain.QueueStateReady, 7))(t)
-	must(c.ResumeQueue(ctx, "MAIL"))(t)
+	must(c.ResumeQueue(ctx, "MAIL", "the paper is here"))(t)
 	var refused *domain.Error
 	if _, err := c.PutTopic(ctx, "orders", adminclient.TopicPolicy{}); !errors.As(err, &refused) {
 		t.Fatalf("a topic without a policy: %v", err)
@@ -386,6 +386,11 @@ func TestAudit(t *testing.T) {
 	}
 	if got := actions(adminclient.AuditQuery{Since: began, Until: time.Now().Add(time.Hour), Action: "queue.pause", Actor: "producer-dev", Target: "mail"}); !slices.Equal(got, want[2:3]) {
 		t.Errorf("the pauses are %q, want %q", got, want[2:3])
+	}
+	for action, reason := range map[string]string{"queue.pause": "no paper", "queue.resume": "the paper is here"} {
+		if records := must(c.ListAudit(ctx, adminclient.AuditQuery{Action: action}))(t).Records; len(records) != 1 || records[0].Detail["reason"] != reason {
+			t.Errorf("the records of %s are %+v, want the reason %q", action, records, reason)
+		}
 	}
 	if got := actions(adminclient.AuditQuery{Until: began}); len(got) != 0 {
 		t.Errorf("before the first one: %q", got)
