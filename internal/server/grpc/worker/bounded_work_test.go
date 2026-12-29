@@ -203,7 +203,14 @@ func TestAWorkerClientWithMoreSlotsThanTheServerTakes(t *testing.T) {
 	go func() {
 		ended <- client.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
 	}()
-	wait.Until(t, wait.DefaultTimeout, "as many results in work as the server takes", func() bool { return backend.storing.Load() == crew.PerStream })
+	wait.Until(t, wait.DefaultTimeout, "as many results in work as the server takes", func() bool {
+		select {
+		case err := <-ended:
+			t.Fatalf("Run ended before that: %v", err) // at once when it cannot connect
+		default:
+		}
+		return backend.storing.Load() == crew.PerStream
+	})
 	close(backend.gate)
 	wait.Until(t, 6*wait.DefaultTimeout, "several results of each slot", func() bool { return backend.stored.Load() >= 5*slots })
 	stop()
