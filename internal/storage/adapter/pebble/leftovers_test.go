@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -167,6 +168,9 @@ var waysIn = []wayIn{
 	}},
 	{"created for the slot of a schedule", "", func(w *leftoverWorld, queue domain.Command, key string) *domain.Task { return w.fire(queue, key) }},
 	{"copied to a dead-letter topic", sourceQueue, func(w *leftoverWorld, queue domain.Command, key string) *domain.Task { return w.copied(queue, key) }},
+	{"published to a topic", "", func(w *leftoverWorld, topic domain.Command, key string) *domain.Task {
+		return w.published(string(topic), key)
+	}},
 	{"created with a deadline and an ID of its own", deadlineQueue, created(func(key string) newTask { return newTask{id: key} })},
 	{"created with a deadline and an idempotency key", deadlineQueue, created(withTenantKey)},
 	{"created with a deadline and a deduplication key", deadlineQueue, created(func(key string) newTask { return newTask{deduplicationKey: key} })},
@@ -217,6 +221,22 @@ func (w *leftoverWorld) copied(queue domain.Command, key string) *domain.Task {
 		w.t.Fatalf("a task %s: %d copies", w.way, len(page.Tasks))
 	}
 	return w.stored(page.Tasks[0].ID)
+}
+
+// published gives a message to a new topic with one subscription, and returns the
+// task that comes of it.
+func (w *leftoverWorld) published(name, key string) *domain.Task {
+	w.t.Helper()
+	topic, err := queuetopic.New(leftoverTenant, name, testPolicy(1), w.now())
+	w.must(err)
+	storeTopic(w.t, w.publisher.catalog, topic)
+	sub, err := queuetopic.NewSubscription(leftoverTenant, name, "billing", testPolicy(1), nil, w.now())
+	w.must(err)
+	storeSubscription(w.t, w.publisher.catalog, sub)
+	w.known(key)
+	out, err := w.publisher.Publish(context.Background(), fanout.Message{ID: key, Named: true, TenantID: leftoverTenant, Topic: name, Payload: `{}`})
+	w.must(err)
+	return w.stored(out.Tasks[0].ID)
 }
 
 // ---------- what happens to a task ----------
@@ -497,6 +517,34 @@ func (w *leftoverWorld) left(except ...string) []string {
 	return left
 }
 
+func (w *leftoverWorld) deleteSchedules() {
+	w.t.Helper()
+	schedules, err := w.schedules.List(context.Background(), leftoverTenant)
+	w.must(err)
+	if len(schedules) == 0 {
+		w.t.Error("there are no schedules, so the test did not see a slot")
+	}
+	for _, s := range schedules {
+		w.must(w.schedules.Delete(context.Background(), leftoverTenant, s.Name))
+	}
+}
+
+// deleteTopics deletes every topic with its subscriptions.
+func (w *leftoverWorld) deleteTopics() {
+	w.t.Helper()
+	ctx, catalog := context.Background(), w.publisher.catalog
+	page, err := catalog.List(ctx, leftoverTenant, 1000, "")
+	w.must(err)
+	for _, topic := range page.Topics {
+		subs, err := catalog.Subscriptions(ctx, leftoverTenant, topic.TopicName, 10, "")
+		w.must(err)
+		for _, sub := range subs.Subscriptions {
+			w.must(catalog.DeleteSubscription(ctx, leftoverTenant, topic.TopicName, sub.Name, func(context.Context) error { return nil }))
+		}
+		w.must(catalog.Delete(ctx, leftoverTenant, topic.TopicName))
+	}
+}
+
 // TestNothingIsLeftOfATaskThatIsGone creates tasks in every way there is and ends
 // each of them in every way, and lets time go by. What the store holds then is
 // what a document says is kept longer, and that goes as well when its time comes.
@@ -526,20 +574,14 @@ func TestNothingIsLeftOfATaskThatIsGone(t *testing.T) {
 			t.Logf("%d tasks", n)
 			w.sweepAfter(14*dayLong + time.Minute) // the longest retention: that of a dead letter
 			w.sweepAfter(absoluteReplayWindow)     // and the key of a slot is kept no longer
-			for _, left := range w.left("codeq/admin/audit/", scheduleKeyPrefix) {
+			for _, left := range w.left(auditKeyPrefix, scheduleKeyPrefix, topicKeyPrefix, subscriptionKeyPrefix) {
 				t.Error(left)
 			}
 
-			// The records of the administrators have a retention of their own, and a
-			// schedule stays until somebody deletes it.
-			schedules, err := w.schedules.List(context.Background(), leftoverTenant)
-			w.must(err)
-			if len(schedules) == 0 {
-				t.Error("there are no schedules, so the test did not see a slot")
-			}
-			for _, s := range schedules {
-				w.must(w.schedules.Delete(context.Background(), leftoverTenant, s.Name))
-			}
+			// The records of the administrators have a retention of their own. A schedule
+			// and a topic stay until somebody deletes them.
+			w.deleteSchedules()
+			w.deleteTopics()
 			w.sweepAfter(auditRetention)
 			for _, left := range w.left() {
 				t.Error(left)
