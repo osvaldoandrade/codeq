@@ -244,6 +244,8 @@ that adds or changes a route changes the document with it. For a new route:
 3. Run the tests, which name what is still missing:
    `go test ./internal/testutil/openapi/ ./internal/server/http/...` and
    `go test -run OpenAPI ./internal/bootstrap/server/`.
+4. Give it [a command](#changing-the-command-line), or write into `withoutCommand` in
+   `internal/cli/transcript_test.go` why it has none.
 
 The end-to-end tests of the route then check its answers against the document.
 
@@ -261,6 +263,7 @@ The end-to-end tests of the route then check its answers against the document.
 | `TestOpenAPIHasTheAuditActions` | the document has every action of the audit trail |
 | `TestOpenAPIExamplesAreAccepted` | the server accepts every example; what has to exist first is in its table `before` |
 | `TestDocumentedRequestsFitOpenAPI` | the `curl` examples of the README and of `docs/` fit the document |
+| `TestEveryRouteHasACommand` | a command of `codeq` sends every request of the document, with all of its parameters and fields |
 
 The tests notice a success that no request gets, but not a refusal. Give an operation
 only the statuses and codes that its handler, or a middleware before it, can answer.
@@ -301,6 +304,21 @@ last release has, because the clients have generated code from it. For something
 
 `pkg/api/workerpb` and `pkg/api/producerpb` have the names from before v0.9.0. They get
 nothing new, and the release after v0.9.0 removes them.
+
+### Changing the command line
+
+The commands of `codeq` are in `internal/cli`. For a new one, or a new flag:
+
+1. Write its help: a short text, an example that works as it is, and what each flag does.
+2. Add a block to `internal/cli/testdata/commands.txt` with the command and the answers of
+   the server, and more blocks for what can go wrong. Let the test complete them, and read
+   what they say: `go test ./internal/cli -run TestEveryCommand -update`.
+3. Write the help into [docs/cli.md](docs/cli.md):
+   `go test ./internal/cli -run TestTheManual -update`.
+
+A script that works today works with the next release too. Names, flags, exit statuses and
+what a command prints without `--output` stay as they are: `TestScriptsForV080GoOn` runs
+the commands of v0.8.0 and compares with what they printed.
 
 ### Manual Testing
 

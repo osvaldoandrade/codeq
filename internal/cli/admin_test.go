@@ -14,7 +14,9 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
@@ -185,30 +187,35 @@ func TestNothingRemainsOfABackupThatFails(t *testing.T) {
 	backup := aBackup(t)
 	damaged := bytes.Clone(backup)
 	damaged[len(damaged)/2] ^= 1
+	shapeless := bytes.Replace(backup, []byte("CDQS"), []byte("SQDC"), 1) // the beginning of a state
 	for name, tc := range map[string]struct {
 		answer http.HandlerFunc
 		says   string
+		// passedOn is what it says about a backup that goes to the standard output, if that
+		// is something else.
+		passedOn string
 	}{
 		"the connection breaks": {func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(backup[:len(backup)/2])
 			_ = http.NewResponseController(w).Flush()
 			panic(http.ErrAbortHandler)
-		}, "codeq_backup_failed"},
-		"the archive has no end": {sends(backup[:len(backup)/2]), "incomplete"},
-		"a bit has changed":      {sends(damaged), "damaged"},
-		"it is something else":   {sends(bytes.Repeat([]byte("<html>"), 1000)), "not a backup"},
+		}, "1.0 MiB had arrived. If the node has ended the backup, its log says why under codeq_backup_failed.", ""},
+		"the archive has no end": {sends(backup[:len(backup)/2]), "this is no whole backup: it ends after", ""},
+		"a bit has changed":      {sends(damaged), "this is no whole backup: the state of shard 1 is not the one in its manifest", "the backup is damaged"},
+		"the state has no form":  {sends(shapeless), "this is no whole backup: the state of shard 0 is not the one in its manifest", "the state of shard 0 cannot be read"},
+		"it is something else":   {sends(bytes.Repeat([]byte("<html>"), 1000)), "this is no whole backup: archive/tar: invalid tar header", "this is not a backup of codeQ"},
 		"another backup runs": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = io.WriteString(w, `{"error":"backup_in_progress","message":"one at a time"}`)
-		}, "backup_in_progress: one at a time"},
+		}, "backup_in_progress: one at a time (HTTP 409)", ""},
 		"several nodes lead": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = io.WriteString(w, `{"error":"leadership_split","message":"n","leaders":[{"shard":0,"nodeId":"node-2"},{"shard":1,"nodeId":"node-1"}]}`)
-		}, "codeq cluster transfer node-2"},
+		}, "leadership_split: n (HTTP 409)\ncodeq cluster transfer node-2 makes one node lead them all.", ""},
 		"a proxy answers": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = io.WriteString(w, "no upstream")
-		}, "error (502): no upstream"},
+		}, "answered 502 Bad Gateway without an error of codeQ", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			url, _ := backupServer(t, tc.answer)
@@ -225,7 +232,7 @@ func TestNothingRemainsOfABackupThatFails(t *testing.T) {
 				t.Error("the command succeeded")
 			}
 			requireFiles(t, dir, map[string]string{"codeq.tar": "older"})
-			if out, _, err := adminBackup(t.Context(), t, url, "-o", "-"); err == nil || !strings.Contains(err.Error(), tc.says) {
+			if out, _, err := adminBackup(t.Context(), t, url, "-o", "-"); err == nil || !strings.Contains(err.Error(), firstNonEmpty(tc.passedOn, tc.says)) {
 				t.Errorf("to the standard output, after %d bytes, the command ended with %v", len(out), err)
 			}
 		})
@@ -243,37 +250,62 @@ func TestAnInterruptedBackupLeavesNothing(t *testing.T) {
 		<-r.Context().Done()
 	})
 	dir := t.TempDir()
-	if _, _, err := adminBackup(ctx, t, url, "-o", filepath.Join(dir, "codeq.tar")); err == nil {
-		t.Fatal("the command succeeded")
+	if _, _, err := adminBackup(ctx, t, url, "-o", filepath.Join(dir, "codeq.tar")); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "codeq_backup_failed") {
+		t.Fatalf("the command ended with %v", err)
 	}
 	requireFiles(t, dir, nil)
 }
 
 // A server that is gone without a word, or behind a network that is, must not
-// keep the command for ever.
+// keep the command for ever, and neither must a cluster without a leader.
 func TestTheCommandDoesNotWaitForEver(t *testing.T) {
-	backup := aBackup(t)
-	url, _ := backupServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Role") == "ADMIN" { // the second request answers and then stops
-			_, _ = w.Write(backup[:len(backup)/2])
-			_ = http.NewResponseController(w).Flush()
-		}
-		<-r.Context().Done()
-	})
-	for says, admin := range map[string]bool{"has not answered": false, "nothing has arrived": true} {
-		c, err := newClient(url, "", "", admin, &tlsSettings{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		source := &backupSource{client: c, token: "tok", begin: time.Minute, idle: 50 * time.Millisecond}
-		if !admin {
-			source.begin = 50 * time.Millisecond
-		}
+	withoutSettings(t)
+	backup := string(aBackup(t))
+	for name, tc := range map[string]struct {
+		replies []reply
+		within  time.Duration
+		says    string // nothing when the backup arrives
+	}{
+		"the server does not answer": {replies(t, "10m 200 {}"), backupBegins, "not begun within 2m0s; the last try: http://localhost:8080: no answer in time"},
+		"the backup stops":           {[]reply{{status: http.StatusOK, body: backup, pause: time.Hour}}, 90 * time.Second, "http://localhost:8080: no answer in time\n1.0 MiB had arrived."},
+		"no node leads":              {replies(t, "503 "+noLeader), backupBegins, "not begun within 2m0s; the last try: leader_unavailable: group 1 has no leader now"},
+		"the server is slow":         {[]reply{{status: http.StatusOK, body: backup, late: 80 * time.Second, pause: 80 * time.Second}}, 160 * time.Second, ""},
+	} {
 		dir := t.TempDir()
-		if _, err := saveBackup(t.Context(), source, filepath.Join(dir, "codeq.tar"), false); err == nil || !strings.Contains(err.Error(), says) {
-			t.Errorf("the download ended with %v, want something about %q", err, says)
+		for _, output := range []string{filepath.Join(dir, "codeq.tar"), "-"} {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				done := shell{node: &node{replies: tc.replies}}.run(t, []string{"admin", "backup", "-o", output})
+				if took := time.Since(began); (done.status == 0) != (tc.says == "") || took != tc.within || !strings.Contains(done.stderr, tc.says) {
+					t.Errorf("%s: codeq admin backup -o %s ended with %d after %v and said\n%s", name, output, done.status, took, done.stderr)
+				}
+			})
 		}
-		requireFiles(t, dir, nil)
+		if tc.says != "" {
+			requireFiles(t, dir, nil)
+		}
+	}
+}
+
+// fullDisk is an output with room for so many bytes.
+type fullDisk struct{ room int }
+
+func (d *fullDisk) Write(p []byte) (int, error) {
+	if d.room -= len(p); d.room < 0 {
+		return 0, syscall.ENOSPC
+	}
+	return len(p), nil
+}
+
+// Nobody has to look at the log of a node for what is wrong on this side.
+func TestABackupThatFindsNoRoom(t *testing.T) {
+	withoutSettings(t)
+	url, _ := backupServer(t, sends(aBackup(t)))
+	root, _ := newRootCmd()
+	root.SetArgs([]string{"admin", "backup", "-o", "-", "--base-url", url, "--producer-token", "tok"})
+	root.SetOut(&fullDisk{room: 1 << 20})
+	if err := root.Execute(); err == nil || err.Error() != syscall.ENOSPC.Error() {
+		t.Errorf("the command ended with %v", err)
 	}
 }
 

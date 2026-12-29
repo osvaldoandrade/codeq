@@ -126,17 +126,6 @@ func TestResolveProfileNamePrecedence(t *testing.T) {
 	}
 }
 
-func TestProfileFromEmail(t *testing.T) {
-	t.Parallel()
-	if got := profileFromEmail(""); got != "default" {
-		t.Errorf("profileFromEmail of an empty address = %q, want default", got)
-	}
-	const padded = "  Ana.Silva@Example.com  "
-	if got := profileFromEmail(padded); got != "ana_silva_example_com" {
-		t.Errorf("profileFromEmail(%q) = %q", padded, got)
-	}
-}
-
 func TestSplitEventsDropsBlanks(t *testing.T) {
 	t.Parallel()
 	if got := strings.Join(splitEvents(" a, ,b,,c "), "|"); got != "a|b|c" {

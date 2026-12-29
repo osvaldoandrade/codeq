@@ -25,6 +25,9 @@ too ([scopes](security/scopes.md)). The tenant comes from the token.
 A name has 1 to 200 lowercase letters, digits and dashes, and starts and ends
 with a letter or a digit.
 
+`codeq schedule` has [a command](cli.md#codeq-schedule-apply) for each of the routes, and
+`codeq apply` takes [a file](cli.md#topics-and-schedules-in-a-file) with many schedules.
+
 ## Fields
 
 ```json

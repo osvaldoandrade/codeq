@@ -117,6 +117,12 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 // skips the test where helm is not installed, except in CI.
 func renderChart(t *testing.T, args ...string) string {
 	t.Helper()
+	return renderRelease(t, "codeq", args...)
+}
+
+// renderRelease is renderChart for a release with another name.
+func renderRelease(t *testing.T, release string, args ...string) string {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -124,7 +130,7 @@ func renderChart(t *testing.T, args ...string) string {
 		}
 		t.Skip("helm is not installed; the chart is not checked")
 	}
-	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", "codeq", shipped.Path("helm", "codeq")}, args...)...).Output()
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, shipped.Path("helm", "codeq")}, args...)...).Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		t.Fatalf("helm template: %v\n%s", err, exit.Stderr)

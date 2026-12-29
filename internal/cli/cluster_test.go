@@ -1,16 +1,13 @@
 package cli
 
 import (
-	"bytes"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
-
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -22,39 +19,17 @@ const (
 )
 
 // answers replies with each of its bodies in turn, and with the last one from
-// then on. A body that is not an outcome comes with the status 503.
+// then on.
 func answers(t *testing.T, bodies ...string) (url string, seen func() []string) {
 	t.Helper()
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		requests = append(requests, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(raw)))
-		body := bodies[min(len(requests), len(bodies))-1]
-		switch {
-		case body == "": // the connection breaks
-			conn, _, err := http.NewResponseController(w).Hijack()
-			if err == nil {
-				_ = conn.Close()
-			}
-			return
-		case body == refusedNow:
-			w.WriteHeader(http.StatusConflict)
-		case strings.Contains(body, `"error"`):
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-		_, _ = io.WriteString(w, body)
+		_, _ = io.WriteString(w, bodies[min(len(requests), len(bodies))-1])
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL, func() []string { return requests }
-}
-
-func clientFor(t *testing.T, url string) *client {
-	t.Helper()
-	c, err := newClient(url, "ops", "", false, &tlsSettings{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
 // clusterArgs is the command line of a cluster command.
@@ -75,11 +50,11 @@ func TestClusterCommandsSendTheirRequest(t *testing.T) {
 			`POST /v1/codeq/admin/cluster/members?timeoutSeconds=30 {"id":"node-4","raftAddr":"node-4:7000","httpAddr":"http://node-4:8080"}`,
 			"node-4 is a member of the cluster and votes in all 2 shard groups",
 		},
-		{[]string{"remove", "node-4"}, doneNode4, "DELETE /v1/codeq/admin/cluster/members/node-4?force=false", "node-4 is no member of the cluster any more"},
+		{[]string{"remove", "node-4"}, doneNode4, "DELETE /v1/codeq/admin/cluster/members/node-4", "node-4 is no member of the cluster any more"},
 		{[]string{"remove", "node 4?", "--force"}, doneNode4, "DELETE /v1/codeq/admin/cluster/members/node%204%3F?force=true", "no member"},
 		{
 			[]string{"remove", "node-9"},
-			`{"id":"node-9","groups":2,"changed":false}`, "DELETE /v1/codeq/admin/cluster/members/node-9?force=false",
+			`{"id":"node-9","groups":2,"changed":false}`, "DELETE /v1/codeq/admin/cluster/members/node-9",
 			"nothing to do: the cluster has no member node-9",
 		},
 		{
@@ -137,54 +112,61 @@ func TestClusterMembersShowsEveryGroup(t *testing.T) {
 	}
 }
 
+// clusterChanges are the commands that change a cluster.
+var clusterChanges = []string{
+	"cluster add node-4 --raft-addr node-4:7000 --http-addr http://node-4:8080",
+	"cluster remove node-4", "cluster remove node-4 --force", "cluster transfer", "cluster transfer node-4",
+}
+
 // A change stops when the leader changes or a new member needs more time. The
 // command goes on by itself, and says once what it waits for.
 func TestAChangeIsRepeatedUntilItIsMade(t *testing.T) {
-	t.Parallel()
-	url, seen := answers(t, notReady, notReady, "", noLeader, doneNode4)
-	var progress bytes.Buffer
-	o := &operator{client: clientFor(t, url), token: "ops", progress: &progress, pause: time.Millisecond}
-	outcome, requests, err := o.change(http.MethodPost, "/change", nil, time.Minute)
-	if err != nil || outcome.ID != "node-4" || requests != 5 || len(seen()) != 5 {
-		t.Fatalf("%+v after %d requests, %v", outcome, requests, err)
-	}
-	lines := strings.Split(strings.TrimSpace(progress.String()), "\n")
-	if len(lines) != 3 || !strings.Contains(lines[0], "has entry 10") || !strings.Contains(lines[2], "group 1 has no leader") {
-		t.Errorf("it said %q", lines)
+	withoutSettings(t)
+	for _, line := range clusterChanges {
+		server := &node{replies: replies(t, "503 "+notReady, "503 "+notReady, "cut", "cut", "cut", "502 <html>", "503 "+noLeader, "200 "+doneNode4)}
+		var done ended
+		synctest.Test(t, func(t *testing.T) { done = shell{node: server}.codeq(t, line) })
+		if got := server.requests(); done.status != 0 || !strings.Contains(done.stdout, "node-4 ") || len(got) != 8 || got[0] != got[7] {
+			t.Errorf("codeq %s ended with %d after the requests %q", line, done.status, got)
+		}
+		lines := strings.Split(strings.TrimSpace(done.stderr), "\n")
+		if !strings.Contains(lines[0], "has entry 10") || !strings.Contains(lines[len(lines)-1], "group 1 has no leader") || strings.Count(done.stderr, "has entry 10") != 1 {
+			t.Errorf("codeq %s said %q", line, lines)
+		}
 	}
 }
 
 func TestWhatAChangeDoesNotWaitFor(t *testing.T) {
-	t.Parallel()
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
-	refused, _ := answers(t, refusedNow)
-	belowTheVersion, _ := answers(t, upgrading)
-	never, seen := answers(t, notReady)
-	proxy, _ := fakeServer(t, http.StatusForbidden, "<html>")
-	change := func(url string, within time.Duration) (int, error) {
-		o := &operator{client: clientFor(t, url), token: "ops", progress: io.Discard, pause: time.Millisecond}
-		_, requests, err := o.change(http.MethodPost, "/change", nil, within)
-		return requests, err
-	}
+	withoutSettings(t)
 	for name, tc := range map[string]struct {
-		url  string
-		code *domain.Error
-		says string
+		reply    string
+		requests int
+		says     string
 	}{
-		"nobody listens":         {down.URL, nil, "connect: connection refused"},
-		"it is refused":          {refused, domain.ErrMemberRefused, "node-4 cannot join"},
-		"the cluster upgrades":   {belowTheVersion, domain.ErrFeatureUnavailable, "needs cluster version 3"},
-		"something else answers": {proxy.URL, nil, "error (403): <html>"},
+		"nobody listens":         {"nobody", 2, "connection refused"}, // it can be about to start
+		"it is refused":          {"409 " + refusedNow, 1, "member_refused: node-4 cannot join"},
+		"the cluster upgrades":   {"503 " + upgrading, 1, "feature_unavailable: needs cluster version 3"},
+		"something else answers": {"403 <html>", 1, "403 Forbidden"},
 	} {
-		requests, err := change(tc.url, time.Minute)
-		if err == nil || requests != 1 || !strings.Contains(err.Error(), tc.says) || tc.code != nil && !errors.Is(err, tc.code) {
-			t.Errorf("%s: %d requests and %v, want one and %q", name, requests, err, tc.says)
+		for _, line := range clusterChanges {
+			server := &node{replies: replies(t, tc.reply)}
+			var done ended
+			synctest.Test(t, func(t *testing.T) { done = shell{node: server}.codeq(t, line) })
+			if got := server.requests(); done.status == 0 || len(got) != tc.requests || !strings.Contains(done.stderr, tc.says) {
+				t.Errorf("%s: codeq %s ended with %d after %d requests, want %d, and said\n%s", name, line, done.status, len(got), tc.requests, done.stderr)
+			}
 		}
 	}
-	requests, err := change(never, 50*time.Millisecond)
-	if !errors.Is(err, domain.ErrMemberNotReady) || !strings.Contains(err.Error(), "run the command again") || requests < 2 || requests != len(seen()) {
-		t.Errorf("a member that does not catch up: %d requests and %v", requests, err)
+	for _, line := range clusterChanges {
+		server := &node{replies: replies(t, "503 "+notReady)}
+		synctest.Test(t, func(t *testing.T) {
+			began := time.Now()
+			done := shell{node: server}.codeq(t, line+" --timeout 1m")
+			if took := time.Since(began); done.status == 0 || took != time.Minute || len(server.requests()) < 5 ||
+				!strings.Contains(done.stderr, "member_not_ready: node-4 has entry 10") || !strings.Contains(done.stderr, "Run the command again") {
+				t.Errorf("a member that does not catch up: codeq %s ended with %d after %v and %d requests, and said\n%s", line, done.status, took, len(server.requests()), done.stderr)
+			}
+		})
 	}
 }
 

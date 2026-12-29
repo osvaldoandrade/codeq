@@ -219,6 +219,8 @@ The answer is `202` before the attempt is made. The callback gets a whole window
 again, and all its attempts if they have a limit, with the same `id` and the same
 event. One that is `pending` stays as it is. The answer for a callback that has
 arrived, or whose task is gone, is `404 not_found`.
+[`codeq callback list`](cli.md#codeq-callback-list) and
+[`codeq callback redeliver`](cli.md#codeq-callback-redeliver) send these two requests.
 
 `lastError` says in words what became of the last attempt. It is for people, and
 the words may change in any release:

@@ -55,7 +55,6 @@ echo "[codeq] worker start (auto-stop after ${WORKER_SECS}s)"
   --events "$EVENT" \
   --concurrency "$WORKER_CONCURRENCY" \
   --ack "$WORKER_ACK" \
-  --wait-seconds 0 \
   --lease-seconds 60 &
 worker_pid=$!
 

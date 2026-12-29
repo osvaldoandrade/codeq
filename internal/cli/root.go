@@ -1,136 +1,120 @@
-// Package cli implements the codeq command-line client: the cobra command
-// tree, the HTTP client it drives, and the local profile configuration.
+// Package cli implements the codeq command-line client: the command tree, what the
+// commands print, and the profiles that keep the settings of a user. The clients in pkg/
+// talk to the server.
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 )
 
-// Execute runs the command tree against os.Args and exits non-zero when a
-// command fails.
+func init() {
+	cobra.AddTemplateFunc("indented", func(text string) string { return "  " + strings.ReplaceAll(text, "\n", "\n  ") })
+}
+
+// Execute runs the command of os.Args and exits non-zero when it fails.
 func Execute() {
-	root, ui := newRootCmd()
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, ui.err("[ERROR]"), err.Error())
+	root, a := newRootCmd()
+	if cmd, err := root.ExecuteC(); err != nil {
+		a.report(cmd, err)
 		os.Exit(1)
 	}
 }
 
-// newRootCmd builds the command tree. Defaults come from the environment,
-// then the saved profile, then flags.
-func newRootCmd() (*cobra.Command, *ui) {
-	baseURL := getenv("CODEQ_BASE_URL", "http://localhost:8080")
-	admin := getenvBool("CODEQ_ADMIN", isLocalURL(baseURL))
-	profileName := getenv("CODEQ_PROFILE", "")
-	iamBaseURL := getenv("CODEQ_IAM_BASE_URL", defaultIAMBaseURL)
-	// The help prints the default of a flag. So a secret of the environment is none:
-	// PersistentPreRunE reads these three variables when a command runs.
-	producerToken, workerToken, iamAPIKey := "producer-token", "", ""
-	security := &tlsSettings{}
-	ui := newUI()
+// report prints why cmd has failed.
+func (a *app) report(cmd *cobra.Command, err error) {
+	_, _ = fmt.Fprintln(cmd.ErrOrStderr(), a.err("[ERROR]"), err)
+	if !a.begun {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Run '%s --help' for usage.\n", cmd.CommandPath())
+	}
+}
 
+// newRootCmd builds the command tree.
+func newRootCmd() (*cobra.Command, *app) {
+	a := &app{ui: newUI(), somebodyAnswers: somebodyAnswers, pause: repeatAfter, open: (*tlsSettings).transport}
 	root := &cobra.Command{
-		Use:   "codeq",
-		Short: "codeQ CLI",
-		Long:  "codeQ CLI for scheduling, workers, and queue operations.",
+		Use:   program,
+		Short: "Command line of codeQ, a durable task queue",
+		Long: "The command line of codeQ, a durable task queue.\n\n" +
+			"A setting comes from its flag, from its variable, or from the profile that codeq init and\n" +
+			"codeq auth keep in ~/.codeq/config.yaml, in this order. CODEQ_CONFIG_DIR names another directory.\n\n" +
+			"A command ends with the exit status 0 when it has done what it says, and with 1 when it has not.",
+		Example: "codeq init\n" +
+			"codeq task create --event render_video --payload '{\"jobId\":500}'\n" +
+			"codeq queue list",
 		// A non-empty Version makes cobra add the --version flag.
-		Version: buildinfo.Get().String(),
+		Version:           buildinfo.Get().String(),
+		SilenceUsage:      true,
+		SilenceErrors:     true, // report prints them
+		PersistentPreRunE: a.begin,
 	}
 	root.SetVersionTemplate(versionTemplate)
-	root.SetHelpTemplate(helpTemplate(ui))
-	root.SilenceUsage = true
+	root.SetUsageTemplate(strings.NewReplacer(
+		// The help of a group is about the commands in it.
+		"{{if .Runnable}}", "{{if and .Runnable (not .HasAvailableSubCommands)}}",
+		"{{.Example}}", "{{indented .Example}}",
+	).Replace(root.UsageTemplate()))
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return withoutValue(err) })
+	a.addSettings(root)
+	root.AddCommand(
+		a.taskCmd(), a.queueCmd(), a.dlqCmd(), a.callbackCmd(),
+		a.topicCmd(), a.scheduleCmd(), a.applyCmd(),
+		a.auditCmd(), a.clusterCmd(), a.adminCmd(), a.workerCmd(),
+		a.initCmd(), a.authCmd(), a.installCmd(), a.versionCmd(),
+	)
+	return root, a
+}
 
-	root.PersistentFlags().StringVar(&baseURL, "base-url", baseURL, "Base URL for codeQ")
-	root.PersistentFlags().StringVar(&iamBaseURL, "iam-base-url", iamBaseURL, "IAM base URL")
-	root.PersistentFlags().StringVar(&iamAPIKey, "iam-api-key", iamAPIKey, "IAM API key (or CODEQ_IAM_API_KEY)")
-	root.PersistentFlags().StringVar(&producerToken, "producer-token", producerToken, "Producer token (or CODEQ_PRODUCER_TOKEN)")
-	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token, a JWT (or CODEQ_WORKER_TOKEN)")
-	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (honored only by a server started with devAllowRoleHeader)")
-	root.PersistentFlags().StringVar(&profileName, "profile", profileName, "Config profile")
-	security.addFlags(root)
-
-	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		cfg, _, _ := loadConfig()
-		active := resolveProfileName(profileName, cfg)
-		prof := cfg.Profiles[active]
-
-		flags := cmd.Flags()
-		if !flags.Changed("base-url") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_BASE_URL")); v != "" {
-				baseURL = v
-			} else if prof.BaseURL != "" {
-				baseURL = prof.BaseURL
-			}
-		}
-		if !flags.Changed("iam-base-url") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_IAM_BASE_URL")); v != "" {
-				iamBaseURL = v
-			} else if prof.IAMBaseURL != "" {
-				iamBaseURL = prof.IAMBaseURL
-			}
-		}
-		if !flags.Changed("iam-api-key") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_IAM_API_KEY")); v != "" {
-				iamAPIKey = v
-			} else if prof.IAMAPIKey != "" {
-				iamAPIKey = prof.IAMAPIKey
-			}
-		}
-		if prof.Auth.Login.URLTemplate == "" {
-			prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL)
-		}
-		if prof.Auth.Exchange.URLTemplate == "" {
-			prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL)
-		}
-		if !flags.Changed("producer-token") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_PRODUCER_TOKEN")); v != "" {
-				producerToken = v
-			} else if prof.ProducerToken != "" {
-				producerToken = prof.ProducerToken
-			} else if prof.Token != "" {
-				producerToken = prof.Token
-			}
-		}
-		if !flags.Changed("worker-token") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_WORKER_TOKEN")); v != "" {
-				workerToken = v
-			} else if prof.WorkerToken != "" {
-				workerToken = prof.WorkerToken
-			} else if prof.Token != "" {
-				workerToken = prof.Token
-			}
-		}
-		if !flags.Changed("admin") {
-			if v := strings.TrimSpace(os.Getenv("CODEQ_ADMIN")); v != "" {
-				admin = getenvBool("CODEQ_ADMIN", admin)
-			} else if prof.Admin {
-				admin = true
-			} else if isLocalURL(baseURL) {
-				admin = true
-			}
-		}
-		security.useSaved(cmd, prof.TLS)
-		if !flags.Changed("profile") && profileName == "" && active != "" {
-			profileName = active
-		}
-		return nil
+// withoutValue returns the error of a flag that does not exist without the value that it
+// was given. That can be a token, behind a flag that is misspelled.
+func withoutValue(err error) error {
+	var wrong *pflag.InvalidValueError
+	if errors.As(err, &wrong) {
+		return err // of a flag that exists, and none of those holds a token
 	}
+	text, _, _ := strings.Cut(err.Error(), "=")
+	return errors.New(text)
+}
 
-	root.AddCommand(initCmd(&profileName, &iamBaseURL, &iamAPIKey, security, ui))
-	root.AddCommand(authCmd(&profileName, &iamBaseURL, &iamAPIKey, ui))
-	root.AddCommand(taskCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
-	root.AddCommand(workerCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
-	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
-	root.AddCommand(clusterCmd(&baseURL, &producerToken, &workerToken, &admin, security))
-	root.AddCommand(adminCmd(&baseURL, &producerToken, &workerToken, &admin, security))
-	root.AddCommand(installCmd(ui))
-	root.AddCommand(versionCmd())
+// begin prepares a command. Until it has begun, an error is about the command line.
+func (a *app) begin(cmd *cobra.Command, _ []string) error {
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return err
+	}
+	if err := cmd.ValidateFlagGroups(); err != nil {
+		return err
+	}
+	a.begun = true
+	cfg, path, err := loadConfig()
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s the profiles are not used, because %s cannot be read: %v\n", a.warn("[WARN]"), path, err)
+	}
+	a.settle(cmd, cfg)
+	return nil
+}
 
-	return root, ui
+// group returns a command that has others, and does nothing without them but to show its
+// help.
+func group(cmd *cobra.Command, commands ...*cobra.Command) *cobra.Command {
+	cmd.SuggestionsMinimumDistance = 2
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return nil
+		}
+		text := fmt.Sprintf("unknown command %q for %q", args[0], cmd.CommandPath())
+		if similar := cmd.SuggestionsFor(args[0]); len(similar) > 0 {
+			text += "\n\nDid you mean this?\n\t" + strings.Join(similar, "\n\t") + "\n"
+		}
+		return errors.New(text)
+	}
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+	cmd.AddCommand(commands...)
+	return cmd
 }

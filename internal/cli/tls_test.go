@@ -1,14 +1,20 @@
 package cli
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
@@ -32,8 +38,8 @@ func TestTheFlagsForAServerWithTLS(t *testing.T) {
 	ca := pki.NewCA(t, "codeq")
 	files := pki.Write(t, t.TempDir(), ca.Issue(t, "operator"), ca)
 	other := pki.Write(t, t.TempDir(), ca.Issue(t, "other"), pki.NewCA(t, "other"))
-	empty := sends([]byte(`{}`))
-	open, closed := tlsServer(t, ca, tls.NoClientCert, empty), tlsServer(t, ca, tls.RequireAndVerifyClientCert, empty)
+	task := sends([]byte(`{"id":"t-1"}`))
+	open, closed := tlsServer(t, ca, tls.NoClientCert, task), tlsServer(t, ca, tls.RequireAndVerifyClientCert, task)
 	for name, tc := range map[string]struct {
 		server *httptest.Server
 		flags  []string
@@ -59,6 +65,68 @@ func TestTheFlagsForAServerWithTLS(t *testing.T) {
 				t.Errorf("%s: codeq %s = %v, want %q", name, strings.Join(command[:2], " "), err, tc.want)
 			}
 		}
+	}
+}
+
+// roundTrip is a transport that is a function.
+type roundTrip func(r *http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// net/http can notice that it cannot write to a connection before it has read why the
+// server has ended that. The reason has to come out all the same, and only for a server
+// that has refused the connection: another one can have done what it was asked for.
+func TestTheReasonOfARefusedConnection(t *testing.T) {
+	ca := pki.NewCA(t, "codeq")
+	srv := tlsServer(t, ca, tls.RequireAndVerifyClientCert, sends([]byte(`{"id":"t-1"}`)))
+	unwritten := &net.OpError{Op: "write", Err: syscall.EPIPE}
+	for name, tc := range map[string]struct {
+		insecure, reused bool
+		err              error
+		refused          bool
+	}{
+		"the write fails":                   {err: unwritten, refused: true},
+		"the connection is closed":          {err: fmt.Errorf("http: %w", net.ErrClosed), refused: true},
+		"the server has taken it before":    {err: unwritten, reused: true},
+		"there is no TLS":                   {err: unwritten, insecure: true},
+		"it is not about the connection":    {err: context.Canceled},
+		"the server did not answer in time": {err: &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}},
+	} {
+		transport := outspoken{roundTrip(func(r *http.Request) (*http.Response, error) {
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			if !tc.insecure {
+				secure := tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: ca.Pool(), ServerName: "127.0.0.1"})
+				if err := secure.Handshake(); err != nil {
+					return nil, err
+				}
+				conn = secure
+			}
+			httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{Conn: conn, Reused: tc.reused})
+			return nil, tc.err
+		})}
+		resp, err := transport.RoundTrip(httptest.NewRequest(http.MethodGet, srv.URL, nil))
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatalf("%s: there is an answer", name)
+		}
+		if _, refused := errors.AsType[*turnedAway](err); refused != tc.refused {
+			t.Errorf("%s: %v, refused is %v", name, err, refused)
+		}
+		if !tc.refused && !errors.Is(err, tc.err) || tc.refused && !strings.Contains(err.Error(), "certificate required") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// So the outcome of a change is known: there is none.
+	want := srv.URL + ": remote error: tls: certificate required\n" +
+		"The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
+	err := run(t, "task", "create", "--event", "e", "--payload", "{}", "--base-url", srv.URL, "--producer-token", "tok", "--insecure")
+	if err == nil || err.Error() != want {
+		t.Errorf("codeq task create: %v\nwant\n%s", err, want)
 	}
 }
 

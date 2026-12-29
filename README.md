@@ -250,7 +250,8 @@ codeq install --execute
 keeps its data in a Docker volume. It takes the [gRPC streams](docs/streams.md) of
 workers on port 9091 and those of producers on 9092. If another program has one of
 these ports, name a free one in `codeq-install/.env`. This is a development stack:
-the producer token and the worker token are both `dev-token`.
+the producer token and the worker token are both `dev-token`. `codeq` uses them from
+then on, so [its commands](docs/cli.md), such as `codeq queue list`, talk to this server.
 
 Create a task over HTTP:
 
@@ -311,7 +312,8 @@ outcome without a `result`, and the callback to the task's `webhook` has
 dead-lettered.
 
 The [API reference](docs/api.md) has every route, with its parameters, its
-answers and their error codes.
+answers and their error codes. For every route of an administrator, such as the ones
+below, there is also [a command](docs/cli.md#requests-and-scopes) of `codeq`.
 
 ### Give each worker a name
 
@@ -1413,8 +1415,9 @@ them.
 To generate a Docker or Kubernetes install bundle, run `codeq install`. It
 defaults to the prebuilt `ghcr.io/osvaldoandrade/codeq-service` image — no
 local build step — and accepts `--target docker|kubernetes`, `--size
-dev|small|medium|large`, and `--execute` to launch immediately. `codeq --help` lists
-the other commands, and `codeq <command> --help` the flags of one.
+dev|small|medium|large`, and `--execute` to launch immediately.
+[The command line](docs/cli.md) has the other commands with their flags, and says how
+to use them in a script and how to turn on the completion of the shell.
 
 On Kubernetes it installs the [Helm chart](helm/codeq/README.md), which every
 release from v0.8.0 on publishes as `oci://ghcr.io/osvaldoandrade/charts/codeq`.
@@ -1450,7 +1453,8 @@ has 43 pages across six sections:
 
 The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
 server to: [docs/api.md](docs/api.md) says where to get it and how to read it. The
-gRPC streams are in [docs/streams.md](docs/streams.md).
+gRPC streams are in [docs/streams.md](docs/streams.md), and the commands of `codeq` in
+[docs/cli.md](docs/cli.md).
 
 The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as
