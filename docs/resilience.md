@@ -447,6 +447,18 @@ real Raft shows it every time: `TestAFormerLeaderAnswersNothingFromItsStore`
 in `internal/bootstrap/server` gives one node a lease that does not end, cuts
 it off, and asks it for everything its store would answer without a commit.
 
+The entry of such a write could also stay in the log of that node. hashicorp/raft
+handles a heartbeat beside its main loop, and gives an entry the term that the
+node knows when the entry is written. When the heartbeat of the new leader came
+first, the write went into the log under the term of the new leader, whose own
+entry with that index and term then passed for a copy of it. The node kept its
+entry, applied it, and had a state that no other node has: in `TestChaos_Shards`
+one ready task too many in the counters of one queue (I7), because the task had
+been created by the others as well. The first heartbeat of a term now goes through
+the main loop, where a leader ends its loop before it writes another entry.
+`TestAFormerLeaderWritesNothingUnderTheNextTerm` in `internal/raft` lets nothing
+but that heartbeat reach a former leader and hands it a write.
+
 ## Run it
 
 ```
