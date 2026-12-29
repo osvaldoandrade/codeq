@@ -10,8 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
@@ -168,9 +166,9 @@ func newCreate(req CreateRequest) *create {
 		// A server with several shards keeps the tasks of a concurrency key together, and
 		// looks for a task by its ID in the shard that the ID belongs to. It refuses a task
 		// with both.
-		r.IdempotencyKey = uuid.NewString()
+		r.IdempotencyKey = remote.NewID()
 	default:
-		r.TaskID = uuid.NewString()
+		r.TaskID = remote.NewID()
 	}
 	return r
 }

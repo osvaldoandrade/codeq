@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -341,7 +341,7 @@ func (st *requestState) nameMessage() {
 		return
 	}
 	if st.messageID == "" {
-		st.messageID = uuid.NewString()
+		st.messageID = task.NewID()
 	}
 	st.body = withField(st.body, messageField, strconv.Quote(st.messageID))
 }

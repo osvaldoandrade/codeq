@@ -163,10 +163,22 @@ each step the shard rests twice as long as the step took, so creates and claims 
 disk to themselves for two thirds of the time. It does not rest while it removes fewer than
 two tasks for each one that finishes.
 
-What a shard can remove has a limit, because it reads every finished task once more. Without
-a rest it is about 3,500 tasks a second when the disk takes 160 µs for a read, and nearly
-8,000 when it takes 80 µs. A shard that finishes more than that for hours keeps finished
-tasks longer than their retention, and it grows.
+What a shard can remove has a limit, because it reads every finished task once more. That
+is quick when a neighbour on the disk was read just before. The IDs that the server and the
+Go clients give begin with the time, so tasks that were created together are neighbours, and
+most of them finish together too. With random IDs, which a client may choose, every task is
+a read of its own. Tasks a second, on a disk that takes 110 µs for a read, while 5,000 a
+second were created and finished:
+
+| IDs | Tasks that finish together were created | Removed with the rests | Without |
+| --- | --- | --- | --- |
+| Begin with the time | within 5 seconds | 8,500 | over 10,000 |
+| Begin with the time | within a minute | 6,400 | 9,600 |
+| Random | | 2,000 | 5,500 |
+
+The more the disk takes for a read, the fewer it is: 4,000 with random IDs and without a
+rest when it takes 145 µs. A shard that finishes more than it can remove for hours keeps
+finished tasks longer than their retention, and it grows.
 [CodeqRetentionBehind](#codeqretentionbehind) says what helps.
 
 `codeq_retention_behind_seconds{shard}` tells whether a shard keeps up. It says for how
@@ -335,12 +347,15 @@ For an hour, a shard has had finished tasks that should have been gone more than
 hour before. See whether `codeq_retention_behind_seconds` falls. After a shorter
 retention, or when the cluster was down for long, there is much to remove and the shard
 only needs time. When it rises, more tasks finish than
-[the shard can remove](#what-the-server-removes-by-itself), and the volume fills up. A
-faster disk helps. More shards help too, but their number is
-[chosen before the first start](upgrading.md#the-data-directory). A shorter retention does
-not help as long as the tasks come from the disk, because as many of them have to go in a
-second as before. When it is so short that they are still in memory, a shard removes about
-26,000 a second.
+[the shard can remove](#what-the-server-removes-by-itself), and the volume fills up.
+
+- When your producers choose random IDs, leave the ID to the server or let it begin with the
+  time, as a UUID of version 7 does. That helps with the tasks that are created from then on.
+- A faster disk helps. More shards help too, but their number is
+  [chosen before the first start](upgrading.md#the-data-directory).
+- A shorter retention does not help as long as the tasks come from the disk, because as many
+  of them have to go in a second as before. When it is so short that they are still in
+  memory, a shard removes about 26,000 a second.
 
 When `codeq_reaper_ticks_total{sweep="retention",outcome="error"}` goes up, the shard
 cannot remove some of them, and the log says why.

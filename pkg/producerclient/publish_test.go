@@ -135,7 +135,7 @@ func TestAMessageOnAStream(t *testing.T) {
 		over := st.publish(st.t.Context(), PublishRequest{Metadata: map[string]string{"region": "eu"}})
 		s := st.open()
 		first := s.message()
-		if want := (&producerv1.Publish{Seq: first.Seq, Topic: "orders", Payload: []byte(`{}`), MessageId: first.MessageId, Metadata: map[string]string{"region": "eu"}}); !proto.Equal(first, want) || !domain.ValidTaskID(first.MessageId) {
+		if want := (&producerv1.Publish{Seq: first.Seq, Topic: "orders", Payload: []byte(`{}`), MessageId: first.MessageId, Metadata: map[string]string{"region": "eu"}}); !proto.Equal(first, want) || !inOrder(first.MessageId) {
 			t.Errorf("the client sent %v, want %v", first, want)
 		}
 		again := func(s side) *producerv1.Publish {

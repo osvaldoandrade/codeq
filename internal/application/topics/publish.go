@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -106,7 +105,7 @@ func (p *Publisher) prepare(m *fanout.Message, runAt time.Time, delaySeconds int
 	}
 	m.MaxAttempts = max(m.MaxAttempts, 0)
 	if !m.Named {
-		m.ID = uuid.NewString()
+		m.ID = task.NewID()
 	}
 	return nil
 }
