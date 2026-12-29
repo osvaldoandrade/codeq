@@ -16,8 +16,7 @@ import (
 )
 
 func TestPeerDialer_ServerAddr(t *testing.T) {
-	p := newPeerDialer("node-1", map[string]string{"node-2": "127.0.0.1:9002"})
-	p.local = "node-1.ns:7000"
+	p := newPeerDialer("node-1", advertisedAddr("node-1.ns:7000"), map[string]string{"node-2": "127.0.0.1:9002"})
 
 	if got, err := p.ServerAddr("node-2"); err != nil || got != "127.0.0.1:9002" {
 		t.Fatalf("ServerAddr(node-2) = %q, %v; want the dial address", got, err)

@@ -157,12 +157,21 @@ func (l waitingLayer) Accept() (net.Conn, error) {
 	}
 }
 
-// listen opens the listener of a group that has a port of its own.
-func listen(cfg Config) (hraft.StreamLayer, error) {
-	if cfg.Security != nil {
-		return listenSecure(cfg.BindAddr, cfg.Security)
+// listen returns the listener that the group shares with others. A group that has a
+// port of its own gets one there.
+func listen(cfg Config) (layer hraft.StreamLayer, err error) {
+	switch {
+	case cfg.StreamLayer != nil:
+		return cfg.StreamLayer, nil
+	case cfg.Security != nil:
+		layer, err = listenSecure(cfg.BindAddr, cfg.Security)
+	default:
+		layer, err = listenTCP(cfg.BindAddr)
 	}
-	return listenTCP(cfg.BindAddr)
+	if err != nil {
+		return nil, fmt.Errorf("tcp transport: %w", err)
+	}
+	return layer, nil
 }
 
 // tcpLayer is the TCP listener of one shard group. It does what the one of

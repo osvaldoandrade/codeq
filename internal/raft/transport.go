@@ -2,6 +2,7 @@ package raft
 
 import (
 	"fmt"
+	"net"
 	"time"
 
 	hraft "github.com/hashicorp/raft"
@@ -28,74 +29,38 @@ func guarded(t networkTransport) networkTransport {
 	return &heartbeatTransport{networkTransport: pipelineTransport{t}}
 }
 
-// openTransport builds the Raft network transport: on the caller's
-// StreamLayer in mux mode (every shard shares one listener), otherwise on
-// its own TCP listener at cfg.BindAddr.
+// openTransport builds the Raft network transport on the listener of cfg.
 func openTransport(cfg Config) (networkTransport, error) {
-	if cfg.StreamLayer == nil && cfg.Security != nil {
-		layer, err := listenSecure(cfg.BindAddr, cfg.Security)
-		if err != nil {
-			return nil, fmt.Errorf("tcp transport: %w", err)
-		}
-		cfg.StreamLayer = layer
+	layer, err := listen(cfg)
+	if err != nil {
+		return nil, err
+	}
+	conf := hraft.NetworkTransportConfig{
+		Stream:  layer,
+		MaxPool: transportMaxPool,
+		Timeout: transportTimeout,
+		Logger:  raftLogger(cfg.logger()),
 	}
 	if len(cfg.PeerDialAddrs) > 0 {
-		return openTransportDialing(cfg)
+		conf.ServerAddressProvider = newPeerDialer(cfg.SelfID, layer.Addr(), cfg.PeerDialAddrs)
 	}
-	if cfg.StreamLayer != nil {
-		return guarded(hraft.NewNetworkTransportWithLogger(cfg.StreamLayer, transportMaxPool, transportTimeout, raftLogger(cfg.logger()))), nil
-	}
-	t, err := hraft.NewTCPTransportWithLogger(cfg.BindAddr, nil, transportMaxPool, transportTimeout, raftLogger(cfg.logger()))
-	if err != nil {
-		return nil, fmt.Errorf("tcp transport: %w", err)
-	}
-	return guarded(t), nil
+	return guarded(newElectionTransport(conf)), nil
 }
 
 // openHearing is openTransport for a node that hears what h lets through.
 func openHearing(cfg Config, h *hearing) (networkTransport, error) {
 	if cfg.Waiting {
-		if cfg.StreamLayer == nil {
-			var err error
-			if cfg.StreamLayer, err = listen(cfg); err != nil {
-				return nil, fmt.Errorf("tcp transport: %w", err)
-			}
+		layer, err := listen(cfg)
+		if err != nil {
+			return nil, err
 		}
-		cfg.StreamLayer = waitingLayer{StreamLayer: cfg.StreamLayer, admitted: h.admitted}
+		cfg.StreamLayer = waitingLayer{StreamLayer: layer, admitted: h.admitted}
 	}
 	t, err := openTransport(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return newSieve(t, h.hears), nil
-}
-
-// openTransportDialing is openTransport for a node that reaches its peers at
-// cfg.PeerDialAddrs.
-func openTransportDialing(cfg Config) (networkTransport, error) {
-	dialer := newPeerDialer(cfg.SelfID, cfg.PeerDialAddrs)
-	tc := &hraft.NetworkTransportConfig{
-		ServerAddressProvider: dialer,
-		Stream:                cfg.StreamLayer,
-		MaxPool:               transportMaxPool,
-		Timeout:               transportTimeout,
-		Logger:                raftLogger(cfg.logger()),
-	}
-	var t *hraft.NetworkTransport
-	if cfg.StreamLayer != nil {
-		t = hraft.NewNetworkTransportWithConfig(tc)
-	} else {
-		var err error
-		if t, err = hraft.NewTCPTransportWithConfig(cfg.BindAddr, nil, tc); err != nil {
-			return nil, fmt.Errorf("tcp transport: %w", err)
-		}
-	}
-	// The transport asks the provider for this node's own address too, when
-	// it writes an RPC header. That answer must stay the advertised address,
-	// which a TCP transport knows only once it listens. Raft is not running
-	// yet, so nothing has asked.
-	dialer.local = t.LocalAddr()
-	return guarded(t), nil
 }
 
 // peerDialer is the hashicorp/raft ServerAddressProvider behind
@@ -107,8 +72,14 @@ type peerDialer struct {
 	peers map[hraft.ServerID]hraft.ServerAddress
 }
 
-func newPeerDialer(selfID string, dialAddrs map[string]string) *peerDialer {
-	p := &peerDialer{self: hraft.ServerID(selfID), peers: make(map[hraft.ServerID]hraft.ServerAddress, len(dialAddrs))}
+// newPeerDialer returns the provider of a node that announces the address local.
+// The transport asks for that one too, when it writes the header of an RPC.
+func newPeerDialer(selfID string, local net.Addr, dialAddrs map[string]string) *peerDialer {
+	p := &peerDialer{
+		self:  hraft.ServerID(selfID),
+		local: hraft.ServerAddress(local.String()),
+		peers: make(map[hraft.ServerID]hraft.ServerAddress, len(dialAddrs)),
+	}
 	for id, addr := range dialAddrs {
 		p.peers[hraft.ServerID(id)] = hraft.ServerAddress(addr)
 	}
