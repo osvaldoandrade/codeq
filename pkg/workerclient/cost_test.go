@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 
@@ -118,23 +119,23 @@ func (s *loop) round() {
 
 // work runs a worker of the loop with one place until the test is over, and returns once it
 // has asked for its first tasks.
-func (s *loop) work(t testing.TB, h Handler, onSettled func(Task, error)) {
-	t.Helper()
+func (s *loop) work(tb testing.TB, h Handler, onSettled func(Task, error)) {
+	tb.Helper()
 	c, err := New(Config{
 		Addr: "codeq.invalid:9091", Token: "secret", Insecure: true, BatchSize: s.size, LeaseSeconds: 300,
 		Logger: slog.New(slog.DiscardHandler), OnSettled: onSettled,
 	})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	c.open = func(r *run) transport { return newOverStream(r, c.remote, s.open) }
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan error, 1)
 	go func() { over <- c.Run(ctx, h) }()
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		cancel()
 		if err := <-over; err != nil {
-			t.Errorf("Run returned %v", err)
+			tb.Errorf("Run returned %v", err)
 		}
 		_ = c.Close()
 	})
@@ -171,7 +172,7 @@ func TestWhatATaskCostsAWorker(t *testing.T) {
 func BenchmarkATaskOfAWorker(b *testing.B) {
 	result := map[string]any{"ok": true}
 	for _, tasks := range []int{1, 32} {
-		b.Run(fmt.Sprint(tasks), func(b *testing.B) {
+		b.Run(strconv.Itoa(tasks), func(b *testing.B) {
 			s := newLoop(tasks)
 			s.work(b, func(context.Context, Task) Result { return Completed(result) }, nil)
 			b.ReportAllocs()

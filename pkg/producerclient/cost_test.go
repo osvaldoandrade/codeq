@@ -2,9 +2,9 @@ package producerclient
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -84,15 +84,15 @@ func (s *loop) Recv() (*producerv1.ServerEvent, error) {
 }
 
 // client returns a client of the loop, which is closed at the end of the test.
-func (s *loop) client(t testing.TB) *Client {
-	t.Helper()
+func (s *loop) client(tb testing.TB) *Client {
+	tb.Helper()
 	c, err := New(Config{Addr: "codeq.invalid:9092", Token: "secret", Insecure: true, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	c.out.close()
 	c.out = newOverStream(c.life.Context(), c.remote, s.open)
-	t.Cleanup(func() { _ = c.Close() })
+	tb.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
@@ -137,7 +137,7 @@ func TestWhatACreateCostsAProducer(t *testing.T) {
 func BenchmarkACreate(b *testing.B) {
 	request := CreateRequest{Command: "WORK", Payload: []byte(`{"bench":true}`)}
 	for _, creates := range []int{1, 8} {
-		b.Run(fmt.Sprint(creates), func(b *testing.B) {
+		b.Run(strconv.Itoa(creates), func(b *testing.B) {
 			c := newLoop().client(b)
 			ctx := b.Context()
 			reqs := make([]CreateRequest, creates)

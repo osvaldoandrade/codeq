@@ -120,8 +120,11 @@ type Config struct {
 
 	// BatchSize is how many tasks the client asks for at a time. They run one
 	// after another in the place of one handler, so it only pays for tasks that
-	// take milliseconds. Defaults to 1. The server refuses more than its
-	// limits.maxClaimBatch, which is 10 unless the operator changed it.
+	// take milliseconds. Over Addr the server hears in one message what became of
+	// those whose handlers return within a millisecond of each other, and stores
+	// it in one go. No result waits longer than that for the next one. Defaults
+	// to 1. The server refuses more than its limits.maxClaimBatch, which is 10
+	// unless the operator changed it.
 	BatchSize int
 
 	// LeaseSeconds is how long the server waits for a sign of life from the
