@@ -869,6 +869,40 @@ $ codeq topic apply render_video -f -
 1 [OK] Topic render_video unchanged, version 2
 = 0
 
+# The answer to the request that has created it got lost.
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3}
+> GET /v1/codeq/admin/topics/render_video
++ 404 {"error":"not_found","message":"queue topic \"acme.render_video\" not found"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ cut
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Topic render_video created, version 1
+= 0
+
+# Somebody else has created it between the two requests, with the same policy.
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3}
+> GET /v1/codeq/admin/topics/render_video
++ 404 {"error":"not_found","message":"queue topic \"acme.render_video\" not found"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":1,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:00Z"}
+1 [OK] Topic render_video unchanged, version 1
+= 0
+
+# With another policy, which this replaces, and the first answer about that got lost.
+$ codeq topic apply render_video -f -
+< {priorityTiers: [0], maxAttempts: 3}
+> GET /v1/codeq/admin/topics/render_video
++ 404 {"error":"not_found","message":"queue topic \"acme.render_video\" not found"}
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ cut
+> PUT /v1/codeq/admin/topics/render_video {"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""}
++ 200 {"topicId":"acme.render_video","tenantId":"acme","topicName":"render_video","policy":{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":""},"version":2,"createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:01Z"}
+1 [OK] Topic render_video changed, version 2
+= 0
+
 $ codeq topic apply render_video -f -
 < {priorityTiers: [0], maxAttempts: 3}
 < ---
@@ -1131,11 +1165,33 @@ $ codeq schedule pause nightly
 1 [OK] Schedule paused: nightly
 = 0
 
+# The leader says that it is paused, and not a node that can be behind.
 $ codeq schedule pause nightly
 > GET /v1/codeq/admin/schedules/nightly
 + 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","paused":true},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","command":"SYNC","paused":true}
 1 [OK] Schedule paused: nightly
 = 0
+
+# Somebody has changed the schedule between the two requests.
+$ codeq schedule pause nightly
+> GET /v1/codeq/admin/schedules/nightly
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC"},"version":2,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z","nextRunAt":"2026-12-26T06:00:00Z"}
+> PUT /v1/codeq/admin/schedules/nightly {"cron":"0 3 * * *","command":"SYNC","paused":true}
++ 200 {"scheduleId":"acme.nightly","tenantId":"acme","name":"nightly","spec":{"cron":"0 3 * * *","command":"SYNC","paused":true},"version":4,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+2 [ERROR] meanwhile the schedule nightly was changed or deleted, and this has undone that
+2 codeq schedule get nightly shows what it has now. Make the other change again.
+= 1
+
+# Or deleted it.
+$ codeq schedule resume hourly
+> GET /v1/codeq/admin/schedules/hourly
++ 200 {"scheduleId":"acme.hourly","tenantId":"acme","name":"hourly","spec":{"cron":"@hourly","command":"SYNC","paused":true},"version":1,"createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z"}
+> PUT /v1/codeq/admin/schedules/hourly {"cron":"@hourly","command":"SYNC"}
++ 201 {"scheduleId":"acme.hourly","tenantId":"acme","name":"hourly","spec":{"cron":"@hourly","command":"SYNC"},"version":1,"createdAt":"2026-12-25T12:00:00Z","updatedAt":"2026-12-25T12:00:00Z","nextRunAt":"2026-12-25T13:00:00Z"}
+2 [ERROR] meanwhile the schedule hourly was changed or deleted, and this has undone that
+2 codeq schedule get hourly shows what it has now. Make the other change again.
+= 1
 
 $ codeq schedule pause nightly
 > GET /v1/codeq/admin/schedules/nightly

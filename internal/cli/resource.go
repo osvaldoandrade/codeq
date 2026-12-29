@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,14 +128,22 @@ func (c *conn) apply(r *resource, before int64) (*change, error) {
 		return nil, err
 	}
 	version, err := c.version()
-	done := &change{Kind: r.kind, Topic: r.topic, Name: r.name, Result: "changed", Version: version}
-	switch before {
-	case 0:
-		done.Result = "created"
-	case version:
-		done.Result = "unchanged"
+	return &change{Kind: r.kind, Topic: r.topic, Name: r.name, Result: c.result(before, version), Version: version}, err
+}
+
+// result says what a PUT has done with a resource that has this version now.
+func (c *conn) result(before, version int64) string {
+	const first = 1
+	switch {
+	case c.wire.last.status == http.StatusCreated:
+		return "created"
+	case before == 0 && version == first && c.wire.sent > 1:
+		return "created" // by a request whose answer got lost
+	case version == before, version == first:
+		return "unchanged"
+	default:
+		return "changed"
 	}
-	return done, err
 }
 
 // version returns the version in the last answer.
@@ -164,6 +173,7 @@ func (a *app) appliesOne(cmd *cobra.Command, kind string, names func(args []stri
 		if err != nil {
 			return fmt.Errorf("%s: %w", fileName(path), err)
 		}
+		c.catchUp()
 		before, err := c.before(r)
 		if err != nil {
 			return err

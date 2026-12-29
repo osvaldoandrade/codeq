@@ -102,6 +102,7 @@ func (c *conn) described(text []byte) (*resource, error) {
 
 // applyAll creates or changes resources, one after the other, up to the first that fails.
 func (c *conn) applyAll(all []*resource) error {
+	c.catchUp()
 	before := make([]int64, len(all))
 	for i, r := range all {
 		var err error

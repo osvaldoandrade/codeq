@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/spf13/cobra"
 
@@ -158,7 +159,9 @@ func (a *app) scheduleResumeCmd() *cobra.Command {
 // setPaused changes one setting of a schedule. The API has no request for that, so it puts
 // the spec back with the change. What it does not know of the spec would be lost.
 func (c *conn) setPaused(name string, paused bool) error {
-	if _, err := c.api.GetSchedule(c.within(answerIn), name); err != nil {
+	c.catchUp()
+	before, err := c.api.GetSchedule(c.within(answerIn), name)
+	if err != nil {
 		return err
 	}
 	c.settled()
@@ -172,12 +175,19 @@ func (c *conn) setPaused(name string, paused bool) error {
 	if err := strictly(stored.Spec, &spec); err != nil {
 		return advise(err, "Use a codeq of the release of the server: this one would remove that setting from the schedule.")
 	}
-	if spec.Paused == paused {
-		return nil
-	}
+	// Also when the spec has the setting already. That changes nothing, and it is the answer
+	// of the leader, which the node that has sent the spec can be behind.
 	spec.Paused = paused
-	_, err := c.api.PutSchedule(c.within(answerIn), name, spec)
-	return err
+	after, err := c.api.PutSchedule(c.within(answerIn), name, spec)
+	if err != nil {
+		return err
+	}
+	c.settled()
+	if after.Version > before.Version+1 || c.wire.last.status == http.StatusCreated {
+		return advise(fmt.Errorf("meanwhile the schedule %s was changed or deleted, and this has undone that", name),
+			"codeq schedule get %s shows what it has now. Make the other change again.", shellQuote(name))
+	}
+	return nil
 }
 
 func (a *app) scheduleRunCmd() *cobra.Command {

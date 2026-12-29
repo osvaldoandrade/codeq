@@ -25,6 +25,9 @@ const (
 	// bulkIn is the same for a request about many tasks or queues, on which the server
 	// works for up to 45 seconds.
 	bulkIn = 90 * time.Second
+	// lag is longer than a node of a healthy cluster is behind the leader, which tells it of
+	// a change after 50 to 100 ms.
+	lag = 250 * time.Millisecond
 )
 
 var errNoToken = errors.New("token is required (run `codeq auth login` or set token)")
@@ -161,6 +164,14 @@ func (c *conn) settled() {
 		c.finish()
 		c.finish = nil
 	}
+}
+
+// catchUp waits until every node has what was changed right before the command, as the one
+// before it in a script has done. The API has no read that goes to the leader, so a command
+// begins with this when it changes something according to what it reads.
+func (c *conn) catchUp() {
+	c.settled()
+	time.Sleep(lag)
 }
 
 // answer returns the last answer of the server, byte for byte.

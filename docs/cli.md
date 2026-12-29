@@ -82,6 +82,9 @@ codeq dlq list render_video -o json | jq -r '.tasks[].id'
 What a command has found or done goes to the standard output. Errors, warnings and
 questions go to the standard error.
 
+The node of a cluster that answers can be a moment behind the leader. Right after a change
+a command can still show what was there before it, or find nothing yet.
+
 ## When a command fails
 
 The exit status is 0 when the command has done what it says, and 1 when it has not. The

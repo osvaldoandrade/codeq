@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/spf13/cobra"
 
@@ -312,7 +313,8 @@ func TestTheFilesInTheHelp(t *testing.T) {
 		none, stored := `404 {"error":"not_found","message":"there is none"}`, `201 {"version":1}`
 		documents := 1 + strings.Count(text, "\n---\n")
 		server := &node{replies: replies(t, append(slices.Repeat([]string{none}, documents), stored)...)}
-		done := shell{node: server}.run(t, call)
+		var done ended
+		synctest.Test(t, func(t *testing.T) { done = shell{node: server}.run(t, call) })
 		if n := strings.Count(done.stdout, " created, version 1\n"); done.status != 0 || n != documents {
 			t.Errorf("the example of %s has made %d of %d things: %+v", cmd.CommandPath(), n, documents, done)
 		}
