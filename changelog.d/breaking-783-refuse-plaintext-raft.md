@@ -41,12 +41,13 @@
   installed with the chart of v0.8.0 goes on as it is. Add one of the two to your
   values and upgrade again;
   [TLS in the README of the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#tls)
-  has both. The chart does not see `RAFT_ALLOW_INSECURE` in `extraEnv`. A release that
-  keeps the chart of v0.8.0 and only changes `image.tag` has no such check: its first
-  new pod stays in `CrashLoopBackOff`, with the error in its log, while the others
-  serve. `values-raft.yaml` and the values that `codeq install` writes for the sizes
-  `medium` and `large` now set `config.raft.allowInsecure: true`, with a comment that
-  says what has to protect the port then. A single node is not concerned
+  has both. The chart sees neither `RAFT_ALLOW_INSECURE` nor `TLS_RAFT_MODE` in
+  `extraEnv`: put them into the values. A release that keeps the chart of v0.8.0 and
+  only changes `image.tag` has no such check: its first new pod stays in
+  `CrashLoopBackOff`, with the error in its log, while the others serve.
+  `values-raft.yaml` and the values that `codeq install` writes for the sizes `medium`
+  and `large` now set `config.raft.allowInsecure: true`, with a comment that says what
+  has to protect the port then. A single node is not concerned
   ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
 - The server no longer logs `codeq_raft_plaintext`. Whatever watched the log for it has
   nothing to find in v0.9.0

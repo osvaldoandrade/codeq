@@ -230,8 +230,9 @@ ways out and changes nothing. Give the nodes certificates, as above. Or, if
 something else keeps everyone but the nodes from the port, such as a service mesh or
 [`networkPolicy.enabled`](#metrics-and-network-policy) with a network plugin that
 enforces it, say that plaintext is meant with `config.raft.allowInsecure: true`,
-as `values-raft.yaml` does. The chart sets neither by itself, and it does not see
-`RAFT_ALLOW_INSECURE` in `extraEnv`. A single node has no such port.
+as `values-raft.yaml` does. The chart sets neither by itself, and it sees neither
+`RAFT_ALLOW_INSECURE` nor `TLS_RAFT_MODE` in `extraEnv`: put them into the values. A
+single node has no such port.
 
 When cert-manager runs in Kubernetes it can write the Secrets, with the names from
 above in the certificates:
