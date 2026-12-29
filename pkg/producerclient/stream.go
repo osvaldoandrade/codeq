@@ -38,13 +38,17 @@ type overStream struct {
 	numbered atomic.Uint64
 }
 
-func newOverStream(life context.Context, server *remote.Remote) *overStream {
+// opener opens the producer stream of a node.
+type opener = func(context.Context, *grpc.ClientConn) (grpc.BidiStreamingClient[producerv1.ProducerEvent, producerv1.ServerEvent], error)
+
+func openStream(ctx context.Context, conn *grpc.ClientConn) (grpc.BidiStreamingClient[producerv1.ProducerEvent, producerv1.ServerEvent], error) {
+	return producerv1.NewProducerStreamClient(conn).Stream(ctx)
+}
+
+func newOverStream(life context.Context, server *remote.Remote, open opener) *overStream {
 	t := &overStream{addresses: server.Streams, log: server.Logger}
 	t.stream = remote.NewStream(life, server, silence, protocol{
-		Kind: "producer", Greeting: greeting, Event: t.event,
-		Open: func(ctx context.Context, conn *grpc.ClientConn) (grpc.BidiStreamingClient[producerv1.ProducerEvent, producerv1.ServerEvent], error) {
-			return producerv1.NewProducerStreamClient(conn).Stream(ctx)
-		},
+		Kind: "producer", Greeting: greeting, Event: t.event, Open: open,
 		Hello: func(token string) *producerv1.ProducerEvent {
 			return &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}}
 		},
@@ -112,17 +116,36 @@ func (t *overStream) moveOn(m *message) {
 
 func (t *overStream) nodes() *remote.Addresses { return t.addresses }
 
+// closes says yes: a call at the stream ends with the life of the client.
+func (t *overStream) closes() bool { return true }
+
+// sending is one try of creates on the stream, in one piece of memory. first is the only
+// task of a message without a batch.
+type sending struct {
+	message message
+	event   producerv1.ProducerEvent
+	one     producerv1.ProducerEvent_Create
+	many    producerv1.ProducerEvent_CreateBatch
+	batch   producerv1.CreateTaskBatch
+	first   producerv1.CreateTask
+}
+
 func (t *overStream) create(ctx context.Context, creates []*create) error {
-	tasks := make([]*producerv1.CreateTask, len(creates))
-	for i, r := range creates {
-		tasks[i] = taskOf(r)
-		tasks[i].Seq = t.numbered.Add(1)
-	}
-	m := &message{Key: tasks[0].Seq, Again: true, Body: &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{
-		CreateBatch: &producerv1.CreateTaskBatch{Tasks: tasks},
-	}}}
-	if len(tasks) == 1 {
-		m.Body = &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: tasks[0]}}
+	s := &sending{}
+	m := &s.message
+	// A create that has come this far has texts that are UTF-8: check has seen them.
+	m.Again, m.Sound, m.Body = true, true, &s.event
+	if len(creates) == 1 {
+		creates[0].task(&s.first)
+		s.first.Seq = t.numbered.Add(1)
+		m.Key, s.one.Create, s.event.Event = s.first.Seq, &s.first, &s.one
+	} else {
+		all, tasks := make([]producerv1.CreateTask, len(creates)), make([]*producerv1.CreateTask, len(creates))
+		for i, r := range creates {
+			tasks[i] = r.task(&all[i])
+			tasks[i].Seq = t.numbered.Add(1)
+		}
+		m.Key, s.batch.Tasks, s.many.CreateBatch, s.event.Event = tasks[0].Seq, tasks, &s.batch, &s.many
 	}
 	event, err := t.Call(ctx, m)
 	for _, r := range creates {
@@ -131,15 +154,19 @@ func (t *overStream) create(ctx context.Context, creates []*create) error {
 	if err != nil {
 		return err
 	}
-	acks := event.GetCreateAckBatch().GetAcks()
 	if ack := event.GetCreateAck(); ack != nil {
-		acks = []*producerv1.CreateAck{ack}
-	}
-	if len(acks) != len(creates) {
-		return wrongAnswer("%s has answered %d of %d creates", m.On.Node, len(acks), len(creates))
-	}
-	for i, ack := range acks {
-		creates[i].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
+		if len(creates) != 1 {
+			return wrongAnswer("%s has answered 1 of %d creates", m.On.Node, len(creates))
+		}
+		creates[0].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
+	} else {
+		acks := event.GetCreateAckBatch().GetAcks()
+		if len(acks) != len(creates) {
+			return wrongAnswer("%s has answered %d of %d creates", m.On.Node, len(acks), len(creates))
+		}
+		for i, ack := range acks {
+			creates[i].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
+		}
 	}
 	if notHere(creates) {
 		t.moveOn(m)
@@ -195,26 +222,26 @@ func untilAnswered[A ack](ctx context.Context, t *overStream, of func(*producerv
 
 func (t *overStream) close() { t.Close() }
 
-func taskOf(r *create) *producerv1.CreateTask {
-	return &producerv1.CreateTask{
-		Command:          r.Command,
-		Payload:          r.Payload,
-		Priority:         wireInt32(r.Priority),
-		Webhook:          r.Webhook,
-		MaxAttempts:      wireInt32(r.MaxAttempts),
-		MaxDeferrals:     wireInt32(r.MaxDeferrals),
-		RunAt:            timeOf(r.RunAt),
-		DelaySeconds:     wireInt32(r.DelaySeconds),
-		ExpiresAt:        timeOf(r.ExpiresAt),
-		TaskId:           r.TaskID,
-		IdempotencyKey:   r.IdempotencyKey,
-		DeduplicationKey: r.DeduplicationKey,
-		ConcurrencyKey:   r.ConcurrencyKey,
-		ConcurrencyLimit: wireInt32(r.ConcurrencyLimit),
-		Metadata:         r.Metadata,
-		TraceParent:      r.TraceParent,
-		TraceState:       r.TraceState,
-	}
+// task makes t the task of a create on the stream, and returns it.
+func (r *create) task(t *producerv1.CreateTask) *producerv1.CreateTask {
+	t.Command = r.Command
+	t.Payload = r.Payload
+	t.Priority = wireInt32(r.Priority)
+	t.Webhook = r.Webhook
+	t.MaxAttempts = wireInt32(r.MaxAttempts)
+	t.MaxDeferrals = wireInt32(r.MaxDeferrals)
+	t.RunAt = timeOf(r.RunAt)
+	t.DelaySeconds = wireInt32(r.DelaySeconds)
+	t.ExpiresAt = timeOf(r.ExpiresAt)
+	t.TaskId = r.TaskID
+	t.IdempotencyKey = r.IdempotencyKey
+	t.DeduplicationKey = r.DeduplicationKey
+	t.ConcurrencyKey = r.ConcurrencyKey
+	t.ConcurrencyLimit = wireInt32(r.ConcurrencyLimit)
+	t.Metadata = r.Metadata
+	t.TraceParent = r.TraceParent
+	t.TraceState = r.TraceState
+	return t
 }
 
 func messageOf(seq uint64, m *PublishRequest) *producerv1.Publish {

@@ -95,6 +95,9 @@ func encoded(body any) []byte {
 
 func (t *overHTTP) nodes() *remote.Addresses { return t.api.Nodes() }
 
+// closes says no: a request goes on until its context ends.
+func (t *overHTTP) closes() bool { return false }
+
 func (t *overHTTP) create(ctx context.Context, creates []*create) error {
 	if len(creates) == 1 {
 		return t.createOne(ctx, creates[0])
