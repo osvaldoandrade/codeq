@@ -35,6 +35,10 @@ const (
 //
 // The node that leads all shards writes it. While several nodes lead them, the error is a
 // LeadershipSplitError: TransferLeadership brings the shards together.
+//
+// A server that sends nothing for 90 seconds is given up. As long as w has got nothing, the
+// client then asks the next address or, when there is only one, that one once more. Later
+// the error is final. A deadline of ctx has to leave time for the whole backup.
 func (c *Client) Backup(ctx context.Context, w io.Writer) error {
 	r := request(http.MethodPost, clusterPath+"/backup")
 	r.Wait, r.Refused = changeTime, withLeaders

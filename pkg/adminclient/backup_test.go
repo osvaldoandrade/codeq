@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -68,12 +69,16 @@ func someBackup(change func(entries []entry) []entry) []byte {
 
 func TestBackup(t *testing.T) {
 	whole := someBackup(nil)
-	server := &nodes{replies: []reply{{err: errNobody}, noLeader, {status: http.StatusOK, body: string(whole)}}}
+	server := &nodes{replies: []reply{{err: errNobody}, noLeader, {late: time.Hour}, {status: http.StatusOK, body: string(whole)}}}
 	synctest.Test(t, func(t *testing.T) {
 		c := server.client(t, threeNodes)
 		var file bytes.Buffer
+		began := time.Now()
 		if err := c.Backup(t.Context(), &file); err != nil {
 			t.Error(err)
+		}
+		if took := time.Since(began); took < 90*time.Second || took > 92*time.Second {
+			t.Errorf("a server that says nothing was left after %v, want 90 seconds", took)
 		}
 		if !bytes.Equal(file.Bytes(), whole) {
 			t.Errorf("the file has %d bytes that are not the %d of the backup", file.Len(), len(whole))
