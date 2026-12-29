@@ -251,8 +251,10 @@ confirm a write. The message says which of two cases it is:
   again needs a moment before it gets the log. When the message names such a one,
   wait a few seconds and repeat the command.
 - `force=true removes it all the same`: the members that are left can decide, but
-  the next failure stops them. An example is going from two nodes to one. Add
-  `--force` if you want that.
+  the next failure stops them. A node that is well can be too slow for a moment, and
+  then it looks like one that is down. So when the message names one that runs, wait
+  a few seconds and repeat the command, without `--force`. Going from two nodes to
+  one names nobody, and there the answer stays. Add `--force` if you want that.
 
 Going from three healthy nodes to two needs no `--force`, although two nodes
 tolerate no failure. To move a node, add the new one before you remove the old one.
@@ -517,7 +519,10 @@ is `false` when there was nothing to do. A forced removal without a quorum answe
 
 `leader_unavailable` and `member_not_ready` say that the change is not finished: send
 the same request again. `member_refused` and `quorum_at_risk` stay until you have done
-what the message says ([errors](errors.md)).
+what the message says ([errors](errors.md)). But a node that is too slow for a moment
+looks like one that is down. If `quorum_at_risk` names a node that runs, or
+`member_refused` says that such a node `cannot lead group 0`, wait a few seconds and
+send the request again.
 
 The [OpenAPI document](api.md) has every field and every answer.
 
