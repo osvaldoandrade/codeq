@@ -313,8 +313,9 @@ from v0.8.0 on it does the same by itself.
 
 With `numShards` above 1 each shard elects its own leader, and after a failure these
 are often different nodes. A claim only finds the tasks of the shards that its node
-leads, and a message to a topic waits until one node leads every shard that gets a task
-of it. So the nodes bring the leaders back together: three seconds after the last
+leads, and a message to a topic waits until one node leads the shards that it needs,
+which are all of them for a message with an ID of the publisher's. So the nodes bring
+the leaders back together: three seconds after the last
 election, each node hands the shards that it leads to the leader of the first shard, one
 after the other. After a failure one node leads them all again within about 8 seconds.
 
@@ -340,7 +341,8 @@ leaders, set `raft.keepLeadersTogether: false` (`RAFT_KEEP_LEADERS_TOGETHER`) on
 node. Then a worker has to ask every node: one that leads a part of the shards has only
 their tasks, and one that leads none answers a claim with `503`. A message to a topic
 with [subscriptions](subscriptions.md#several-shards) is refused with `503` too, unless
-one node leads the first shard and all those that get a task of it.
+one node leads the shards that it needs: the first one and all those that get a task
+of it, and every shard when the publisher has named the message.
 
 ## The addresses of the nodes
 

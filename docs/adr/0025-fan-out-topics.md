@@ -351,6 +351,61 @@ Settled on 2026-12-29, before the release:
     is none for the message as a whole. Its tasks end apart from each other, on
     different shards, and none of them knows that it is the last one.
 
+Settled on 2026-12-29, after v0.9.0:
+
+23. Where does a repeat look for the copies of its message (#1005)?
+
+    *Answer*: Under their IDs, on every shard. v0.9.0 looked under the
+    subscriptions that the topic had when the repeat came. The copy of a
+    subscription that was deleted since was not found, so answer 7 held only while
+    the subscriptions of the first publish were there: the answer to a repeat
+    lacked that copy, and when all of them were gone the repeat was a new message,
+    for whoever was subscribed by then.
+
+    A message is known by its copies and by nothing else, and nothing new is
+    stored for this: a record of the message, or of the subscriptions that were
+    deleted, would need a cluster version, and would be missing for every message
+    that is there already. The ID of a copy is `<messageId>:<subscription>`, and
+    the tasks are stored by their IDs, so the copies of a message are next to each
+    other. A publish reads the IDs that begin with `<messageId>:` and takes the
+    tasks that say that they are copies of this message, by `messageId`,
+    `subscription`, tenant and queue, as before. A task of somebody else with such
+    an ID is none, and keeps a copy from being stored only where it has the ID
+    that this copy needs.
+
+    Other IDs can begin in the same way: `order-1:eu:billing` is a copy of the
+    message `order-1:eu`. A subscription has no colon in its name, so all IDs that
+    go on with the same part and a colon are stepped over at once. That leaves the
+    names: a publish looks at up to 1,024 of them on a shard and is refused with
+    `409 task_id_conflict` beyond that, because whoever names tasks decides how
+    many there are, and a publish of one tenant would read what another one has
+    stored. A message that was never published costs each shard one seek:
+    `BenchmarkPublishLooksForItsCopies` measures about 2 µs on a store with a
+    million tasks and with ten thousand, on a laptop, where a read of one ID that
+    is not there takes about 1 µs.
+
+    This changes answers 11 and 20 for a message that the publisher named. The
+    hash of the ID decides where a copy is, and the name of a subscription that is
+    gone is not known, so a copy can be on any shard, and only the node that leads
+    a shard knows what is there. Such a message needs one node that leads every
+    shard, where it needed the first shard and those of the subscriptions of now.
+    The node confirms each of them before its first write, as answer 20 says of
+    the shards it has looked in, and a repeat that writes nothing is held until a
+    majority has confirmed them all. While it cannot, the answer is
+    `503 leader_unavailable` and nothing is stored: a repeat never answers with
+    the copies of a part of the shards. A message that the server names was never
+    published, and needs what it needed before.
+
+    A repeat that completes a message goes by the copies as before (answer 7).
+    Each records the recipients of the first publish, so one copy is enough, also
+    the copy of a subscription that is gone. The repeat stores what is missing for
+    the recipients that still exist. One that was deleted before it got its copy
+    gets none: it has no queue with a policy any more, and nobody reads it.
+
+    A leader of v0.9.0 goes on as it did until it is replaced, and what it has
+    left behind is read as it is: where a repeat was taken for a new message, the
+    copies of both are there, and the answer names them all.
+
 ## References
 
 - ADR 0008 (client-chosen task IDs and their replay rule).
