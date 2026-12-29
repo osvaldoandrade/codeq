@@ -400,6 +400,8 @@ func TestRunEndsWhenTheServerRefusesTheClaim(t *testing.T) {
 	}{
 		"a token that is not valid":     {want: domain.ErrUnauthorized, cfg: workerclient.Config{Token: "definitely-not-the-token"}},
 		"a token without the scope":     {want: domain.ErrForbidden, change: withAuth(`"codeq:claim",`, ""), text: "codeq:claim"},
+		"a token without any scope":     {want: domain.ErrForbidden, change: withAuth(`"scopes"`, `"unknown"`)},
+		"a token without eventTypes":    {want: domain.ErrForbidden, change: withAuth(`"eventTypes"`, `"unknown"`), text: "eventTypes"},
 		"a command it does not cover":   {want: domain.ErrEventTypeNotAllowed, cfg: workerclient.Config{Commands: []string{"cf-reserved"}}},
 		"a grant that names no command": {want: domain.ErrInvalidRequest, cfg: workerclient.Config{Commands: []string{}}},
 		"too many tasks at a time":      {want: domain.ErrInvalidRequest, cfg: workerclient.Config{BatchSize: 1000}, text: "limits.maxClaimBatch"},
@@ -417,6 +419,13 @@ func TestRunEndsWhenTheServerRefusesTheClaim(t *testing.T) {
 					}
 					s := startServer(t, change...)
 					s.Create("a", "")
+					var asked atomic.Int32
+					if c.cfg.Token == "" {
+						c.cfg.TokenSource = func(context.Context, string) (string, error) {
+							asked.Add(1)
+							return token, nil
+						}
+					}
 					c.cfg.Concurrency = 3
 					w := s.work(connect, c.cfg, func(context.Context, workerclient.Task) workerclient.Result {
 						t.Error("the handler ran")
@@ -429,6 +438,9 @@ func TestRunEndsWhenTheServerRefusesTheClaim(t *testing.T) {
 					}
 					if !errors.Is(w.err, c.want) || !strings.Contains(w.err.Error(), c.text) {
 						t.Errorf("Run returned %v, want %v and %q", w.err, c.want, c.text)
+					}
+					if n := asked.Load(); n > 1 {
+						t.Errorf("the source was asked for %d tokens, and another one does not help", n)
 					}
 				})
 			}
