@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"crypto/tls"
 	"fmt"
+	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -156,8 +158,9 @@ func applyTLSEnv(env *environment, c *Config) {
 }
 
 const (
-	keyTLSRaft     = "tls.raft"
-	keyTLSRaftMode = keyTLSRaft + ".mode"
+	keyTLSRaft           = "tls.raft"
+	keyTLSRaftMode       = keyTLSRaft + ".mode"
+	keyRaftAllowInsecure = "raft.allowInsecure"
 )
 
 // validateTLS checks the settings and not the files they name: a
@@ -247,7 +250,38 @@ func validateRaftTLS(c *Config) []error {
 	if own.DialTLS {
 		errs = append(errs, &ValueError{Key: keyTLSRaft + ".dialTLS", Problem: "needs tls.raft.mode: permissive"})
 	}
-	return errs
+	return append(errs, validatePlaintextRaft(c)...)
+}
+
+// validatePlaintextRaft refuses a Raft port that speaks plaintext on an address
+// that other machines may reach, unless the operator has said that this is
+// meant: nothing encrypts what the nodes replicate there, and whoever reaches
+// the port can be a peer. It is for a cluster whose tls.raft.mode is off. The
+// permissive mode takes plaintext too, for as long as a cluster needs to move
+// to TLS, and the server warns about it at every start.
+//
+// An address that no server can listen on has an error of its own.
+func validatePlaintextRaft(c *Config) []error {
+	addr := c.Raft.BindAddr
+	if !c.Raft.Enabled || c.Raft.AllowInsecure || strings.TrimSpace(addr) == "" || listenerProblem(addr) != "" || onLoopback(addr) {
+		return nil
+	}
+	return []error{&ValueError{Key: keyRaftAllowInsecure, Problem: fmt.Sprintf("is not true, and Raft would listen without TLS at raft.bindAddr %q, which is off loopback: "+
+		"nothing encrypts what it replicates there, and nothing identifies a peer. "+
+		"Give the nodes certificates (tls.raft, see docs/security/transport.md), "+
+		"or set raft.allowInsecure: true where something else protects the port", addr)}}
+}
+
+// onLoopback reports whether only this machine can reach a listener at addr.
+// A name other than localhost can resolve to anything, so it counts as
+// reachable.
+func onLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback() || strings.EqualFold(host, "localhost")
 }
 
 // raftNeedsCertificate checks that the block Raft takes its files from, its

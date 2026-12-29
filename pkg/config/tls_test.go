@@ -274,12 +274,75 @@ func everywhere(mode string) TLSConfig {
 	}
 }
 
-// member is a node of a cluster that its peers reach at url.
+// member is a node of a cluster that its peers reach at url. Something else
+// protects its Raft port.
 func member(url string) RaftConfig {
-	return RaftConfig{Enabled: true, SelfID: "node-1", BindAddr: "10.0.0.1:7000", PeerHTTPAddrs: map[string]string{
+	return RaftConfig{Enabled: true, SelfID: "node-1", BindAddr: "10.0.0.1:7000", AllowInsecure: true, PeerHTTPAddrs: map[string]string{
 		"node-1": url,
 		"node-2": "http://node-2:8080", // not switched yet
 	}}
+}
+
+// A Raft port without TLS that other machines can reach stops the start,
+// unless the configuration says that it is meant. v0.8.0 warned about it.
+func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
+	const refused = "raft.allowInsecure"
+	node := func(addr string) RaftConfig { return RaftConfig{Enabled: true, SelfID: "node-1", BindAddr: addr} }
+	allowed := func(addr string) RaftConfig {
+		raft := node(addr)
+		raft.AllowInsecure = true
+		return raft
+	}
+	with := func(mode string) TLSConfig {
+		return TLSConfig{Raft: TLSRaftConfig{TLSListenerConfig: mutual("raft"), Mode: mode}}
+	}
+	for name, tc := range map[string]struct {
+		raft RaftConfig
+		tls  TLSConfig
+		want []string
+	}{
+		"every interface":    {raft: node(":7000"), want: []string{refused}},
+		"a wildcard":         {raft: node("[::]:7000"), want: []string{refused}},
+		"one interface":      {raft: node("10.0.0.7:7000"), want: []string{refused}},
+		"a name":             {raft: node("codeq-0.codeq:7000"), want: []string{refused}},
+		"off, as it is said": {raft: node(":7000"), tls: TLSConfig{Raft: TLSRaftConfig{Mode: "Off"}}, want: []string{refused}},
+		"off with a certificate": {
+			raft: node(":7000"), tls: TLSConfig{Raft: TLSRaftConfig{TLSListenerConfig: mutual("raft"), Mode: RaftTLSOff}}, want: []string{refused},
+		},
+		// A certificate for the other listeners does not turn TLS on for Raft.
+		"a certificate in the default block": {raft: node(":7000"), tls: TLSConfig{Default: mutual("default")}, want: []string{refused}},
+
+		"without Raft":           {raft: RaftConfig{BindAddr: ":7000"}},
+		"loopback":               {raft: node("127.0.0.2:7000")},
+		"loopback over IPv6":     {raft: node("[::1]:7000")},
+		"localhost":              {raft: node("LocalHost:7000")},
+		"allowed":                {raft: allowed(":7000")},
+		"strict":                 {raft: node(":7000"), tls: with(RaftTLSStrict)},
+		"permissive":             {raft: node(":7000"), tls: with(RaftTLSPermissive)},
+		"strict on the default":  {raft: node(":7000"), tls: TLSConfig{Default: mutual("default"), Raft: TLSRaftConfig{Mode: RaftTLSStrict}}},
+		"permissive and allowed": {raft: allowed(":7000"), tls: with(RaftTLSPermissive)},
+
+		// One mistake is one error: these have theirs already.
+		"no address":      {raft: node(""), want: []string{"raft.bindAddr"}},
+		"no port":         {raft: node("10.0.0.7"), want: []string{"raft.bindAddr"}},
+		"an unknown mode": {raft: node(":7000"), tls: with("on"), want: []string{"tls.raft.mode"}},
+		"no mode":         {raft: node(":7000"), tls: with(""), want: []string{"tls.raft.mode"}},
+	} {
+		cfg := &Config{Env: "dev", WorkerAudience: "w", Raft: tc.raft, TLS: tc.tls}
+		if keys := invalidKeys(cfg); !slices.Equal(keys, tc.want) {
+			t.Errorf("%s: refused %v, want %v (%v)", name, keys, tc.want, cfg.Validate())
+		}
+	}
+
+	// The error is one line, and has the setting, the address and both ways out.
+	cfg := &Config{Env: "dev", WorkerAudience: "w", Raft: node("10.0.0.7:7000")}
+	want := `raft.allowInsecure is not true, and Raft would listen without TLS at raft.bindAddr "10.0.0.7:7000", which is off loopback: ` +
+		"nothing encrypts what it replicates there, and nothing identifies a peer. " +
+		"Give the nodes certificates (tls.raft, see docs/security/transport.md), " +
+		"or set raft.allowInsecure: true where something else protects the port"
+	if err := cfg.Validate(); err == nil || err.Error() != want {
+		t.Errorf("Validate:\n%v\nwant\n%s", err, want)
+	}
 }
 
 func TestTLSSettingsAsCryptoTLSHasThem(t *testing.T) {

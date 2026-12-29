@@ -15,17 +15,21 @@ const (
 	peerTestWildcard  = "wildcard"
 )
 
+// raftPeersConfig is a node with these peers. Its Raft port has no TLS, and
+// the node says that this is meant, so that the addresses are all that a test
+// can have wrong.
 func raftPeersConfig(peers map[string]string) *Config {
 	return &Config{
 		Env:                 peerTestEnv,
 		WorkerAudience:      peerTestAudience,
 		PersistenceProvider: providerPebble,
 		Raft: RaftConfig{
-			Enabled:    true,
-			SelfID:     peerTestSelf,
-			BindAddr:   peerTestBind,
-			MuxEnabled: true,
-			Peers:      peers,
+			Enabled:       true,
+			SelfID:        peerTestSelf,
+			BindAddr:      peerTestBind,
+			MuxEnabled:    true,
+			Peers:         peers,
+			AllowInsecure: true,
 		},
 	}
 }
