@@ -58,9 +58,16 @@ func Blocks(tb testing.TB, file, heading, language string) []string {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	found := blocks(string(document), heading, language)
+	return BlocksOf(tb, file, string(document), heading, language)
+}
+
+// BlocksOf is Blocks for the text of a document with a name, such as one of an earlier
+// release.
+func BlocksOf(tb testing.TB, name, document, heading, language string) []string {
+	tb.Helper()
+	found := blocks(document, heading, language)
 	if len(found) == 0 {
-		tb.Fatalf("%s has no block of %s under %q", file, language, heading)
+		tb.Fatalf("%s has no block of %s under %q", name, language, heading)
 	}
 	return found
 }

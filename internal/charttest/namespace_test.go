@@ -4,6 +4,7 @@ package charttest
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -76,6 +79,36 @@ func (n *namespace) write(name, content string) {
 	}
 }
 
+// edit changes some of the values in a file, as somebody does with an editor.
+func (n *namespace) edit(name, changes string) {
+	n.t.Helper()
+	content, err := os.ReadFile(filepath.Join(n.dir, name))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	values, changed := map[string]any{}, map[string]any{}
+	if err := errors.Join(yaml.Unmarshal(content, &values), yaml.Unmarshal([]byte(changes), &changed)); err != nil {
+		n.t.Fatalf("%s: %v", name, err)
+	}
+	merge(values, changed)
+	if content, err = yaml.Marshal(values); err != nil {
+		n.t.Fatal(err)
+	}
+	n.write(name, string(content))
+}
+
+// merge puts some values into others, as Helm does with a second file.
+func merge(values, changed map[string]any) {
+	for name, value := range changed {
+		into, isBlock := values[name].(map[string]any)
+		if from, both := value.(map[string]any); both && isBlock {
+			merge(into, from)
+			continue
+		}
+		values[name] = value
+	}
+}
+
 func (n *namespace) try(name string, args ...string) (string, error) {
 	return output(func(command *exec.Cmd) { command.Dir, command.Env = n.dir, n.env }, name, args...)
 }
@@ -112,7 +145,12 @@ func (n *namespace) refused(reason string, args ...string) string {
 // in place of a published one, and returns what they say.
 func (n *namespace) readme(commands string) string {
 	n.t.Helper()
-	commands = strings.ReplaceAll(commands, published, shipped.Path("helm", "codeq"))
+	return n.follow(strings.ReplaceAll(commands, published, shipped.Path("helm", "codeq")))
+}
+
+// follow runs commands of a document as they are, and returns what they say.
+func (n *namespace) follow(commands string) string {
+	n.t.Helper()
 	n.t.Logf("as the README says:\n%s", commands)
 	return n.run("bash", "-euo", "pipefail", "-c", commands)
 }

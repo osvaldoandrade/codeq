@@ -360,6 +360,15 @@ on the commit itself does not count, and neither does a release candidate. To
 test an upgrade from another one:
 `make test-upgrade CHAOS_ARGS='-chaos.previous=v0.6.0'`.
 
+`make test-helm`, the job `helm-e2e`, takes the same step in Kubernetes. It installs a
+cluster with the chart and the image that the previous release has published, as the
+README of that chart says, and upgrades it to the current tree with
+[`helm upgrade`](../helm/codeq/README.md#upgrades), while producers and workers go on.
+Afterwards no acknowledged task may be lost, and every node runs the current tree and
+reports its highest cluster version. Another release goes into
+`HELM_ARGS='-chart.previous=v0.8.0'`; v0.8.0 is the first one whose chart installs a
+cluster.
+
 ## For contributors
 
 A change that writes a record, a key or a field that the previous release does

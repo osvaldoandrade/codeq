@@ -301,8 +301,9 @@ jobs:
         run: make lint-helm
 
   # The chart in a Kubernetes cluster made with kind (internal/charttest): three
-  # nodes form a codeQ cluster and work through an upgrade, and a release of the
-  # last chart with a Deployment moves to this one and back.
+  # nodes form a codeQ cluster and work through an upgrade, a cluster of the last
+  # release, with its published chart and image, is upgraded to this tree, and a
+  # release of the last chart with a Deployment moves to this one and back.
   helm-e2e:
     name: helm-e2e
     runs-on: ubuntu-latest
