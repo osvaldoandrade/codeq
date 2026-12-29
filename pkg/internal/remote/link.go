@@ -26,6 +26,9 @@ type Message[Out, In any, K comparable, A any] struct {
 	// Again lets the message go out once more when a link ends without its answer. The
 	// server has to bear that it gets it twice.
 	Again bool
+	// Sound says that the caller has made sure that the body can be encoded: every text in
+	// it is UTF-8. Then nobody encodes it only to find that out.
+	Sound bool
 
 	// InBatch is for Protocol.Together, to say that the message went out with others.
 	InBatch bool
@@ -74,6 +77,12 @@ type Link[Out, In any, K comparable, A any] struct {
 	// or that the link is closing.
 	queue []*Message[Out, In, K, A]
 	more  chan struct{}
+	// taken is the memory of the queue that the writer has taken last, for the queue after
+	// this one, and posted are messages of Post that have gone out, for the next ones.
+	// bodies belongs to the writer: it is what it sends, until it takes the queue again.
+	taken  []*Message[Out, In, K, A]
+	posted []*Message[Out, In, K, A]
+	bodies []*Out
 	// owed are the messages that were sent and have no answer, by their keys. Those with
 	// the same key are a list, the first one first.
 	owed map[K]*Message[Out, In, K, A]
@@ -215,6 +224,10 @@ func (m *Message[Out, In, K, A]) prepare() error {
 	if !ok {
 		return nil
 	}
+	if m.Sound {
+		m.size = proto.Size(body)
+		return nil
+	}
 	buffer := encodings.Get().(*[]byte)
 	defer encodings.Put(buffer)
 	encoded, err := proto.MarshalOptions{}.MarshalAppend((*buffer)[:0], body)
@@ -231,8 +244,17 @@ func (m *Message[Out, In, K, A]) prepare() error {
 // Over returns a channel that is closed when the stream has ended.
 func (l *Link[Out, In, K, A]) Over() <-chan struct{} { return l.over }
 
-// Post sends a message that has no answer of its own (locked).
-func (l *Link[Out, In, K, A]) Post(body *Out) { l.push(&Message[Out, In, K, A]{Body: body}) }
+// Post sends a message that has no answer of its own (locked). The body can be one that
+// was posted before, if nobody changes it.
+func (l *Link[Out, In, K, A]) Post(body *Out) {
+	m := &Message[Out, In, K, A]{}
+	if n := len(l.posted); n > 0 {
+		m, l.posted[n-1] = l.posted[n-1], nil
+		l.posted = l.posted[:n-1]
+	}
+	m.Body = body
+	l.push(m)
+}
 
 // push hands a message to the writer (locked).
 func (l *Link[Out, In, K, A]) push(m *Message[Out, In, K, A]) {
@@ -276,6 +298,7 @@ func (l *Link[Out, In, K, A]) write() {
 				return // Recv says why
 			}
 		}
+		clear(bodies)
 		if last {
 			_ = l.stream.CloseSend()
 			return
@@ -283,7 +306,8 @@ func (l *Link[Out, In, K, A]) write() {
 	}
 }
 
-// take returns what goes out next, and whether nothing comes after it.
+// take returns what goes out next, and whether nothing comes after it. The writer has
+// sent what it took before.
 func (l *Link[Out, In, K, A]) take() (bodies []*Out, last bool) {
 	l.of.Lock()
 	defer l.of.Unlock()
@@ -299,14 +323,24 @@ func (l *Link[Out, In, K, A]) take() (bodies []*Out, last bool) {
 			l.owe(m)
 		}
 	}
-	l.queue = nil
+	clear(l.queue[len(messages):])
+	l.queue, l.taken = l.taken[:0], messages
+	bodies = l.bodies[:0]
 	if together := l.of.protocol.Together; together != nil {
-		return together(messages), l.closing
+		bodies = together(messages, bodies)
+	} else {
+		for _, m := range messages {
+			bodies = append(bodies, m.Body)
+		}
 	}
-	bodies = make([]*Out, len(messages))
 	for i, m := range messages {
-		bodies[i] = m.Body
+		if !m.awaited { // nobody knows a message of Post any more
+			*m = Message[Out, In, K, A]{}
+			l.posted = append(l.posted, m)
+		}
+		messages[i] = nil
 	}
+	l.bodies = bodies
 	return bodies, l.closing
 }
 
@@ -364,7 +398,13 @@ func (l *Link[Out, In, K, A]) owesSince() (since time.Time, owes bool) {
 func (l *Link[Out, In, K, A]) Answered(k K, answer A) {
 	l.of.Lock()
 	defer l.of.Unlock()
-	l.heard = time.Now()
+	l.Heard(time.Now(), k, answer)
+}
+
+// Heard is Answered for a caller that has the lock, and has read the time: an event of the
+// server can have many answers (locked).
+func (l *Link[Out, In, K, A]) Heard(now time.Time, k K, answer A) {
+	l.heard = now
 	m := l.owed[k]
 	if m == nil {
 		return

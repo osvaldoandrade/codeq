@@ -34,9 +34,9 @@ type Protocol[Out, In any, K comparable, A any] struct {
 	// too. Then nobody waits for a link any longer.
 	Final func(error) bool
 
-	// Together returns what goes out for these messages (locked). Without it each one
-	// goes out by itself.
-	Together func([]*Message[Out, In, K, A]) []*Out
+	// Together returns what goes out for these messages, appended to into (locked).
+	// Without it each one goes out by itself.
+	Together func(messages []*Message[Out, In, K, A], into []*Out) []*Out
 	// Attached is told of a new link before anything is sent on it, and Ended that a link
 	// is over (locked). Refused is told of a Final error (locked). They can be missing.
 	Attached func(*Link[Out, In, K, A])
@@ -78,6 +78,9 @@ type Stream[Out, In any, K comparable, A any] struct {
 	// pause and last, the last link, belong to the goroutine that connects.
 	pause Backoff
 	last  *Link[Out, In, K, A]
+
+	// replies are the channels of calls that have their answer, for the next calls.
+	replies sync.Pool
 }
 
 // NewStream returns a stream that has not connected yet. It ends with life at the latest.
@@ -363,14 +366,19 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 	if err := m.prepare(); err != nil {
 		return answer, err
 	}
-	m.answered = make(chan reply[A], 1)
+	answered, _ := s.replies.Get().(chan reply[A])
+	if answered == nil {
+		answered = make(chan reply[A], 1)
+	}
+	m.answered = answered
 	s.Lock()
 	s.numbered++
 	m.number = s.numbered
 	s.submit(m)
 	s.Unlock()
 	select {
-	case r := <-m.answered:
+	case r := <-answered:
+		s.replies.Put(answered) // a message has one reply
 		return r.answer, r.err
 	case <-ctx.Done():
 		err = Ended(ctx)
@@ -380,7 +388,7 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 	s.Lock()
 	defer s.Unlock()
 	select {
-	case r := <-m.answered: // at the last moment
+	case r := <-answered: // at the last moment
 		return r.answer, r.err
 	default:
 	}
