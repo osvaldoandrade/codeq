@@ -33,7 +33,7 @@ func TestLinksOfTheRepository(t *testing.T) {
 func TestTheGoCodeOfTheReadme(t *testing.T) {
 	indentation := regexp.MustCompile(`(?m)^\t+`) // a part of a program has less of it in the README
 	for heading, file := range map[string]string{
-		"### Create tasks": "examples/producer/main.go", "### Publish messages": "pkg/producerclient/example_test.go",
+		"### Create tasks": "examples/producer/main.go", "### Publish messages": "examples/fanout/main.go",
 		"### Run tasks": "examples/worker/main.go", "### Administer a server": "examples/admin/main.go",
 	} {
 		source, err := os.ReadFile(shipped.Path(file))

@@ -8,6 +8,7 @@ repository.
 | [`producer`](producer/main.go) | creates a task and waits for its result |
 | [`worker`](worker/main.go) | does the tasks of the producer until it is told to stop |
 | [`admin`](admin/main.go) | gives their queue a policy, adds a schedule and gives some of the dead letters another try |
+| [`fanout`](fanout/main.go) | publishes an order to a topic with two subscriptions, and runs a worker for each of them |
 | [`custom-auth`](custom-auth/main.go) | runs a server with an authentication provider of its own. [custom-auth-plugin.md](custom-auth-plugin.md) explains how a provider is written, registered and selected |
 
 ## Run them
@@ -29,7 +30,19 @@ same variables. It prints `sent: message-1042`:
 go run ./examples/producer
 ```
 
-Each of the three warns that the connection is not encrypted, because this server has no
+The fourth program needs none of the others:
+
+```bash
+go run ./examples/fanout
+```
+
+```
+order-1042 became 2 tasks
+billing has seen order 1042 over 12
+search has seen order 1042 over 12
+```
+
+Each of them warns that the connection is not encrypted, because this server has no
 certificate. `Insecure: true` in the `Config` says that this is meant.
 
 ## Other languages

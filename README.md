@@ -1139,7 +1139,7 @@ go get github.com/osvaldoandrade/codeq/pkg/producerclient \
   github.com/osvaldoandrade/codeq/pkg/adminclient
 ```
 
-Most of the code below comes from three small programs in [examples](examples/README.md),
+Most of the code below comes from the small programs in [examples](examples/README.md),
 which you can run as they are.
 
 ### Create tasks
@@ -1204,7 +1204,8 @@ The client sends the message again until every subscription has its task or the 
 ends. `message.Tasks` is the number of these tasks. When no subscription accepts the
 message it is 0, which is no error. The workers of the subscription `billing` claim the
 command `orders:billing`, and find the ID of the message and the name of the subscription
-in `Task.MessageID` and `Task.Subscription`.
+in `Task.MessageID` and `Task.Subscription`. [examples/fanout](examples/fanout/main.go) has
+all of it in one program: the topic, two subscriptions and a worker for each.
 
 ### Run tasks
 
