@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -18,8 +17,7 @@ import (
 
 // raftLinks are the Raft connections of a cluster, each through a proxy:
 // raftLinks[a][b] carries the requests of node a to node b and their answers. With
-// them a test moves the leadership while every node runs on, and with it the
-// worker streams that end there.
+// them a test moves the leadership while every node runs on.
 type raftLinks map[string]map[string]*chaos.Proxy
 
 // join makes a node reach its peers through the proxies.
@@ -78,8 +76,8 @@ func (l raftLinks) each(do func(from string, link *chaos.Proxy)) {
 	}
 }
 
-// startWorker runs a worker with some slots on the stream of one node, until the
-// test is over. It returns the number of tasks the worker has run.
+// startWorker runs a worker with some slots that knows the stream of one node, until
+// the test is over. It returns the number of tasks the worker has run.
 func (c *fwdCluster) startWorker(node, slots int, before func()) *atomic.Int64 {
 	c.t.Helper()
 	n := c.nodes[node]
@@ -104,19 +102,19 @@ func (c *fwdCluster) startWorker(node, slots int, before func()) *atomic.Int64 {
 	}()
 	c.t.Cleanup(func() {
 		stop()
-		if err := <-ended; !errors.Is(err, context.Canceled) {
-			c.t.Errorf("the worker of %s ended with %v before the test did", n.id, err)
+		if err := <-ended; err != nil {
+			c.t.Errorf("the worker of %s ended with %v", n.id, err)
 		}
 		_ = worker.Close()
 	})
 	return ran
 }
 
-// TestWorkersAcrossLeaderChanges: three nodes with a worker each. Only the node that
-// leads hands out tasks. The leadership moves to the second node and back to the
-// first. The second worker, whose claims the server has refused since it started,
-// goes to work, and so does the first one once its node leads again. Every task is
-// completed, also those that a worker held when its node lost the leadership.
+// TestWorkersAcrossLeaderChanges: three workers, each of which knows another node. Only
+// the node that leads hands out tasks, and the others send their worker there. The
+// leadership moves to the second node and back to the first, and the workers go along:
+// each of them gets tasks from every leader. Every task is completed, also those that a
+// worker held when the leadership moved.
 func TestWorkersAcrossLeaderChanges(t *testing.T) {
 	parallelCluster(t)
 	links := raftLinks{}
@@ -168,14 +166,22 @@ func TestWorkersAcrossLeaderChanges(t *testing.T) {
 	for _, next := range []int{second, first} {
 		gate.Close()
 		create()
-		wait.Until(t, wait.DefaultTimeout, "a task for every slot of the leader's worker", func() bool { return gate.Waiting() >= slots })
+		wait.Until(t, wait.DefaultTimeout, "a task for every slot", func() bool { return gate.Waiting() == slots*len(ran) })
 		links.lead(c, next)
-		before := ran[next].Load()
 		gate.Open()
 		create()
 		completed(next)
-		if ran[next].Load() == before {
-			t.Fatalf("the worker of %s did nothing after its node had become the leader", c.nodes[next].id)
+		// No worker has a task now, so its next one comes from this leader.
+		before := make([]int64, len(ran))
+		for node := range ran {
+			before[node] = ran[node].Load()
 		}
+		for node, count := range ran {
+			wait.Until(t, time.Minute, "a task of "+c.nodes[next].id+" for the worker of "+c.nodes[node].id, func() bool {
+				create()
+				return count.Load() > before[node]
+			})
+		}
+		completed(next)
 	}
 }

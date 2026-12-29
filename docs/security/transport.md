@@ -272,8 +272,10 @@ node before the next:
 
 ## Clients
 
-**Go.** `producerclient.Config` and `workerclient.Config` take a `tls.Config` in
-`TLS`. An empty one trusts the CAs of the system:
+**Go.** The [clients](../../README.md#go-sdk) encrypt the connection to an `https` URL in
+`HTTPBaseURL`, and trust the CAs of the system. For the address of a stream in `Addr`, and
+for a CA of your own, their `Config` takes a `tls.Config` in `TLS`. An empty one trusts
+the CAs of the system:
 
 ```go
 pem, err := os.ReadFile("ca.crt")
@@ -290,8 +292,8 @@ client, err := producerclient.New(producerclient.Config{
 })
 ```
 
-`Insecure: true` says that plaintext is meant. A client with neither of the two
-still connects in plaintext, and logs a warning.
+`Insecure: true` says that plaintext is meant. A client that has none of these still
+connects in plaintext, and logs a warning.
 
 **The CLI** takes the settings from its flags, then from the environment, then from
 the profile. `codeq init` with the flags stores them in the profile.

@@ -246,21 +246,15 @@ func withProducerStream(t *testing.T) (string, func(*config.Config)) {
 	return addr, func(cfg *config.Config) { cfg.ProducerStreamAddr = addr }
 }
 
-// producerSession opens a session with the producer client.
-func producerSession(ctx context.Context, t *testing.T, addr string) *producerclient.Session {
+// producerOn returns a producer client for the producer streams at addrs.
+func producerOn(t *testing.T, addrs ...string) *producerclient.Client {
 	t.Helper()
-	wait.Listening(t, addr)
-	client, err := producerclient.New(producerclient.Config{Addr: addr, Token: fwdToken})
+	client, err := producerclient.New(producerclient.Config{Addr: strings.Join(addrs, ","), Token: fwdToken, Insecure: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	session, err := client.Connect(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	return client
 }
 
 // keyedHandler is a worker that knows what comes next for each key. It gives some
@@ -284,8 +278,6 @@ func (h *keyedHandler) handle(_ context.Context, task workerclient.Task) workerc
 		return workerclient.Nack(0, "once more")
 	case first && number%4 == 1:
 		return workerclient.Defer(0, "not now")
-	case first && number%4 == 2:
-		return workerclient.Abandon()
 	}
 	h.next[task.ConcurrencyKey]++
 	h.completed++
@@ -305,7 +297,7 @@ func TestOrderedQueueOverTheStreams(t *testing.T) {
 			defer cancel()
 
 			const keys, each = 6, 10
-			session := producerSession(ctx, t, addr)
+			producer := producerOn(t, addr)
 			var batch []producerclient.CreateRequest
 			for i := range keys * each {
 				req := producerclient.CreateRequest{
@@ -314,11 +306,11 @@ func TestOrderedQueueOverTheStreams(t *testing.T) {
 				}
 				if i >= keys {
 					batch = append(batch, req)
-				} else if _, err := session.Produce(ctx, req); err != nil {
+				} else if _, err := producer.Produce(ctx, req); err != nil {
 					t.Fatal(err)
 				}
 			}
-			results, err := session.ProduceBatch(ctx, batch)
+			results, err := producer.ProduceBatch(ctx, batch)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -399,7 +391,7 @@ func TestKeysWaitForTheClusterVersion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	defer cancel()
-	_, err := producerSession(ctx, t, addr).Produce(ctx, producerclient.CreateRequest{Command: limitedQueue, ConcurrencyKey: "a"})
+	_, err := producerOn(t, addr).Produce(ctx, producerclient.CreateRequest{Command: limitedQueue, ConcurrencyKey: "a"})
 	if refused := (*domain.Error)(nil); !errors.As(err, &refused) || refused.Code != "feature_unavailable" {
 		t.Fatalf("a create on the stream at version %d: %v", previous, err)
 	}

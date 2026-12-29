@@ -79,14 +79,6 @@ func profileFullCycle(t *testing.T, keys int, outDir string) {
 	}
 	defer prodCli.Close()
 
-	prodCtx, prodCancel := context.WithCancel(t.Context())
-	defer prodCancel()
-	prodSess, err := prodCli.Connect(prodCtx)
-	if err != nil {
-		t.Fatalf("producer Connect: %v", err)
-	}
-	defer prodSess.Close()
-
 	// Worker side: workerclient with high concurrency to drain. BatchSize
 	// is opt-in via env so the same harness can profile both single-task
 	// (PHASE6_BATCH=0) and batched (PHASE6_BATCH=N) paths.
@@ -120,10 +112,11 @@ func profileFullCycle(t *testing.T, keys int, outDir string) {
 	// keys, Pebble compact a bit. Profile starts AFTER warm-up so the
 	// first few hundred ms of cold-start are not in the sample.
 	warmupCtx, warmupCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	startProducerLoad(t, prodSess, warmupCtx, 16, request)
-	startWorkerLoad(t, workerCli, warmupCtx, 64)
+	startProducerLoad(t, prodCli, warmupCtx, 16, request)
+	_, warm := startWorkerLoad(t, workerCli, warmupCtx, 64)
 	<-warmupCtx.Done()
 	warmupCancel()
+	<-warm // one Run of a client at a time
 
 	// --- Measurement window ---
 	const window = 20 * time.Second
@@ -140,8 +133,9 @@ func profileFullCycle(t *testing.T, keys int, outDir string) {
 	}
 
 	var created, completed atomic.Int64
-	createdCounter := startProducerLoad(t, prodSess, measureCtx, 32, request)
-	completedCounter := startWorkerLoad(t, workerCli, measureCtx, 128)
+	createdCounter := startProducerLoad(t, prodCli, measureCtx, 32, request)
+	completedCounter, ended := startWorkerLoad(t, workerCli, measureCtx, 128)
+	defer func() { <-ended }()
 
 	start := time.Now()
 	<-measureCtx.Done()
@@ -214,11 +208,11 @@ func cycleRequests(keys int) func() producerclient.CreateRequest {
 var cyclePayload = []byte(`{"bench":true}`)
 
 // startProducerLoad launches `n` goroutines that pump creates through
-// the producer session until ctx is canceled. Returns the counter that
+// the producer client until ctx is canceled. Returns the counter that
 // tracks accepted creates. PHASE6_PROD_BATCH env > 1 switches each
 // goroutine to ProduceBatch with that batch size — the Phase 6 / Q3
 // producer-side batch path.
-func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.Context, n int, request func() producerclient.CreateRequest) *atomic.Int64 {
+func startProducerLoad(t *testing.T, cli *producerclient.Client, ctx context.Context, n int, request func() producerclient.CreateRequest) *atomic.Int64 {
 	t.Helper()
 	batchSize, _ := strconv.Atoi(os.Getenv("PHASE6_PROD_BATCH"))
 	var created atomic.Int64
@@ -231,7 +225,7 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 					for i := range reqs {
 						reqs[i] = request()
 					}
-					results, err := sess.ProduceBatch(ctx, reqs)
+					results, err := cli.ProduceBatch(ctx, reqs)
 					if err != nil {
 						return
 					}
@@ -246,7 +240,7 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 		}
 		wg.Go(func() {
 			for ctx.Err() == nil {
-				if _, err := sess.Produce(ctx, request()); err != nil {
+				if _, err := cli.Produce(ctx, request()); err != nil {
 					return
 				}
 				created.Add(1)
@@ -259,19 +253,23 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 }
 
 // startWorkerLoad runs workerclient.Run with a counting handler until
-// ctx is canceled. Returns the counter for completed tasks. The
-// `concurrency` argument is ignored — workerclient.Config.Concurrency
-// owns the slot count for the session.
-func startWorkerLoad(t *testing.T, cli *workerclient.Client, ctx context.Context, _ int) *atomic.Int64 {
+// ctx is canceled. Returns the counter for completed tasks, and a channel
+// that is closed when Run has returned. The `concurrency` argument is
+// ignored — workerclient.Config.Concurrency owns the slot count.
+func startWorkerLoad(t *testing.T, cli *workerclient.Client, ctx context.Context, _ int) (*atomic.Int64, <-chan struct{}) {
 	t.Helper()
 	var completed atomic.Int64
+	ended := make(chan struct{})
 	// A small payload, so the cycle includes encoding and storing one.
 	result := map[string]any{"ok": true}
 	go func() {
-		_ = cli.Run(ctx, func(_ context.Context, _ workerclient.Task) workerclient.Result {
+		defer close(ended)
+		if err := cli.Run(ctx, func(_ context.Context, _ workerclient.Task) workerclient.Result {
 			completed.Add(1)
 			return workerclient.Completed(result)
-		})
+		}); err != nil {
+			t.Errorf("worker: %v", err)
+		}
 	}()
-	return &completed
+	return &completed, ended
 }

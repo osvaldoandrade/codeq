@@ -175,11 +175,6 @@ func TestProducerThroughput_StreamPath(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sess, err := cli.Connect(ctx)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	defer sess.Close()
 
 	body := []byte(`{"bench":true}`)
 	var created atomic.Int64
@@ -193,7 +188,7 @@ func TestProducerThroughput_StreamPath(t *testing.T) {
 					return
 				default:
 				}
-				_, err := sess.Produce(ctx, producerclient.CreateRequest{
+				_, err := cli.Produce(ctx, producerclient.CreateRequest{
 					Command: "GENERATE_MASTER",
 					Payload: body,
 				})
@@ -238,11 +233,6 @@ func TestProducerThroughput_StreamBatchPath(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	sess, err := cli.Connect(ctx)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	defer sess.Close()
 
 	const batchSize = 16
 	body := []byte(`{"bench":true}`)
@@ -261,7 +251,7 @@ func TestProducerThroughput_StreamBatchPath(t *testing.T) {
 					return
 				default:
 				}
-				results, err := sess.ProduceBatch(ctx, reqs)
+				results, err := cli.ProduceBatch(ctx, reqs)
 				if err != nil {
 					return
 				}

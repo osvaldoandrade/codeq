@@ -74,13 +74,15 @@ codeq/
 ├── api/openapi/          # The HTTP API as an OpenAPI 3.1 document
 ├── cmd/                  # Thin entrypoints: codeq (CLI) and server
 ├── pkg/                  # Public Go packages; only server/ imports internal/
+│   ├── adminclient/     # Go client for administrators
 │   ├── api/             # gRPC stubs of the producer and worker protocols
 │   ├── auth/            # Validator interface and providers
 │   ├── config/          # Configuration
 │   ├── domain/          # Task model shared with clients
-│   ├── producerclient/  # Go producer SDK
+│   ├── internal/remote/ # What the three clients have in common
+│   ├── producerclient/  # Go client for producers
 │   ├── server/          # Entry point that runs a server
-│   └── workerclient/    # Go worker SDK
+│   └── workerclient/    # Go client for workers
 ├── internal/             # Private implementation
 │   ├── core/            # Domain rules; no storage or transport imports
 │   ├── application/     # Use-cases
@@ -90,6 +92,7 @@ codeq/
 │   ├── bootstrap/       # Wiring invoked by cmd/server
 │   └── cli/             # CLI commands
 ├── docs/                 # ADRs and technical notes
+├── examples/             # Go programs that use the public packages
 ├── helm/                 # Helm chart, published with every release
 └── npm/                  # NPM package wrapper
 ````

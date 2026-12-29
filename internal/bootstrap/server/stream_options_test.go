@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -43,10 +44,10 @@ func openStream(ctx context.Context, conn *grpc.ClientConn) error {
 	return err
 }
 
-func dialMemory(t *testing.T, dial func(context.Context) (net.Conn, error)) *grpc.ClientConn {
+func dialMemory(t *testing.T, dial func(context.Context) (net.Conn, error), more ...grpc.DialOption) *grpc.ClientConn {
 	t.Helper()
-	conn, err := grpc.NewClient("passthrough:///memory", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx) }))
+	conn, err := grpc.NewClient("passthrough:///memory", append(more, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx) }))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +200,29 @@ func TestTheStreamOfAClientThatVanishedEnds(t *testing.T) {
 			t.Errorf("the stream of a client that vanished %s ago is open", most)
 		}
 	})
+}
+
+// TestAClientMayAskWhetherTheServerIsThere: a client that sends pings keeps its
+// connection, also when it has nothing else to say for a day.
+func TestAClientMayAskWhetherTheServerIsThere(t *testing.T) {
+	for name, every := range map[string]time.Duration{"the Go clients of codeQ": 30 * time.Second, "as often as gRPC lets it": 10 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				handle, dial, open := optionsServer(nil)
+				defer handle.srv.Stop()
+				conn := dialMemory(t, dial, grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: every, Timeout: 15 * time.Second}))
+				defer conn.Close()
+				if err := openStream(t.Context(), conn); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(24 * time.Hour)
+				synctest.Wait()
+				if open.Load() != 1 {
+					t.Error("the server has ended the connection")
+				}
+			})
+		})
+	}
 }
 
 // TestOneMoreStreamWaitsForItsTurn: a connection has a limit for its streams, and

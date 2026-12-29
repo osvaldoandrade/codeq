@@ -122,7 +122,9 @@ the code that the HTTP API has for the same failure. HTTP and the stream know th
 messages: what was published on one can be repeated on the other.
 
 Always give a message an ID of your own here. A stream can end before the ack has
-come, and a message that the server named cannot be repeated then.
+come, and a message that the server named cannot be repeated then. The
+[Go client](../README.md#publish-messages) chooses one when its caller has not, over HTTP
+too, and repeats a message until all of its tasks are stored.
 
 Only the stream `codeq.producer.v1` has a publish. The
 [name from before v0.9.0](streams.md#from-the-names-before-v090) does not know it.

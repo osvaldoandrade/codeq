@@ -31,6 +31,11 @@ type Error struct {
 	// RetryAfter also knows which failures may be repeated.
 	RetryAfter time.Duration `json:"-"`
 
+	// RequestID is the ID of the HTTP request that failed, which the server
+	// has in its log and in the audit trail. It comes from the header
+	// X-Request-Id, and is empty for an error of a stream.
+	RequestID string `json:"-"`
+
 	// perCode marks the one value per code that stands for the code itself.
 	perCode bool
 }

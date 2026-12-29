@@ -73,14 +73,10 @@ func TestNumbersKeepTheirDigitsE2E(t *testing.T) {
 			expectExact(t, r.raw, "answer to a batch of results over HTTP")
 		},
 		"stream": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 1, exactResult); single != 2 || batches != 0 {
-				t.Fatalf("the client sent %d results and %d batches, want each result alone", single, batches)
-			}
+			s.completeOnStream(command, ids, exactResult)
 		},
 		"stream-batch": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 2, exactResult); single != 0 || batches != 1 {
-				t.Fatalf("the client sent %d results and %d batches, want one batch", single, batches)
-			}
+			s.completeInOneMessage(command, ids, exactNumbers)
 		},
 	} {
 		command, ids := "exact-"+name, make([]string, 2)

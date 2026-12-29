@@ -267,6 +267,7 @@ func streamOptions(declared limits.Limits, security *tls.Config) []grpc.ServerOp
 		grpc.MaxConcurrentStreams(maxStreamsPerConnection),
 		grpc.ConnectionTimeout(connectTimeout),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: silenceTimeout, Timeout: answerTimeout}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: minPingInterval}),
 	}
 	if security != nil {
 		options = append(options, grpc.Creds(credentials.NewTLS(security)))

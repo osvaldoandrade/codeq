@@ -41,11 +41,6 @@ func TestSaturation_ProducerStreamPath(t *testing.T) {
 		t.Run(fmt.Sprintf("concurrency=%d", c), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			sess, err := cli.Connect(ctx)
-			if err != nil {
-				t.Fatalf("Connect: %v", err)
-			}
-			defer sess.Close()
 
 			var created atomic.Int64
 			stop := make(chan struct{})
@@ -58,7 +53,7 @@ func TestSaturation_ProducerStreamPath(t *testing.T) {
 							return
 						default:
 						}
-						_, err := sess.Produce(ctx, producerclient.CreateRequest{
+						_, err := cli.Produce(ctx, producerclient.CreateRequest{
 							Command: "GENERATE_MASTER",
 							Payload: body,
 						})

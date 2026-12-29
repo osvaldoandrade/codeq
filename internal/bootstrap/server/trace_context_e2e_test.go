@@ -335,11 +335,6 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 		})
 	}()
 	defer func() { stop(); <-ended }()
-	session, err := producers.Connect(ctx)
-	if err != nil {
-		t.Fatalf("producer session: %v", err)
-	}
-	defer session.Close()
 
 	for how, create := range map[string]func(parent string) string{
 		"over HTTP": func(parent string) string {
@@ -349,14 +344,14 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 			return id
 		},
 		"with the Go producer client": func(parent string) string {
-			id, err := session.Produce(ctx, producerclient.CreateRequest{Command: command, Payload: []byte(`1`), Webhook: hook.url, Metadata: labels, TraceParent: parent})
+			id, err := producers.Produce(ctx, producerclient.CreateRequest{Command: command, Payload: []byte(`1`), Webhook: hook.url, Metadata: labels, TraceParent: parent})
 			if err != nil {
 				t.Fatalf("produce: %v", err)
 			}
 			return id
 		},
 		"in a batch of the Go producer client": func(parent string) string {
-			out, err := session.ProduceBatch(ctx, []producerclient.CreateRequest{{Command: command, Payload: []byte(`1`), Webhook: hook.url, Metadata: labels, TraceParent: parent}})
+			out, err := producers.ProduceBatch(ctx, []producerclient.CreateRequest{{Command: command, Payload: []byte(`1`), Webhook: hook.url, Metadata: labels, TraceParent: parent}})
 			if err != nil || len(out) != 1 || out[0].Err != nil {
 				t.Fatalf("produce a batch: %+v, %v", out, err)
 			}

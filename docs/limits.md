@@ -232,3 +232,4 @@ refused like any other create.
 | The streams of one connection | 1000 | The client waits until one of them ends, or uses another connection |
 | The handshakes of a connection to a stream listener | 10 seconds | The connection ends |
 | A connection to a stream listener from which nothing comes | After 30 seconds the server sends a ping, and waits 10 seconds for the answer | The connection ends, and its streams with it |
+| The pings of a client on a connection to a stream listener | One in 5 seconds, while it has a stream | The connection ends with the text `too_many_pings`, and its streams with it |

@@ -1103,93 +1103,203 @@ gives a warning and does not change the status. It opens no store and no port.
 
 ## Go SDK
 
-The Go SDK ships inside the main module — there is no separate package to
-install:
+The module has a client for each side of a queue:
 
-- `pkg/producerclient` — create tasks, single or batched, streaming on `:9092`.
-- `pkg/workerclient` — claim tasks and report how each ended, streaming on `:9091`.
+| Package | What it is for |
+|---|---|
+| `pkg/producerclient` | creates tasks, waits for their results and cancels them, and publishes messages to topics |
+| `pkg/workerclient` | claims tasks and runs your function for each of them |
+| `pkg/adminclient` | administers a server: topics and their subscriptions, schedules, queues, dead letters, callbacks, the audit trail, the members of a cluster and backups |
 
 ```bash
 go get github.com/osvaldoandrade/codeq/pkg/producerclient \
-  github.com/osvaldoandrade/codeq/pkg/workerclient
+  github.com/osvaldoandrade/codeq/pkg/workerclient \
+  github.com/osvaldoandrade/codeq/pkg/adminclient
 ```
 
-Both use the gRPC streams of the server, which are off by default: set
-`producerStreamAddr: ":9092"` and `workerStreamAddr: ":9091"` in its
-configuration.
+Most of the code below comes from three small programs in [examples](examples/README.md),
+which you can run as they are.
 
-Minimal producer:
+### Create tasks
 
 ```go
-import (
-    "context"
-    "github.com/osvaldoandrade/codeq/pkg/producerclient"
-)
-
-cli, _ := producerclient.New(producerclient.Config{
-    Addr:     "localhost:9092",
-    Token:    producerToken,
-    Insecure: true, // plaintext, for a server on the same machine
+client, err := producerclient.New(producerclient.Config{
+	HTTPBaseURL: os.Getenv("CODEQ_URL"), // https://codeq.example.com
+	Token:       os.Getenv("CODEQ_PRODUCER_TOKEN"),
 })
-defer cli.Close()
+if err != nil {
+	return err
+}
+defer func() { _ = client.Close() }()
 
-ctx := context.Background()
-sess, _ := cli.Connect(ctx)
-defer sess.Close()
+// The deadline is how long the client goes on trying while the server does not
+// answer.
+ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+defer cancel()
 
-taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
-    Command:  "GENERATE_MASTER",
-    Payload:  []byte(`{"jobId":"j-123"}`),
-    Priority: 3,
+// The number of the order is the ID of the task, so a second run of this
+// program does not send the invoice again.
+id, err := client.Produce(ctx, producerclient.CreateRequest{
+	Command: "send-invoice",
+	Payload: []byte(`{"order":1042,"to":"ada@example.com"}`),
+	TaskID:  "invoice-1042",
 })
 ```
 
-Both clients take a `tls.Config` in `TLS` for a server whose streams have a
-certificate. A client with neither `TLS` nor `Insecure` still connects in
-plaintext and logs a warning
-([transport security](docs/security/transport.md)).
+While the server does not answer, `Produce` sends the create again until its context
+ends. That makes no second task: the client gives an ID to a create that has no ID and
+no key, and the server has one task for an ID. A create that has only a
+`DeduplicationKey` is the exception. When a worker has claimed the first task in the
+meantime, the same create makes another one.
 
-The worker client runs a claim loop for you: pass a `Handler` to
-the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
-`NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
-the HTTP API on `:8080`: the [quick start](#quick-start) shows its requests, and
-[its OpenAPI document](docs/api.md) describes every route and can be turned into a
-client. [docs/errors.md](docs/errors.md) has the error codes.
-
-The context of a handler ends when somebody cancels its task. A handler that
-passes the context on stops by itself, and tells this end from a shutdown by its
-cause:
+`WaitResult` waits until the task has ended. A task that has failed or was canceled has
+ended as well, and gives an error next to the record:
 
 ```go
-func export(ctx context.Context, t workerclient.Task) workerclient.Result {
-    err := render(ctx, t.Payload)
-    switch {
-    case errors.Is(context.Cause(ctx), workerclient.ErrCancelRequested):
-        return workerclient.Cancelled()
-    case err != nil:
-        return workerclient.Nack(0, err.Error())
-    }
-    return workerclient.Completed(nil)
+result, err := client.WaitResult(ctx, id)
+if errors.Is(err, producerclient.ErrNotCompleted) {
+	return fmt.Errorf("the invoice was not sent: %s: %s", result.Status, result.Error)
 }
 ```
 
-The worker client does not extend the lease of a task while a handler runs. Set
-`LeaseSeconds` to more than the longest task takes; without it the server grants
-300 seconds. When the lease runs out, the task goes to another worker.
+### Publish messages
 
-A worker gets its tasks from the node it is connected to. In a Raft cluster a node
-hands out the tasks of the shards it leads, so connect a worker to every node. While
-its node leads none, the worker waits. When that changes it goes to work, after five
-seconds at the latest. A producer has to connect to the leader: any other node refuses
-its creates with `leader_unavailable`. Over HTTP a node forwards them to the leader,
-whose address it has from `raft.peerHTTPAddrs` or from the command that
-[added it](docs/cluster-operations.md#the-addresses-of-the-nodes).
+`Publish` gives a message to every [subscription](docs/subscriptions.md) of a topic whose
+filter accepts it. Each of them gets a task of its own:
 
-A node that [stops](docs/cluster-operations.md#stop-a-node) tells its clients to leave.
-`Run` then lets the handlers finish, sends their results and returns
-`workerclient.ErrDraining`. `Produce` returns `producerclient.ErrDraining` and has sent
-nothing. Wait a moment and connect again, to another node or to the same one when it is
-back: the clients do not do that by themselves.
+```go
+// The number of the order is the ID of the message, so a second run of this
+// program creates no task twice.
+message, err := client.Publish(ctx, producerclient.PublishRequest{
+	Topic:     "orders",
+	MessageID: "order-1042",
+	Payload:   []byte(`{"order":1042,"total":12}`),
+	Metadata:  map[string]string{"region": "eu"},
+})
+```
+
+The client sends the message again until every subscription has its task or the context
+ends. `message.Tasks` is the number of these tasks. When no subscription accepts the
+message it is 0, which is no error. The workers of the subscription `billing` claim the
+command `orders:billing`, and find the ID of the message and the name of the subscription
+in `Task.MessageID` and `Task.Subscription`.
+
+### Run tasks
+
+```go
+client, err := workerclient.New(workerclient.Config{
+	HTTPBaseURL: os.Getenv("CODEQ_URL"), // https://codeq.example.com
+	Token:       os.Getenv("CODEQ_WORKER_TOKEN"),
+	Commands:    []string{"send-invoice"},
+	Concurrency: 4,
+})
+if err != nil {
+	return err
+}
+defer func() { _ = client.Close() }()
+
+// The first signal stops the worker, and Run returns once the invoices in hand
+// are sent.
+ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+defer stop()
+return client.Run(ctx, handle)
+```
+
+`Run` calls your handler for each task:
+
+```go
+func handle(ctx context.Context, t workerclient.Task) workerclient.Result {
+	var in invoice
+	if err := json.Unmarshal(t.Payload, &in); err != nil {
+		return workerclient.Failed("the payload is no invoice: " + err.Error())
+	}
+	id, err := send(ctx, in)
+	switch {
+	case err == nil:
+		return workerclient.Completed(sent{MessageID: id})
+	case errors.Is(context.Cause(ctx), workerclient.ErrCancelRequested):
+		return workerclient.Cancelled()
+	case errors.Is(err, errNoSuchAddress):
+		return workerclient.Failed(err.Error()) // no retry helps
+	default:
+		return workerclient.NackWithBackoff(err.Error())
+	}
+}
+```
+
+| The handler returns | The task |
+|---|---|
+| `Completed(result)` | is done. The result is a JSON object, or `nil` |
+| `NackWithBackoff(reason)`, `Nack(seconds, reason)` | is tried again later. After its last attempt it goes to the dead letters |
+| `Failed(reason)`, `FailedWith(reason, result)` | goes to the dead letters at once |
+| `Defer(seconds, reason)` | goes back to the queue, and the delivery does not count |
+| `Cancelled()` | is canceled, because somebody [has asked for it](#cancel-a-task). The context of the handler ends then |
+
+- **A handler can take as long as it needs.** The client renews the lease of the task
+  until the handler returns. One that hangs keeps its task, so give the work in it a
+  time limit. When a worker is gone, another one gets its tasks after `LeaseSeconds`,
+  or after the default of the server, 300 seconds.
+- **An outage does not end `Run`.** The handlers go on, and the client reports their
+  results when the server is back. If that takes longer than the lease, the task runs
+  again, so a handler has to bear a task that was begun before.
+- **When its context ends,** `Run` takes no more tasks and waits for the handlers, for 25
+  seconds at most (`DrainTimeout`). Tasks that are not done by then go back to the queue.
+- **The token** needs the scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and
+  `codeq:result`.
+
+### Administer a server
+
+```go
+topic, err := client.PutTopic(ctx, queue, adminclient.TopicPolicy{
+	PriorityTiers: []int{0, 5},
+	MaxAttempts:   8,
+	Retry:         &adminclient.RetryPolicy{Policy: "exp_full_jitter", BaseSeconds: 5, MaxSeconds: 900},
+	MaxConsumers:  20,
+})
+```
+
+There is a method for every administrative route of the [HTTP API](docs/api.md). A list
+comes one page at a time, or as a loop over all pages:
+
+```go
+for task, err := range client.Tasks(ctx, queue, adminclient.TaskQuery{State: domain.QueueStateDLQ}) {
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(task.Error, text) {
+		continue
+	}
+	if _, err := client.RequeueTask(ctx, task.ID); err != nil {
+		return fmt.Errorf("requeue %s: %w", task.ID, err)
+	}
+	fmt.Println("requeued", task.ID)
+}
+```
+
+[Scopes](docs/security/scopes.md) says what the token of an administrator needs.
+
+### Addresses, encryption and errors
+
+- `HTTPBaseURL` works with every server. A producer or a worker with many tasks sets
+  `Addr` instead, the address of a [gRPC stream](docs/streams.md), usually on port 9092
+  for producers and 9091 for workers. It costs the server less than a request for each
+  task. A stream cannot read tasks, so a producer that waits for results sets both.
+- In a cluster give the client the addresses of all nodes, separated by commas. It goes
+  on to another node when one stops or does not answer, and to the leader when a node
+  names it.
+- An `https` URL is encrypted. For a stream set `TLS`, to `&tls.Config{}` when the system
+  trusts the CA of the server. `Insecure: true` says that plaintext is meant, to a server
+  on the same machine for example. Without any of these the client logs a warning
+  ([transport security](docs/security/transport.md#clients)).
+- Errors have the codes of the server. Compare them with the values of `pkg/domain`, as
+  in `errors.Is(err, domain.ErrQueueFull)` ([errors](docs/errors.md#go)).
+- Upgrade the servers first, and then the programs that use the clients.
+
+Callers outside Go talk to the HTTP API on `:8080`: the [quick start](#quick-start) shows
+its requests, and [its OpenAPI document](docs/api.md) describes every route and can be
+turned into a client.
+
+### A server with your own authentication
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
@@ -1242,13 +1352,14 @@ internal/             unexported packages
   storage/adapter/pebble/  Pebble persistence: tasks, results, callbacks, topics, schedules, audit records
   storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
+  adminclient/        Go client for administrators
   api/                gRPC stubs for the producer and worker stream protocols
   auth/               JWT + tenant scoping
   config/             config parsing and validation
   domain/             task model
-  producerclient/     Go producer SDK
+  producerclient/     Go client for producers
   server/             public entry point that runs a server (cmd/server calls it)
-  workerclient/       Go worker SDK
+  workerclient/       Go client for workers
 deploy/               docker-compose stacks and example configurations
 examples/             example applications and integration patterns
 helm/codeq/           Helm chart: a single node or a Raft cluster

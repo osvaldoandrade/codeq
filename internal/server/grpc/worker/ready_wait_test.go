@@ -72,7 +72,7 @@ func (s *awaitScheduler) AwaitManyTasks(ctx, wait context.Context, _ string, _ [
 // readyServer is a server that knows the token of openReadyStream.
 func readyServer(scheduler Scheduler) *Server {
 	return New(scheduler, nil, mapValidator{readyToken: &auth.Claims{
-		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim", "codeq:result", "codeq:heartbeat"}, Raw: map[string]any{"tenantId": "tenant-a"},
+		Subject: "w", EventTypes: []string{"*"}, Scopes: allScopes, Raw: map[string]any{"tenantId": "tenant-a"},
 	}}, nil, 60)
 }
 

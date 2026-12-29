@@ -340,13 +340,14 @@ helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
 
 The pods are replaced one at a time, each after the one before it is ready. A pod of
 v0.8.0 or later [hands its work over](../../docs/cluster-operations.md#stop-a-node)
-before it ends: a write waits for a moment, and the workers on the streams finish
-their tasks and have to [connect again](../../docs/errors.md#go). A single node does
-not answer until its new pod is ready.
+before it ends: a write waits for a moment, and the workers on the streams go on with
+the next leader. A single node does not answer until its new pod is ready.
 
-If your workers need more than 15 seconds for a task on a stream, raise
-`config.shutdown.gracePeriodSeconds`, and `terminationGracePeriodSeconds` with it. The
-chart refuses an upgrade in which Kubernetes would kill a pod too early.
+If workers without the Go client of v0.9.0 need more than 15 seconds for a task on a
+stream, raise `config.shutdown.gracePeriodSeconds`
+([how long a stop takes](../../docs/cluster-operations.md#how-long-a-stop-takes)), and
+`terminationGracePeriodSeconds` with it. The chart refuses an upgrade in which Kubernetes
+would kill a pod too early.
 
 A pod of a cluster is ready when it has caught up with the others. Until then
 Kubernetes does not replace the next one, and the log of the pod says once a minute how

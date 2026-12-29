@@ -123,6 +123,10 @@ channel and make another one.
 
 Wait before you connect to the same node again, and longer each time.
 
+A client that waits says nothing, so it does not notice that the network to its node is
+gone. Let your gRPC library send pings (keepalive), one in 30 seconds for example. The
+server takes [one in 5 seconds](limits.md#limits-without-a-setting) at most.
+
 ### In a cluster
 
 The node that leads a shard hands out its tasks and stores new ones, and
@@ -142,6 +146,10 @@ the addresses of all nodes. It learns in two ways that it should go to another o
   one of them has taken over, which is soon after the last stream has ended. When
   `leader_addr` is not empty, that node leads already: go there at once, and report the
   tasks there.
+
+  A worker with long tasks need not hold up the node until they are done. If its leases
+  last for half a minute longer than `grace_seconds`, after one more `Heartbeat` if need
+  be, it can close its side at once and report the tasks to the next leader.
 
 ## From the names before v0.9.0
 
