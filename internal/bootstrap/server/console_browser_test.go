@@ -497,14 +497,27 @@ func (w *consoleWorld) refusedLater() {
 func (w *consoleWorld) listOfQueues() {
 	w.create("browser-list-a")
 	w.expect(w.call(http.MethodPost, pathAdminQueues+"/browser-list-b/pause", w.admin(), nil), http.StatusOK, "", "pause")
+	// The word for the state says whether the next task has waited for ten seconds, which
+	// a page can take to open. So the server tells another time here with each answer.
+	waits := func(wait time.Duration) {
+		w.instead(http.MethodGet, "/queues/browser-list-a/tasks", func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(rw, `{"tasks":[{"id":"next","command":"browser-list-a","createdAt":%q}]}`, time.Now().Add(-wait).UTC().Format(time.RFC3339Nano))
+		})
+	}
+	waits(0)
 	page := w.open(w.admin(), "queues?filter=browser-list")
 	row := func(name, text string) string {
 		return fmt.Sprintf(`document.querySelector('[data-key="%s"]')?.innerText.includes('%s')`, name, text)
 	}
-	page.until("the task of the first queue", row("browser-list-a", "Just arrived"))
+	page.until("a task that is new", row("browser-list-a", "Just arrived"))
+	waits(time.Minute)
+	page.click("button", "Refresh")
+	page.until("a task that no worker takes", row("browser-list-a", "No worker"))
+	w.asUsual()
 	page.until("the paused queue without a task", row("browser-list-b", "Paused"))
 	w.create("browser-list-c")
-	page.until("a queue that is new", row("browser-list-c", "Just arrived"))
+	page.until("a queue that is new", row("browser-list-c", "Just arrived")+" || "+row("browser-list-c", "No worker"))
 
 	// The filter works with what is there, and nothing asks for the queues again.
 	page.click("input[type=checkbox]", "")
