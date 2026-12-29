@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"time"
 
@@ -41,8 +42,13 @@ type Message[Out, In any, K comparable, A any] struct {
 	gone   bool      // nobody waits for the answer any more
 	// next is the message with the same key that went out after this one.
 	next *Message[Out, In, K, A]
-	// answered gets one reply at most. It is nil for a message without an answer.
+	// awaited says that somebody waits for the answer, which a message gets once at most:
+	// the caller of Call at answered, or the one of Wait for the batch that it is in.
+	awaited  bool
 	answered chan reply[A]
+	in       *Batch[Out, In, K, A]
+	got      reply[A]
+	has      bool
 }
 
 type reply[A any] struct {
@@ -204,7 +210,7 @@ const maxEncoding = 64 << 10
 // prepare makes a message ready to be sent. One that cannot be encoded, such as one with
 // a text that is not UTF-8, would end the whole stream, and the next one after that.
 func (m *Message[Out, In, K, A]) prepare() error {
-	m.answered = make(chan reply[A], 1)
+	m.awaited = true
 	body, ok := any(m.Body).(proto.Message)
 	if !ok {
 		return nil
@@ -231,7 +237,7 @@ func (l *Link[Out, In, K, A]) Post(body *Out) { l.push(&Message[Out, In, K, A]{B
 // push hands a message to the writer (locked).
 func (l *Link[Out, In, K, A]) push(m *Message[Out, In, K, A]) {
 	if l.most > 0 && int64(m.size) > l.most {
-		m.answered <- reply[A]{err: domain.ErrPayloadTooLarge.Withf("a message of %d bytes is over the limit of the stream, which is %d", m.size, l.most)}
+		m.answer(reply[A]{err: domain.ErrPayloadTooLarge.Withf("a message of %d bytes is over the limit of the stream, which is %d", m.size, l.most)})
 		return
 	}
 	m.On, m.sent = l, false
@@ -261,6 +267,9 @@ func (l *Link[Out, In, K, A]) write() {
 		case <-l.over:
 			return
 		}
+		// Whoever is about to send something does so first, and it goes out with the
+		// rest: the results of the places that the same answer has set free, for one.
+		runtime.Gosched()
 		bodies, last := l.take()
 		for _, body := range bodies {
 			if l.stream.Send(body) != nil {
@@ -286,7 +295,7 @@ func (l *Link[Out, In, K, A]) take() (bodies []*Out, last bool) {
 		}
 		messages = append(messages, m)
 		m.at, m.sent = now, true
-		if m.answered != nil {
+		if m.awaited {
 			l.owe(m)
 		}
 	}
@@ -365,7 +374,7 @@ func (l *Link[Out, In, K, A]) Answered(k K, answer A) {
 	} else {
 		l.owed[k] = m.next
 	}
-	m.answered <- reply[A]{answer: answer}
+	m.answer(reply[A]{answer: answer})
 }
 
 // read does what the server says until the stream ends.
@@ -391,7 +400,7 @@ func (l *Link[Out, In, K, A]) takeUnanswered() []*Message[Out, In, K, A] {
 	}
 	var left []*Message[Out, In, K, A]
 	keep := func(m *Message[Out, In, K, A]) {
-		if m.answered != nil && !m.gone {
+		if m.awaited && !m.gone {
 			left = append(left, m)
 		}
 	}

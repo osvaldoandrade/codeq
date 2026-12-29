@@ -276,7 +276,7 @@ func (s *Stream[Out, In, K, A]) refuse(err error) {
 	defer s.Unlock()
 	s.connecting = false
 	for _, m := range s.takeWaiting() {
-		m.answered <- reply[A]{err: err}
+		m.answer(reply[A]{err: err})
 	}
 	if s.protocol.Refused != nil {
 		s.protocol.Refused(err)
@@ -297,7 +297,7 @@ func (s *Stream[Out, In, K, A]) ended(l *Link[Out, In, K, A]) {
 		mayBeDone := m.sent && !l.undone
 		m.Unclear = m.Unclear || mayBeDone
 		if mayBeDone && !m.Again {
-			m.answered <- reply[A]{err: &Failure{Sent: true, Err: l.err}}
+			m.answer(reply[A]{err: &Failure{Sent: true, Err: l.err}})
 			continue
 		}
 		m.sent = false
@@ -363,6 +363,7 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 	if err := m.prepare(); err != nil {
 		return answer, err
 	}
+	m.answered = make(chan reply[A], 1)
 	s.Lock()
 	s.numbered++
 	m.number = s.numbered
@@ -383,10 +384,103 @@ func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K,
 		return r.answer, r.err
 	default:
 	}
+	return answer, s.giveUp(m, err)
+}
+
+// giveUp takes a message back that nobody waits for any longer, because of err, and
+// returns the error of its call (locked).
+func (s *Stream[Out, In, K, A]) giveUp(m *Message[Out, In, K, A], err error) error {
 	delete(s.waiting, m.number)
 	m.gone = true
 	if s.current == nil && s.failed != nil {
 		err = &expired{ended: err, last: s.failed}
 	}
-	return answer, &Failure{Sent: m.sent || m.Unclear, Err: err}
+	return &Failure{Sent: m.sent || m.Unclear, Err: err}
 }
+
+// answer gives a message its reply, the only one (locked).
+func (m *Message[Out, In, K, A]) answer(r reply[A]) {
+	if m.in == nil {
+		m.answered <- r
+		return
+	}
+	if m.has || m.gone {
+		return
+	}
+	m.got, m.has = r, true
+	if m.in.left--; m.in.left == 0 {
+		m.in.done <- struct{}{}
+	}
+}
+
+// Batch is a set of messages that one caller sends at once and waits for together. So
+// they are in the queue of the writer at the same moment, and what Protocol.Together can
+// join travels in one message. A batch can be used again once Wait has returned.
+type Batch[Out, In any, K comparable, A any] struct {
+	// Messages are sent in this order. Each one is good for one batch.
+	Messages []*Message[Out, In, K, A]
+
+	// left counts the messages without a reply, and done has a value once there is none
+	// (locked).
+	left int
+	done chan struct{}
+}
+
+// Send hands the messages of a batch to the writer. It does not wait for the answers:
+// Wait does, and has to be called once.
+func (s *Stream[Out, In, K, A]) Send(b *Batch[Out, In, K, A]) {
+	if b.done == nil {
+		b.done = make(chan struct{}, 1)
+	}
+	unsent := 0
+	for _, m := range b.Messages {
+		m.in = b
+		if err := m.prepare(); err != nil {
+			m.got, m.has = reply[A]{err: err}, true
+			unsent++
+		}
+	}
+	s.Lock()
+	defer s.Unlock()
+	if b.left = len(b.Messages) - unsent; b.left == 0 {
+		b.done <- struct{}{}
+		return
+	}
+	for _, m := range b.Messages {
+		if !m.has {
+			s.numbered++
+			m.number = s.numbered
+			s.submit(m)
+		}
+	}
+}
+
+// Wait returns when every message of a batch that was sent has its reply, which Answer
+// returns. As Call does, it gives up when ctx ends or the stream is closed, and the
+// messages without an answer have the error of a call that has given up then.
+func (s *Stream[Out, In, K, A]) Wait(ctx context.Context, b *Batch[Out, In, K, A]) {
+	var err error
+	select {
+	case <-b.done:
+		return
+	case <-ctx.Done():
+		err = Ended(ctx)
+	case <-s.life.Done():
+		err = ErrClosed
+	}
+	s.Lock()
+	defer s.Unlock()
+	if b.left == 0 { // at the last moment
+		<-b.done
+		return
+	}
+	for _, m := range b.Messages {
+		if !m.has {
+			m.got, m.has = reply[A]{err: s.giveUp(m, err)}, true
+		}
+	}
+	b.left = 0
+}
+
+// Answer returns what Call would have returned for a message of a batch, after Wait.
+func (m *Message[Out, In, K, A]) Answer() (A, error) { return m.got.answer, m.got.err }
