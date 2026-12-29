@@ -32,6 +32,7 @@ var closed = []closedVersion{
 	{version: 2, release: "0.7.0", features: []string{"cancellation", "concurrency-keys", "dispatch-limits", "finished-index", "queue-policy", "queue-state", "schedules-v2"}},
 	{version: 3, release: "0.8.0", features: []string{"audit-trail", "cluster-backup", "cluster-members", "schedule-reasons", "worker-names"}},
 	{version: 4, release: "0.9.0", features: []string{"callback-outbox", "topic-subscriptions", "worker-subscription-sweep"}},
+	{version: 4, release: "1.0.0-rc.1", features: []string{"callback-outbox", "topic-subscriptions", "worker-subscription-sweep"}},
 }
 
 // open is the version that new features take.
