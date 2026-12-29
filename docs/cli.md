@@ -96,8 +96,8 @@ Ask whoever issues the token for the scope. codeq auth whoami shows what the tok
 ```
 
 What passes by itself needs no loop around the command. While no node leads the cluster
-it asks again for up to 30 seconds, and a change of the members goes on for as long as
-its `--timeout` says.
+it asks again, for up to 30 seconds, or 90 when it is about many tasks. A change of the
+members goes on for as long as its `--timeout` says.
 
 `outcome_unknown` is the code when the answer to a change got lost, because a connection
 broke or the server took too long. The change is made, or it is not. The line below the
