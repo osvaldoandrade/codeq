@@ -282,9 +282,6 @@ func logConfiguration(logger *slog.Logger, cfg *config.Config) {
 	if cfg.IdentityServiceURL == config.DefaultIdentityServiceURL {
 		logger.Warn("identityServiceUrl is the built-in default", "identityServiceUrl", cfg.IdentityServiceURL)
 	}
-	if cfg.IdentityServiceApiKey == "" {
-		logger.Warn("identityServiceApiKey is not set; acceptable in dev only")
-	}
 	logger.Info("configuration loaded",
 		"env", cfg.Env, "port", cfg.Port, "persistence", cfg.PersistenceProvider, "identity", cfg.IdentityServiceURL,
 		"timezone", cfg.Timezone, "leaseSeconds", cfg.DefaultLeaseSeconds, "inspectLimit", cfg.RequeueInspectLimit)
