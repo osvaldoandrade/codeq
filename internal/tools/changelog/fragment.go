@@ -25,14 +25,13 @@ type category struct {
 	heading string // the title of the subsection in CHANGELOG.md
 }
 
-// The two categories that also go to UPGRADING.md.
+// The categories that also go to UPGRADING.md: the first two say what breaks in the
+// release, and the third what the next one will change.
 const (
 	categoryBreaking = "breaking"
+	categoryRemoved  = "removed"
 	categoryUpcoming = "upcoming"
 )
-
-// categoryRemoved announces what a release takes away, as categoryBreaking does.
-const categoryRemoved = "removed"
 
 // categories lists the kinds of change in the order of their subsections.
 var categories = []category{

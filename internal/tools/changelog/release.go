@@ -200,7 +200,7 @@ func addUpgradeSection(doc []string, version string, fragments []fragment) ([]st
 		return nil, &duplicateSection{file: upgradingFile, version: version}
 	}
 	section := []string{heading, ""}
-	if breaks := bulletsOf(fragments, categoryBreaking); len(breaks) > 0 {
+	if breaks := append(bulletsOf(fragments, categoryBreaking), bulletsOf(fragments, categoryRemoved)...); len(breaks) > 0 {
 		section = append(section, headingBreaks, "")
 		section = append(section, breaks...)
 	} else {
