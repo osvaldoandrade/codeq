@@ -88,6 +88,10 @@ func TestPublishConfirmsTheCatalogBeforeItWritesElsewhere(t *testing.T) {
 				second.subscribe("audit", nil)
 
 				first.refused(m, ErrNotLeader, "another node leads the catalog")
+				if named && shard == 0 {
+					// It has looked for the message on the two other shards too.
+					rounds = [3]int64{0, 1, 1}
+				}
 				if got := asked(groups); got != rounds {
 					t.Errorf("the node asked %v times, want %v: a write to the catalog's own shard fails by itself", got, rounds)
 				}
@@ -97,7 +101,8 @@ func TestPublishConfirmsTheCatalogBeforeItWritesElsewhere(t *testing.T) {
 }
 
 // While the node leads them all, it asks only about a shard that it has read and that
-// does not get the first copy.
+// does not get the first copy. A message that the publisher named is looked for on
+// every shard.
 func TestPublishAsksAboutTheShardsItHasRead(t *testing.T) {
 	groups, first, _ := twoNodes(t, "audit", "billing")
 	for name, tc := range map[string]struct {
@@ -107,9 +112,9 @@ func TestPublishAsksAboutTheShardsItHasRead(t *testing.T) {
 	}{
 		"the first copy is with the catalog":          {map[string]int{"audit": 0, "billing": 1}, false, [3]int64{}},
 		"no copy is with the catalog":                 {map[string]int{"audit": 1, "billing": 2}, false, [3]int64{1, 0, 0}},
-		"named, and the first is with the catalog":    {map[string]int{"audit": 0, "billing": 1}, true, [3]int64{0, 1, 0}},
+		"named, and the first is with the catalog":    {map[string]int{"audit": 0, "billing": 1}, true, [3]int64{0, 1, 1}},
 		"named, and no copy is with the catalog":      {map[string]int{"audit": 1, "billing": 2}, true, [3]int64{1, 0, 1}},
-		"named, and both copies are with the catalog": {map[string]int{"audit": 0, "billing": 0}, true, [3]int64{}},
+		"named, and both copies are with the catalog": {map[string]int{"audit": 0, "billing": 0}, true, [3]int64{0, 1, 1}},
 	} {
 		m, before := first.messageOn(name, tc.copies), asked(groups)
 		m.Named = tc.named
@@ -246,7 +251,9 @@ func TestAReadThatFailsDeletesNoSubscription(t *testing.T) {
 
 // A publish that has stored every task that it answers with keeps its answer when the
 // node loses all of its shards. That goes for a shard that it only passed the gate of,
-// to count the tasks for a quota. Any other answer waits for a majority.
+// to count the tasks for a quota. So does a repeat that has stored a part: before its
+// write it has asked a majority about every other shard, after it had read them. An
+// answer without a write waits for a majority.
 func TestAPublishThatStoredItsAnswerIsNotRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		names []string
@@ -258,7 +265,7 @@ func TestAPublishThatStoredItsAnswerIsNotRefused(t *testing.T) {
 		stands  bool
 	}{
 		"a new message":                     {[]string{"audit", "billing"}, false, "", 2, true},
-		"a repeat that completes a message": {[]string{"audit", "billing"}, true, "billing", 1, false},
+		"a repeat that completes a message": {[]string{"audit", "billing"}, true, "billing", 1, true},
 		"a repeat that stores nothing":      {[]string{"audit", "billing"}, true, "", 0, false},
 		"a message that nobody receives":    {nil, false, "", 0, false},
 	} {
@@ -287,6 +294,34 @@ func TestAPublishThatStoredItsAnswerIsNotRefused(t *testing.T) {
 			}
 			if err := req.Confirm(ctx); (err == nil) != tc.stands || err != nil && !refusedAsNotLeader(err) {
 				t.Errorf("the answer after all shards are lost: %v, want it to stand: %v", err, tc.stands)
+			}
+		})
+	}
+}
+
+// A repeat that stores nothing has looked at every shard, and its answer waits for a
+// majority of each. The copy for a subscription that is gone can be on a shard that
+// gets nothing else of the message, and a node that has lost that shard would answer
+// with the tasks of the others.
+func TestARepeatWaitsForEveryShardItHasLookedAt(t *testing.T) {
+	for lost := range 3 {
+		t.Run(fmt.Sprintf("shard %d is lost", lost), func(t *testing.T) {
+			groups := newShardedFailover(t, 3).groups
+			dbs, led := make([]*DB, len(groups)), make([]leadership.Group, len(groups))
+			for i, group := range groups {
+				dbs[i], led[i] = group.before.db, group.before.db
+			}
+			f := newFannedOver(t, dbs, 0, "audit", "billing")
+			m := f.messageOn("m", map[string]int{"audit": 0, "billing": 1})
+			f.publish(m)
+
+			ctx, req := leadership.Begin(t.Context(), led)
+			if out, err := f.publisher.Publish(ctx, m); err != nil || receivers(out) != "audit billing" || out.Stored != 0 {
+				t.Fatalf("the repeat: %+v, %v", out, err)
+			}
+			groups[lost].takeOver()
+			if err := req.Confirm(ctx); err == nil || !refusedAsNotLeader(err) {
+				t.Errorf("the answer after shard %d is lost: %v, want it refused", lost, err)
 			}
 		})
 	}

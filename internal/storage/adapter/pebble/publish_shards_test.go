@@ -3,6 +3,7 @@ package pebble
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -131,6 +132,13 @@ func TestRepeatCompletesTheMessage(t *testing.T) {
 		"a filter does not let it through anymore": {func(f *fanned) { f.subscribe("billing", map[string]string{"region": "us"}) }, "audit billing search"},
 		"a filter lets it through now":             {func(f *fanned) { f.subscribe("us-only", nil) }, "audit billing search"},
 		"a subscription without it was deleted":    {func(f *fanned) { f.unsubscribe("billing") }, "audit search"},
+		// The first publish found three, and its one copy says so, also when the
+		// subscription that got it is gone (#1005).
+		"the subscription with it was deleted": {func(f *fanned) { f.unsubscribe("audit") }, "audit billing search"},
+		"the subscription with it was deleted, and another has come": {func(f *fanned) {
+			f.unsubscribe("audit")
+			f.subscribe("late", nil)
+		}, "audit billing search"},
 		"the topic has other priorities": {func(f *fanned) {
 			topic := mustTopic(f.t, "acme", 0, testNow)
 			topic.Policy.PriorityTiers = []int{5}
@@ -187,8 +195,9 @@ func TestRepeatThatCannotCompleteTheMessage(t *testing.T) {
 }
 
 // A node begins only what it can finish: it has to lead every shard that gets a
-// copy. While nothing is stored the error stays what it is, so the request can go
-// to another node.
+// copy, and for a message that the publisher named every shard there is, because a
+// copy of an earlier publish can be on any of them. While nothing is stored the error
+// stays what it is, so the request can go to another node.
 func TestPublishNeedsTheShardsOfItsCopies(t *testing.T) {
 	f, leaders := newLedFanned(t, 0, "audit", "billing")
 	f.subscribe("us-only", map[string]string{"region": "us"})
@@ -213,9 +222,39 @@ func TestPublishNeedsTheShardsOfItsCopies(t *testing.T) {
 	// The copy for us-only would be in the third shard. A message that the server
 	// has named was never published before, so nobody has to look there.
 	m.ID, m.Named = f.idFor([]string{"audit"}, []string{"billing"}, []string{"us-only"}), false
-	leaders[f.tasks.shardOf(m.ID+":us-only")].follower.Store(true)
+	third := leaders[f.tasks.shardOf(m.ID+":us-only")]
+	third.follower.Store(true)
 	if out, err := f.publisher.Publish(t.Context(), m); err != nil || receivers(out) != "audit billing" {
 		t.Errorf("another node leads a shard that gets nothing: %+v, %v", out, err)
+	}
+	// One that the publisher named may have been published before, to a subscription
+	// that is gone, and the copy for that one can be there.
+	named := f.messageOn("named", map[string]int{"audit": f.tasks.shardOf(m.ID + ":audit"), "billing": f.tasks.shardOf(m.ID + ":billing")})
+	f.refused(named, ErrNotLeader, "another node leads a shard that gets nothing of a message with an ID of the publisher's")
+	if _, err := f.publisher.Publish(t.Context(), named); !errors.As(err, &hint) {
+		t.Errorf("%v does not say who leads", err)
+	}
+	third.follower.Store(false)
+	if out := f.publish(named); receivers(out) != "audit billing" || out.Stored != 2 {
+		t.Errorf("the node leads every shard again: %+v", out)
+	}
+}
+
+// A repeat that cannot look at a shard does not answer with the tasks that it sees on
+// the others: the copy for a subscription that is gone can be on that one.
+func TestRepeatAnswersNothingWithoutEveryShard(t *testing.T) {
+	f, leaders := newLedFanned(t, 0, "audit", "billing")
+	m := f.messageOn("m", map[string]int{"audit": 0, "billing": 2})
+	first := f.publish(m)
+	f.unsubscribe("billing")
+	leaders[2].follower.Store(true)
+	out, err := f.publisher.Publish(t.Context(), m)
+	if !errors.Is(err, ErrNotLeader) || len(out.Tasks) != 0 {
+		t.Errorf("another node leads the shard with the copy for the subscription that is gone: %+v, %v", out, err)
+	}
+	leaders[2].follower.Store(false)
+	if again := f.publish(m); !slices.Equal(again.Tasks, first.Tasks) || again.Stored != 0 {
+		t.Errorf("the repeat is answered %+v, want the tasks of %+v", again, first)
 	}
 }
 

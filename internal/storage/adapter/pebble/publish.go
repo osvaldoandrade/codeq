@@ -1,10 +1,12 @@
 package pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/bytedance/sonic"
 
@@ -32,12 +34,27 @@ import (
 // they are until its last commit (topicLocks), and the stripes of the task IDs of
 // its copies when the publisher chose them. Everything that can refuse the
 // message is asked of every shard before the first write.
+//
+// A message is known by its copies, and by nothing else: no record says that it was
+// published. The ID of a copy begins with that of its message, so a publish finds
+// the copies by their IDs, on every shard, whatever subscriptions the topic has
+// by then (#1005).
 
 // maxGroupBytes bounds the payloads of the copies that share a batch, unless one
 // copy alone is larger. In Raft mode a batch is one entry of the log, and this is
 // as much as the body of one create can have there (config.MaxRaftBodyBytes). With
 // the default limits the copies of a shard are one batch.
 const maxGroupBytes = 16 << 20
+
+// maxAlike bounds how many task IDs that begin like the copies of a message a
+// publish looks at on one shard. A message has a copy for each of at most a hundred
+// subscriptions. More IDs than that begin so only when somebody has named other
+// tasks or other messages after this one, "<messageId>:...", and a publish that
+// read them all would cost what they decide. It is refused.
+const maxAlike = 1024
+
+// errTooManyAlike refuses a message whose ID too many other IDs begin with.
+var errTooManyAlike = domain.ErrTaskIDConflict.Withf("more than %d task IDs begin with the 'messageId' and a colon; the server cannot tell in time which of them are tasks of the message, so give it another ID", maxAlike)
 
 // Publisher stores messages for the subscriptions of the topics of a catalog.
 type Publisher struct {
@@ -83,9 +100,10 @@ type publish struct {
 	// epochs has the leadership of each shard from before anything was read. What
 	// was read in it is not true any more in a later one.
 	epochs []uint64
-	// copies are the copies of the message that are there, by subscription, and
-	// taken the subscriptions whose copy cannot have its ID, because another task
-	// has it. Both are empty when the server chose the ID, which is a new one.
+	// copies are the copies of the message that are there, by subscription, also
+	// those for subscriptions that the topic does not have any more. taken are the
+	// subscriptions whose copy cannot have its ID, because another task has it.
+	// Both are empty when the server chose the ID, which is a new one.
 	copies map[string]*domain.Task
 	taken  map[string]bool
 	// reads are the shards that decide who gets the message.
@@ -192,16 +210,22 @@ func (w *publish) lockCopies(candidates [][]string) (unlock func()) {
 	}
 }
 
-// lead passes the leader gate of every shard that has a copy or may get one. A node
-// that does not lead one of them could not finish the message, so it does not
-// begin. Only the copies of a message that the publisher named are looked up.
+// lead passes the leader gate of every shard that the publish depends on. A node
+// that does not lead a shard that may get a copy could not finish the message, so
+// it does not begin.
+//
+// A message that the publisher named may have been published before, and a copy of
+// it can be on any shard: the hash of its ID decides, and the subscription it is
+// for may be gone. A shard that this node does not lead may have one that its store
+// here lacks, and a repeat that missed it would take the message for a new one, or
+// answer with a part of its tasks. So such a message needs a node that leads every
+// shard. One that the server named was never published, and nobody looks for it.
 func (w *publish) lead(ctx context.Context, candidates [][]string) error {
 	for i, names := range candidates {
-		if len(names) == 0 {
-			continue
-		}
-		if err := w.shards[i].ensureLeaderDispatch(ctx); err != nil {
-			return err
+		if len(names) > 0 {
+			if err := w.shards[i].ensureLeaderDispatch(ctx); err != nil {
+				return err
+			}
 		}
 		if i == 0 || !w.m.Named {
 			continue
@@ -213,8 +237,13 @@ func (w *publish) lead(ctx context.Context, candidates [][]string) error {
 	return nil
 }
 
-// lookup finds out what is stored under the IDs of the copies. Nothing is when
-// the server chose the ID of the message.
+// lookup finds out what is stored of the message. Nothing is when the server chose
+// its ID.
+//
+// Under the ID that the copy for a subscription of the topic has or would have, it
+// looks at whatever is there, because another task with that ID keeps the copy from
+// being stored. For the subscriptions that are gone it looks for the copies
+// themselves, on every shard.
 func (w *publish) lookup(ctx context.Context) error {
 	if !w.m.Named {
 		return nil
@@ -225,7 +254,82 @@ func (w *publish) lookup(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, shard := range w.shards {
+		if _, err := w.search(shard); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// search finds the copies of the message on one shard that are for subscriptions the
+// topic does not have any more, and returns how many IDs it has looked at.
+//
+// The tasks are stored by their IDs, and the ID of a copy is that of its message, a
+// colon and the name of a subscription, which has no colon. So the copies of a
+// message are next to each other, and a message without one costs the shard one
+// seek. The IDs of other messages can begin in the same way, "<messageId>:x:y". All
+// that share the next part are stepped over at once, and when there are more parts
+// than a message can have copies, the publish is refused (maxAlike).
+func (w *publish) search(repo *TaskRepository) (int, error) {
+	prefix := KeyTask(fanout.CopyID(w.m.ID, ""))
+	it, err := repo.db.Iter(prefix, prefixUpper(prefix))
+	if err != nil {
+		return 0, fmt.Errorf("look for the copies of the message %s: %w", w.m.ID, err)
+	}
+	defer it.Close()
+	looked := 0
+	for valid := it.First(); valid; looked++ {
+		if looked == maxAlike {
+			return looked, errTooManyAlike
+		}
+		name := string(it.Key()[len(prefix):])
+		if part, _, deeper := strings.Cut(name, ":"); deeper {
+			// The smallest key behind every ID that goes on with this part and a colon.
+			valid = it.SeekGE(append(bytes.Clone(prefix), part+";"...))
+			continue
+		}
+		if w.subscription(name) == nil {
+			if err := w.found(name, it.Value()); err != nil {
+				return looked, err
+			}
+		}
+		valid = it.Next()
+	}
+	if err := it.Error(); err != nil {
+		return looked, fmt.Errorf("look for the copies of the message %s: %w", w.m.ID, err)
+	}
+	return looked, nil
+}
+
+// found takes a task whose ID is the one a copy of the message would have for a
+// subscription that the topic does not have. A task of somebody else that happens to
+// have such an ID is none of the message, and keeps nothing from being stored.
+func (w *publish) found(name string, stored []byte) error {
+	// What the task says of itself comes first. A task of somebody else can be as
+	// large as a task may be, and its payload is nothing to look at.
+	var says struct {
+		TenantID     string `json:"tenantId"`
+		MessageID    string `json:"messageId"`
+		Subscription string `json:"subscription"`
+	}
+	id := fanout.CopyID(w.m.ID, name)
+	if err := sonic.Unmarshal(stored, &says); err != nil {
+		return fmt.Errorf("look up the copy %s of a message: %w", id, err)
+	}
+	if says.TenantID != w.m.TenantID || says.MessageID != w.m.ID || says.Subscription != name {
+		return nil
+	}
+	var task domain.Task
+	// The iterator owns what it returns, and a decoded string may point into it.
+	if err := sonic.Unmarshal(bytes.Clone(stored), &task); err != nil {
+		return fmt.Errorf("look up the copy %s of a message: %w", id, err)
+	}
+	copied, err := w.m.IsCopy(&task, name)
+	if copied {
+		w.copies[name] = &task
+	}
+	return err
 }
 
 func (w *publish) look(ctx context.Context, sub queuetopic.Subscription) error {
@@ -259,6 +363,12 @@ func (w *publish) look(ctx context.Context, sub queuetopic.Subscription) error {
 // plan decides who gets the message, and which groups of them are left to be
 // stored. A subscription that was deleted before it got the message is none of
 // the recipients any more.
+//
+// While a copy is there, the message was published before, and the subscriptions of
+// then are the ones that get it, whether the topic still has them or not. The answer
+// names every copy that is there. One can be missing in the list of the newest copy:
+// a release before v1.0.0 did not find the copy of a subscription that was deleted,
+// and went on without it.
 func (w *publish) plan() (recipients fanout.Recipients, left [][]string) {
 	if last := w.lastCopy(); last != nil {
 		recipients = last.Recipients
@@ -266,9 +376,18 @@ func (w *publish) plan() (recipients fanout.Recipients, left [][]string) {
 		recipients = w.group(w.m.Accepting(w.subs))
 	}
 	written := recipients.Written(func(name string) bool { return w.copies[name] != nil })
-	w.out.Repeated = written > 0
+	w.out.Repeated = len(w.copies) > 0
+	named := map[string]bool{}
 	for _, group := range recipients[:written] {
 		w.out.Add(group...)
+		for _, name := range group {
+			named[name] = true
+		}
+	}
+	for name := range w.copies {
+		if !named[name] {
+			w.out.Add(name)
+		}
 	}
 	for _, group := range recipients[written:] {
 		group = slices.DeleteFunc(slices.Clone(group), func(name string) bool { return w.subscription(name) == nil })
