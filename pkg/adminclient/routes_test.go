@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,14 +18,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-)
-
-// laterCalls are the operations that the document does not have yet, or not with all of
-// their parameters, and laterTypes the schemas that it does not have as the types are here.
-// They come with other changes, and a test fails when an entry is not needed any more.
-var (
-	laterCalls = []string{"whoAmI"}
-	laterTypes = []string{"Identity"}
 )
 
 // route is a call of the client and the operation that it is for.
@@ -318,7 +309,9 @@ func TestEveryCall(t *testing.T) {
 	document := openapi.API(t)
 	for name, r := range routes {
 		t.Run(name, func(t *testing.T) {
-			expectNow(t, "laterCalls", laterCalls, r.operation, fits(document, r))
+			if err := fits(document, r); err != nil {
+				t.Errorf("%s: %v", r.operation, err)
+			}
 			status, answers := examplesOf(document, r.operation)
 			if r.answer != "" {
 				answers = []string{r.answer}
@@ -343,18 +336,6 @@ func TestEveryCall(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// expectNow fails the test when something does not fit the document, unless it is on the
-// list of what comes later. It also fails when it is there and fits.
-func expectNow(t *testing.T, list string, later []string, name string, err error) {
-	t.Helper()
-	switch listed := slices.Contains(later, name); {
-	case listed && err == nil:
-		t.Errorf("%s fits the document now: take it out of %s", name, list)
-	case !listed && err != nil:
-		t.Errorf("%s: %v", name, err)
 	}
 }
 
@@ -470,22 +451,5 @@ func TestTypesHaveTheFieldsOfTheDocument(t *testing.T) {
 		"Member": Member{}, "Members": Cluster{}, "MembersOfGroup": Shard{}, "MemberOfGroup": ShardMember{}, "ChangedMember": MemberChange{}, "PlannedRecovery": Recovery{}, "ShardLeader": ShardLeader{},
 		"RaftStatus": raftStatus{}, "RaftGroup": ShardStatus{}, "Version": ServerVersion{}, "Identity": Identity{},
 	}
-	document := openapi.API(t)
-	for name, value := range types {
-		wrong := &failures{TB: t}
-		document.CheckTypes(wrong, map[string]any{name: value})
-		expectNow(t, "laterTypes", laterTypes, name, errors.Join(wrong.found...))
-	}
-}
-
-// failures is a test that only notes how it fails.
-type failures struct {
-	testing.TB
-	found []error
-}
-
-func (f *failures) Helper() {}
-
-func (f *failures) Errorf(format string, args ...any) {
-	f.found = append(f.found, fmt.Errorf(format, args...))
+	openapi.API(t).CheckTypes(t, types)
 }
