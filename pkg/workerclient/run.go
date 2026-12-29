@@ -467,35 +467,20 @@ func (r *run) claim(gathers gatherer, meanwhile func(), now time.Time) []*holdin
 	var pause remote.Backoff
 	failed := 0 // tries in a row
 	for r.stopping.Err() == nil {
-		var got []*holding
-		var err error
 		began := now
 		if now = (time.Time{}); began.IsZero() {
 			began = time.Now()
 		}
-		if gathers != nil {
-			got, err = gathers.claimWhile(r.stopping, meanwhile)
-		} else {
-			got, err = r.transport.claim(r.stopping)
-		}
-		// How long it took matters only for what follows on a claim without tasks.
-		var waited time.Duration
-		if len(got) == 0 {
-			waited = time.Since(began)
-		}
-		if meanwhile != nil && gathers == nil {
-			meanwhile()
-		}
+		got, waited, err := r.ask(gathers, meanwhile, began)
 		meanwhile = nil
-		if len(got) > 0 {
-			r.outage.worked()
-			return got
-		}
 		if waited > remote.LongestPause {
 			failed = 0 // it has worked for a while
 			pause.Reset()
 		}
 		switch {
+		case len(got) > 0:
+			r.outage.worked()
+			return got
 		case r.stopping.Err() != nil:
 			return nil
 		case err == nil:
@@ -517,6 +502,23 @@ func (r *run) claim(gathers gatherer, meanwhile func(), now time.Time) []*holdin
 		meanwhile()
 	}
 	return nil
+}
+
+// ask is one try of claim, which began at that time. waited is how long it took when it
+// has brought no task: nobody asks otherwise.
+func (r *run) ask(gathers gatherer, meanwhile func(), began time.Time) (got []*holding, waited time.Duration, err error) {
+	if gathers != nil {
+		got, err = gathers.claimWhile(r.stopping, meanwhile)
+	} else {
+		got, err = r.transport.claim(r.stopping)
+	}
+	if len(got) == 0 {
+		waited = time.Since(began)
+	}
+	if meanwhile != nil && gathers == nil {
+		meanwhile()
+	}
+	return got, waited, err
 }
 
 // claimFailed notes that a claim has failed, for a place for which this has happened

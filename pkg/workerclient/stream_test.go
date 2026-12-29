@@ -172,7 +172,7 @@ func TestTheDeadlineOfADelivery(t *testing.T) {
 			"a task that was claimed at some time":   {Task{ExpiresAt: &deadline}, there, now.Add(30 * time.Second)},
 			"a server that does not say when it was": {Task{ExpiresAt: &deadline}, time.Time{}, deadline},
 		} {
-			h := newHolding(r, deliveryOf(c.task, c.claimed, time.Time{}))
+			h := r.take([]delivery{deliveryOf(c.task, c.claimed, time.Time{})})[0]
 			if h.release(); !h.deadline.Equal(c.want) {
 				t.Errorf("%s: %v, want %v", what, h.deadline, c.want)
 			}

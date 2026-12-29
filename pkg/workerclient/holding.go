@@ -274,14 +274,6 @@ var (
 	errOver           = errors.New("the client does not run any more")
 )
 
-// newHolding returns the holding of a delivery. Nothing renews its lease: take sees to
-// that.
-func newHolding(r *run, d delivery) *holding {
-	h := &holding{task: d.task}
-	h.begin(r, d.lease, d.clock)
-	return h
-}
-
 // begin makes h the holding of the task that is in it, which was handed out at that
 // moment with this lease.
 func (h *holding) begin(r *run, lease time.Duration, at clock) {

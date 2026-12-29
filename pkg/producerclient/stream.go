@@ -163,22 +163,32 @@ func (t *overStream) create(ctx context.Context, creates []*create) error {
 	if err != nil {
 		return err
 	}
-	if ack := event.GetCreateAck(); ack != nil {
-		if len(creates) != 1 {
-			return wrongAnswer("%s has answered 1 of %d creates", m.On.Node, len(creates))
-		}
-		creates[0].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
-	} else {
-		acks := event.GetCreateAckBatch().GetAcks()
-		if len(acks) != len(creates) {
-			return wrongAnswer("%s has answered %d of %d creates", m.On.Node, len(acks), len(creates))
-		}
-		for i, ack := range acks {
-			creates[i].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
-		}
+	if err := note(creates, event, m.On.Node); err != nil {
+		return err
 	}
 	if notHere(creates) {
 		t.moveOn(m)
+	}
+	return nil
+}
+
+// note notes in each create what a node has answered to it, with one ack or with as many
+// as there are creates.
+func note(creates []*create, event *producerv1.ServerEvent, node string) error {
+	one, acks := event.GetCreateAck(), event.GetCreateAckBatch().GetAcks()
+	answers := len(acks)
+	if one != nil {
+		answers = 1
+	}
+	if answers != len(creates) {
+		return wrongAnswer("%s has answered %d of %d creates", node, answers, len(creates))
+	}
+	if one != nil {
+		creates[0].answered(one.GetTaskId(), remote.WhyNot(one.GetOk(), one.GetRefusal()))
+		return nil
+	}
+	for i, ack := range acks {
+		creates[i].answered(ack.GetTaskId(), remote.WhyNot(ack.GetOk(), ack.GetRefusal()))
 	}
 	return nil
 }
