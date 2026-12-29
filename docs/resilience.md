@@ -94,10 +94,27 @@ windows that only exist while a message is on its way.
 - Half of the creates name a `webhook`, a [receiver](callbacks.md) in the process of
   the test. One event in eight it refuses when it arrives for the first time, and for
   another one in eight it breaks the connection without an answer.
-- An operator pauses one of four queues, all but the one of the second schedule and
-  the one with the limited keys, sends the pause again after half a second to two
-  seconds, resumes the queue and picks the next one. The producers do not know and
-  go on.
+- Two publishers [publish](subscriptions.md#publishing) messages to two topics. One
+  topic has three subscriptions that stay, of which one takes only the messages whose
+  metadata calls them odd. The other has none of its own, so a message to it often
+  reaches nobody. Four messages in five have a `messageId` of the publisher's, and the
+  others take the one that the answer gives them, also when that is an error answer. A
+  publish is sent again after `leader_unavailable`, after `publish_incomplete` and
+  after no answer, and one in four once more after it was acknowledged. What still
+  has no answer when the faults are over is sent again then, and has to be
+  acknowledged. Some messages are poison for the subscriptions that stay.
+- A client adds a subscription to one of the two topics every few seconds and deletes
+  it some seconds later. Each has a name of its own, and one in three takes only the
+  even messages. The deletion does not ask to purge the queue, so the server refuses
+  it while tasks wait there, and it is sent again.
+- Six more worker loops, under the same four worker identities, take the tasks of
+  the subscriptions and do to them what the others do to theirs. Only a task of a
+  subscription that comes and goes never ends as a dead letter: a dead letter waits
+  in its queue for good, and the subscription could not be deleted.
+- An operator pauses one of five queues, all but the one of the second schedule and
+  the one with the limited keys, and among them the queue of a subscription. It sends
+  the pause again after half a second to two seconds, resumes the queue and picks the
+  next one. The producers do not know and go on.
 
 A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
 `503 feature_unavailable`, the answer of a cluster that does not offer the
@@ -106,7 +123,8 @@ that nothing was written: the client sends the operation again, and the checker
 holds the server to its word. A write waits for up to two seconds for a new leader before it gets that
 answer, so a cluster without a quorum refuses every write only after that time. Any other 5xx, a timeout and a broken connection are an **unknown
 outcome**: the operation may or may not have happened, and may still happen
-([errors](errors.md#which-requests-to-send-again)).
+([errors](errors.md#which-requests-to-send-again)). `503 publish_incomplete` is one of
+them: some subscriptions have the message, and the publisher sends it again.
 
 Every operation goes into a history: who, which node, start, end, outcome.
 
@@ -127,11 +145,12 @@ checks:
 | I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
-| I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
+| I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task, and neither did a publish; no publish is refused with `403`, `404` or `409`, because its topic is there and no other message has its ID |
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused and, with several shards, one node leads them all; an acknowledged pause lasts until somebody resumes the queue |
 | I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
 | I12 | A concurrency key holds | no task is delivered while as many others of its key certainly are in progress as its limit allows, which is one in the ordered queue; the ordered queue delivers no task of a key before an earlier one has ended, where the create of the earlier one was answered before the other was sent |
 | I13 | The producer hears how a task ended | for every task with a `webhook` the receiver accepts at least one callback; all callbacks for a task have the same event ID and the same body; the event has the type, the status and the result that the nodes show. It starts once every node has answered `GET /v1/codeq/admin/callbacks`, for the tasks that end after that |
+| I14 | A message reaches each of its subscriptions once | every task that an acknowledged publish names is on every node, under the ID `<messageId>:<subscription>`, and is finished there like any task (I1); the answer names every subscription that certainly was there and whose filter takes the message; a publish that is sent after the answer to another one of the same message gets that answer again; no subscription has a task of a message that had its recipients before anybody asked for the subscription, none whose filter does not take the message, and none that the first answer does not name; the tasks that were stored together are there together, which with one shard is the whole message, and one shard never answers `publish_incomplete`; all tasks of a message have one message ID |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -156,6 +175,22 @@ worker has the task again, because the server knows a worker by its name. That a
 earlier task had not ended is certain when the server accepts something for it
 later: a claim, a heartbeat, a nack, an abandon or a result.
 
+And for I14. A subscription certainly was there for a message when its creation was
+acknowledged before the first publish of the message was sent, and nobody had asked
+to delete it when the answer came. The other way round the checker knows by when a
+message had its recipients: with the first answer that names tasks, or at the instant
+at which the server stamped the first of its tasks. A subscription that somebody
+first asked for after that must not have the message, whatever became of the
+publishes in between. Every subscription of a run has a name of its own, so that it
+was not there before needs no guess. An answer without tasks binds nobody: such a
+message has left nothing, and its ID is free. Two publishes of one message that were
+under way at the same time have no order either, so their answers may differ. What a
+repeat is answered once subscriptions that got the message have been deleted is
+reported under a rule of its own, `repeat-forgot-the-message`: the tasks of the first
+publish are still there, so the first answer is due, with the tasks of the
+subscriptions that are gone, and no subscription that came later may get the
+message.
+
 A cluster that was lost and restored has forgotten what happened after the backup,
 and so does the history before the checker sees it (`chaos.Loss`). What was
 answered before the request for the backup stays, and so does everything after the
@@ -175,11 +210,14 @@ passes, the harness also damages a copy of what it recorded and requires the
 checker to notice: it removes an acknowledged task from the final state, gives a
 slot of the second schedule a second task, moves a delivery into one of the
 pauses, lets a worker claim a task after its cancel, hands out one task of a
-concurrency key too many, and one of the ordered queue too early, and removes the
-callbacks that the receiver accepted for a task. A scenario in which the checker found
-no pause to look at, no waiting task was cancelled, or no callback arrived, fails,
-unless the cluster refuses such requests to the end. So does one that handed out no
-task with a concurrency key, or no two of one key of the ordered queue.
+concurrency key too many, and one of the ordered queue too early, removes the
+callbacks that the receiver accepted for a task, takes a task of an acknowledged
+message from every node, and gives a message to a subscription that came after it. A
+scenario in which the checker found no pause to look at, no waiting task was
+cancelled, no callback arrived, no message was acknowledged with a task, or no
+subscription came after a message of its topic, fails, unless the cluster refuses such
+requests to the end. So does one that handed out no task with a concurrency key, or no
+two of one key of the ordered queue.
 
 ## Scenarios
 
@@ -205,6 +243,8 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_ClockSteps` | set the clock of the machine forward by half an hour and back, back by two hours and forward again, and forward by two hours (Linux, `-chaos.clock`) |
 | `TestChaos_Soak` | rounds of faults picked at random from all of the above, each on a new cluster (`-chaos.soak`) |
 | `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without a reason: an election before, or the stop of its node, which [hands its shards over](cluster-operations.md#stop-a-node) |
+| `TestChaos_FanOut` | while messages are published: cut the leader off, kill it, stop it with `SIGSTOP`, and shut it down. Each time the two others create a subscription, and then every node gets a message, also the one that is cut off or stands still, which is asked for a subscription of its own as well |
+| `TestChaos_FanOutShards` | the same with three shards, and messages to every node while the shards have their leaders on different nodes |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is
@@ -281,8 +321,49 @@ with one shard: after every step, creates with names of their own, eight for eac
 shard on average, are sent to all nodes and all of them have to be acknowledged
 within the bound of I6. The harness does not know which name goes to which shard;
 with that many, a shard that is asked by none is one case in tens of thousands.
-`TestChaos_MembersAcrossACutShards` and every second round of the soak run with
-three shards too.
+`TestChaos_MembersAcrossACutShards`, `TestChaos_FanOutShards` and every second round
+of the soak run with three shards too.
+
+### Messages to topics
+
+Every scenario publishes, so each fault of this page meets messages on their way.
+Two scenarios aim at what a publish depends on: the node that leads, and the
+subscriptions as that node knows them.
+
+`TestChaos_FanOut` takes the leader away in four ways, one after the other: it is
+cut off from the two others, killed, stopped with `SIGSTOP`, and shut down. The first
+round is always the cut, and the order of the others depends on the seed. In each
+round:
+
+- The two nodes that are left create a subscription, which they have to do within
+  the bound of I6.
+- When that is acknowledged, every node that listens gets a message. A node that is
+  cut off or stands still listens too: it does not know of the subscription, and it
+  took itself for the leader a moment ago. Whatever it answers, the subscription has
+  to get every one of these messages that is acknowledged (I14), which a leader
+  that answered from what it knew would not give it.
+- A node that is cut off or stands still is asked for a subscription of its own as
+  well. It can refuse, or pass the request on once it is back, and the checker takes
+  either.
+- The leader comes back. Once it or another node leads everything, every message of
+  the round is sent once more, also those that were acknowledged: the answer has to
+  be the first one again. Then the subscriptions of the round are deleted.
+
+`TestChaos_FanOutShards` does the same with three shards. There the tasks of a
+message go to the shards that own their IDs, in one write for each, and one node has
+to lead the first shard and every shard that gets a task
+([several shards](subscriptions.md#several-shards)). After a fault the shards elect
+their leaders one by one, on different nodes more often than not. The scenario looks
+for that moment and sends four messages into it. Each is refused as a whole, or
+acknowledged because one node happened to lead what it needed, or answered
+`publish_incomplete` and completed by a repeat. The scenario logs how many arrived so
+and how they were answered. A run in which no fault left the leaders apart goes on
+for up to six more rounds, and fails as [no fair run](#when-a-nightly-run-is-red) if
+it still saw none.
+
+With 20 s of faults the scenario with one shard has time for all four ways, and the
+one with three shards for about three of them, because it waits until one node leads
+every shard before the next round.
 
 ### A node behind a snapshot
 
@@ -462,7 +543,7 @@ but that heartbeat reach a former leader and hands it a write.
 ## Run it
 
 ```
-make test-chaos         # every scenario with 20 s of faults: about 11 minutes
+make test-chaos         # every scenario with 20 s of faults: about 15 minutes
 make test-chaos-long    # 5 minutes of faults per scenario
 make test-chaos-soak    # rounds of random faults for two hours
 ```
@@ -585,6 +666,7 @@ gh workflow run chaos-nightly.yml -f seed=<seed>
 | `environment: … the volumes are too small for this run` | The nodes filled their volumes with their own data. Give `scripts/chaos-volumes.sh` a larger size in the workflow, and run again |
 | `environment: … logs were not cut behind a new snapshot within 25m0s` | The nodes that stayed wrote no snapshot in time. Run again; twice in a row means the workload writes too little for one |
 | `environment: … the clock of the machine …` | Something else set the clock of the runner, or the runner does not allow it. Run again; twice in a row means the image of the runner has changed |
+| `environment: … no publish arrived while the shards had their leaders on different nodes` | Every fault of `TestChaos_FanOutShards` left all shards with one node, round after round. Run again; twice in a row means that the shards no longer elect their leaders apart, and the scenario has to look for its fault in another way |
 | `VIOLATION: I…`, or `PROBLEM:` with a node that `exited on its own`, `was not ready`, `still lacks … finished tasks`, or creates that `failed twice in a row` | Look for a defect of the server. The artifact of the job has the history and the logs of the nodes |
 | the same, and `load of the machine` far above the number of CPUs | The runner was too busy for the bounds. Run again with the seed: a defect shows again |
 | `got a snapshot of … shards … did not get its fault` | The scenario was wrong about what the leaders keep: a defect of the harness, not of the server |
@@ -606,8 +688,13 @@ only invariants with an open issue, and does not make its job red.
   `TestASnapshotThatFindsTheVolumeFull` in `internal/raft` fails the write of a
   snapshot, at the state and at the metadata, on one voter.
 - One cluster that runs for hours or days ([the soak](#the-soak)).
-- The gRPC streams (and with them the `TaskCancel` event) and absolute-expiry
-  topics: the clients of the harness speak HTTP.
+- The gRPC streams (and with them the `TaskCancel` event and a publish on the
+  producer stream) and absolute-expiry topics: the clients of the harness speak HTTP.
+- Of the [topics with subscriptions](subscriptions.md): a message with a
+  `concurrencyKey` and a subscription that is `ordered`, a subscription that is
+  deleted with `purge=true` or whose filter or policy changes, a message whose tasks
+  are too large for one write, and everything that begins when the tasks of a message
+  have been removed after their retention, which takes a day.
 
 ## Report of a run
 
