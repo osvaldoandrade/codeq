@@ -72,7 +72,7 @@ func (a *app) callbackListCmd() *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&state, flagState, callbackFailed, "Which callbacks: failed, or pending for the ones that are still tried")
-	_ = cmd.RegisterFlagCompletionFunc(flagState, cobra.FixedCompletions([]cobra.Completion{callbackFailed, callbackPending}, cobra.ShellCompDirectiveNoFileComp))
+	takesOnly(cmd, flagState, callbackFailed, callbackPending)
 	s.flags(cmd, "callbacks")
 	return prints(cmd, formatTable)
 }

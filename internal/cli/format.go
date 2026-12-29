@@ -57,7 +57,7 @@ func printsOwn(cmd *cobra.Command, usual string) *cobra.Command {
 
 func addOutput(cmd *cobra.Command, f format, usage string) *cobra.Command {
 	cmd.Flags().VarP(&f, flagOutput, "o", usage)
-	_ = cmd.RegisterFlagCompletionFunc(flagOutput, cobra.FixedCompletions([]cobra.Completion{"json", "yaml", "table"}, cobra.ShellCompDirectiveNoFileComp))
+	takesOnly(cmd, flagOutput, formatJSON, formatYAML, formatTable)
 	return cmd
 }
 

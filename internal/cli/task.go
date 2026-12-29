@@ -95,10 +95,8 @@ func (a *app) taskListCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&state, flagState, "", "ready, delayed, inProgress, dlq, completed, failed or cancelled (required)")
 	_ = cmd.MarkFlagRequired(flagState)
-	_ = cmd.RegisterFlagCompletionFunc(flagState, cobra.FixedCompletions([]cobra.Completion{
-		string(domain.QueueStateReady), string(domain.QueueStateDelayed), string(domain.QueueStateInProgress), string(domain.QueueStateDLQ),
-		string(domain.QueueStateCompleted), string(domain.QueueStateFailed), string(domain.QueueStateCancelled),
-	}, cobra.ShellCompDirectiveNoFileComp))
+	takesOnly(cmd, flagState, domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ,
+		domain.QueueStateCompleted, domain.QueueStateFailed, domain.QueueStateCancelled)
 	metadataFilter(cmd, &metadata)
 	s.flags(cmd, "tasks")
 	return prints(cmd, formatTable)

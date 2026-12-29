@@ -65,12 +65,12 @@ func (a *app) workerStartCmd() *cobra.Command {
 	})
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Claim tasks and say which, to try things out",
+		Short: "Claim tasks and print them, to try a queue out",
 		Long: "Claims the tasks of the queues in --events, and prints a line for each. It does no work: --ack says what becomes\n" +
 			"of them.\n\n" +
-			"  abandon   back to the queue for 5 seconds. That does not count as an attempt\n" +
+			"  abandon   back to the queue, to be claimed again after 5 seconds. That is no failed attempt\n" +
 			"  complete  done, with a small result\n" +
-			"  nack      back to the queue as failed, for --nack-delay seconds\n" +
+			"  nack      back to the queue as a failed attempt, to be claimed again after --nack-delay seconds\n" +
 			"  none      nothing: they stay claimed until the lease ends\n\n" +
 			"The token needs the scope codeq:claim, codeq:nack for abandon and nack, and codeq:result for complete. The command\n" +
 			"goes on until it is interrupted, or until the server refuses its token or its events.",
@@ -91,7 +91,7 @@ func (a *app) workerStartCmd() *cobra.Command {
 	flags.IntVar(&w.nackDelay, "nack-delay", 5, "How many seconds a task waits after a nack")
 	flags.Int(flagWaitSeconds, 0, "")
 	_ = flags.MarkHidden(flagWaitSeconds)
-	_ = cmd.RegisterFlagCompletionFunc("ack", cobra.FixedCompletions([]cobra.Completion{ackAbandon, ackComplete, ackNack, ackNone}, cobra.ShellCompDirectiveNoFileComp))
+	takesOnly(cmd, "ack", ackAbandon, ackComplete, ackNack, ackNone)
 	return cmd
 }
 

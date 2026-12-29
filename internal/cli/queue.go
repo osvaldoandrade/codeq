@@ -112,7 +112,7 @@ func (a *app) queuePauseCmd() *cobra.Command {
 	var reason string
 	cmd := &cobra.Command{
 		Use:   "pause <queue>",
-		Short: "Give the tasks of a queue to no worker",
+		Short: "Stop the deliveries of a queue",
 		Long: "Stops the deliveries of a queue until codeq queue resume. Tasks can still be created, and workers finish the ones\n" +
 			"that they have. A queue that is paused already keeps its reason.",
 		Example: "codeq queue pause render_video --reason 'the GPU nodes are down'",
@@ -184,9 +184,7 @@ func (a *app) queuePurgeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&state, flagState, "", "Which tasks: ready, delayed or dlq (required)")
 	_ = cmd.MarkFlagRequired(flagState)
-	_ = cmd.RegisterFlagCompletionFunc(flagState, cobra.FixedCompletions([]cobra.Completion{
-		string(domain.QueueStateReady), string(domain.QueueStateDelayed), string(domain.QueueStateDLQ),
-	}, cobra.ShellCompDirectiveNoFileComp))
+	takesOnly(cmd, flagState, domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateDLQ)
 	b.flags(cmd, "Delete")
 	return a.asksFirst(prints(cmd, ""))
 }

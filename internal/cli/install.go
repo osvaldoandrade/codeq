@@ -206,6 +206,8 @@ func (a *app) installCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.BuildContext, "build-context", "", "Docker build context (defaults to repo root)")
 	cmd.Flags().BoolVar(&opts.Execute, "execute", false, "Run docker compose or helm after generating files")
 	cmd.Flags().BoolVar(&opts.NoPrompt, "no-prompt", false, "Disable interactive wizard prompts")
+	takesOnly(cmd, "target", "docker", "kubernetes")
+	takesOnly(cmd, "size", "dev", "small", "medium", "large")
 	return cmd
 }
 

@@ -230,6 +230,32 @@ func TestTheRedisEraCommandAndFlagAreGone(t *testing.T) {
 	}
 }
 
+// The shell completes the values of a flag that takes only a few, and a file for the others.
+func TestCompletion(t *testing.T) {
+	withoutSettings(t)
+	const nothingElse, files = ":4\n", ":0\n"
+	for line, want := range map[string]string{
+		"task list render_video --state ''":   "ready\ndelayed\ninProgress\ndlq\ncompleted\nfailed\ncancelled\n" + nothingElse,
+		"queue purge render_video --state ''": "ready\ndelayed\ndlq\n" + nothingElse,
+		"callback list --state ''":            "failed\npending\n" + nothingElse,
+		"worker start --ack ''":               "abandon\ncomplete\nnack\nnone\n" + nothingElse,
+		"install --target ''":                 "docker\nkubernetes\n" + nothingElse,
+		"install --size ''":                   "dev\nsmall\nmedium\nlarge\n" + nothingElse,
+		"task get order-7 -o ''":              "json\nyaml\ntable\n" + nothingElse,
+		"admin backup -o ''":                  files,
+		"topic apply render_video -f ''":      files,
+	} {
+		if done := (shell{}).codeq(t, "__complete "+line); done.status != 0 || done.stdout != want {
+			t.Errorf("codeq %s is completed with %+v, want %q", line, done, want)
+		}
+	}
+	for _, name := range []string{"bash", "zsh", "fish", "powershell"} {
+		if done := (shell{}).codeq(t, "completion "+name); done.status != 0 || !strings.Contains(done.stdout, "__complete") {
+			t.Errorf("codeq completion %s: %+v", name, done)
+		}
+	}
+}
+
 func TestConfigRoundTripIsPrivateToTheUser(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEQ_CONFIG_DIR", dir)

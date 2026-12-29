@@ -5,7 +5,18 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 )
+
+// takesOnly has the shell complete the value of a flag that takes only these.
+func takesOnly[T ~string](cmd *cobra.Command, flag string, values ...T) {
+	completions := make([]cobra.Completion, len(values))
+	for i, value := range values {
+		completions[i] = string(value)
+	}
+	_ = cmd.RegisterFlagCompletionFunc(flag, cobra.FixedCompletions(completions, cobra.ShellCompDirectiveNoFileComp))
+}
 
 // aTime is a time as the flags take it.
 const aTime = "2030-01-31T08:00:00Z"
