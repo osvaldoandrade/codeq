@@ -10,6 +10,8 @@ import (
 
 	"github.com/osvaldoandrade/codeq/pkg/adminclient"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/producerclient"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // failure is an error as the user reads it: what happened, and in a line of its own what
@@ -71,20 +73,34 @@ func (c *conn) about(what fmt.Stringer, err error, state string) error {
 }
 
 // withoutPackage returns the text of an error of a client without the name of its
-// package, and with the name that a setting has here.
+// package, and with the name that the address of the server has here.
 func withoutPackage(err error) (text string, ofClient bool) {
 	if err == nil {
 		return "", false
 	}
-	if wrong, ok := errors.AsType[*adminclient.AddressError](err); ok {
-		return "--base-url: " + wrong.Reason, true
+	if reason, wrong := wrongAddress(err); wrong {
+		return "--base-url: " + reason, true
 	}
 	for _, name := range []string{"adminclient: ", "producerclient: ", "workerclient: "} {
 		if text, ofClient = strings.CutPrefix(err.Error(), name); ofClient {
 			break
 		}
 	}
-	return strings.ReplaceAll(text, "HTTPBaseURL", "--base-url"), ofClient
+	return text, ofClient
+}
+
+// wrongAddress returns what is wrong with the address of the server, if a client says that.
+func wrongAddress(err error) (reason string, wrong bool) {
+	if e, ok := errors.AsType[*adminclient.AddressError](err); ok {
+		return e.Reason, true
+	}
+	if e, ok := errors.AsType[*producerclient.AddressError](err); ok {
+		return e.Reason, true
+	}
+	if e, ok := errors.AsType[*workerclient.AddressError](err); ok {
+		return e.Reason, true
+	}
+	return "", false
 }
 
 // located returns the text of err with where to look for a refusal: the status, if e is what

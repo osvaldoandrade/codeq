@@ -97,11 +97,14 @@ func TestAWorkerSurvivesAnOutage(t *testing.T) {
 }
 
 func TestAWorkerSaysWhatItCouldNotDoWithATask(t *testing.T) {
-	const noScope = `403 {"error":"forbidden","message":"the token lacks the scope codeq:nack"}`
-	done, _, _ := startWorker(t, "", "has failed", noScope, order7, noTask)
-	const says = "[WARN] Task order-7: --ack abandon has failed: forbidden: the token lacks the scope codeq:nack. Another --ack does without that scope\n"
-	if done.status != 0 || !strings.Contains(done.stdout, says) {
-		t.Errorf("the command ended with %d and printed\n%s%s", done.status, done.stdout, done.stderr)
+	for answer, says := range map[string]string{
+		`403 {"error":"forbidden","message":"the token lacks the scope codeq:nack"}`: "forbidden: the token lacks the scope codeq:nack. Another --ack does without that scope",
+		"403 <html>Forbidden</html>": "--base-url: http://localhost:8080 answered 403 Forbidden without an error of codeQ; is that another server?",
+	} {
+		done, _, _ := startWorker(t, "", "has failed", answer, order7, noTask)
+		if done.status != 0 || !strings.Contains(done.stdout, "[WARN] Task order-7: --ack abandon has failed: "+says+"\n") {
+			t.Errorf("after %s the command ended with %d and printed\n%s%s", answer, done.status, done.stdout, done.stderr)
+		}
 	}
 }
 
