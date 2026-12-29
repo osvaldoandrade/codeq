@@ -22,6 +22,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/internal/testutil/releases"
 )
 
 // The upgrade scenarios run two builds in one cluster (ADR 0024): the server
@@ -74,11 +75,10 @@ func previousRelease(t *testing.T) (version, binary string) {
 	t.Helper()
 	previous.once.Do(func() {
 		if previous.version = *flagPrevious; previous.version == "" {
-			previous.version, previous.err = releaseBefore(".")
+			previous.version, previous.err = releases.Before(".")
 		}
 		switch {
 		case previous.err != nil:
-			previous.err = fmt.Errorf("there is no release tag before HEAD; fetch the tags with git fetch --tags: %w", previous.err)
 		case *flagPreviousServer != "":
 			previous.binary, previous.err = filepath.Abs(*flagPreviousServer)
 		case work.err != nil:
@@ -96,57 +96,6 @@ func previousRelease(t *testing.T) (version, binary string) {
 		t.Fatalf("the binary of the previous release must be called %s, or the watchdog cannot end it: %s", serverName, previous.binary)
 	}
 	return previous.version, previous.binary
-}
-
-// releaseBefore returns the tag of the newest release before the commit that is
-// checked out in the repository at dir.
-func releaseBefore(dir string) (string, error) {
-	own, err := output("git", "-C", dir, "tag", "--points-at", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	// A release candidate, v1.2.3-rc.1, is not a release.
-	args := []string{"-C", dir, "describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", "v*-*"}
-	for _, tag := range strings.Fields(own) {
-		args = append(args, "--exclude", tag)
-	}
-	return output("git", args...)
-}
-
-// TestUpgrade_StartsFromTheReleaseBefore goes through the commits of two
-// releases. CI also runs on the commit of a release that has its tag already,
-// and an upgrade of a release from itself would test nothing.
-func TestUpgrade_StartsFromTheReleaseBefore(t *testing.T) {
-	// The settings of this machine stay out of it.
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := output("git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "--quiet")
-	for _, commit := range []struct {
-		tags []string
-		want string
-	}{
-		{tags: []string{"v0.1.0"}, want: ""},
-		{want: "v0.1.0"},
-		{tags: []string{"v0.2.0-rc.1"}, want: "v0.1.0"},
-		{tags: []string{"v0.2.0-rc.2", "v0.2.0"}, want: "v0.1.0"},
-		{want: "v0.2.0"},
-	} {
-		git("commit", "--quiet", "--allow-empty", "--message", "a change")
-		for _, tag := range commit.tags {
-			git("tag", tag)
-		}
-		got, err := releaseBefore(dir)
-		if got != commit.want || (err == nil) != (commit.want != "") {
-			t.Errorf("on the commit with the tags %q: %q, %v; want %q", commit.tags, got, err, commit.want)
-		}
-	}
 }
 
 // buildRelease builds the server of a release into dir.
