@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/bloom"
 	"github.com/cockroachdb/pebble/vfs"
 )
 
@@ -52,9 +53,11 @@ type Store struct {
 }
 
 // Open opens or creates the store in dir. The caller closes it with Close,
-// never by closing the Pebble store itself.
+// never by closing the Pebble store itself, and leaves the levels to Open: they
+// are the same in every store.
 func Open(dir string, opts *pebble.Options) (*Store, error) {
 	options := opts.Clone()
+	options.Levels = levels()
 	fs := options.FS
 	if fs == nil {
 		fs = vfs.Default
@@ -92,6 +95,30 @@ func (s *Store) open(dir string, fs vfs.FS, options *pebble.Options) error {
 		s.marks = Marks{Previous: previous, Current: current}
 	}
 	return nil
+}
+
+// filterBits is how many bits a bloom filter has for a key. With ten it is wrong
+// about one key in a hundred.
+const filterBits = 10
+
+// levels returns the options of the levels: what Pebble takes by itself, and bloom
+// filters.
+//
+// To look up a key, Pebble goes from level to level until it finds it, and reads a
+// block in each table that can have it. A filter says of nearly every other table
+// that it does not have the key. The last level gets no filters. It holds most of
+// the keys, so they would take the most room there, and Pebble does not use them
+// when it looks up a key (IterOptions.UseL6Filters).
+func levels() []pebble.LevelOptions {
+	levels := make([]pebble.LevelOptions, len(pebble.Metrics{}.Levels))
+	for i := range levels {
+		// Pebble doubles the size from level to level only while it has no list.
+		levels[i].TargetFileSize = 2 << 20 << i
+		if i < len(levels)-1 {
+			levels[i].FilterPolicy = bloom.FilterPolicy(filterBits)
+		}
+	}
+	return levels
 }
 
 // Last returns the mark of the last read-write open of the store in dir, or
