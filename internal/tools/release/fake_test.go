@@ -103,6 +103,7 @@ type fakeGitHub struct {
 
 	mu        sync.Mutex
 	tags      map[string]string // the commit of each git tag
+	messages  map[string]string // of the annotated ones
 	releases  []*fakeRelease
 	latest    string            // the tag of the release that is marked as the latest
 	manifests map[string]string // by digest
@@ -127,6 +128,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	f := &fakeGitHub{
 		t:         t,
 		tags:      map[string]string{"v1.2.2": oldCommit, testTag: testCommit},
+		messages:  map[string]string{testTag: testTag + "\n"},
 		latest:    "v1.2.2",
 		manifests: map[string]string{digestOf(indexOf(oldCommit)): indexOf(oldCommit), digestOf(indexOf(testCommit)): indexOf(testCommit)},
 		images:    map[string]string{"1.2.2": digestOf(indexOf(oldCommit)), "latest": digestOf(indexOf(oldCommit))},
@@ -135,7 +137,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 
 	api, repo := "api.github.com/repos/", testRepo
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+api+repo+"/commits/tags/{tag}", f.getCommit)
+	mux.HandleFunc("GET "+api+repo+"/git/ref/tags/{tag}", f.getRef)
+	mux.HandleFunc("GET "+api+repo+"/git/tags/{sha}", f.getTag)
 	mux.HandleFunc("GET "+api+repo+"/releases", f.listReleases)
 	mux.HandleFunc("POST "+api+repo+"/releases", f.createRelease)
 	mux.HandleFunc("GET "+api+repo+"/releases/{id}", f.getRelease)
@@ -267,13 +270,35 @@ func (r *fakeRelease) json() map[string]any {
 	}
 }
 
-func (f *fakeGitHub) getCommit(w http.ResponseWriter, r *http.Request) {
-	commit, ok := f.tags[r.PathValue("tag")]
+// idOfTag is the name of the object that an annotated tag is.
+func (f *fakeGitHub) idOfTag(tag string) string {
+	return sumOf(tag + f.tags[tag] + f.messages[tag])[:40]
+}
+
+func (f *fakeGitHub) getRef(w http.ResponseWriter, r *http.Request) {
+	tag := r.PathValue("tag")
+	commit, ok := f.tags[tag]
 	if !ok {
-		refuse(w, http.StatusUnprocessableEntity, "No commit found for SHA: tags/"+r.PathValue("tag"))
+		refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
-	answerJSON(w, http.StatusOK, map[string]any{"sha": commit})
+	object := map[string]string{"type": "commit", "sha": commit}
+	if _, annotated := f.messages[tag]; annotated {
+		object = map[string]string{"type": "tag", "sha": f.idOfTag(tag)}
+	}
+	answerJSON(w, http.StatusOK, map[string]any{"ref": "refs/tags/" + tag, "object": object})
+}
+
+func (f *fakeGitHub) getTag(w http.ResponseWriter, r *http.Request) {
+	for tag, message := range f.messages {
+		if f.idOfTag(tag) == r.PathValue("sha") {
+			answerJSON(w, http.StatusOK, map[string]any{
+				"tag": tag, "message": message, "object": map[string]string{"type": "commit", "sha": f.tags[tag]},
+			})
+			return
+		}
+	}
+	refuse(w, http.StatusNotFound, "Not Found")
 }
 
 func (f *fakeGitHub) listReleases(w http.ResponseWriter, r *http.Request) {

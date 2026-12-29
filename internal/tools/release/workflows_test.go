@@ -22,6 +22,7 @@ type workflow struct {
 
 	RunName     string             `yaml:"run-name"`
 	On          yaml.Node          `yaml:"on"`
+	Env         map[string]string  `yaml:"env"`
 	Permissions *map[string]string `yaml:"permissions"`
 	Jobs        map[string]job     `yaml:"jobs"`
 	Runs        struct {
@@ -318,11 +319,11 @@ func TestReleaseAsksForTheResultsOfTheTests(t *testing.T) {
 		calls   []string
 	}{
 		{cut, "check", "tag", []string{
-			tool + `long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME"`,
+			tool + `long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --urgent "$URGENT"`,
 			tool + `ci --commit "$GITHUB_SHA"`,
 		}},
 		{release, "gate", "binaries", []string{
-			tool + `long-tests --commit "$COMMIT" --ref "$TAG"`,
+			tool + `long-tests --commit "$COMMIT" --ref "$TAG" --tag "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"`,
 			tool + `ci --commit "$COMMIT" --start "$TAG"`,
 		}},
 	} {
@@ -342,6 +343,20 @@ func TestReleaseAsksForTheResultsOfTheTests(t *testing.T) {
 			t.Errorf("%s: the job %s does not wait for %s", c.w.path, c.waiting, c.job)
 		}
 	}
+}
+
+// The reason why a release does not wait for the long tests is checked before the
+// tag is pushed, and goes into its message. Nobody has to give one.
+func TestReasonOfAnUrgentReleaseGoesIntoTheTag(t *testing.T) {
+	t.Parallel()
+	w := readWorkflow(t, workflowsDir, "cut-release.yml")
+	if want := []input{{name: "version"}, {name: "urgent"}}; !slices.Equal(w.inputs(t), want) {
+		t.Errorf("the inputs are %v, want %v", w.inputs(t), want)
+	}
+	if got := w.Env["URGENT"]; got != "${{ inputs.urgent }}" {
+		t.Errorf("URGENT is %q", got)
+	}
+	requireContains(t, commandsOf(w.Jobs["tag"].Steps), `scripts/release/push-tag.sh "$TAG" "$URGENT"`+"\n")
 }
 
 // The gate lets a commit pass. The tag can move to another one while the release

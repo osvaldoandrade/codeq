@@ -199,8 +199,9 @@ func TestTagIsPushedOnce(t *testing.T) {
 	tagged := func(tag string) string { return box.git("origin.git", "rev-parse", tag+"^{commit}") }
 
 	box.git("repo", "tag", "--annotate", "v1.0.0", "-m", "an annotated tag")
-	box.git("repo", "push", "--quiet", "origin", "v1.0.0")
-	for _, tag := range []string{testTag, testTag, "v1.0.0"} {
+	box.git("repo", "tag", "v0.9.0")
+	box.git("repo", "push", "--quiet", "origin", "v1.0.0", "v0.9.0")
+	for _, tag := range []string{testTag, testTag, "v1.0.0", "v0.9.0"} {
 		got := box.inCheckout("push-tag.sh", tag)
 		got.requireStatus(t, 0)
 		if got := tagged(tag); got != first {
@@ -209,7 +210,7 @@ func TestTagIsPushedOnce(t *testing.T) {
 	}
 
 	second := box.commit("repo", "a later change")
-	for _, tag := range []string{testTag, "v1.0.0"} {
+	for _, tag := range []string{testTag, "v1.0.0", "v0.9.0"} {
 		got := box.inCheckout("push-tag.sh", tag)
 		got.requireStatus(t, 1)
 		requireContains(t, got.stderr, tag+" is on commit "+first+" already, not on "+second)
@@ -220,6 +221,47 @@ func TestTagIsPushedOnce(t *testing.T) {
 	box.git("repo", "remote", "set-url", "origin", box.path("nowhere"))
 	if got := box.inCheckout("push-tag.sh", "v1.2.4"); got.status == 0 {
 		t.Errorf("a tag was pushed to nowhere: %s", got.stdout)
+	}
+}
+
+// The message of a tag says whether its release waits for the long tests, and the
+// gate of the release reads it there.
+func TestTagSaysWhyItIsUrgent(t *testing.T) {
+	t.Parallel()
+	const reason = `it closes a hole; "quotes", $HOME and 'more' stay`
+	box, commit := newCheckout(t)
+	box.git(".", "init", "--quiet", "--bare", "origin.git")
+	box.git("repo", "remote", "add", "origin", box.path("origin.git"))
+	message := func(tag string) string {
+		return box.git("origin.git", "for-each-ref", "--format=%(contents)", "refs/tags/"+tag)
+	}
+
+	// Every tag is annotated. One that is left in the clone does not matter.
+	box.git("repo", "tag", testTag)
+	box.inCheckout("push-tag.sh", testTag, "").requireStatus(t, 0)
+	tagger := box.git("origin.git", "for-each-ref", "--format=%(objecttype) %(*objectname) %(taggername) %(taggeremail)", "refs/tags/"+testTag)
+	if want := "tag " + commit + " github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"; tagger != want {
+		t.Errorf("the tag is %q, want %q", tagger, want)
+	}
+	if got := message(testTag); got != testTag || urgentReason(got) != "" {
+		t.Errorf("the message of a release that waits is %q", got)
+	}
+
+	for range 2 { // the second time, the tag is there with its reason
+		box.inCheckout("push-tag.sh", "v1.2.4", reason).requireStatus(t, 0)
+		if got := urgentReason(message("v1.2.4")); got != reason {
+			t.Errorf("the reason in %q is %q, want %q", message("v1.2.4"), got, reason)
+		}
+	}
+
+	// The message of a tag that is there stays, so a reason would get lost.
+	box.git("repo", "commit", "--quiet", "--allow-empty", "-m", "a change\n\nUrgent: not of the tag")
+	box.git("repo", "push", "--quiet", "origin", "HEAD:refs/tags/v1.2.5")
+	box.inCheckout("push-tag.sh", "v1.2.6").requireStatus(t, 0)
+	for _, tag := range []string{"v1.2.5", "v1.2.6"} {
+		got := box.inCheckout("push-tag.sh", tag, reason)
+		got.requireStatus(t, 1)
+		requireContains(t, got.stderr, "it does not say why it is urgent", "git push --delete origin "+tag)
 	}
 }
 

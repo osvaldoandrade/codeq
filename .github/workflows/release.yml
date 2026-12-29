@@ -2,7 +2,8 @@ name: Release
 
 # Makes the release of a tag. Nothing is built before the whole test suite and the
 # long tests have passed on its commit; nothing gets a public name before all of
-# it is built, signed and verified; and "latest" moves last.
+# it is built, signed and verified; and "latest" moves last. The long tests alone
+# can be missing, for a release that cannot wait: the message of its tag says why.
 #
 # A run that failed can be repeated, from the job that failed or as a whole: it
 # goes on with what is there. CONTRIBUTING.md ("Cutting a release") has the
@@ -81,7 +82,8 @@ jobs:
 
   # The whole test suite has passed on the commit: the long tests are green on it,
   # and so is the CI workflow. For a commit that CI has not run on, this starts CI
-  # and waits. The long tests take hours, so this only looks for their result.
+  # and waits. The long tests take hours, so this only looks for their result. When
+  # the tag says why the release does not wait for them, that is in the summary.
   gate:
     name: gate
     needs: plan
@@ -109,7 +111,7 @@ jobs:
       - name: The long tests are green on the commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: go run ./internal/tools/release long-tests --commit "$COMMIT" --ref "$TAG"
+        run: go run ./internal/tools/release long-tests --commit "$COMMIT" --ref "$TAG" --tag "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: CI is green on the commit
         env:
           GITHUB_TOKEN: ${{ github.token }}

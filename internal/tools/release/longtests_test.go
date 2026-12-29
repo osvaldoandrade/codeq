@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -28,9 +29,9 @@ func isCancelled(r *fakeRun) {
 }
 func hasOtherTimes(r *fakeRun) { r.title = "Long tests with other times" }
 
-func (f *fakeGitHub) longTests(ref string) result {
+func (f *fakeGitHub) longTests(ref string, more ...string) result {
 	f.t.Helper()
-	got := f.call("", commandLongTests, "--commit", testCommit, "--ref", ref)
+	got := f.call("", append([]string{commandLongTests, "--commit", testCommit, "--ref", ref}, more...)...)
 	if len(f.starts) != 0 {
 		f.t.Errorf("a workflow was started: %q", f.starts)
 	}
@@ -123,12 +124,107 @@ func TestLongTestsThatFailedAreNotForgotten(t *testing.T) {
 	}
 }
 
+// A release that cannot wait says why. Before its tag is there, that is an
+// argument; from then on it is in the message of the tag. Everybody who looks at
+// the run finds it in the summary.
+func TestUrgentReleaseDoesNotWait(t *testing.T) {
+	t.Parallel()
+	const reason = "it closes a hole that is public now"
+	ways := map[string]func(f *fakeGitHub) (ref string, more []string){
+		"before the tag": func(*fakeGitHub) (string, []string) { return "main", []string{"--urgent", reason} },
+		"with its tag": func(f *fakeGitHub) (string, []string) {
+			f.messages[testTag] = testTag + "\n\nUrgent: " + reason + "\n"
+			return testTag, []string{"--tag", testTag}
+		},
+	}
+	const notRun, page = "They have not run on commit " + testCommit, "https://github.com/osvaldoandrade/codeq/actions/runs/52000000003"
+	cases := map[string]struct {
+		runs    []*fakeRun
+		status  int
+		summary string // what it has besides the reason
+		log     string
+	}{
+		"nothing has run":            {status: exitOK, summary: notRun},
+		"the run was cancelled":      {runs: []*fakeRun{longRun(3, isCancelled)}, status: exitOK, summary: notRun},
+		"a run with other times":     {runs: []*fakeRun{longRun(3, hasOtherTimes, hasFailed)}, status: exitOK, summary: notRun},
+		"they are running":           {runs: []*fakeRun{longRun(3, isRunning)}, status: exitOK, summary: "They are running on commit " + testCommit + ". Look at the result: " + page + "\n"},
+		"a failure that is repeated": {runs: []*fakeRun{longRun(3, isRepeated, isRunning), longRun(2)}, status: exitOK, summary: "Look at the result: " + page + "\n"},
+		// What is known already counts, and there is nothing to wait for.
+		"they are green":                 {runs: []*fakeRun{longRun(3)}, status: exitOK, log: "the long tests are green"},
+		"they have failed":               {runs: []*fakeRun{longRun(3, hasFailed)}, status: exitFailed, log: "gh run rerun 52000000003 --failed"},
+		"one has failed, one is running": {runs: []*fakeRun{longRun(4, isRunning), longRun(3, hasFailed)}, status: exitFailed, log: "their result is \"failure\": " + page},
+		"another failure is repeated":    {runs: []*fakeRun{longRun(4, isRepeated, isRunning), longRun(3, hasFailed)}, status: exitFailed, log: "their result is \"failure\": " + page},
+	}
+	for name, c := range cases {
+		for way, ask := range ways {
+			t.Run(name+", "+way, func(t *testing.T) {
+				t.Parallel()
+				f := newFakeGitHub(t)
+				f.runs = c.runs
+				ref, more := ask(f)
+				got := f.longTests(ref, more...)
+				got.require(t, c.status, c.log)
+				if c.summary == "" {
+					if got.stdout != "" {
+						t.Errorf("the summary speaks of an urgent release:\n%s", got.stdout)
+					}
+					return
+				}
+				requireContains(t, got.stdout, "**This release does not wait for the long tests.** The reason: "+reason+"\n\n", c.summary)
+				start := fmt.Sprintf("\n\n    gh workflow run chaos-nightly.yml --ref %s\n", ref)
+				if strings.Contains(got.stdout, start) != (c.summary == notRun) {
+					t.Errorf("the command that starts them belongs there only when they do not run:\n%s", got.stdout)
+				}
+			})
+		}
+	}
+}
+
+// Without a reason the tag of a release waits like any other.
+func TestTagHasToSayWhyItIsUrgent(t *testing.T) {
+	t.Parallel()
+	messages := map[string]string{
+		"nothing but the version": testTag + "\n",
+		"no reason":               testTag + "\n\nUrgent:\n",
+		"a blank reason":          testTag + "\n\nUrgent:  \n",
+		"the word in a sentence":  testTag + "\n\nThis one is Urgent: hurry\n",
+	}
+	for name, message := range messages {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeGitHub(t)
+			f.messages[testTag] = message
+			f.longTests(testTag, "--tag", testTag).require(t, exitFailed, "the long tests have not run on commit "+testCommit)
+		})
+	}
+	t.Run("a plain tag", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeGitHub(t)
+		delete(f.messages, testTag)
+		f.longTests(testTag, "--tag", testTag).require(t, exitFailed, "the long tests have not run on commit "+testCommit)
+	})
+}
+
+// The reason is that of the tag of this commit, and of no other.
+func TestReasonIsReadFromTheTagOfTheCommit(t *testing.T) {
+	t.Parallel()
+	const urgent = testTag + "\n\nUrgent: a reason\n"
+	f := newFakeGitHub(t)
+	f.tags[testTag], f.messages[testTag] = oldCommit, urgent
+	f.longTests(testTag, "--tag", testTag).require(t, exitFailed, "release: the tag v1.2.3 names commit "+oldCommit+", and this release was built from "+testCommit)
+	delete(f.tags, testTag)
+	f.longTests(testTag, "--tag", testTag).require(t, exitFailed, "release: the tag v1.2.3: ")
+}
+
 func TestLongTestsSurviveABrokenAnswer(t *testing.T) {
 	t.Parallel()
-	for request := 1; request <= 2; request++ {
+	for request := 1; request <= 4; request++ {
 		f := newFakeGitHub(t)
 		f.breakAt = request
 		f.runs = []*fakeRun{longRun(3)}
-		f.longTests("main").require(t, exitOK, "the long tests are green")
+		f.longTests(testTag, "--tag", testTag).require(t, exitOK, "the long tests are green")
+		if f.requests != 5 {
+			t.Errorf("%d requests were sent, want 4 and the one that was repeated", f.requests)
+		}
 	}
 }

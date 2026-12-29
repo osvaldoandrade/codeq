@@ -2,23 +2,25 @@
 // shell. The workflows cut-release.yml and release.yml call it; CONTRIBUTING.md
 // ("Cutting a release") describes the whole run.
 //
-//	release long-tests --commit <sha> --ref <ref>
+//	release long-tests --commit <sha> --ref <ref> [--tag <tag> | --urgent <reason>]
 //	release ci         --commit <sha> [--start <ref>]
 //	release image      --commit <sha> --tag <tag> --image <name>
 //	release draft      --commit <sha> --tag <tag> --dir <directory> <notes.md
 //	release publish    --commit <sha> --tag <tag> --image <name> --digest <digest>
 //
-// long-tests fails unless the tests that take hours have passed on the commit. ci
-// waits until the CI workflow is green on the commit. image looks for the image
-// that an earlier run has published for the version. draft creates the draft of
-// the GitHub release, with every file of the directory attached. publish gives
-// the image its tags and publishes the draft.
+// long-tests fails unless the tests that take hours have passed on the commit, or
+// a reason is given why the release does not wait for them; with a tag, it looks
+// for the reason in the message of the tag. ci waits until the CI workflow is green
+// on the commit. image looks for the image that an earlier run has published for
+// the version. draft creates the draft of the GitHub release, with every file of
+// the directory attached. publish gives the image its tags and publishes the draft.
 //
 // Every command can run again after a failure, its own or that of a later step:
 // it looks at what is there and does the rest.
 //
 // What a later step of the workflow needs goes to the standard output as
 // name=value, the format of $GITHUB_OUTPUT; messages go to the standard error.
+// What long-tests writes to the standard output is for $GITHUB_STEP_SUMMARY.
 // The environment is that of a workflow: GITHUB_REPOSITORY, GITHUB_API_URL,
 // GITHUB_ACTOR, and GITHUB_TOKEN with the permissions of the job.
 package main
@@ -33,6 +35,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -40,7 +43,7 @@ import (
 
 const usage = `usage: release <command> [flags]
 
-  long-tests  fail unless the long tests have passed on a commit (--commit, --ref)
+  long-tests  fail unless the long tests have passed on a commit (--commit, --ref, --tag, --urgent)
   ci          wait until CI is green on a commit (--commit, --start)
   image       print the digest of the published image of a version (--commit, --tag, --image)
   draft       create or complete the draft of a release (--commit, --tag, --dir; its text on stdin)
@@ -62,6 +65,7 @@ const (
 	flagImage  = "image"
 	flagDigest = "digest"
 	flagDir    = "dir"
+	flagUrgent = "urgent"
 )
 
 // usageError is a mistake in the command line.
@@ -77,6 +81,7 @@ type options struct {
 	image   string // the name of the image, with its registry
 	digest  string
 	dir     string
+	urgent  string // why the release does not wait for the long tests
 	start   string // the ref on which ci starts the CI workflow
 
 	wait  time.Duration // how long ci waits for a result
@@ -89,7 +94,7 @@ type environment struct {
 	github   *github
 	registry *registry
 	stdin    io.Reader
-	stdout   io.Writer // for the next step of the workflow
+	stdout   io.Writer // for the workflow
 	log      io.Writer // for people
 }
 
@@ -181,6 +186,8 @@ var (
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	imagePattern  = regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+$`)
+	// A reason is one line, because it becomes one in the message of the tag.
+	urgentPattern = regexp.MustCompile(`^([^\s\pC]([^\pC]*[^\s\pC])?)?$`)
 )
 
 func parseOptions(cmd command, args []string) (options, error) {
@@ -194,6 +201,7 @@ func parseOptions(cmd command, args []string) (options, error) {
 	flags.StringVar(&opts.image, flagImage, "", "")
 	flags.StringVar(&opts.digest, flagDigest, "", "")
 	flags.StringVar(&opts.dir, flagDir, "", "")
+	flags.StringVar(&opts.urgent, flagUrgent, "", "")
 	flags.StringVar(&opts.start, "start", "", "")
 	flags.DurationVar(&opts.wait, "wait", time.Hour, "")
 	flags.DurationVar(&opts.grace, "grace", 2*time.Minute, "")
@@ -215,9 +223,12 @@ func parseOptions(cmd command, args []string) (options, error) {
 		flagImage:  imagePattern.MatchString(opts.image),
 		flagDigest: digestPattern.MatchString(opts.digest),
 		flagDir:    opts.dir != "",
+		flagUrgent: urgentPattern.MatchString(opts.urgent),
 	}
-	for _, name := range cmd.needs {
-		if !valid[name] {
+	wanted := slices.Clone(cmd.needs)
+	flags.Visit(func(f *flag.Flag) { wanted = append(wanted, f.Name) })
+	for _, name := range wanted {
+		if ok, checked := valid[name]; checked && !ok {
 			return opts, &usageError{msg: fmt.Sprintf("--%s is missing or malformed: %q", name, flags.Lookup(name).Value)}
 		}
 	}

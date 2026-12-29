@@ -10,6 +10,10 @@ on:
         description: "Version (e.g. 0.8.0, or 0.8.0-rc.1 for a release candidate)"
         required: true
         type: string
+      urgent:
+        description: "Only for a release that cannot wait for the long tests: why not, in one line. Everybody can read it, so it must not describe a hole."
+        required: false
+        type: string
 
 permissions: {}
 
@@ -19,6 +23,7 @@ concurrency:
 
 env:
   TAG: v${{ inputs.version }}
+  URGENT: ${{ inputs.urgent }}
 
 defaults:
   run:
@@ -49,11 +54,12 @@ jobs:
       - name: The changelog has a section for this version
         run: go run ./internal/tools/changelog notes "${TAG#v}"
       # These tests take hours, so nothing here waits for them. Without a result
-      # this stops at once, and says how to start them.
+      # this stops at once, and says how to start them. A release that cannot wait
+      # goes on, and its tag says why.
       - name: The long tests are green on this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: go run ./internal/tools/release long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME"
+        run: go run ./internal/tools/release long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --urgent "$URGENT"
       - name: CI is green on this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -72,7 +78,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Push the tag
-        run: scripts/release/push-tag.sh "$TAG"
+        run: scripts/release/push-tag.sh "$TAG" "$URGENT"
       # A tag that a workflow pushes does not start the workflows that wait for
       # a tag.
       - name: Start the release workflow

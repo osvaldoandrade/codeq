@@ -449,9 +449,9 @@ minor release from its branch `release/x.y`:
    ````
    It checks that `CHANGELOG.md` has the section and that the long tests and CI
    are green on the head of the branch, and waits for a run of CI that has not
-   ended. Then it pushes the tag `vx.y.z` and starts the **Release** workflow. A
-   tag that you push by hand starts that workflow too, and has to pass the same
-   checks.
+   ended. Then it pushes the tag `vx.y.z`, an annotated one, and starts the
+   **Release** workflow. A tag that you push by hand starts that workflow too, and
+   has to pass the same checks.
 
 A branch has the workflows of the release it starts from. Those of v0.8 do not ask
 for the long tests. Those of v0.7.0 are older than this procedure: they do not ask
@@ -465,7 +465,7 @@ succeeded:
 | Job | What it does |
 | --- | --- |
 | `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
-| `gate` | Needs a run of the long tests and one of CI on exactly this commit, in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. When the long tests have not, ends and says how to start them. |
+| `gate` | Needs a run of the long tests and one of CI on exactly this commit, in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. When the long tests have not, ends and says how to start them, unless the tag says why this release [cannot wait](#the-long-tests). |
 | `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. The OpenAPI document of the commit joins the binaries. |
 | `chart` | Packages the Helm chart with the version of the release. It is a file of the release from here on, like the binaries. |
 | `sbom` | Writes a bill of materials for each binary and for the image. |
@@ -496,6 +496,17 @@ repeated tasks, and a small change can cause those as well as a large one.
   own. If it is not, for instance because a runner was lost, repeat that same run
   (`gh run rerun <run> --failed`), which keeps the seed. A new run does not help,
   because with another seed it does not take back what this one has found.
+- **The release cannot wait.** The fix of a security hole is public from the push on,
+  and every hour until the release helps the wrong people. Only for such a release,
+  say why it does not wait for the long tests; it still needs a green CI:
+  ````bash
+  gh workflow run cut-release.yml --ref main -f version=x.y.z -f urgent="a security fix"
+  ````
+  The reason goes into the message of the tag and into the summary of the release run.
+  Everybody can read it there, so it must not describe the hole. Start the long tests
+  on the tag right after the release (`gh workflow run chaos-nightly.yml --ref vx.y.z`);
+  what they find then is repaired in the next patch release. If they have failed on the
+  commit already, this release stops as well, until you repeat that run.
 
 #### When a run fails
 
