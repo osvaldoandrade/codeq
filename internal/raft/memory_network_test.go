@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"sync"
@@ -32,6 +33,16 @@ type memoryNetwork struct {
 	held    []string
 	arrived chan struct{}
 	waiting int
+	// losing, when set, is an answer that will not arrive.
+	losing *lostAnswer
+}
+
+// lostAnswer is the answer to the first request with entries that a voter gets.
+type lostAnswer struct {
+	voter string
+	conn  *memoryConn   // the one the request went over
+	given chan struct{} // closed when the voter has answered
+	lost  chan struct{} // closed when whoever asked finds the connection broken
 }
 
 // endpoint is a voter's place in the network while the voter runs. Closing it
@@ -148,6 +159,39 @@ func (n *memoryNetwork) arrive(asking, answering string) {
 	<-arrived
 }
 
+// loseAnswer lets the next request with entries reach a voter, and breaks the
+// connection before its answer arrives. The channel is closed when the voter has
+// answered. Whoever asked waits for the answer until the function is called.
+func (n *memoryNetwork) loseAnswer(voter string) (given <-chan struct{}, lose func()) {
+	answer := &lostAnswer{voter: voter, given: make(chan struct{}), lost: make(chan struct{})}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.losing = answer
+	return answer.given, sync.OnceFunc(func() { close(answer.lost) })
+}
+
+// asks remembers that a voter got a request with entries over a connection.
+func (n *memoryNetwork) asks(conn *memoryConn) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.losing != nil && n.losing.voter == conn.to && n.losing.conn == nil {
+		n.losing.conn = conn
+	}
+}
+
+// loses returns the answer that will not arrive if that is what comes over a
+// connection next, and nil otherwise.
+func (n *memoryNetwork) loses(conn *memoryConn) *lostAnswer {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	losing := n.losing
+	if losing == nil || losing.conn != conn {
+		return nil
+	}
+	n.losing = nil
+	return losing
+}
+
 // requests returns how many requests were sent to an address, whether it has
 // answered them or not.
 func (n *memoryNetwork) requests(address string) int {
@@ -198,13 +242,18 @@ func (c *memoryConn) Write(request []byte) (int, error) {
 		return 0, err
 	}
 	// Raft sends the names of the fields along with a request.
-	if bytes.Contains(request, []byte("AppendedAt")) && c.network.starves(c.to) {
+	entries := bytes.Contains(request, []byte("AppendedAt"))
+	if entries && c.network.starves(c.to) {
 		return len(request), nil
 	}
 	if bytes.Contains(request, []byte("SnapshotVersion")) {
 		c.network.offer(c.to)
 	}
-	return c.Conn.Write(request)
+	n, err := c.Conn.Write(request)
+	if entries && err == nil {
+		c.network.asks(c)
+	}
+	return n, err
 }
 
 // Read takes an answer off the connection, which lets the other side go on,
@@ -213,6 +262,11 @@ func (c *memoryConn) Read(answer []byte) (int, error) {
 	n, err := c.Conn.Read(answer)
 	if n > 0 {
 		c.network.arrive(c.from, c.to)
+	}
+	if losing := c.network.loses(c); losing != nil {
+		close(losing.given)
+		<-losing.lost
+		return 0, io.ErrUnexpectedEOF
 	}
 	return n, err
 }

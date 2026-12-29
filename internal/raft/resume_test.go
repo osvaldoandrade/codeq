@@ -443,14 +443,14 @@ func TestLogCutDuringTheStartKeepsTheRecord(t *testing.T) {
 	write(t, voters, 1, 20)
 	last := v.lastApplied(t)
 
-	started, cut := make(chan struct{}), make(chan error, 1)
-	go func() { cut <- v.cutOnceStarted(started)(last + 1) }()
+	early, cut := &DB{raft: v.raft, fsm: v.fsm, started: make(chan struct{})}, make(chan error, 1)
+	go func() { cut <- early.cutOnceStarted(last + 1) }()
 	select {
 	case err := <-cut:
 		t.Fatalf("the log was cut (%v) before anybody could know what Raft had handed over", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(started)
+	close(early.started)
 	if err := <-cut; err != nil {
 		t.Fatal(err)
 	}

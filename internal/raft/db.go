@@ -231,12 +231,14 @@ type DB struct {
 	pebble *pebbledb.DB
 	store  *storeopen.Store // set when Open() opened pebble; nil when the caller did
 	raft   *hraft.Raft
-	fsm    *fsm
-	snaps  *sweepingSnapshotStore
-	trans  hraft.Transport
-	cfg    Config
-	start  StartPoint
-	opened time.Time
+	// started closes once raft is set.
+	started chan struct{}
+	fsm     *fsm
+	snaps   *sweepingSnapshotStore
+	trans   hraft.Transport
+	cfg     Config
+	start   StartPoint
+	opened  time.Time
 	// contacts holds the last answer of every member while this node leads.
 	contacts *contacts
 	hearing  hearing
@@ -348,6 +350,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		pebble:       w.DB(),
 		cfg:          cfg,
 		opened:       time.Now(),
+		started:      make(chan struct{}),
 		leaderCh:     make(chan bool, 8),
 		stopCh:       make(chan struct{}),
 		applyCh:      make(chan *applyReq, raftApplyChanBuf),
@@ -370,6 +373,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	if !cfg.Waiting {
 		d.hearing.arrive(cfg.Since)
 	}
+	d.hearing.join = d.joinSnapshot
 	trans, err := openHearing(cfg, &d.hearing)
 	if err != nil {
 		return nil, err
@@ -427,8 +431,7 @@ func (d *DB) startRaft(files raftFiles) error {
 	if err := raiseTerm(files.stable, d.cfg.Since); err != nil {
 		return err
 	}
-	started := make(chan struct{})
-	files.logs.cut = d.cutOnceStarted(started)
+	files.logs.cut = d.cutOnceStarted
 	if d.cfg.Bootstrap {
 		if err := d.bootstrap(rcfg, files); err != nil {
 			return err
@@ -441,21 +444,19 @@ func (d *DB) startRaft(files raftFiles) error {
 	}
 	guard.started()
 	d.raft = r
-	close(started)
+	close(d.started)
 	return nil
 }
 
-// cutOnceStarted returns what the log store calls before Raft drops the end of
-// its log. What that costs the state depends on the last entry Raft has handed
-// over, which only the running Raft knows, and its main loop, the one place
-// that cuts the log, runs before NewRaft has returned it. So a cut that comes
-// that early waits for started. It never waits for long: NewRaft has nothing
-// left to do then that could fail or needs the main loop.
-func (d *DB) cutOnceStarted(started <-chan struct{}) func(from uint64) error {
-	return func(from uint64) error {
-		<-started
-		return d.fsm.cutLog(from, d.raft.AppliedIndex())
-	}
+// cutOnceStarted is what the log store calls before Raft drops the end of its
+// log, from an entry on. What that costs the state depends on the last entry Raft
+// has handed over, which only the running Raft knows, and its main loop, the one
+// place that cuts the log, runs before NewRaft has returned it. So a cut that comes
+// that early waits for started. It never waits for long: NewRaft has nothing left
+// to do then that could fail or needs the main loop.
+func (d *DB) cutOnceStarted(from uint64) error {
+	<-d.started
+	return d.fsm.cutLog(from, d.raft.AppliedIndex())
 }
 
 // bootstrap writes the first configuration of the group into a voter that has

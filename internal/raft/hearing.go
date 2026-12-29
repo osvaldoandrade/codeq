@@ -47,6 +47,9 @@ type hearing struct {
 	arrived atomic.Bool
 	// lead is what the requests that the node hears say about the log.
 	lead lead
+	// join, when set, gets every request with entries before Raft does, and may
+	// change it.
+	join func(*hraft.AppendEntriesRequest)
 }
 
 // never is an election timeout that does not run out.
@@ -98,6 +101,9 @@ func (h *hearing) hears(request any) error {
 		return err
 	}
 	h.lead.hear(request)
+	if entries, ok := request.(*hraft.AppendEntriesRequest); ok && h.join != nil {
+		h.join(entries)
+	}
 	return nil
 }
 
