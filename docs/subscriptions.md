@@ -183,6 +183,13 @@ get an answer to it.
 
 - The first publish decides who gets the message. A subscription that was created
   later, or that has another filter now, gets nothing from a repeat.
+- That holds as long as the subscriptions that got the message are still there, because
+  the server knows a message by their tasks. The task of a subscription that was
+  deleted since is missing in the answer to a repeat, although the task is still there.
+  When every subscription that got the message is deleted, a repeat is a new message:
+  the subscriptions of now get it, also one that was created after the first publish.
+  So do not delete a subscription while its messages may still be published again
+  ([#1005](https://github.com/osvaldoandrade/codeq/issues/1005)).
 - The ID with another payload or other metadata answers `409 task_id_conflict`, and
   nothing is stored. The other fields of a repeat are not compared.
 - Use an ID for one message only, in all topics of the tenant. The IDs of the
