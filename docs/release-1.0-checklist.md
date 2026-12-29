@@ -6,15 +6,15 @@ them does, how it stands, and what is missing. The links to the runs, and what o
 have to confirm, go into
 [#803](https://github.com/osvaldoandrade/codeq/issues/803).
 
-This is the state of v0.8.0, on 28 December 2026. Go through the page with every
+This is the state of v0.9.0, on 29 December 2026. Go through the page with every
 release candidate of 1.0.0 and bring it up to date.
 
 | | Criterion | State |
 |---|---|---|
-| [1](#1-the-contract) | The contract is written and frozen | Open |
+| [1](#1-the-contract) | The contract is written and frozen | Open. The compatibility policy is missing |
 | [2](#2-the-policy-of-a-topic) | Every policy field is enforced or refused | Met |
 | [3](#3-tenants) | No route reads or changes the data of another tenant | Met |
-| [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met but for one step |
+| [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met |
 | [5](#5-tls) | TLS is available on every listener | Met |
 | [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Open. Cannot be shown here |
 | [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of the candidate is missing |
@@ -31,18 +31,19 @@ The HTTP API has its document,
 `TestOpenAPIDescribesEveryRoute` fails for a route that it does not have,
 `TestOpenAPIHasTheErrorCodes`, `TestOpenAPINamesTokensAndScopes` and
 `TestOpenAPIHasTheFieldsOfTheTypes` hold it to the code, and every answer that the
-end-to-end tests get is compared with it.
+end-to-end tests get is compared with it. The Go client and the command line are held to
+it as well, by `TestEveryCall` and `TestTheTranscriptFitsTheAPI`.
 
-Missing:
+The streams have the packages `codeq.worker.v1` and `codeq.producer.v1`
+([streams](streams.md)).
 
-- Nothing compares the document with the one of the last release, so only a reviewer
-  notices a change that breaks a client
-  ([#919](https://github.com/osvaldoandrade/codeq/issues/919)).
-- The protos are in the packages `workerpb` and `producerpb`, which have no version.
-  `codeq.worker.v1` and `codeq.producer.v1`, and the check for changes that break the
-  wire, are [#796](https://github.com/osvaldoandrade/codeq/issues/796).
-- There is no compatibility policy, and a part of what was deprecated during 0.x is
-  still there ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
+The job `build` compares both with the last release. `make api-check` fails when something
+in the document breaks a client and no entry of the changelog names it, and
+`make proto-breaking` when a message, a field or a name of the `.proto` files is gone or
+is another one.
+
+Missing: the compatibility policy. What v1.0.0 removes is announced and still there
+([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
 
 ## 2. The policy of a topic
 
@@ -53,7 +54,8 @@ the attempts, the priorities, the retry, the retention and the dead-letter topic
 dispatch limits, `TestKeyAtItsLimitHoldsBackOnlyItsTasks` and `TestOrderedQueueOverHTTP`
 that of the concurrency keys, and
 `TestAbsoluteExpiryHTTPRequiresDeadlineAndKeepsOriginalReceipt` that of an absolute
-deadline.
+deadline. The queue of a subscription takes the same fields, and
+`TestQueueOfASubscription` shows that it obeys them.
 
 No test notices a new field that nothing applies. That is for the review of the change
 that adds it.
@@ -63,7 +65,7 @@ that adds it.
 In the job `test`, `TestTenantIsolationConformance` calls every route of the server and
 sends every message of both streams as another tenant, and then compares what the first
 one sees with what it saw before. It fails for a route and for a message without such a
-case, so whatever v0.9.0 adds needs one. The rules are in
+case, so whatever is added needs one. The rules are in
 [the threat model](security/tenant-claim-threat-model.md#tenant-isolation-rules).
 
 ## 4. A cluster on Kubernetes
@@ -74,14 +76,9 @@ it takes out of the documents.
 | Step | Document | In `helm-e2e` | With faults and under load |
 |---|---|---|---|
 | Install | [Forming the cluster](../helm/codeq/README.md#forming-the-cluster) | `TestCluster` | |
-| Upgrade | [Upgrades](../helm/codeq/README.md#upgrades), [Rolling upgrade](upgrading.md#rolling-upgrade-of-a-raft-cluster) | `TestCluster`, to the same server under another name | the job `upgrade`, from the last release: `TestUpgrade_NodeByNodeThenTheRaise`, `TestUpgrade_RollBackBeforeTheRaise` |
+| Upgrade | [Upgrades](../helm/codeq/README.md#upgrades), [Rolling upgrade](upgrading.md#rolling-upgrade-of-a-raft-cluster) | `TestUpgradeFromTheLastRelease`, from the chart and the image that it has published | the job `upgrade`, from the last release: `TestUpgrade_NodeByNodeThenTheRaise`, `TestUpgrade_RollBackBeforeTheRaise` |
 | Replace a node | [A lost volume](../helm/codeq/README.md#a-lost-volume), [Replace a node](cluster-operations.md#replace-a-node) | `TestCluster` | the job `chaos`: `TestChaos_ReplaceMember`, `TestChaos_LoseDisk` |
 | Restore | [From a single node to a cluster](../helm/codeq/README.md#from-a-single-node-to-a-cluster), [Restore](recovery.md#restore) | `TestASingleNodeBecomesACluster` | the job `chaos`: `TestChaos_RestoreBackup` |
-
-Missing: nothing upgrades a cluster that the chart of the previous minor release has
-installed. The chart is only tested with one server, and the upgrade from the last
-release only without the chart. v0.8.0 is the first release whose chart installs a
-cluster, so that test can be written for v0.9.0.
 
 ## 5. TLS
 
@@ -100,8 +97,7 @@ The profiles stay plaintext. They are off, and on loopback, unless somebody
 No test of this repository can stand in for this. The main consumer talks to codeQ with
 an HTTP driver of its own today, and carries the workarounds that
 [#803](https://github.com/osvaldoandrade/codeq/issues/803) lists. What it needs from
-here is the Go SDK of [#795](https://github.com/osvaldoandrade/codeq/issues/795), which
-comes with v0.9.0.
+here is there: the [Go clients](../README.md#go-sdk) came with v0.9.0.
 
 Its maintainers confirm in #803, with links, that all of this holds for one
 installation:
@@ -111,6 +107,8 @@ installation:
 - Its `go.mod` has codeQ at the version of the candidate. It creates tasks with
   `pkg/producerclient` and works on them with `pkg/workerclient`, and the driver of its
   own is gone.
+- The tokens of its workers name the commands that they may claim, in `eventTypes`. codeQ
+  asks for that since v0.7.0 ([scopes](security/scopes.md#working-on-tasks)).
 - None of the workarounds is left. One that has to stay shows that codeQ still lacks
   something: that gets an issue, and the criterion stays open.
 
