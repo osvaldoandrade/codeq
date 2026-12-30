@@ -94,8 +94,6 @@ func TestPrioritiesOfAPolicy(t *testing.T) {
 		{[]int{0, 3}, []int{0, 3}, 0},
 		{[]int{1, 3, 5}, []int{1, 3, 5}, 1},
 		{[]int{9}, []int{9}, 9},
-		{[]int{10}, []int{9, 10}, 9}, // stored by an older release
-		{[]int{2, 10}, []int{2, 9, 10}, 2},
 	} {
 		var got []int
 		policy := Policy{PriorityTiers: tc.tiers}

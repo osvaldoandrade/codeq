@@ -10,12 +10,9 @@ import (
 // This file holds what a policy does to the tasks of its queue.
 
 // AllowsPriority reports whether a task of the queue may have the priority. A
-// policy without tiers allows any. A stored tier of 10 stands for 9 as well: a
-// task that asked for 10 always got 9, the highest there is.
+// policy without tiers allows any.
 func (p Policy) AllowsPriority(priority int) bool {
-	return len(p.PriorityTiers) == 0 || slices.ContainsFunc(p.PriorityTiers, func(tier int) bool {
-		return priority == tier || priority == task.NormalizePriority(tier)
-	})
+	return len(p.PriorityTiers) == 0 || slices.Contains(p.PriorityTiers, priority)
 }
 
 // LowestPriority is the priority of a task that the server itself adds to the
@@ -24,7 +21,7 @@ func (p Policy) LowestPriority() int {
 	if p.AllowsPriority(task.MinPriority) {
 		return task.MinPriority
 	}
-	return task.NormalizePriority(slices.Min(p.PriorityTiers))
+	return slices.Min(p.PriorityTiers)
 }
 
 // CheckDeadLetterTopic returns a ValidationError when the topic ref would send
