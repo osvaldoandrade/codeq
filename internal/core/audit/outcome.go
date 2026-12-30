@@ -22,7 +22,7 @@ const (
 	// and no rule refused it, or another node ran it.
 	Silent Verdict = iota
 	// Settled means that the record needs no write of its own. The batch of
-	// the action carries it, or the trail takes no records yet.
+	// the action carries it, or the trail takes no records.
 	Settled
 	// Owed means that the record has to be written now.
 	Owed

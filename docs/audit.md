@@ -177,17 +177,8 @@ level `info` and with `"event":"codeq_audit"`.
 
 A record that is older is removed. A node looks for such records every 30 seconds
 and removes them in small steps, so one can stay a little longer. The leader of a
-shard goes by its own setting: set the same value on every node, and set it in the
-file only once all of them run v0.8.0 or later, because an older release refuses a
-file with a key it does not know.
+shard goes by its own setting: set the same value on every node.
 
 No setting keeps the records for good. If you have to, collect the log lines with
 `"event":"codeq_audit"`, which have every field of a record, or read the listing
 regularly with `since`.
-
-## Upgrading
-
-A cluster writes records from
-[cluster version](upgrading.md#the-cluster-version) 3 on, when no node runs a
-release before v0.8.0 any more. Until then administrative actions work as they
-did, they are in the log only, and the listing is empty.

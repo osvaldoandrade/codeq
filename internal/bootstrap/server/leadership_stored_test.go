@@ -190,7 +190,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		Queues:    queuesapp.NewService(queueStates, taskShards[0], discard, time.Now),
 		Topics:    topicsapp.NewService(topics, time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
-		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), func() bool { return true }, time.Now, discard),
+		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), time.Now, discard),
 		Callbacks: callbacksapp.NewService(n.outboxes, func() error { return nil }),
 		Logger:    discard,
 		ProducerValidator: claimsByToken{"producer": {

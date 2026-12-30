@@ -225,7 +225,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		Queues:        queuesapp.NewService(queueStates, tasks, discard, time.Now),
 		Topics:        topicsapp.NewService(topics, time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
-		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
+		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), time.Now, discard),
 		Members:       newFailingMembers(db, broken, discard),
 		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, always),
 		Logger:        discard,

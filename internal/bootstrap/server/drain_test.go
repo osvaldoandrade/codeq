@@ -168,7 +168,7 @@ func TestAStopWaitsForAdministrativeActions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				trail := auditapp.NewTrail(nil, func() bool { return false }, time.Now, slog.New(slog.DiscardHandler))
+				trail := auditapp.NewUnavailable("no store")
 				if tc.takes > 0 {
 					action := trail.Open(audit.Subject{Action: audit.QueuePurge})
 					time.AfterFunc(tc.takes, func() { trail.Finish(context.Background(), action, audit.Answer{}) })

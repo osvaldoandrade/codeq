@@ -872,7 +872,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Scheduler:  scheduler,
 		Results:    results,
 		Topics:     topics,
-		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), func() bool { return rt.gate.Enabled(clusterversion.AuditTrail) }, time.Now, rt.logger),
+		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), time.Now, rt.logger),
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),

@@ -2151,10 +2151,6 @@ paths:
 
         With `allTenants=true` it lists the records of every tenant. That needs
         the scope `codeq:operator`, which `codeq:admin` does not include.
-
-        Below
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3 the server writes no records and the list is empty.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:admin']

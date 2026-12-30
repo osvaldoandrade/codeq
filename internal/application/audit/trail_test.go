@@ -53,9 +53,9 @@ func (f *fakeStore) List(_ context.Context, query audit.Query) (audit.Page, erro
 }
 
 // newTestTrail returns a trail over store and the lines of its log.
-func newTestTrail(store Store, kept bool) (*Trail, func(t *testing.T) []map[string]any) {
+func newTestTrail(store Store) (*Trail, func(t *testing.T) []map[string]any) {
 	var log strings.Builder
-	trail := NewTrail(store, func() bool { return kept }, time.Now, slog.New(slog.NewJSONHandler(&log, nil)))
+	trail := NewTrail(store, time.Now, slog.New(slog.NewJSONHandler(&log, nil)))
 	return trail, func(t *testing.T) []map[string]any {
 		t.Helper()
 		var lines []map[string]any
@@ -72,7 +72,7 @@ func newTestTrail(store Store, kept bool) (*Trail, func(t *testing.T) []map[stri
 
 func TestARecordIsWrittenAndLogged(t *testing.T) {
 	store := &fakeStore{}
-	trail, log := newTestTrail(store, true)
+	trail, log := newTestTrail(store)
 	entry := trail.Open(testSubject)
 	entry.Versions(3, 4)
 	entry.Text("note", "nightly")
@@ -100,18 +100,15 @@ func TestARecordIsWrittenAndLogged(t *testing.T) {
 	}
 }
 
-// What the batch of the action already holds is not written a second time, and
-// neither is anything while a member of the cluster does not know the records.
+// What the batch of the action already holds is not written a second time.
 func TestASettledRecordIsOnlyLogged(t *testing.T) {
-	for name, kept := range map[string]bool{"in the batch of the action": true, "below the cluster version": false} {
-		store := &fakeStore{}
-		trail, log := newTestTrail(store, kept)
-		entry := trail.Open(testSubject)
-		entry.Stage(func(audit.Record) error { return nil })
-		trail.Finish(t.Context(), entry, audit.Answer{})
-		if len(store.appended) != 0 || len(log(t)) != 1 {
-			t.Errorf("%s: %d records were written and %d lines logged, want 0 and 1", name, len(store.appended), len(log(t)))
-		}
+	store := &fakeStore{}
+	trail, log := newTestTrail(store)
+	entry := trail.Open(testSubject)
+	entry.Stage(func(audit.Record) error { return nil })
+	trail.Finish(t.Context(), entry, audit.Answer{})
+	if len(store.appended) != 0 || len(log(t)) != 1 {
+		t.Errorf("%d records were written and %d lines logged, want 0 and 1", len(store.appended), len(log(t)))
 	}
 }
 
@@ -119,7 +116,7 @@ func TestASettledRecordIsOnlyLogged(t *testing.T) {
 // that is written at the end has the same ID, and the log has only that.
 func TestAnAnnouncedActionIsOnRecordBeforeItRuns(t *testing.T) {
 	store := &fakeStore{}
-	trail, log := newTestTrail(store, true)
+	trail, log := newTestTrail(store)
 	entry := trail.Open(testSubject)
 	ctx := audit.NewContext(t.Context(), entry)
 	if err := trail.Announce(ctx); err != nil {
@@ -144,7 +141,7 @@ func TestAnAnnouncedActionIsOnRecordBeforeItRuns(t *testing.T) {
 
 func TestNothingToTellLeavesNoTrace(t *testing.T) {
 	store := &fakeStore{}
-	trail, log := newTestTrail(store, true)
+	trail, log := newTestTrail(store)
 	entry := trail.Open(testSubject)
 	entry.Versions(4, 4)
 	trail.Finish(t.Context(), entry, audit.Answer{})
@@ -157,7 +154,7 @@ func TestNothingToTellLeavesNoTrace(t *testing.T) {
 // and the log has what the record would have said.
 func TestARecordThatCannotBeStoredIsCountedAndLogged(t *testing.T) {
 	store := &fakeStore{err: errors.New("no quorum")}
-	trail, log := newTestTrail(store, true)
+	trail, log := newTestTrail(store)
 	before := writeFailures(t)
 	entry := trail.Open(testSubject)
 	entry.Count("deleted", 12)
@@ -193,7 +190,7 @@ func (s *slowStore) Append(r audit.Record) error {
 func TestTheTrailIsSettledOnceEveryActionHasItsRecord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &slowStore{}
-		trail, _ := newTestTrail(store, true)
+		trail, _ := newTestTrail(store)
 		settled := func(within time.Duration) (after time.Duration, err error) {
 			ctx, cancel := context.WithTimeout(t.Context(), within)
 			defer cancel()
@@ -221,7 +218,7 @@ func TestTheTrailIsSettledOnceEveryActionHasItsRecord(t *testing.T) {
 
 func TestListBoundsThePage(t *testing.T) {
 	store := &fakeStore{}
-	trail, _ := newTestTrail(store, true)
+	trail, _ := newTestTrail(store)
 	for limit, want := range map[int]int{0: paging.DefaultSize, 1: 1, paging.MaxSize: paging.MaxSize} {
 		if _, err := trail.List(t.Context(), audit.Query{TenantID: "acme", Limit: limit}); err != nil || store.query.Limit != want || store.query.TenantID != "acme" {
 			t.Errorf("limit %d: asked the store for %+v, %v; want %d", limit, store.query, err, want)

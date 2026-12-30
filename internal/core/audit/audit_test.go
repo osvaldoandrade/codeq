@@ -186,8 +186,8 @@ func TestAnActionThatCannotBeAnnouncedDoesNotBegin(t *testing.T) {
 	}
 }
 
-// A cluster that does not take records yet still has them in its log, so the
-// facts are the same and only the write is left out.
+// A trail that takes no records still has them in its log, so the facts are the
+// same and only the write is left out.
 func TestAnEntryThatIsNotKeptIsNeverWritten(t *testing.T) {
 	entry := openTest(false)
 	entry.Stage(func(Record) error { t.Error("staged a record that nobody may write"); return nil })

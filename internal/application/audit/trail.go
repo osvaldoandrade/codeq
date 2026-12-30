@@ -26,8 +26,9 @@ type Store interface {
 // Trail opens an entry for every administrative action, writes what became of
 // it and lists what was written.
 type Trail struct {
-	store  Store
-	kept   func() bool
+	store Store
+	// kept says that the store takes records.
+	kept   bool
 	now    func() time.Time
 	logger *slog.Logger
 
@@ -38,17 +39,15 @@ type Trail struct {
 	settled chan struct{}
 }
 
-// NewTrail builds the trail over store. kept says whether every member of the
-// cluster knows audit records; it is asked for each action, and while it says
-// no the actions are only logged.
-func NewTrail(store Store, kept func() bool, now func() time.Time, logger *slog.Logger) *Trail {
-	return &Trail{store: store, kept: kept, now: now, logger: logger}
+// NewTrail builds the trail over store.
+func NewTrail(store Store, now func() time.Time, logger *slog.Logger) *Trail {
+	return &Trail{store: store, kept: true, now: now, logger: logger}
 }
 
 // NewUnavailable returns a trail without a store: it logs the actions, and its
 // listing fails with reason.
 func NewUnavailable(reason string) *Trail {
-	return NewTrail(unavailable{reason: reason}, func() bool { return false }, time.Now, slog.Default())
+	return &Trail{store: unavailable{reason: reason}, now: time.Now, logger: slog.Default()}
 }
 
 type unavailable struct{ reason string }
@@ -71,7 +70,7 @@ func (t *Trail) Open(subject audit.Subject) *audit.Entry {
 	}
 	t.open++
 	t.mu.Unlock()
-	return audit.Open(subject, t.kept(), t.now)
+	return audit.Open(subject, t.kept, t.now)
 }
 
 // Settled returns once no action is under way, or with the error of ctx. A leader waits for
