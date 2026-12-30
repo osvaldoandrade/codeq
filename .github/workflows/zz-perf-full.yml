@@ -1,0 +1,83 @@
+# Lives on the branch trial/perf-full only, which is never merged and has no pull
+# request. It measures the two builds that .github/perf/refs names on hosted
+# runners, both on the same runner in turns; .github/perf/perf.sh says how.
+#
+# For another pair, change a line of .github/perf/refs and push. A commit message
+# with [smoke] runs a little of every part, to try the rig, and one with
+# [only node] (or k6, ids, cluster, procs; several are fine) runs that part alone.
+name: Performance of two builds
+
+on:
+  push:
+    branches:
+      - trial/perf-full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-full
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      # Other work needs runners too.
+      max-parallel: 10
+      matrix:
+        part: [k6, ids, node, cluster, procs]
+        # The runners differ in their processors and their disks, so three of them
+        # measure the same.
+        runner: [a, b, c]
+    name: ${{ matrix.part }} ${{ matrix.runner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      PERF_SMOKE: ${{ contains(github.event.head_commit.message, '[smoke]') }}
+      PART: ${{ matrix.part }}
+      MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Whether this part is asked for
+        id: plan
+        run: |
+          if [[ "$MESSAGE" == *"[only "* && "$MESSAGE" != *"[only $PART]"* ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        if: steps.plan.outputs.run == 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        if: steps.plan.outputs.run == 'true'
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: The machine
+        if: steps.plan.outputs.run == 'true'
+        run: bash .github/perf/perf.sh machine
+      - name: Build
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          case "$PART" in
+            node) bash .github/perf/perf.sh build bench ;;
+            cluster) bash .github/perf/perf.sh build server ;;
+            procs) bash .github/perf/perf.sh build server codeq-server ;;
+            ids) bash .github/perf/perf.sh build pebble ;;
+            k6) bash .github/perf/perf.sh build codeq-server ;;
+          esac
+      - name: Measure
+        if: steps.plan.outputs.run == 'true'
+        run: bash .github/perf/perf.sh "$PART"
+      - name: What failed
+        if: always() && steps.plan.outputs.run == 'true'
+        run: cat "$RUNNER_TEMP/out/failed.txt" 2> /dev/null || echo "nothing"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always() && steps.plan.outputs.run == 'true'
+        with:
+          name: perf-${{ matrix.part }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/out
+          retention-days: 30
