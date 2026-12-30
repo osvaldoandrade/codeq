@@ -77,7 +77,7 @@ func (s *singleCommits) after(t *testing.T, h history, index uint64) state {
 			t.Fatal(err)
 		}
 	}
-	oldBuild{s.db}.apply(t, h[s.at:index]...)
+	unrecorded{s.db}.apply(t, h[s.at:index]...)
 	s.at = index
 	return dump(t, s.db)
 }
