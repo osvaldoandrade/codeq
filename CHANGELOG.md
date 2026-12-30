@@ -114,7 +114,7 @@ contract.
   - A client that was generated from `workerpb.proto` or `producerpb.proto`. Generate it
     from the files in
     [`api/proto`](https://github.com/osvaldoandrade/codeq/tree/main/api/proto), and change
-    [what is different](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090).
+    [what is different](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090).
 
   The Go packages `pkg/api/workerpb` and `pkg/api/producerpb` are gone as well. Import
   `pkg/api/codeq/worker/v1` and `pkg/api/codeq/producer/v1`.
@@ -179,7 +179,7 @@ contract.
   you have set `persistence.artifacts.enabled`, the claims stay and nothing uses them. In a
   cluster, which `codeq install --size medium` and `large` made with it, leave it and its
   size in your values, because Kubernetes lets no upgrade take a volume away from the nodes
-  ([how to get rid of it](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#volumes-for-artifacts),
+  ([how to get rid of it](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/helm/codeq/README.md#volumes-for-artifacts),
   [#799](https://github.com/osvaldoandrade/codeq/issues/799)).
 - In Go, `domain.ArtifactIn` has no `ContentBase64` and no `ContentType`, and
   `config.Config` no `LocalArtifactsDir`. A program that names one of them does not
@@ -282,7 +282,7 @@ contract.
   runs v0.9.0, because an older server does not know the new names. Three things are
   different there: how a refusal looks, the end of a lease, which is a time and not a
   text, and a node that leads no shard, which ends the stream
-  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - The CLI has no identity service built in. `codeq auth login` asks for the address when
   neither `--iam-base-url`, `CODEQ_IAM_BASE_URL` nor the profile has one, and fails when
@@ -882,7 +882,7 @@ contract.
   deprecated. A server of v0.9.0 says which clients are left: it logs the warning
   `codeq_deprecated_stream` once per start for each tenant with a client that uses an old
   name
-  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - v1.0.0 does not start with `raft.topicCatalogProtocol` or
   `raft.scheduleCatalogProtocol`, as a key or as a variable. Since v0.7.0 the cluster
@@ -1028,7 +1028,7 @@ contract.
   The objects now have the name of the release. The old chart called them `codeq`
   in every release, so if yours has another name, add `fullnameOverride: codeq`.
   The
-  [README of the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#moving-from-the-chart-of-v070)
+  [README of the chart](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/helm/codeq/README.md#moving-from-the-chart-of-v070)
   has the way back too
   ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
 

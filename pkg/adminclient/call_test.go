@@ -243,16 +243,6 @@ func TestNamesThatAreNone(t *testing.T) {
 	}
 }
 
-func TestAnOldServerCannotListItsQueues(t *testing.T) {
-	server := &nodes{replies: []reply{{status: http.StatusOK, body: `{"codeq:q:mail:acme:pending:0":12}`}}}
-	synctest.Test(t, func(t *testing.T) {
-		c := server.client(t, oneNode)
-		if _, err := c.ListQueues(t.Context(), QueueQuery{}); !errors.Is(err, domain.ErrFeatureUnavailable) {
-			t.Errorf("got %v", err)
-		}
-	})
-}
-
 // A subscription is there until none of its tasks is left.
 func TestAPurgeGoesOnUntilTheSubscriptionIsGone(t *testing.T) {
 	inUse := refusal(http.StatusConflict, "subscription_in_use")

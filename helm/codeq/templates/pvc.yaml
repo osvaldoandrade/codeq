@@ -1,6 +1,5 @@
 {{- /* The volume of a single node. The nodes of a cluster get theirs from the
-StatefulSet. A single node has it under the name it had when the chart installed a
-Deployment, so that a release from then goes on with its tasks. */ -}}
+StatefulSet. */ -}}
 {{- $pebble := .Values.persistence.pebble -}}
 {{- if and $pebble.enabled (not $pebble.existingClaim) (not (include "codeq.clustered" .)) -}}
 apiVersion: v1

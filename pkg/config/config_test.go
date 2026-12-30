@@ -275,7 +275,6 @@ func TestAdvertisedAddressesHaveToLeadSomewhere(t *testing.T) {
 // Check goes on where the loaders stop: the errors of the values come with the
 // ones of the file and the environment, and so does what could be read.
 func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("PORT", "http")
 	cfg, err := Check(writeConfig(t, "prot: 1\nport: 70000\ndefaultLeaseSeconds: 77\n"))
 	if cfg == nil || cfg.DefaultLeaseSeconds != 77 {

@@ -495,51 +495,10 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	expect(t, block, map[string]any{"path": "/data/pebble"})
 }
 
-// The chart writes the group of the console only for a release that sets it: a
-// server before v0.9.0 does not start with a group it does not know.
+// The console is off in a release of the chart unless its values turn it on.
 func TestTheChartTurnsTheConsoleOnWhenAskedTo(t *testing.T) {
-	env := chart(t)
-	file, err := os.ReadFile(env["CODEQ_CONFIG_PATH"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(file), "console") {
-		t.Errorf("without the value the configuration file of the chart is\n%s", file)
-	}
-	expectConsole(t, validated(t, env), false)
+	expectConsole(t, validated(t, chart(t)), false)
 	expectConsole(t, validated(t, chart(t, "--set", "config.console.enabled=true")), true)
-}
-
-// The chart does not write allowProducerAsWorker any more, and a release that
-// has it on hears what to do instead of losing it without a word. The default of
-// an older chart, which helm upgrade --reuse-values keeps, is in no file to
-// delete it from: true in v0.5.x, false in v0.6.0. So false is accepted.
-func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
-	for _, set := range []string{"--set", "--set-string"} {
-		refusal := refusalOf(t, set, "config.allowProducerAsWorker=true")
-		for _, part := range []string{"config.allowProducerAsWorker was removed in v0.7.0", "worker scopes", "eventTypes", "delete this value or set it to false", "UPGRADING.md"} {
-			if !strings.Contains(refusal, part) {
-				t.Errorf("%s: helm refuses true with %q, want it to say %q", set, refusal, part)
-			}
-		}
-		validated(t, chart(t, set, "config.allowProducerAsWorker=false"))
-	}
-}
-
-// The server does not start with a setting of the worker subscriptions, whatever
-// its value. The charts up to v0.7.0 had both, so an operator may have them in a
-// copy of those values. The chart refuses them before Helm stops the server.
-func TestTheChartRefusesTheSettingsOfWorkerSubscriptions(t *testing.T) {
-	for _, setting := range []string{"config.subscriptionMinIntervalSeconds", "config.subscriptionCleanupIntervalSeconds"} {
-		for _, value := range []string{"5", "60", "null"} {
-			refusal := refusalOf(t, "--set", setting+"="+value)
-			for _, part := range []string{setting + " was removed in v0.9.0", "whatever its value", "delete it", "UPGRADING.md"} {
-				if !strings.Contains(refusal, part) {
-					t.Errorf("%s=%s: helm refuses it with %q, want it to say %q", setting, value, refusal, part)
-				}
-			}
-		}
-	}
 }
 
 func TestTheChartInProduction(t *testing.T) {

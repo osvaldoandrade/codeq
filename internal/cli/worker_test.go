@@ -126,7 +126,7 @@ func TestTheFlagsOfTheWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		began := time.Now()
 		done = shell{node: routes{"claim": claims, "nack": tasks}, until: "Task claimed"}.codeq(t,
-			"worker start --events ' a,,b ' --concurrency 3 --lease-seconds 120 --ack nack --nack-delay 60 --wait-seconds 5 --worker-token of-a-worker")
+			"worker start --events ' a,,b ' --concurrency 3 --lease-seconds 120 --ack nack --nack-delay 60 --worker-token of-a-worker")
 		took = time.Since(began)
 	})
 	claimed, settled := claims.requests(), tasks.requests()
@@ -136,8 +136,8 @@ func TestTheFlagsOfTheWorker(t *testing.T) {
 	if want := `POST /v1/codeq/tasks/order-7/nack {"delaySeconds":60,"reason":"codeq"}`; !slices.Equal(settled, []string{want}) {
 		t.Errorf("the command sent %q, want %q", settled, want)
 	}
-	if want := "[WARN] --wait-seconds is ignored: the worker waits up to 30 seconds for a task\n"; done.stderr != want {
-		t.Errorf("the command said %q, want %q", done.stderr, want)
+	if done.stderr != "" {
+		t.Errorf("the command said %q", done.stderr)
 	}
 }
 

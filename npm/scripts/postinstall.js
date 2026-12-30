@@ -134,8 +134,7 @@ function checksumOf(name, sums, tag) {
   }
   let found = null;
   lines.forEach((line, i) => {
-    // The files of releases up to v0.6.0 are listed as dist/<name>.
-    const match = /^([0-9a-f]{64}) [ *](?:dist\/)?([A-Za-z0-9._+-]+)$/.exec(line);
+    const match = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._+-]+)$/.exec(line);
     if (!match) {
       throw malformed(`line ${i + 1} is not a checksum and a file name`);
     }

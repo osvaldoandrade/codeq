@@ -50,7 +50,7 @@ persistenceConfig:
   # sync, they start ten times as long apart as one takes.
   # 0 turns it off: a write can then stay in the memory of the process, and be
   # lost with it, for as long as little else is written.
-  # See docs/storage-safety.md. v0.6.x does not start with this key.
+  # See docs/storage-safety.md.
   # syncIntervalMs: 100
 
   # numShards: How many Pebble stores share the writes of this node.

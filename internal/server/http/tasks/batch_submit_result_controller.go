@@ -28,7 +28,7 @@ func NewBatchSubmitResultController(s services.ResultsService, declared limits.L
 
 type batchResultItem struct {
 	TaskID string `json:"taskId" binding:"required"`
-	submitResultReq
+	domain.SubmitResultRequest
 }
 
 type batchSubmitReq struct {
@@ -61,7 +61,21 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 		return
 	}
 
-	responses, err := h.submit(c, req.Results, workerID)
+	// Convert to service batch items. One worker of one tenant submits all of
+	// them, and the body never names either.
+	tenantID := middleware.GetTenantID(c)
+	items := make([]domain.BatchSubmitItem, len(req.Results))
+	for i, item := range req.Results {
+		item.WorkerID = workerID
+		item.TenantID = tenantID
+		items[i] = domain.BatchSubmitItem{
+			TaskID:              item.TaskID,
+			SubmitResultRequest: item.SubmitResultRequest,
+		}
+	}
+
+	// Use batch submit for optimized RTT reduction
+	responses, err := h.submitAuthorized(c, items)
 	if err != nil {
 		// No valid item was stored, for a reason that has nothing to do with
 		// the items: one answer for all of them, or a forward to the leader.
@@ -102,31 +116,26 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"results": batchResults})
 }
 
-// submit submits the batch and returns the answer to each item. The items that
-// the service does not get to see are refused here, each on its own: one with an
-// artifact that the server does not take, and with a Subscribe-binding token one
-// whose task it does not own, by the strict rule of bindingOwnsTask.
-func (h *batchSubmitResultController) submit(c *gin.Context, items []batchResultItem, workerID string) ([]domain.BatchSubmitResponse, error) {
-	scope, scoped := middleware.GetBindingScope(c)
+// submitAuthorized submits the batch. For a Subscribe-binding token every
+// item is first checked with the strict binding owner rule; refused items get
+// the per-item error not_lease_owner and are never submitted, preserving the
+// route's per-item result semantics. Other token kinds are unchanged.
+func (h *batchSubmitResultController) submitAuthorized(c *gin.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
+	scope, ok := middleware.GetBindingScope(c)
+	if !ok {
+		return h.svc.BatchSubmit(c.Request.Context(), items)
+	}
 	lookup := resultsLookup(h.svc.Get)
-	tenantID := middleware.GetTenantID(c)
 	responses := make([]domain.BatchSubmitResponse, len(items))
 	allowed := make([]domain.BatchSubmitItem, 0, len(items))
 	positions := make([]int, 0, len(items))
 	for i, item := range items {
-		submission, err := item.submission()
-		if err == nil && scoped && !bindingOwnsTask(scope, lookup(c.Request.Context(), item.TaskID)) {
+		if !bindingOwnsTask(scope, lookup(c.Request.Context(), item.TaskID)) {
 			middleware.RecordBindingDenial(reasonNotOwner, c.FullPath())
-			err = domain.ErrNotLeaseOwner
-		}
-		if err != nil {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: err}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: domain.ErrNotLeaseOwner}
 			continue
 		}
-		// One worker of one tenant submits all of them, and the body never names
-		// either.
-		submission.WorkerID, submission.TenantID = workerID, tenantID
-		allowed = append(allowed, domain.BatchSubmitItem{TaskID: item.TaskID, SubmitResultRequest: submission})
+		allowed = append(allowed, item)
 		positions = append(positions, i)
 	}
 	if len(allowed) == 0 {

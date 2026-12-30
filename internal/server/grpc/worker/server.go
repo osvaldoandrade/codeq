@@ -550,7 +550,7 @@ func (s *Server) claim(ctx, wait context.Context, sess *streamSession, req *work
 	if lease <= 0 {
 		lease = s.DefaultLease
 	}
-	// count=0 / count=1 → legacy single-task path. count > 1 → batch.
+	// count=0 / count=1 → one task. count > 1 → a batch.
 	if count := int(req.Count); count > 1 {
 		return s.claimMany(ctx, wait, sess, commands, lease, count)
 	}

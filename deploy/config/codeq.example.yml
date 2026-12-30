@@ -161,8 +161,7 @@ webhookHmacSecret: "your-webhook-secret"
 resultWebhookMaxAttempts: 0
 resultWebhookBaseBackoffSeconds: 5
 resultWebhookMaxBackoffSeconds: 1800
-# v0.8 and earlier refuse a file with this key: set it once every node runs
-# v0.9.0 or later. Default: 86400, which is 24 hours.
+# The window in seconds. Default: 86400, which is 24 hours.
 # Env: RESULT_WEBHOOK_WINDOW_SECONDS.
 resultWebhookWindowSeconds: 86400
 
@@ -231,9 +230,8 @@ metrics:
 
 # === Web console ===
 # The console at /console/, on the port of the API. Off unless set. It asks for a
-# token and can do what the API lets that token do. A server before v0.9.0 does
-# not start with this group: set it once every node runs v0.9.0, and delete it
-# before a node goes back. See docs/console.md. Env: CONSOLE_ENABLED.
+# token and can do what the API lets that token do. See docs/console.md.
+# Env: CONSOLE_ENABLED.
 # console:
 #   enabled: true
 

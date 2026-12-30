@@ -65,8 +65,7 @@ func TestEndingsOverHTTP(t *testing.T) {
 
 const claimedTask = `{"id":"t-1","command":"WORK","workerId":"me","attempts":1,"claimedAt":"2026-12-25T10:00:00.5Z","leaseUntil":"2026-12-25T10:00:31Z"}`
 
-// A claim says who the worker is and waits for tasks. A server that answers at once that
-// it has no batch does not wait for one, and is asked for a single task.
+// A claim says who the worker is and waits for tasks.
 func TestClaimsOverHTTP(t *testing.T) {
 	const (
 		one   = `POST /v1/codeq/tasks/claim {"commands":["WORK"],"leaseSeconds":30,"waitSeconds":30}`
@@ -78,11 +77,11 @@ func TestClaimsOverHTTP(t *testing.T) {
 		sent    []string
 		ids     []string
 	}{
-		"one task":                  {1, []string{claimedTask}, []string{one}, []string{"t-1"}},
-		"no task":                   {1, []string{""}, []string{one}, nil},
-		"a batch":                   {5, []string{`{"tasks":[` + claimedTask + `,{"id":"t-2","workerId":"me"}]}`}, []string{batch}, []string{"t-1", "t-2"}},
-		"no batch, and then a task": {5, []string{"", claimedTask}, []string{batch, one}, []string{"t-1"}},
-		"an empty batch":            {5, []string{`{"tasks":[]}`, ""}, []string{batch, one}, nil},
+		"one task":       {1, []string{claimedTask}, []string{one}, []string{"t-1"}},
+		"no task":        {1, []string{""}, []string{one}, nil},
+		"a batch":        {5, []string{`{"tasks":[` + claimedTask + `,{"id":"t-2","workerId":"me"}]}`}, []string{batch}, []string{"t-1", "t-2"}},
+		"no batch":       {5, []string{""}, []string{batch}, nil},
+		"an empty batch": {5, []string{`{"tasks":[]}`}, []string{batch}, nil},
 		"a batch that broke off": {
 			5, []string{`{"tasks":[` + claimedTask + `],"error":"internal","message":"a shard failed"}`}, []string{batch}, []string{"t-1"},
 		},
@@ -137,8 +136,8 @@ func TestAServerThatWaitsForABatch(t *testing.T) {
 	})
 }
 
-// A server before v0.8.0 takes the subject of the token for the worker. The log says so
-// once.
+// For a token that allows no name the server takes the subject of the token for the
+// worker. The log says so once.
 func TestAServerThatDoesNotKnowTheWorker(t *testing.T) {
 	f, _ := recorded(http.StatusOK, claimedTask)
 	transport, w := overAPI(t, Config{WorkerID: "you"}, f)

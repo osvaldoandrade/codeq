@@ -151,8 +151,7 @@ reads when it starts turns it on:
 ## Versions
 
 `codeq version` prints the release of the command line, and `codeq version --server` the
-one of the server. They can differ. When the server does not know what a command asks
-for, the error says that it is older than the command.
+one of the server.
 
 <!-- What follows is made from the help of the commands. Change that, and run
      go test ./internal/cli -run TestTheManual -update -->

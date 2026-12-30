@@ -114,8 +114,7 @@ config:
   #   # more time here, and raise terminationGracePeriodSeconds with it.
   #   gracePeriodSeconds: 30
   # console:
-  #   # The web console at /console/. Set it once every pod runs v0.9.0; see
-  #   # "Web console" in README.md.
+  #   # The web console at /console/; see "Web console" in README.md.
   #   enabled: true
   # raft:
   #   # For a cluster without tls.raft.mode: its nodes replicate in plaintext, and
@@ -229,13 +228,6 @@ persistence:
     # write waits for these disks, so choose fast ones.
     storageClass: ""
     path: /var/lib/codeq/pebble
-  # Only for a cluster that an older chart installed with enabled: true. The server
-  # stores no files any more and does not use this volume, but Kubernetes lets no
-  # upgrade take it away; see "Volumes for artifacts" in README.md.
-  artifacts:
-    enabled: false
-    size: 1Gi
-    storageClass: ""
 
 # Scrapes GET /metrics of every node. Needs the Prometheus operator.
 serviceMonitor:

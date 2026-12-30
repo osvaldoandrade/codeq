@@ -20,7 +20,6 @@ func TestTheConsoleIsOffUnlessSet(t *testing.T) {
 		{"the environment over a file that says on", on, "false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cleanEnvironment(t)
 			t.Setenv("CONSOLE_ENABLED", tc.variable)
 			cfg, err := LoadConfig(writeConfig(t, tc.file))
 			if err != nil {

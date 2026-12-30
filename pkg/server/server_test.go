@@ -375,9 +375,8 @@ func TestRunServesUntilTheContextEndsAndClosesTheStores(t *testing.T) {
 	}
 }
 
-// Raft is what replaces the removed cluster mode, so the entry point is
-// exercised with it too: a voter serves, closes its log and its store in
-// order when Run returns, and opens them again.
+// The entry point is exercised with Raft too: a voter serves, closes its log
+// and its store in order when Run returns, and opens them again.
 func TestRunServesARaftVoterAndClosesIt(t *testing.T) {
 	cfg := testConfig(t)
 	raftAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
@@ -678,57 +677,24 @@ func returned(t *testing.T, opts ...Option) error {
 	return err
 }
 
-func TestRunRefusesARemovedSetting(t *testing.T) {
-	cases := map[string]struct {
-		file        string
-		variable    string
-		key         string
-		replacement string
-	}{
-		"cluster.enabled":  {file: "cluster:\n  enabled: true\n  selfId: node-a\n", key: "cluster", replacement: "raft"},
-		"cluster disabled": {file: "cluster:\n  enabled: false\n", key: "cluster", replacement: "raft"},
-		"sharding":         {file: "sharding:\n  enabled: true\n", key: "sharding"},
-		"redisAddr":        {file: "redisAddr: localhost:6379\n", key: "redisAddr"},
-		"redisPassword":    {file: "redisPassword: secret\n", key: "redisPassword"},
-		"CLUSTER_ENABLED":  {variable: "CLUSTER_ENABLED", key: "CLUSTER_ENABLED", replacement: "raft"},
-		"CLUSTER_NODES":    {variable: "CLUSTER_NODES", key: "CLUSTER_NODES", replacement: "raft"},
+// A configuration that cannot be loaded stops the start before anything is
+// opened.
+func TestRunRefusesAKeyThatIsNoSetting(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "pebble")
+	serverEnvironment(t, dataDir)
+	file := filepath.Join(t.TempDir(), "codeq.yaml")
+	if err := os.WriteFile(file, []byte("port: 8080\nprot: 9090\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			dataDir := filepath.Join(t.TempDir(), "pebble")
-			serverEnvironment(t, dataDir)
-			file := filepath.Join(t.TempDir(), "codeq.yaml")
-			if err := os.WriteFile(file, []byte("port: 8080\n"+c.file), 0o600); err != nil {
-				t.Fatalf("write config: %v", err)
-			}
-			t.Setenv("CODEQ_CONFIG_PATH", file)
-			if c.variable != "" {
-				t.Setenv(c.variable, "true")
-			}
+	t.Setenv("CODEQ_CONFIG_PATH", file)
 
-			err := returned(t)
-			var removed *config.RemovedKeyError
-			if !errors.As(err, &removed) {
-				t.Fatalf("Run returned %v, want a config.RemovedKeyError", err)
-			}
-			if removed.Key != c.key || removed.Env != (c.variable != "") || removed.RemovedIn != "v0.6.0" || removed.Replacement != c.replacement {
-				t.Errorf("removed = %+v, want key %q replaced by %q", removed, c.key, c.replacement)
-			}
-			// The message is all an operator sees: it names the setting, the
-			// release and where to read more, and Raft when Raft replaces it.
-			wanted := []string{c.key, "v0.6.0", "UPGRADING.md"}
-			if c.replacement == "raft" {
-				wanted = append(wanted, "Raft")
-			}
-			for _, part := range wanted {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("message %q does not mention %q", err, part)
-				}
-			}
-			if _, statErr := os.Stat(dataDir); !os.IsNotExist(statErr) {
-				t.Errorf("the data directory was opened before the configuration was refused (stat: %v)", statErr)
-			}
-		})
+	err := returned(t)
+	var unknown *config.UnknownKeyError
+	if !errors.As(err, &unknown) || unknown.Key != "prot" {
+		t.Fatalf("Run returned %v, want a config.UnknownKeyError for prot", err)
+	}
+	if _, statErr := os.Stat(dataDir); !os.IsNotExist(statErr) {
+		t.Errorf("the data directory was opened before the configuration was refused (stat: %v)", statErr)
 	}
 }
 
@@ -738,10 +704,6 @@ func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
 	cfg.WebhookHmacSecret = "" // which production needs
 	cfg.WorkerAudience = ""
 	err := returned(t, WithConfig(cfg))
-	var removed *config.RemovedKeyError
-	if errors.As(err, &removed) {
-		t.Fatalf("Run returned %v, want a validation error", err)
-	}
 	if validation := cfg.Validate(); validation == nil || !strings.Contains(err.Error(), validation.Error()) {
 		t.Fatalf("Run returned %q, want it to carry the validation error %v", err, validation)
 	}

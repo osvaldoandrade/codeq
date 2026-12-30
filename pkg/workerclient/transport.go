@@ -72,8 +72,7 @@ func (c clock) local(t time.Time) time.Time {
 
 // renewal is what the server says when it extends a lease.
 type renewal struct {
-	// until is when the lease ends now, on the clock of the server. It is zero for a
-	// server before v0.8.0 over HTTP, which does not say so.
+	// until is when the lease ends now, on the clock of the server.
 	until time.Time
 	// asked says that somebody has asked to cancel the task.
 	asked bool

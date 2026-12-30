@@ -118,8 +118,6 @@ func (n *creation) complete() error {
 	if n.task.Command == "" {
 		return errors.New("event is required")
 	}
-	// Up to v0.8.0 a negative number means the same as none here.
-	n.task.DelaySeconds, n.task.MaxAttempts = max(n.task.DelaySeconds, 0), max(n.task.MaxAttempts, 0)
 	return n.work.complete()
 }
 

@@ -18,15 +18,11 @@ import (
 // three that yaml.v3 cannot decode into their type there, json.RawMessage.
 // A setting added to Config with a yaml tag is known to the strict decoder
 // and to MaskedYAML without another line.
-//
-// AllowProducerAsWorker is not a setting any more, but a file may still have
-// it; see dropProducerAsWorker.
 type file struct {
-	Config                `yaml:",inline"`
-	PersistenceConfig     jsonBlock `yaml:"persistenceConfig"`
-	ProducerAuthConfig    jsonBlock `yaml:"producerAuthConfig"`
-	WorkerAuthConfig      jsonBlock `yaml:"workerAuthConfig"`
-	AllowProducerAsWorker *bool     `yaml:"allowProducerAsWorker,omitempty"`
+	Config             `yaml:",inline"`
+	PersistenceConfig  jsonBlock `yaml:"persistenceConfig"`
+	ProducerAuthConfig jsonBlock `yaml:"producerAuthConfig"`
+	WorkerAuthConfig   jsonBlock `yaml:"workerAuthConfig"`
 }
 
 func (f *file) config() *Config {
@@ -172,9 +168,8 @@ func checkSingle(path string, decoder *yaml.Decoder) []error {
 	return []error{fileError(path, fmt.Sprintf("line %d: a second YAML document; the configuration is one document", next.Content[0].Line))}
 }
 
-// checkKeys returns an error for every key of the document that is not a
-// setting of the struct type t: a RemovedKeyError for one that a release
-// removed, an UnknownKeyError for any other.
+// checkKeys returns an UnknownKeyError for every key of the document that is
+// not a setting of the struct type t.
 func checkKeys(path string, document *yaml.Node, t reflect.Type) []error {
 	if len(document.Content) == 0 {
 		return nil
@@ -234,7 +229,7 @@ func (k *keyCheck) mapping(node *yaml.Node, t reflect.Type, prefix string) {
 			k.mapping(value, setting, name+".")
 		} else if !k.reported[name] {
 			k.reported[name] = true
-			k.errs = append(k.errs, unknownKey(k.file, name, key.Line))
+			k.errs = append(k.errs, &UnknownKeyError{Key: name, File: k.file, Line: key.Line})
 		}
 	}
 }
@@ -263,13 +258,6 @@ func resolveAlias(node *yaml.Node) *yaml.Node {
 		return node.Alias
 	}
 	return node
-}
-
-func unknownKey(path, name string, line int) error {
-	if removed, ok := removedYAMLKeys[name]; ok {
-		return removed.errorFor(name, false)
-	}
-	return &UnknownKeyError{Key: name, File: path, Line: line}
 }
 
 // settingsOf returns the keys that the struct type t takes in the

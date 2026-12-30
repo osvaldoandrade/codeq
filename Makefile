@@ -299,7 +299,7 @@ test-upgrade: ## Upgrade a three-node cluster from the previous release, and rol
 # The scenarios of internal/charttest build server images and run them in a
 # Kubernetes cluster of their own, so they are behind this tag.
 HELM_TAG  := helm
-# Extra flags for the scenarios, e.g. HELM_ARGS='-run Move -kind.keep'.
+# Extra flags for the scenarios, e.g. HELM_ARGS='-run TLS -kind.keep'.
 HELM_ARGS ?=
 
 .PHONY: lint-helm test-helm
@@ -313,7 +313,7 @@ lint-helm: ## Lint and render the Helm chart with each of its value files (needs
 		helm template codeq "$$@" >/dev/null || exit 1; \
 	done
 
-test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).
+test-helm: $(TOOL_BIN)/kind ## Install, upgrade and scale the Helm chart in a kind cluster (needs Docker, helm and kubectl).
 	$(GO) test -tags=$(HELM_TAG) -count=1 -timeout=20m -v ./internal/charttest/ $(HELM_ARGS)
 
 ##@ Alert rules

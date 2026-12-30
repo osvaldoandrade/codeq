@@ -6,5 +6,4 @@ more than a value. */ -}}
 {{- include "codeq.checkValues" . -}}
 {{- include "codeq.checkTLS" . -}}
 {{- include "codeq.checkUpgrade" . -}}
-{{- include "codeq.checkMove" . -}}
 {{- include "codeq.checkPlaintext" . -}}

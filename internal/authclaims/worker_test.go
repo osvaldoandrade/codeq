@@ -42,8 +42,6 @@ func TestIsWorker(t *testing.T) {
 		// Its event types let it create the command, not claim it.
 		"a producer of a reserved command": {producerToken(nil, []string{testReserved}), false},
 		"scopes that only look alike":      {producerToken([]string{"codeq:claims", "claim", "codeq:"}, []string{"*"}), false},
-		// It opened the worker subscriptions, which v0.9.0 has removed.
-		"a scope that opens nothing any more": {producerToken([]string{"codeq:subscribe"}, []string{testRender}), false},
 
 		"a topic controller":                  {producerToken([]string{auth.ScopeTopicsManage}, nil), false},
 		"a topic controller that is a worker": {producerToken(append(slices.Clone(all), auth.ScopeTopicsManage), []string{"*"}), false},

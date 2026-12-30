@@ -769,13 +769,6 @@ $ codeq callback redeliver evt-1d07a3be8469f2c5-order-7
 2 [ERROR] not_found: no such callback (HTTP 404, request r-1)
 = 1
 
-$ codeq callback list
-> GET /v1/codeq/admin/callbacks?limit=500&state=failed
-+ 404 {"error":"not_found","message":"no such route"}
-2 [ERROR] not_found: no such route (HTTP 404, request r-1)
-2 The server is older than this command. codeq version --server shows its release.
-= 1
-
 # ------------------------------------------------------------------------------------------------
 # Topics and their subscriptions
 
@@ -1018,13 +1011,6 @@ $ codeq topic publish orders --payload '{}'
 > POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
 + 404 {"error":"not_found","message":"queue topic \"acme.orders\" not found","messageId":"{id}"}
 2 [ERROR] not_found: queue topic "acme.orders" not found (HTTP 404, request r-1)
-= 1
-
-$ codeq topic publish orders --payload '{}'
-> POST /v1/codeq/topics/orders/publish {"payload":{},"messageId":"{id}"}
-+ 404 {"error":"not_found","message":"no such route"}
-2 [ERROR] not_found: no such route (HTTP 404, request r-1)
-2 The server is older than this command. codeq version --server shows its release.
 = 1
 
 $ codeq topic publish orders

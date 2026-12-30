@@ -359,7 +359,7 @@ func (h *holding) renewed(began, until time.Time, err error) {
 // can have granted less than the first time.
 func (h *holding) extended(began, until time.Time) (next time.Duration) {
 	h.kept, next = began.Add(h.lease), h.interval()
-	if end := h.clock.local(until); !until.IsZero() && end.Before(h.kept) {
+	if end := h.clock.local(until); end.Before(h.kept) {
 		h.kept = end
 		// No renewal gets past the deadline.
 		if h.deadline.IsZero() || end.Before(h.deadline) {

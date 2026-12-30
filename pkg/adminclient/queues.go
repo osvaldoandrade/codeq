@@ -46,12 +46,7 @@ type TaskQuery struct {
 func (c *Client) ListQueues(ctx context.Context, q QueueQuery) (*QueuePage, error) {
 	r := request(http.MethodGet, queuesPath).where("allTenants", flag(q.AllTenants)).page(q.Limit, q.Cursor)
 	r.Wait = bulkTime
-	page, err := fetch[QueuePage](ctx, c, r)
-	if err == nil && page.Queues == nil {
-		// An older server answers with a number for each queue and state.
-		return nil, named(domain.ErrFeatureUnavailable.Withf("the server cannot list its queues before v0.9.0"))
-	}
-	return page, err
+	return fetch[QueuePage](ctx, c, r)
 }
 
 // Queues walks over the queues in the order of their names.

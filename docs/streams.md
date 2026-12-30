@@ -13,7 +13,7 @@ stream.
 configuration of your own opens each one when it has an address for it
 ([settings](../deploy/config/README.md#streams)). In Go, `pkg/workerclient` and
 `pkg/producerclient` speak the protocol for you ([Go SDK](../README.md#go-sdk)). This
-page is for whoever writes a client in another language, or has one from before v0.9.0.
+page is for whoever writes a client in another language.
 
 ## The two services
 
@@ -150,35 +150,3 @@ the addresses of all nodes. It learns in two ways that it should go to another o
   A worker with long tasks need not hold up the node until they are done. If its leases
   last for half a minute longer than `grace_seconds`, after one more `Heartbeat` if need
   be, it can close its side at once and report the tasks to the next leader.
-
-## From the names before v0.9.0
-
-Before v0.9.0 the services were `workerpb.WorkerStream` and `producerpb.ProducerStream`.
-From v1.0.0 on the server does not have them any more, and ends a stream that a client
-opens by one of these names with `UNIMPLEMENTED`. v0.9.0 is the one release that has both
-names. So change your clients while your servers run it:
-
-1. Upgrade every node to v0.9.0. An older one does not know the new names.
-2. Build the programs that use the Go clients with v0.9.0 or later. Generate every other
-   client from the two files above, and change what is different.
-3. The log of v0.9.0 says who is left: the warning `codeq_deprecated_stream` comes once
-   per start for each tenant with a client that opens a stream by an old name. When it
-   does not come any more, upgrade the servers to v1.0.0.
-
-This is different:
-
-| Before | In v1 |
-|---|---|
-| `code` and `error_message` in an ack | `refusal`, with `code`, `message` and `retry_after`. The text does not start with the code. |
-| `code` and `message` in `ServerError` | `refusal`, as in an ack |
-| A refused `Ready` is answered with a `ServerError` | It is answered with a `ReadyRefused` |
-| A message for which the token has no scope is answered with a `ServerError` | It is refused in its own ack |
-| `dlq` in the ack of a nack or a defer | `status`, which is `dlq` in that case and says what became of the task in the others |
-| `lease_until` of a task is a text | It is a `Timestamp` |
-| A node that leads no shard lets a worker wait and refuses creates with `leader_unavailable` | It sends `not_leader` and ends the stream, see above |
-| `worker_id` is any text | It is empty or has 1 to 255 printable ASCII characters. Any other ends the stream with `INVALID_ARGUMENT` |
-| A valid token that lacks `eventTypes`, a scope or a subject ends the stream with `UNAUTHENTICATED` | It ends with `PERMISSION_DENIED`, and the text says what is missing |
-
-Everything else has kept its name and its meaning. With v0.9.0 clients of both kinds can
-work on the same queues, so you can change one after the other. A worker that keeps its
-`worker_id` keeps its tasks.

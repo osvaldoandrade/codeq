@@ -5,20 +5,8 @@ it. validate.yaml runs all of them.
 
 {{/* Values that cannot work. */}}
 {{- define "codeq.checkValues" -}}
-{{- if not .Values.networkPolicy -}}
-{{- fail "these are the values of an older chart, which helm upgrade --reuse-values keeps, its image included. Give your own values with -f instead" -}}
-{{- end -}}
-
 {{- if not (has (int .Values.replicaCount) (list 1 3 5)) -}}
 {{- fail (printf "replicaCount is %v. It is 1 for a single node, and 3 or 5 for a Raft cluster of that many nodes" .Values.replicaCount) -}}
-{{- end -}}
-{{- range $setting := list "bootstrap" "restored" -}}
-{{- if hasKey ($.Values.raft | default dict) $setting -}}
-{{- fail (printf "raft.%s was a value of the release candidates of v0.8.0. The nodes now find out by themselves whether they form a cluster or wait to be added. Delete it" $setting) -}}
-{{- end -}}
-{{- end -}}
-{{- if (.Values.autoscaling | default dict).enabled -}}
-{{- fail "autoscaling is gone since v0.8.0: a data directory belongs to one server, and the members of a cluster are added one at a time. Delete autoscaling and set replicaCount" -}}
 {{- end -}}
 
 {{- if and (include "codeq.clustered" .) .Values.persistence.pebble.existingClaim -}}
@@ -37,36 +25,6 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- fail (printf "terminationGracePeriodSeconds is %v, and the server takes up to %d seconds to stop (config.shutdown.gracePeriodSeconds). Kubernetes would kill it before it has finished. Set terminationGracePeriodSeconds to %d or more" .Values.terminationGracePeriodSeconds $stop $needed) -}}
 {{- end -}}
 
-{{- if eq (toString .Values.config.allowProducerAsWorker) "true" -}}
-{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" -}}
-{{- end -}}
-{{- range $setting := list "subscriptionMinIntervalSeconds" "subscriptionCleanupIntervalSeconds" -}}
-{{- if hasKey $.Values.config $setting -}}
-{{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" $setting) -}}
-{{- end -}}
-{{- end -}}
-{{- /* What v1.0.0 removed. All of it at once, because the charts before had two of these
-values and an operator can have a copy of all. */ -}}
-{{- $removed := list -}}
-{{- range $setting, $why := dict
-      "localArtifactsDir" "the server stores no files any more, and a worker sends the url of each one with its result"
-      "allowedClockSkewSeconds" "it had no effect"
-      "identityServiceApiKey" "it had no effect" -}}
-{{- if hasKey $.Values.config $setting -}}
-{{- $removed = append $removed (printf "config.%s (%s)" $setting $why) -}}
-{{- end -}}
-{{- end -}}
-{{- range $setting := list "topicCatalogProtocol" "scheduleCatalogProtocol" -}}
-{{- if hasKey ($.Values.config.raft | default dict) $setting -}}
-{{- $removed = append $removed (printf "config.raft.%s (the cluster version turns topics and schedules on: see on GET /version that clusterVersion is 1 or above)" $setting) -}}
-{{- end -}}
-{{- end -}}
-{{- if .Values.secrets.identityServiceApiKey -}}
-{{- $removed = append $removed "secrets.identityServiceApiKey (it had no effect)" -}}
-{{- end -}}
-{{- if $removed -}}
-{{- fail (printf "v1.0.0 removed some values, and the server does not start with them: %s. Delete them. One that your values do not have comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" (join ", " $removed)) -}}
-{{- end -}}
 {{- /* The server does not start without one of these. A variable has it too: extraEnv says
 which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{- $identity := or .Values.config.identityServiceUrl .Values.config.identityJwksUrl .Values.config.producerAuthProvider .Values.extraEnvFrom -}}
@@ -76,7 +34,7 @@ which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{- end -}}
 {{- end -}}
 {{- if not $identity -}}
-{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" -}}
+{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\"" -}}
 {{- end -}}
 {{- if .Values.config.webhookHmacSecret -}}
 {{- fail "config.webhookHmacSecret is a secret, and config ends up in a ConfigMap. Set secrets.webhookHmacSecret" -}}
@@ -128,17 +86,16 @@ which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{/*
 A cluster whose nodes would replicate in plaintext, on a port that every pod can
 reach, while nobody has said that this is meant. The server does not start like
-that since v0.9.0: no pod of a new release would get ready, and in a release that
-runs the first pod that is replaced would stay down. The mode permissive takes
-plaintext too, for as long as a cluster needs to get to TLS, and the server starts
-with it.
+that: no pod of a new release would get ready, and in a release that runs the first
+pod that is replaced would stay down. The mode permissive takes plaintext too, for
+as long as a cluster needs to get to TLS, and the server starts with it.
 */}}
 {{- define "codeq.checkPlaintext" -}}
 {{- if include "codeq.clustered" . -}}
 {{- $mode := ((include "codeq.tlsConfig" . | fromYaml).raft | default dict).mode | default "off" | toString | trim | lower -}}
 {{- $meant := eq ((.Values.config.raft | default dict).allowInsecure | toString) "true" -}}
 {{- if and (eq $mode "off") (not $meant) -}}
-{{- fail (printf "replicaCount is %v, a Raft cluster, and its nodes have no TLS among themselves (tls.raft.mode): they would replicate in plaintext on a port that other pods can reach, and since v0.9.0 the server does not start like that. Give the nodes certificates with tls.raft.secretName and tls.raft.mode, strict in a new cluster and permissive first in one that runs; the README of the chart has both under \"TLS\". Or, if something else keeps everyone but the nodes from port %s, such as networkPolicy.enabled or a service mesh, say that plaintext is meant: config.raft.allowInsecure: true" .Values.replicaCount (include "codeq.raftPort" .)) -}}
+{{- fail (printf "replicaCount is %v, a Raft cluster, and its nodes have no TLS among themselves (tls.raft.mode): they would replicate in plaintext on a port that other pods can reach, and the server does not start like that. Give the nodes certificates with tls.raft.secretName and tls.raft.mode, strict in a new cluster and permissive first in one that runs; the README of the chart has both under \"TLS\". Or, if something else keeps everyone but the nodes from port %s, such as networkPolicy.enabled or a service mesh, say that plaintext is meant: config.raft.allowInsecure: true" .Values.replicaCount (include "codeq.raftPort" .)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -161,14 +118,6 @@ to Kubernetes: helm template finds nothing, and neither does this check.
 
 {{- $set := lookup "apps/v1" "StatefulSet" $.Release.Namespace (include "codeq.fullname" $) -}}
 {{- $ready := gt (($set.status | default dict).readyReplicas | default 0 | int) 0 -}}
-
-{{- $volumes := list -}}
-{{- range ($set.spec | default dict).volumeClaimTemplates -}}
-{{- $volumes = append $volumes .metadata.name -}}
-{{- end -}}
-{{- if and $will (has "artifacts" $volumes) (not $.Values.persistence.artifacts.enabled) -}}
-{{- fail (printf "each node of this cluster has a volume for artifacts. The server does not use it any more, but Kubernetes lets no upgrade take it away. Set persistence.artifacts.enabled=true and persistence.artifacts.size as they were, or first delete the StatefulSet and not its pods: kubectl delete statefulset %s --namespace %s --cascade=orphan. The README of the chart has more under \"Volumes for artifacts\"" (include "codeq.fullname" $) $.Release.Namespace) -}}
-{{- end -}}
 
 {{- /* The nodes that start first become the members of the cluster. An empty one that
 comes while they do that could take itself for one of them, and nobody could add it.
@@ -199,57 +148,6 @@ would delete the server that has them. */ -}}
 {{- range $set := (lookup "apps/v1" "StatefulSet" .Release.Namespace "").items -}}
 {{- if and (include "codeq.isOurs" (dict "root" $ "object" $set)) (ne $set.metadata.name (include "codeq.fullname" $)) -}}
 {{- fail (printf "the objects of this release are called %s, its volumes and the Service that your clients use included, and these values would call them %s. Set fullnameOverride=%s to keep them" $set.metadata.name (include "codeq.fullname" $) $set.metadata.name) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Up to v0.7.0 the chart installed a Deployment, and called its objects codeq
-whatever the name of the release was. A release from then goes on with its tasks
-when it keeps its names and its server is down before the new one starts. These
-checks look for what would go wrong otherwise, before Helm changes anything.
-*/}}
-{{- define "codeq.checkMove" -}}
-{{- $namespace := .Release.Namespace -}}
-{{- $fullname := include "codeq.fullname" . -}}
-{{- $guide := "The README of the chart has the steps under \"Moving from the chart of v0.7.0\"" -}}
-
-{{- range $deployment := (lookup "apps/v1" "Deployment" $namespace "").items -}}
-{{- if include "codeq.isOurs" (dict "root" $ "object" $deployment) -}}
-{{- $name := $deployment.metadata.name -}}
-{{- if and (ne $name $fullname) (not $.Values.fullnameOverride) -}}
-{{- fail (printf "the objects of this release are called %s, its volume and the Service that your clients use included, and this chart would call them %s. Set fullnameOverride=%s to keep them. %s" $name $fullname $name $guide) -}}
-{{- end -}}
-{{- /* The old chart gave its pods all the labels. The pods of the StatefulSet have
-fewer and do not count: an upgrade that failed halfway leaves one, and has to be
-repeated. */ -}}
-{{- $pods := list -}}
-{{- range $pod := (lookup "v1" "Pod" $namespace "").items -}}
-{{- if include "codeq.isOurs" (dict "root" $ "object" $pod) -}}
-{{- $pods = append $pods $pod.metadata.name -}}
-{{- end -}}
-{{- end -}}
-{{- if or $pods (gt (int $deployment.spec.replicas) 0) -}}
-{{- $selector := printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s" (index $deployment.metadata.labels "app.kubernetes.io/name") $.Release.Name -}}
-{{- fail (printf "the server of this release still runs. Stop it first, so that no two servers have the store open: kubectl scale deployment %s --namespace %s --replicas=0 && kubectl wait pod --for=delete --namespace %s --selector %s --timeout=2m. %s" $name $namespace $namespace $selector $guide) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-
-{{- $used := include "codeq.claimName" . -}}
-{{- $made := empty .Values.persistence.pebble.existingClaim | ternary $used "" -}}
-{{- range $claim := (lookup "v1" "PersistentVolumeClaim" $namespace "").items -}}
-{{- $name := $claim.metadata.name -}}
-{{- if include "codeq.isOurs" (dict "root" $ "object" $claim) -}}
-{{- if and (hasSuffix "-pebble" $name) (ne $name $used) -}}
-{{- $with := "replicaCount=1 and persistence.pebble.enabled=true" -}}
-{{- if ne $name (printf "%s-pebble" $fullname) -}}{{- $with = printf "%s and persistence.pebble.existingClaim=%s" $with $name -}}{{- end -}}
-{{- fail (printf "the claim %s has the tasks of this release, and with these values nothing uses it. To go on with them, run a single node with it: %s. To start without them, delete the claim. %s" $name $with $guide) -}}
-{{- end -}}
-{{- $policy := index ($claim.metadata.annotations | default dict) "helm.sh/resource-policy" | toString -}}
-{{- if and $.Release.IsUpgrade (ne $name $made) (ne $policy "keep") -}}
-{{- fail (printf "Helm would delete the claim %s, and the data on it, because the release does not have it any more. Tell it not to: kubectl annotate pvc %s --namespace %s helm.sh/resource-policy=keep. %s" $name $name $namespace $guide) -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

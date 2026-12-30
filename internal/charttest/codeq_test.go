@@ -21,8 +21,7 @@ const (
 	workerToken   = "worker"
 	command       = "RENDER"
 
-	// The settings of the two tokens, which the tests give to the old chart as
-	// variables and to the new one as values.
+	// The settings of the two tokens, which the tests give to the chart as values.
 	producerAuth = `{"token":"producer","subject":"producer","raw":{"role":"ADMIN","tenantId":"acme"}}`
 	workerAuth   = `{"token":"worker","subject":"worker","raw":{"tenantId":"acme"},"eventTypes":["*"],"scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"]}`
 
@@ -31,31 +30,18 @@ const (
 	// That is longer than a lease: a task comes again when the answer to its claim got lost.
 	acknowledgedWithin = time.Minute
 	finishedWithin     = 3 * time.Minute
-
-	// pausedAtMost bounds how long a worker may go without a task while there are
-	// some. A node that stops hands its shards over within a second, and an election
-	// takes a few.
-	pausedAtMost = 30 * time.Second
 )
 
 // codeq is a client of a server, or of whichever one a Service picks: a
 // producer and a worker of one tenant.
 type codeq struct {
-	url     string
-	http    http.Client
-	pod     string // the name of the server, unless a Service picks one
-	command string // of its tasks, and so the queue
+	url  string
+	http http.Client
+	pod  string // the name of the server, unless a Service picks one
 }
 
 func newCodeQ(address string) *codeq {
-	return &codeq{url: "http://" + address, http: http.Client{Timeout: 10 * time.Second}, command: command}
-}
-
-// queue returns a client of the same server for the tasks with another command.
-func (c *codeq) queue(command string) *codeq {
-	other := *c
-	other.command = command
-	return &other
+	return &codeq{url: "http://" + address, http: http.Client{Timeout: 10 * time.Second}}
 }
 
 // connectingAgain returns a client of the same Service that opens a connection for
@@ -105,7 +91,7 @@ func (c *codeq) create(key string) (id string, failures []error, err error) {
 	}
 	acknowledged := wait.Poll(acknowledgedWithin, func() bool {
 		err := c.call(http.MethodPost, "/v1/codeq/tasks", producerToken,
-			map[string]any{"command": c.command, "payload": map[string]string{"key": key}, "idempotencyKey": key}, &task)
+			map[string]any{"command": command, "payload": map[string]string{"key": key}, "idempotencyKey": key}, &task)
 		if err != nil {
 			failures = append(failures, err)
 		}
@@ -227,7 +213,7 @@ func (c *codeq) finishOne() (id string, err error) {
 		ID string `json:"id"`
 	}
 	if err := c.call(http.MethodPost, "/v1/codeq/tasks/claim", workerToken,
-		map[string]any{"commands": []string{c.command}, "leaseSeconds": 60}, &task); err != nil || task.ID == "" {
+		map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); err != nil || task.ID == "" {
 		return "", err
 	}
 	// The server can have a result whose answer got lost, and then nobody gets the task
@@ -240,70 +226,6 @@ func (c *codeq) finishOne() (id string, err error) {
 		return "", err
 	}
 	return task.ID, nil
-}
-
-// worker is a worker that goes on until finish is called.
-type worker struct {
-	stop    chan struct{}
-	stopped chan struct{}
-	// finished counts its tasks, and pause is the longest time that it took to the next
-	// one.
-	finished int
-	pause    time.Duration
-}
-
-// startWorker claims and finishes tasks, one after the other.
-func (c *codeq) startWorker() *worker {
-	w := &worker{stop: make(chan struct{}), stopped: make(chan struct{})}
-	go func() {
-		defer close(w.stopped)
-		pace := time.NewTicker(20 * time.Millisecond)
-		defer pace.Stop()
-		for last := time.Now(); ; {
-			// No task and no answer are the same to a worker: it asks again.
-			if id, _ := c.finishOne(); id != "" {
-				w.finished++
-				w.pause, last = max(w.pause, time.Since(last)), time.Now()
-			}
-			select {
-			case <-w.stop:
-				return
-			case <-pace.C:
-			}
-		}
-	}()
-	return w
-}
-
-// finish stops the worker and requires that it went on all the time.
-func (w *worker) finish(t *testing.T) {
-	t.Helper()
-	close(w.stop)
-	<-w.stopped
-	t.Logf("a worker has finished %d tasks, with a pause of %s at most", w.finished, w.pause.Round(time.Millisecond))
-	if w.finished == 0 || w.pause > pausedAtMost {
-		t.Errorf("a worker has finished %d tasks and waited %s for one of them, want some and %s at most", w.finished, w.pause, pausedAtMost)
-	}
-}
-
-// expectVersion waits until the server reports a release, and a cluster that is at the
-// highest version which that release knows. A cluster gets there within seconds, once
-// all its nodes run the release.
-func (c *codeq) expectVersion(t *testing.T, version string) {
-	t.Helper()
-	var reported struct {
-		Version string `json:"version"`
-		Highest int    `json:"maxClusterVersion"`
-		Cluster int    `json:"clusterVersion"`
-	}
-	var err error
-	if !wait.Poll(readyTimeout, func() bool {
-		err = c.call(http.MethodGet, "/version", "", nil, &reported)
-		return err == nil && reported.Version == version && reported.Cluster == reported.Highest
-	}) {
-		t.Fatalf("%s reports %+v, %v; want the version %s and a cluster at its highest version", c.pod, reported, err, version)
-	}
-	t.Logf("%s runs %s in a cluster at version %d", c.pod, version, reported.Cluster)
 }
 
 // state returns the state in which the server has a task.

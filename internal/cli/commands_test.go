@@ -202,34 +202,6 @@ func TestCommandsRequireAToken(t *testing.T) {
 	}
 }
 
-// The Redis-era surface is gone, not kept as commands and flags that do
-// nothing: using it is an error, so a script that still does is noticed.
-func TestTheRedisEraCommandAndFlagAreGone(t *testing.T) {
-	root, _ := newRootCmd()
-	for _, cmd := range root.Commands() {
-		if cmd.Name() == "migrate-shards" {
-			t.Error("the migrate-shards command still exists")
-		}
-		if cmd.Name() == "install" && cmd.Flags().Lookup("redis-addr") != nil {
-			t.Error("codeq install still accepts --redis-addr")
-		}
-	}
-	if err := run(t, "migrate-shards"); err == nil {
-		t.Error("codeq migrate-shards must fail: the command was removed")
-	}
-	outDir := filepath.Join(t.TempDir(), "bundle")
-	if err := run(t, "install", "--no-prompt", "--output-dir", outDir, "--redis-addr", "localhost:6379"); err == nil {
-		t.Error("codeq install --redis-addr must fail: the flag was removed")
-	}
-	if _, err := os.Stat(outDir); !os.IsNotExist(err) {
-		t.Errorf("a refused install wrote %s (stat error: %v)", outDir, err)
-	}
-	// The same command without the flag works, so the flag is what failed.
-	if err := run(t, "install", "--no-prompt", "--output-dir", outDir); err != nil {
-		t.Errorf("codeq install without the removed flag: %v", err)
-	}
-}
-
 // The shell completes the values of a flag that takes only a few, and a file for the others.
 func TestCompletion(t *testing.T) {
 	withoutSettings(t)
@@ -286,5 +258,57 @@ func TestConfigRoundTripIsPrivateToTheUser(t *testing.T) {
 	}
 	if _, _, err := loadConfig(); err == nil {
 		t.Error("a corrupt config file must be an error, not an empty config")
+	}
+}
+
+// A profile keeps the tokens that codeq auth set gives it. codeq auth show prints a part of
+// each, and codeq auth clear takes them away.
+func TestAProfileKeepsItsTokens(t *testing.T) {
+	withoutSettings(t)
+	shown := func() shownProfile {
+		t.Helper()
+		done := shell{}.codeq(t, "auth show -o json")
+		var p shownProfile
+		if err := json.Unmarshal([]byte(done.stdout), &p); done.status != 0 || err != nil {
+			t.Fatalf("codeq auth show printed %+v (%v)", done, err)
+		}
+		return p
+	}
+	if done := (shell{}).codeq(t, "auth set"); done.status != 1 || !strings.Contains(done.stderr, "provide --producer-token and/or --worker-token (or --admin)") {
+		t.Errorf("codeq auth set without a token: %+v", done)
+	}
+	for _, step := range []struct {
+		command, said string
+		want          shownProfile
+	}{
+		{"auth set --admin", "[OK] Credentials updated for 'default'\n", shownProfile{Admin: true}},
+		{
+			"auth set --producer-token a-token-of-a-producer", "[OK] Credentials updated for 'default'\n",
+			shownProfile{ProducerToken: "a-to...ucer", WorkerToken: "a-to...ucer", Admin: true},
+		},
+		{
+			"auth set --worker-token a-token-of-a-worker", "[OK] Credentials updated for 'default'\n",
+			shownProfile{ProducerToken: "a-to...ucer", WorkerToken: "a-to...rker", Admin: true},
+		},
+		{"auth clear --worker", "[OK] Tokens cleared for 'default'\n", shownProfile{ProducerToken: "a-to...ucer", Admin: true}},
+		{"auth clear", "[OK] Tokens cleared for 'default'\n", shownProfile{Admin: true}},
+	} {
+		if done := (shell{}).codeq(t, step.command); done.status != 0 || done.stdout != step.said {
+			t.Fatalf("codeq %s: %+v", step.command, done)
+		}
+		step.want.Profile = "default"
+		if got := shown(); got != step.want {
+			t.Errorf("after codeq %s the profile is\n%+v\nwant\n%+v", step.command, got, step.want)
+		}
+	}
+	// As lines, with the token that the commands use.
+	if done := (shell{}).codeq(t, "auth set --producer-token a-token-of-a-producer --profile other"); done.status != 0 {
+		t.Fatal(done)
+	}
+	lines := shell{}.codeq(t, "auth show")
+	for _, line := range []string{"codeq Profile: other\n", "• Base URL: <unset>\n", "• Token:    a-to...ucer\n", "• Admin:    false\n"} {
+		if !strings.Contains(lines.stdout, line) {
+			t.Errorf("codeq auth show printed\n%swithout %q", lines.stdout, line)
+		}
 	}
 }

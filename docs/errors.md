@@ -175,7 +175,7 @@ the `Hello`, or the node leads no shard, the status has the same `Refusal` in it
 | `PERMISSION_DENIED` | `forbidden`, `route_not_allowed` | The token is valid and does not allow the stream. The text says what is missing. Another token of the same kind does not help |
 | `INVALID_ARGUMENT` | `invalid_request` | The `worker_id` is not a name that the server takes |
 | `FAILED_PRECONDITION` | `invalid_request` | The first message was not `Hello` |
-| `UNIMPLEMENTED` | none | The server has no stream of this name. The client is from before v0.9.0, or the server is ([what to change](streams.md#from-the-names-before-v090)). Trying again does not help |
+| `UNIMPLEMENTED` | none | The server has no stream of this name. Trying again does not help |
 | `UNAVAILABLE` | `not_leader` | The node leads no shard. The `ServerError` before the end says where the leader is ([in a cluster](streams.md#in-a-cluster)) |
 | `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
 | `DEADLINE_EXCEEDED` | none | `Hello` did not come within 10 seconds. The same one can succeed on another stream |

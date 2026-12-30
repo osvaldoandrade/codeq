@@ -133,7 +133,6 @@ func TestInstallerInstallsWhatItChecked(t *testing.T) {
 		"of a tag":           func(*sandbox) {},
 		"of the latest":      func(box *sandbox) { delete(box.env, "CODEQ_INSTALL_REF") },
 		"in binary mode":     func(box *sandbox) { box.env["CODEQ_INSTALL_MODE"] = "binary" },
-		"listed in dist":     func(box *sandbox) { box.write(releaseWeb+sumsFile, sum+"  dist/"+linuxBinary+"\n") },
 		"listed as a binary": func(box *sandbox) { box.write(releaseWeb+sumsFile, sum+" *"+linuxBinary+"\n") },
 		"with wget":          func(box *sandbox) { box.remove("bin/curl"); box.standIn("wget", "wget") },
 		"without mktemp":     func(box *sandbox) { box.remove("bin/mktemp") },
@@ -222,7 +221,7 @@ func TestInstallerRefusesWhatItCannotCheck(t *testing.T) {
 			[]string{"does not list " + linuxBinary},
 		},
 		"two checksums": {
-			func(box *sandbox) { box.write(sums, line+sumOf("other")+"  dist/"+linuxBinary+"\n") },
+			func(box *sandbox) { box.write(sums, line+sumOf("other")+"  "+linuxBinary+"\n") },
 			[]string{malformed, "it lists " + linuxBinary + " twice"},
 		},
 		"no program to download with": {

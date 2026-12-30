@@ -52,7 +52,6 @@ func mutual(name string) TLSListenerConfig {
 }
 
 func TestTLSFromYAMLAndEnvironment(t *testing.T) {
-	cleanEnvironment(t)
 	path := writeConfig(t, `
 tls:
   default:
@@ -186,7 +185,6 @@ func yamlKeys(group any) []string {
 
 // Without the group every listener speaks plaintext, as before it existed.
 func TestPlaintextIsTheDefault(t *testing.T) {
-	cleanEnvironment(t)
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +282,7 @@ func member(url string) RaftConfig {
 }
 
 // A Raft port without TLS that other machines can reach stops the start,
-// unless the configuration says that it is meant. v0.8.0 warned about it.
+// unless the configuration says that it is meant.
 func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
 	const refused = "raft.allowInsecure"
 	node := func(addr string) RaftConfig { return RaftConfig{Enabled: true, SelfID: "node-1", BindAddr: addr} }

@@ -422,11 +422,11 @@ func TestAStrangeGreeting(t *testing.T) {
 	})
 }
 
-// A server before v0.9.0 has no such stream, and says so at once.
+// A service that has no such stream says so at once.
 func TestAServerWithoutTheStream(t *testing.T) {
 	onStage(t, 1, 1, func(st *stage) {
 		go func() { st.Next().End(codes.Unimplemented) }()
-		if _, err := st.Produce(st.t.Context(), CreateRequest{Command: "WORK"}); err == nil || !strings.Contains(err.Error(), "10.0.0.1:9091 is not the producer stream of a codeQ server of v0.9.0 or later") {
+		if _, err := st.Produce(st.t.Context(), CreateRequest{Command: "WORK"}); err == nil || !strings.Contains(err.Error(), "10.0.0.1:9091 is not the producer stream of a codeQ server") {
 			t.Errorf("Produce returned %v", err)
 		}
 	})

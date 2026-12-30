@@ -182,19 +182,16 @@ spec:
                     {{- include "codeq.selectorLabels" . | nindent 20 }}
       {{- end }}
   {{- if include "codeq.clustered" . }}
-  # Kubernetes makes a claim of each for every pod, called <name>-<pod>, and
-  # keeps it when the pod, the StatefulSet or the release is deleted. It accepts
-  # no change to this list in a live release, so a cluster that got a volume for
-  # artifacts keeps it, though the server does not use it any more.
+  # Kubernetes makes a claim for every pod, called pebble-<pod>, and keeps it when
+  # the pod, the StatefulSet or the release is deleted. It accepts no change to this
+  # list in a live release.
   volumeClaimTemplates:
-    {{- range $volume := list "pebble" "artifacts" }}
-    {{- with index $.Values.persistence $volume }}
+    {{- with .Values.persistence.pebble }}
     {{- if .enabled }}
     - metadata:
-        name: {{ $volume }}
+        name: pebble
       spec:
         {{- include "codeq.claimSpec" . | nindent 8 }}
-    {{- end }}
     {{- end }}
     {{- end }}
   {{- end }}

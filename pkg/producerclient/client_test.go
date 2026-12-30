@@ -70,6 +70,6 @@ func TestAWrongAddress(t *testing.T) {
 	onStage(t, 1, 1, func(st *stage) {
 		go func() { st.Next().End(codes.Unimplemented) }()
 		_, err := st.Produce(st.t.Context(), CreateRequest{Command: "WORK"})
-		expectWrong(st.t, err, "Addr", "10.0.0.1:9091 is not the producer stream of a codeQ server of v0.9.0 or later: ended by the test")
+		expectWrong(st.t, err, "Addr", "10.0.0.1:9091 is not the producer stream of a codeQ server: ended by the test")
 	})
 }

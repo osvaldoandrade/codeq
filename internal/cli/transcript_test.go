@@ -138,16 +138,13 @@ const ofALaterRelease = `,"moonPhase":"full"`
 func named(text string) string { return strings.ReplaceAll(text, "{id}", "a-new-id") }
 
 // fits returns what is wrong with a request and with its answer by the OpenAPI document. A
-// request that the server refuses need not be right, an answer that is no JSON is not one of
-// codeQ, and a server that does not know the route has another document.
+// request that the server refuses need not be right, and an answer that is no JSON is not
+// one of codeQ.
 func fits(document *openapi.Document, request, answer string) error {
 	method, path, query, body := parts(named(request))
 	o := document.Find(method, path)
 	if o == nil {
 		return fmt.Errorf("the document has no %s %s", method, path)
-	}
-	if strings.Contains(answer, "no such route") {
-		return nil
 	}
 	first, said, _ := strings.Cut(answer, " ")
 	said = strings.Replace(said, ofALaterRelease, "", 1)
@@ -225,7 +222,7 @@ func TestEveryRouteHasACommand(t *testing.T) {
 		delete(unknown, o.ID)
 		names, called := sent[o.ID]
 		switch _, without := withoutCommand[o.ID]; {
-		case o.Deprecated || without && !called:
+		case without && !called:
 			continue
 		case without:
 			t.Errorf("a command calls %s: take it out of withoutCommand", o.ID)
@@ -266,7 +263,10 @@ func namesOf(o *openapi.Operation) []string {
 // elsewhere are the commands that need no server, or a real one, and the test that they
 // have.
 var elsewhere = []string{
-	"codeq install", // install_test.go
+	"codeq install",                  // install_test.go
+	"codeq init", "codeq auth login", // login_test.go
+	"codeq auth set", "codeq auth show", "codeq auth clear", // TestAProfileKeepsItsTokens
+	"codeq worker start", // worker_test.go
 }
 
 // below returns the commands below cmd, each group before the commands in it.
@@ -285,10 +285,8 @@ func leaves(cmd *cobra.Command) []*cobra.Command {
 
 func TestEveryCommandHasATest(t *testing.T) {
 	var tested []string
-	for _, file := range []string{transcripts, recordings} {
-		for _, b := range readBlocks(t, file) {
-			tested = append(tested, b.command+" ")
-		}
+	for _, b := range readBlocks(t, transcripts) {
+		tested = append(tested, b.command+" ")
 	}
 	root, _ := newRootCmd()
 	for _, cmd := range leaves(root) {
@@ -297,7 +295,7 @@ func TestEveryCommandHasATest(t *testing.T) {
 			found, _, err := root.Find(args)
 			return err == nil && found == cmd
 		}) {
-			t.Errorf("no block of %s or %s runs %s", transcripts, recordings, cmd.CommandPath())
+			t.Errorf("no block of %s runs %s", transcripts, cmd.CommandPath())
 		}
 	}
 }

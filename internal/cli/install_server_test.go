@@ -74,15 +74,12 @@ func expectServer(t *testing.T, env map[string]string, want map[string]any) {
 	if got["workerStreamAddr"] != ":9091" || got["producerStreamAddr"] != ":9092" {
 		t.Errorf("the server takes workers on %q and producers on %q, want :9091 and :9092", got["workerStreamAddr"], got["producerStreamAddr"])
 	}
-	// What codeQ installs has no setting that the operator should delete.
+	// What codeQ installs has no setting that would keep the default of Raft from an
+	// operator who adds Raft.
 	cfg, err := config.LoadConfigOptional(os.Getenv("CODEQ_CONFIG_PATH"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old := cfg.Deprecations(); len(old) != 0 {
-		t.Errorf("the bundle has deprecated settings: %+v", old)
-	}
-	// Nor one that would keep the default of Raft from an operator who adds Raft.
 	cfg.Raft.Enabled = true
 	if storage, err := cfg.Pebble(); err != nil || !storage.FsyncOnCommit {
 		t.Errorf("with Raft the bundle runs with fsyncOnCommit %t, %v; want true", storage.FsyncOnCommit, err)

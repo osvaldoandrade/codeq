@@ -113,7 +113,7 @@ type change struct {
 // before returns the version that the server has of a resource, and 0 when there is none.
 func (c *conn) before(r *resource) (int64, error) {
 	err := r.get(c.within(answerIn))
-	if errors.Is(err, domain.ErrNotFound) && !noSuchRoute(err) {
+	if errors.Is(err, domain.ErrNotFound) {
 		return 0, nil
 	}
 	if err != nil {

@@ -89,14 +89,9 @@ func encoded(body any) []byte {
 
 func (t *overHTTP) claim(ctx context.Context) ([]*holding, error) {
 	if t.many != nil {
-		began := time.Now()
 		var batch struct{ Tasks []*domain.Task }
 		_, err := t.ask(ctx, "/claim/batch", t.many, &batch)
-		if len(batch.Tasks) > 0 || err != nil || ctx.Err() != nil || time.Since(began) > soon {
-			return t.taken(batch.Tasks), err
-		}
-		// A server before v0.8.0 does not wait for a batch, but it does for one task. The
-		// next claim is for a batch again.
+		return t.taken(batch.Tasks), err
 	}
 	task := &domain.Task{}
 	if came, err := t.ask(ctx, "/claim", t.one, task); !came || err != nil {
@@ -139,8 +134,8 @@ func claimedAt(t *domain.Task) time.Time {
 	return t.UpdatedAt
 }
 
-// checkName warns when the server has the worker under another name: it is older than
-// v0.8.0, or the token allows no name.
+// checkName warns when the server has the worker under another name, because the token
+// allows no name.
 func (t *overHTTP) checkName(holder string) {
 	if holder != t.workerID {
 		t.unnamed.Do(func() {
