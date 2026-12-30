@@ -279,8 +279,8 @@ func TestNodesThatNameEachOther(t *testing.T) {
 	})
 }
 
-// A server before v0.9.0 does not have this stream, and another one could be behind the
-// address. This passes when the server is replaced, and the log says what is wrong.
+// Another service could be behind the address, which does not have this stream. This
+// passes when a codeQ server takes its place, and the log says what is wrong.
 func TestAServerWithoutThisStream(t *testing.T) {
 	onStage(t, 1, func(st *stage) {
 		n := st.node(1)
@@ -288,7 +288,7 @@ func TestAServerWithoutThisStream(t *testing.T) {
 		n.Start(func(*grpc.Server) {})
 		w := st.run(Config{}, done)
 		after(time.Minute)
-		if w.logged("v0.9.0 or later") != 1 {
+		if w.logged("is not the worker stream of a codeQ server") != 1 {
 			t.Errorf("the log does not say once what is wrong: %s", &w.log)
 		}
 		n.Stop()

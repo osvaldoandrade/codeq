@@ -409,9 +409,6 @@ nack: `defer` answers `requeued` instead of `deferred`, and a task that is
 dead-lettered this way (`dlq`) has the error `MAX_DEFERRALS`. A deferral never
 moves `expiresAt`.
 
-A server older than v0.6.0 answers `404` on `/defer` without the error code
-`task_not_found`. A client that has to work with both falls back to `nack`.
-
 #### The delay that the server chooses
 
 After an expired lease, and after a `nack` with `"backoff": true`, the server

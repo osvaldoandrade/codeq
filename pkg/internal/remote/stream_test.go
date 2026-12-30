@@ -369,7 +369,7 @@ func TestAClientThatIsRefused(t *testing.T) {
 		"a token":   {func(s *side) { s.End(codes.Unauthenticated) }, domain.ErrUnauthorized, "unauthorized: 10.0.0.1:9091: ended by the test"},
 		"no right":  {func(s *side) { s.End(codes.PermissionDenied) }, domain.ErrForbidden, "forbidden: 10.0.0.1:9091: ended by the test"},
 		"another service": {
-			func(s *side) { s.End(codes.Unimplemented) }, nil, "10.0.0.1:9091 is not the producer stream of a codeQ server of v0.9.0 or later: ended by the test",
+			func(s *side) { s.End(codes.Unimplemented) }, nil, "10.0.0.1:9091 is not the producer stream of a codeQ server: ended by the test",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
