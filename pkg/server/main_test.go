@@ -152,7 +152,6 @@ workerAuthConfig: '"worker-SECRET"'
 func TestValidateReportsEveryErrorAndExitsWithOne(t *testing.T) {
 	file := writeFile(t, `
 prot: 8080
-cluster: {enabled: true}
 logLevel: verbose
 persistenceConfig: {path: /data, fsyncOnComit: true}
 producerAuthProvider: jwsk
@@ -173,8 +172,7 @@ raft: {enabled: true, selfId: a, bindAddr: "127.0.0.1:7000", heartbeatMS: 250}
 	}
 	want := []string{
 		`line 2: unknown key "prot"`,
-		`configuration key "cluster" was removed in v0.6.0`,
-		"line 7: not valid JSON",
+		"line 6: not valid JSON",
 		"environment variable PRODUCER_AUTH_CONFIG: not valid JSON",
 		`environment variable MEMORY_LIMIT_BYTES: "2Gi" is not a whole number`,
 		`logLevel "verbose" is not debug, info, warn or error`,
@@ -235,39 +233,6 @@ func TestAServerNeedsAnIdentityProvider(t *testing.T) {
 	}
 }
 
-// withProducerAsWorker returns the environments of a server that has
-// allowProducerAsWorker, which v0.7.0 removed, set to value: in its file, and as
-// a variable. The file also holds more. The key is what a message calls it.
-func withProducerAsWorker(t *testing.T, value, more string) map[string]map[string]string {
-	t.Helper()
-	file := "defaultLeaseSeconds: 77\n" + identity + more
-	return map[string]map[string]string{
-		`configuration key "allowProducerAsWorker"`:       {"CODEQ_CONFIG_PATH": writeFile(t, file+"allowProducerAsWorker: "+value+"\n")},
-		`environment variable "ALLOW_PRODUCER_AS_WORKER"`: {"CODEQ_CONFIG_PATH": writeFile(t, file), "ALLOW_PRODUCER_AS_WORKER": value},
-	}
-}
-
-// A deprecated setting gives one line on the standard error and changes neither
-// the output nor the exit status.
-func TestValidateNamesTheDeprecatedSettings(t *testing.T) {
-	for place, env := range withProducerAsWorker(t, "false", "") {
-		stdout, stderr, status := run(t, env, "--validate")
-		if status != 0 || settings(t, stdout)["defaultLeaseSeconds"] != 77 {
-			t.Errorf("%s: exit status %d, output:\n%s\nwant 0 and the configuration", place, status, stdout)
-		}
-		if want := "[WARN] " + place + " was removed in v0.7.0: "; !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
-			t.Errorf("%s: standard error:\n%s\nwant one line that begins %q", place, stderr, want)
-		}
-	}
-	for place, env := range withProducerAsWorker(t, "false", "logLevel: verbose\n") {
-		stdout, stderr, status := run(t, env, "--validate")
-		lines := strings.Split(stderr, "\n")
-		if status != 1 || stdout != "" || len(lines) != 3 || !strings.HasPrefix(lines[0], "[WARN] "+place) || !strings.HasPrefix(lines[1], "[ERROR] logLevel ") {
-			t.Errorf("%s and an error: exit status %d, output %q, standard error:\n%s\nwant 1, the warning and the error", place, status, stdout, stderr)
-		}
-	}
-}
-
 // A rate limit without one of its numbers limits nothing. That is no error, and
 // the check says so.
 func TestValidateNamesARateLimitThatLimitsNothing(t *testing.T) {
@@ -283,40 +248,9 @@ func TestValidateNamesARateLimitThatLimitsNothing(t *testing.T) {
 	}
 }
 
-// With the setting on the server would do less than the configuration says, so
-// neither the check nor the start goes on.
-func TestAllowProducerAsWorkerStopsTheStartWhenItIsOn(t *testing.T) {
-	for place, env := range withProducerAsWorker(t, "true", "") {
-		refusal := "[ERROR] " + place + " was removed in v0.7.0: "
-		for want, args := range map[string][]string{refusal: {"--validate"}, "[ERROR] invalid configuration:\n" + refusal: nil} {
-			stdout, stderr, status := run(t, env, args...)
-			if status != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || !strings.Contains(stderr, "worker scopes") || strings.Contains(stderr, "[WARN]") {
-				t.Errorf("%s, %q: exit status %d, output %q, standard error:\n%s\nwant 1 and %q", place, args, status, stdout, stderr, want)
-			}
-		}
-	}
-}
-
-// The settings of the worker subscriptions are gone, and their defaults are
-// refused like any other value. Whoever checks the configuration before an upgrade
-// reads of every one that is to go.
-func TestTheSettingsOfWorkerSubscriptionsStopTheStart(t *testing.T) {
-	const minimum, cleanup = "subscriptionMinIntervalSeconds", "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
-	env := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, identity+minimum+": 5\n"), cleanup: "60"}
-	for first, args := range map[string][]string{"[ERROR] ": {"--validate"}, "[ERROR] invalid configuration:\n[ERROR] ": nil} {
-		stdout, stderr, status := run(t, env, args...)
-		want := first + `configuration key "` + minimum + `" was removed in v0.9.0: `
-		if status != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Contains(stderr, "[WARN]") ||
-			!strings.Contains(stderr, "\n[ERROR] environment variable \""+cleanup+`" was removed in v0.9.0: `) {
-			t.Errorf("%q: exit status %d, output %q, standard error:\n%s\nwant 1 and an error about the key and the variable", args, status, stdout, stderr)
-		}
-	}
-}
-
 // Raft in plaintext on an address that other machines reach stops the start, and
-// the check says so to whoever runs it before an upgrade: v0.8.0 logged
-// codeq_raft_plaintext and went on. The ways out are to say that it is meant, an
-// address on loopback, and certificates.
+// the check says so. The ways out are to say that it is meant, an address on
+// loopback, and certificates.
 func TestPlaintextRaftOffLoopbackStopsTheStart(t *testing.T) {
 	data := filepath.Join(t.TempDir(), "pebble")
 	env := func(more map[string]string) map[string]string {

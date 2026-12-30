@@ -108,10 +108,6 @@ type Config struct {
 	// it listens on.
 	WorkerStreamAdvertiseAddr   string `yaml:"workerStreamAdvertiseAddr"`
 	ProducerStreamAdvertiseAddr string `yaml:"producerStreamAdvertiseAddr"`
-
-	// superfluous are the removed settings that the loader found and ignored,
-	// because they ask for what the server does anyway. Deprecations returns them.
-	superfluous []Deprecation `yaml:"-"`
 }
 
 // RaftConfig enables in-process raft replication on top of the embedded
@@ -217,11 +213,9 @@ type RaftConfig struct {
 // LoadConfigOptional.
 //
 // Nothing the configuration says is dropped without a word. A key that is
-// not a setting, a value of the wrong type, a variable that cannot be read
-// and a setting that a release removed all fail the load, and the error
-// joins every one of them, one per line: UnknownKeyError, FileError,
-// EnvError and RemovedKeyError. A removed setting that the server can ignore,
-// because it asks for what the server does anyway, is one of Deprecations.
+// not a setting, a value of the wrong type and a variable that cannot be read
+// all fail the load, and the error joins every one of them, one per line:
+// UnknownKeyError, FileError and EnvError.
 func LoadConfig(filePath string) (*Config, error) {
 	return loaded(overlay(readFile(filePath)))
 }
@@ -275,8 +269,6 @@ func overlay(f *file, errs []error) (*Config, []error) {
 		f = &file{}
 	}
 	c := f.config()
-	errs = append(errs, c.dropProducerAsWorker(f.AllowProducerAsWorker)...)
-	errs = append(errs, removedVariables()...)
 	errs = append(errs, applyEnvironment(c, os.Getenv)...)
 	if !usable {
 		return nil, errs

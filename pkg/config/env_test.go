@@ -86,7 +86,6 @@ func mustYAML(t *testing.T, cfg *Config) string {
 }
 
 func TestLoadReportsEveryMalformedVariableAtOnce(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("PORT", "http")
 	t.Setenv("TRACING_ENABLED", "enabled")
 	t.Setenv("MEMORY_LIMIT_BYTES", "512Mi")

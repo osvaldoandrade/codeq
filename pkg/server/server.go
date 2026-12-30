@@ -148,8 +148,7 @@ func WithWorkerValidator(v auth.Validator) Option {
 // reads its files again when they change (docs/security/transport.md).
 //
 // Run returns an error when the configuration cannot be loaded or is invalid
-// (it joins everything that is wrong with it, a config.RemovedKeyError for a
-// setting that no longer exists included), when the server cannot be built,
+// (it joins everything that is wrong with it), when the server cannot be built,
 // which includes a certificate that cannot be read, and when the HTTP listener
 // cannot be opened or fails. It also stops, and waits only for the requests in
 // flight, and returns the reason when the node cannot stay in its Raft cluster: its

@@ -25,7 +25,6 @@ func masked(t *testing.T, cfg *Config) (string, map[string]any) {
 }
 
 func TestMaskedYAMLHidesEverySecret(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("WORKER_AUTH_CONFIG", `{"keys":{"api-key-SECRET":{"subject":"w"}}}`)
 	path := writeConfig(t, `
 identityServiceUrl: https://svc:url-SECRET@id.example.com/base
@@ -104,10 +103,8 @@ keyFile: /etc/codeq/tls/tls.key
 }
 
 // The output shows what the server runs with: every setting is in it, with
-// the defaults it was given, the ones of persistenceConfig included. The
-// removed switch, which the loader still reads, is not a setting.
+// the defaults it was given, the ones of persistenceConfig included.
 func TestMaskedYAMLHasEverySetting(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("PERSISTENCE_CONFIG", `{"numShards":4}`)
 	t.Setenv("PORT", "9191")
 	cfg, err := LoadConfigOptional("")
@@ -120,9 +117,7 @@ func TestMaskedYAMLHasEverySetting(t *testing.T) {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	read := settingsOf(reflect.TypeFor[file]())
-	delete(read, keyAllowProducerAsWorker)
-	if want := sortedKeys(read); !slices.Equal(keys, want) {
+	if want := sortedKeys(settingsOf(reflect.TypeFor[file]())); !slices.Equal(keys, want) {
 		t.Errorf("settings = %v\nwant %v", keys, want)
 	}
 	var tree yaml.Node

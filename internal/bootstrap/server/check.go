@@ -41,13 +41,11 @@ func optionsOf(cfg *config.Config, opts []ApplicationOption) (*Application, erro
 }
 
 // errNoIdentity refuses a server that could check no token of a producer, and so
-// could take no task. The last sentence is for whoever upgrades: up to v0.9.0 the
-// same configuration started.
+// could take no task.
 var errNoIdentity = &config.ValueError{
 	Key: "identityServiceUrl",
 	Problem: "is required, or identityJwksUrl with identityIssuer: they say who signs the tokens of producers. " +
-		"To check the tokens in another way, name a provider in producerAuthProvider, such as static. " +
-		"Up to v0.9.0 the default was http://api.codecompany.ai",
+		"To check the tokens in another way, name a provider in producerAuthProvider, such as static",
 }
 
 // checkProducers returns an error when nothing says how to check the tokens of

@@ -72,7 +72,6 @@ func TestLogFormatDecidesTheForm(t *testing.T) {
 }
 
 func TestLogSettingsComeFromTheFileAndTheEnvironment(t *testing.T) {
-	cleanEnvironment(t)
 	path := writeConfig(t, "logLevel: debug\nlogFormat: text\n")
 	cfg, err := LoadConfig(path)
 	if err != nil || cfg.LogLevel != "debug" || cfg.LogFormat != "text" {

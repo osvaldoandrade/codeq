@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,8 +15,86 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// writeConfig writes body as a configuration file and returns its path.
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "codeq.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+// errorsOf returns every error of type E joined in err, in order.
+func errorsOf[E error](err error) []E {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		var all []E
+		for _, inner := range joined.Unwrap() {
+			all = append(all, errorsOf[E](inner)...)
+		}
+		return all
+	}
+	var found E
+	if errors.As(err, &found) {
+		return []E{found}
+	}
+	return nil
+}
+
+// invalidKeys returns the settings Validate refuses in cfg.
+func invalidKeys(cfg *Config) []string {
+	var keys []string
+	for _, invalid := range errorsOf[*ValueError](cfg.Validate()) {
+		keys = append(keys, invalid.Key)
+	}
+	return keys
+}
+
+// loaders are the two ways a configuration file is loaded.
+var loaders = map[string]func(string) (*Config, error){
+	"LoadConfig":         LoadConfig,
+	"LoadConfigOptional": LoadConfigOptional,
+}
+
+func TestLoadAcceptsACleanConfiguration(t *testing.T) {
+	documents := map[string]string{
+		"typical": `
+port: 8080
+env: dev
+persistenceProvider: pebble
+raft:
+  enabled: true
+  selfId: node-1
+  bindAddr: 10.0.0.1:7000
+  peers:
+    node-1: 10.0.0.1:7000
+rateLimit:
+  producer:
+    requestsPerMinute: 1000
+storage:
+  admissionMaxUsedFraction: 0.9
+`,
+		"empty file":   "",
+		"comment only": "# nothing set\n",
+		"separators":   "---\nport: 8080\n---\n",
+	}
+	for name, document := range documents {
+		for loaderName, load := range loaders {
+			t.Run(name+"/"+loaderName, func(t *testing.T) {
+				cfg, err := load(writeConfig(t, document))
+				if err != nil || cfg == nil {
+					t.Fatalf("clean configuration refused: %v", err)
+				}
+			})
+		}
+	}
+	if cfg, err := LoadConfigOptional(""); err != nil || cfg == nil {
+		t.Fatalf("no file and a clean environment refused: %v", err)
+	}
+}
+
 func TestLoadRefusesAnUnknownKey(t *testing.T) {
-	cleanEnvironment(t)
 	documents := map[string]struct {
 		document string
 		key      string
@@ -76,7 +156,6 @@ rateLimit:
 // An operator fixes a file once: whatever is wrong with it and with the
 // environment is in one error, one line each.
 func TestLoadReportsEveryMistakeAtOnce(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("PORT", "80a80")
 	t.Setenv("RAFT_ENABLED", "on")
 	path := writeConfig(t, `
@@ -86,7 +165,6 @@ raft:
   selfID: a
   bootstrap: maybe
 persistenceConfig: 5
-redisAddr: localhost:6379
 ---
 port: 9090
 `)
@@ -94,11 +172,10 @@ port: 9090
 	want := []string{
 		path + `: line 2: unknown key "prot"`,
 		path + `: line 5: unknown key "raft.selfID"`,
-		`configuration key "redisAddr" was removed in v0.6.0`,
 		path + ": line 3: cannot unmarshal !!str `soon` into int",
 		path + ": line 6: cannot unmarshal !!str `maybe` into bool",
 		path + ": line 7: want a mapping, or a string that holds JSON",
-		path + ": line 10: a second YAML document; the configuration is one document",
+		path + ": line 9: a second YAML document; the configuration is one document",
 		`environment variable PORT: "80a80" is not a whole number`,
 		`environment variable RAFT_ENABLED: "on" is not a boolean`,
 	}
@@ -114,7 +191,6 @@ port: 9090
 }
 
 func TestLoadReportsWhatIsWrongWithTheFile(t *testing.T) {
-	cleanEnvironment(t)
 	for name, c := range map[string]struct{ document, problem string }{
 		"broken syntax":     {"port: 8080\n  bad: indentation\n", "line 2: "},
 		"a tab":             {"raft:\n\tenabled: true\n", "line 2: "},
@@ -184,7 +260,6 @@ func sameJSON(t *testing.T, got json.RawMessage, want string) bool {
 }
 
 func TestABlockIsAMappingOrAStringOfJSON(t *testing.T) {
-	cleanEnvironment(t)
 	const want = `{"path":"/data","numShards":4,"scopes":["a","b"],"raw":{"role":"ADMIN"}}`
 	forms := map[string]string{
 		"mapping":        "\n  path: /data\n  numShards: 4\n  scopes: [a, b]\n  raw:\n    role: ADMIN\n",
@@ -219,7 +294,6 @@ func TestABlockIsAMappingOrAStringOfJSON(t *testing.T) {
 }
 
 func TestAnEmptyBlockIsNotSet(t *testing.T) {
-	cleanEnvironment(t)
 	for name, form := range map[string]string{"null": "", "empty string": ` ""`, "blank string": ` "  "`} {
 		cfg, err := LoadConfig(writeConfig(t, "persistenceConfig:"+form+"\nworkerAuthConfig:"+form+"\n"))
 		if err != nil {
@@ -237,7 +311,6 @@ func TestAnEmptyBlockIsNotSet(t *testing.T) {
 // YAML gives a meaning to words that are only text to a provider. A token
 // must arrive as it is written, whatever it looks like.
 func TestABlockKeepsDatesAndKeysAsTheyAreWritten(t *testing.T) {
-	cleanEnvironment(t)
 	cfg, err := LoadConfig(writeConfig(t, `
 workerAuthConfig:
   token: 2026-01-02
@@ -260,7 +333,6 @@ workerAuthConfig:
 }
 
 func TestABlockInAnotherFormIsRefused(t *testing.T) {
-	cleanEnvironment(t)
 	const secret = "hunter2"
 	for name, form := range map[string]string{
 		"a list":            " [" + secret + "]",
@@ -290,7 +362,6 @@ func TestABlockInAnotherFormIsRefused(t *testing.T) {
 // PERSISTENCE_CONFIG replaces the block of the file as a whole, as it always
 // did, and so do the two of the auth providers.
 func TestTheVariableOfABlockWinsOverTheFile(t *testing.T) {
-	cleanEnvironment(t)
 	for key, block := range blocks {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(block.variable, `{"path":"/from/env"}`)

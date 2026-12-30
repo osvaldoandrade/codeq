@@ -7,7 +7,6 @@ import (
 )
 
 func TestTheEnvironmentIsSetByCODEQ_ENV(t *testing.T) {
-	cleanEnvironment(t)
 	file := writeConfig(t, "env: dev\n")
 	for name, c := range map[string]struct {
 		variables map[string]string
@@ -75,7 +74,6 @@ func TestTheKeySetIsRequiredByTheProviderOfEachRole(t *testing.T) {
 		"static for producers only": {map[string]string{"PRODUCER_AUTH_PROVIDER": "static", "PRODUCER_AUTH_CONFIG": token}, []string{"workerJwksUrl", "workerIssuer"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cleanEnvironment(t)
 			t.Setenv("CODEQ_ENV", "prod")
 			t.Setenv("WEBHOOK_HMAC_SECRET", "s")
 			for variable, value := range c.variables {
@@ -99,7 +97,6 @@ func TestTheKeySetIsRequiredByTheProviderOfEachRole(t *testing.T) {
 // Who signs the tokens of producers is up to the configuration: the loader makes
 // nothing up, and names no provider for a role that has none.
 func TestNoIdentityServiceIsBuiltIn(t *testing.T) {
-	cleanEnvironment(t)
 	t.Setenv("IDENTITY_AUDIENCE", "codeq-producer")
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
@@ -138,7 +135,6 @@ func TestTheProducerKeySetIsRequiredByTheProviderToo(t *testing.T) {
 // Naming the jwks provider and leaving its configuration to the settings of
 // the role used to hand it an empty document.
 func TestTheSettingsOfARoleConfigureANamedJWKSProvider(t *testing.T) {
-	cleanEnvironment(t)
 	for _, named := range []string{"", "jwks"} {
 		t.Setenv("WORKER_AUTH_PROVIDER", named)
 		t.Setenv("PRODUCER_AUTH_PROVIDER", named)

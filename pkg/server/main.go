@@ -27,8 +27,7 @@ Serves codeQ. The configuration is the YAML file that CODEQ_CONFIG_PATH names,
 if it is set, overridden by environment variables.
 
   --validate   check the configuration and exit: print it with its secrets
-               masked, or print every error in it and exit with status 1;
-               a deprecated setting is only a warning
+               masked, or print every error in it and exit with status 1
 
   restore      write the data directory of a node from a backup and exit; see
                %[1]s restore --help
@@ -39,9 +38,7 @@ if it is set, overridden by environment variables.
 // checks the configuration (see Validate) or, with restore, writes the data
 // directory of a node from a backup (docs/recovery.md). Then it exits: with
 // status 0, 1 when what it did has failed, or 2 when the command line has
-// something else in it. Every error is one line on the standard error, and so
-// is every deprecated setting that --validate finds. The server logs those when
-// it starts.
+// something else in it. Every error is one line on the standard error.
 func Main(opts ...Option) {
 	os.Exit(command(context.Background(), os.Args, os.Stdout, os.Stderr, opts...))
 }
@@ -115,23 +112,19 @@ func outcome(err error, stderr io.Writer) int {
 // there is a new one.
 //
 // When the configuration is invalid nothing is written, and the error joins
-// everything that is wrong with it, one line each. A deprecated setting is no
-// error, and neither is a rate limit without one of its numbers. Validate does
-// not mention them; config.Config.Deprecations and
-// config.RateLimitConfig.Incomplete do.
+// everything that is wrong with it, one line each. A rate limit without one
+// of its numbers is no error. Validate does not mention it;
+// config.RateLimitConfig.Incomplete does.
 func Validate(w io.Writer, opts ...Option) error {
 	return newOptions(opts).validate(w, io.Discard)
 }
 
-// validate is Validate, and writes to warnings a line about each deprecated
-// setting, each rate limit that limits nothing, and each certificate that was
-// not there or has expired, whether the configuration is valid or not.
+// validate is Validate, and writes to warnings a line about each rate limit
+// that limits nothing and each certificate that was not there or has expired,
+// whether the configuration is valid or not.
 func (o *options) validate(w, warnings io.Writer) error {
 	cfg, err := o.config()
 	if cfg != nil {
-		for _, d := range cfg.Deprecations() {
-			fmt.Fprintln(warnings, "[WARN]", d.Message)
-		}
 		for _, limit := range cfg.RateLimit.Incomplete() {
 			fmt.Fprintln(warnings, "[WARN]", limit)
 		}

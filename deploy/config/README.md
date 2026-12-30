@@ -63,11 +63,10 @@ error on the standard error and status 1:
 [ERROR] logLevel "verbose" is not debug, info, warn or error
 ```
 
-A deprecated setting is no error. It gives a line that starts with `[WARN]` on the
-standard error and changes neither the output nor the status. The server logs
-the same when it starts, with the event `codeq_deprecated_setting`. A limit under
-`rateLimit` with only one of its two numbers, which limits nothing, gives such a
-line too, with the event `codeq_rate_limit_incomplete`.
+A limit under `rateLimit` with only one of its two numbers, which limits nothing,
+is no error. It gives a line that starts with `[WARN]` on the standard error and
+changes neither the output nor the status. The server logs the same when it
+starts, with the event `codeq_rate_limit_incomplete`.
 
 It makes the checks the server makes at startup, the ones of the auth providers
 included, and opens no store and no port. It reads the files of the
@@ -84,8 +83,6 @@ The server refuses the same configurations when it starts:
 - a variable that is not the number, the boolean, the JSON or the list its
   setting takes. A boolean is `true`, `1`, `yes`, `false`, `0` or `no`;
 - a `CODEQ_CONFIG_PATH` that names no readable file;
-- a setting that a release removed, unless it asks for what the server does
-  anyway;
 - a value it cannot run with, such as `logLevel: verbose`, or a `timezone` or a
   `backoffPolicy` that does not exist.
 
@@ -161,9 +158,7 @@ framework print the list of routes to the standard output when the server starts
 
 `console.enabled`, or `CONSOLE_ENABLED`, serves the
 [web console](../../docs/console.md) at `/console/` on the port of the API. It is
-off unless you set it. A server before v0.9.0 refuses the group as a key it does
-not know, so set it once every node runs v0.9.0 and delete it before a node goes
-back.
+off unless you set it.
 
 ## Settings that widen access
 
@@ -197,8 +192,7 @@ through a proxy or from a network with other names, give each node its own:
 | `producerStreamAdvertiseAddr` | `PRODUCER_STREAM_ADVERTISE_ADDR` | `host:port` at which producers reach the listener of this node |
 
 With TLS on a stream, its [certificate](#certificates) has to be good for the host
-that clients are sent to. `GET /version` shows what a node tells the others. A server
-older than v0.9.0 refuses to start with the two settings, and ignores the variables.
+that clients are sent to. `GET /version` shows what a node tells the others.
 
 ## Certificates
 
@@ -213,8 +207,7 @@ tls:
 ```
 
 [docs/security/transport.md](../../docs/security/transport.md) lists the settings
-and their variables, and says how the nodes of a cluster get theirs. A server older
-than v0.8.0 refuses to start with the block, and ignores the variables.
+and their variables, and says how the nodes of a cluster get theirs.
 
 ## Limits
 

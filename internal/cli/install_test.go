@@ -94,23 +94,10 @@ func TestDockerEnvForDevUsesStaticAuth(t *testing.T) {
 	}
 }
 
-// TestNoBundleHasAllowProducerAsWorker: the setting is gone, and an operator
-// who installs a bundle should find nothing in it to delete. The development
-// token is a worker's by its own scopes and event types.
-func TestNoBundleHasAllowProducerAsWorker(t *testing.T) {
+// The development token is a worker's by its own scopes and event types, and a
+// producer's too.
+func TestTheDevelopmentTokenIsOneForBothRoles(t *testing.T) {
 	t.Parallel()
-	for _, size := range []string{"dev", "small", "medium", "large"} {
-		opts, profile := installOptions{Image: "codeq:1"}, mustProfile(t, size)
-		for file, content := range map[string]string{
-			"compose.yaml": renderDockerInstallCompose(),
-			".env":         renderDockerInstallEnv(opts, profile),
-			"values.yaml":  renderHelmInstallValues(opts, profile),
-		} {
-			if strings.Contains(content, "ALLOW_PRODUCER_AS_WORKER") || strings.Contains(content, "allowProducerAsWorker") {
-				t.Errorf("%s: %s has the setting that v0.7.0 removed", size, file)
-			}
-		}
-	}
 	dev := renderDockerInstallEnv(installOptions{Image: "codeq:dev"}, mustProfile(t, "dev"))
 	var worker struct{ Token, Subject string }
 	var producer struct{ Token, Subject string }

@@ -58,7 +58,6 @@ func TestRaftSyncsUnlessToldNotTo(t *testing.T) {
 // The two settings can come from different places: a file from before the
 // cluster, and a variable that turns Raft on.
 func TestRaftFromTheEnvironmentSyncsToo(t *testing.T) {
-	cleanEnvironment(t)
 	for value, want := range map[string]bool{"true": true, "false": false} {
 		t.Setenv("RAFT_ENABLED", value)
 		for name, load := range map[string]func() (*Config, error){
