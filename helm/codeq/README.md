@@ -382,13 +382,13 @@ would kill a pod too early.
 A pod of a cluster is ready when it has caught up with the others. Until then
 Kubernetes does not replace the next one, and the log of the pod says once a minute how
 many entries it is behind. Under load that can take minutes, or not come to an end:
-[what to do then](../../docs/upgrading.md#when-a-new-node-does-not-catch-up). With
+[what to do then](../../docs/upgrading.md#when-a-node-does-not-catch-up). With
 `helm upgrade --wait`, choose a `--timeout` that is long enough.
 
-- Read [CHANGELOG.md](../../CHANGELOG.md) first, and
-  [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
-  until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back
-  open, goes into `extraEnv`. The way back is `helm rollback`.
+- Read [CHANGELOG.md](../../CHANGELOG.md) first. It says whether the release
+  has another [data format](../../docs/upgrading.md#the-data-format): `helm upgrade`
+  is for a release with the same one, and a release with another one is installed
+  as a new release with empty volumes. The way back is `helm rollback`.
 - Give your values with `-f`. `--reuse-values` goes on with the defaults of the
   chart that you had, and a new chart can need values it did not have.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.

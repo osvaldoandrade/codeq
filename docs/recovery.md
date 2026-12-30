@@ -41,8 +41,8 @@ codeq admin backup -o codeq-2026-12-25.tar
 backup           codeq-2026-12-25.tar
 taken            2026-12-25T21:00:03Z
 cluster          0b0f3a52-6d0b-4b37-9c4e-2f1f6f0d3c11
-cluster version  3
-written by       codeq 0.8.0 (3f1c2ab)
+data format      3
+written by       codeq 1.0.0 (3f1c2ab)
 shards           4
 state            12.4 GiB
 The backup is whole. It holds payloads, results and webhook URLs, and it is not encrypted: protect it like the data directory.
@@ -105,9 +105,7 @@ takes longer anyway, its p99 rose from about 10 to 15 ms.
 
 ### Which node takes it
 
-Every node takes the request and passes it on to the leader. (While a cluster is
-being [upgraded](upgrading.md) from v0.7.0 it does not yet: ask the leader. The
-answer of any other node has its name.)
+Every node takes the request and passes it on to the leader.
 
 One node has to lead every shard for a backup, and
 [the nodes see to that](cluster-operations.md#one-leader-for-every-shard) some seconds
@@ -195,7 +193,6 @@ writing shard 3 of 4
 writing shard 4 of 4
 restored the backup of 2026-12-25T21:00:03Z into /var/lib/codeq/pebble
   cluster           5d1c0f5e-…, a new one; the backup is of cluster 0b0f3a52-…
-  cluster version   3
   shards            4, and persistenceConfig.numShards has to say the same
 Start one node with this directory. To form a cluster, set raft.bootstrap to true
 on this node and on no other. Start the others with empty directories and raft.join,
@@ -284,7 +281,6 @@ on since:
 | Paused queues | **Stay paused.** Resume them when you are ready. |
 | Schedules | Go on. What happens to the slots that were missed is up to [`catchUp`](schedules.md#missed-slots): by default the first one fires. A slot that fired at the moment of the backup does not fire twice. |
 | Topics, keys, audit trail | Are as they were. |
-| The cluster version | Is as it was, and rises [by itself](upgrading.md#the-cluster-version) when every node supports a higher one. |
 | The ID and the members of the cluster | Are new. The log names the cluster the backup was taken of. |
 
 Delivery is at least once, and a restore shows why a worker has to cope with a task
@@ -439,7 +435,7 @@ The user of the image, 65532, has to be able to read the backup, and
 | `the backup is incomplete`, `the backup is damaged` | The file cannot be restored. Use another copy or an earlier backup. |
 | `this is not a backup of codeQ` | The file is something else, or is still compressed or encrypted. |
 | `directory … is not empty` | Restore into an empty directory. Move away what is there; the command never deletes it. |
-| `this build cannot run what the backup holds` | Restore with the release it names, and upgrade from there ([one minor release at a time](upgrading.md#the-contract)). |
+| `the backup holds data format 1 … and this build reads and writes data format 3 only` | Restore with the release that wrote it. A build restores backups of [its own data format](upgrading.md#another-data-format) only. |
 | At the start: `holds a part of a backup only` | The restore was interrupted. Run it again. |
 | At the start: `created with numShards 4 and the configuration says 1` | Set `numShards` to the number of the backup. |
 | At the start: `holds the state of a backup, and a cluster has to begin with it` | Set `raft.bootstrap` on this node. If it is not the first node of the cluster, it needs an empty directory instead. |

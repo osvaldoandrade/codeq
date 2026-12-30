@@ -71,9 +71,8 @@ size is `reserveBytes`, capped to 5% of the volume and rounded down to whole
 MiB (51 MiB on a 1 GiB volume). When free space falls below the reserve size,
 at runtime or at startup before Pebble opens, the reserve is deleted so Pebble
 can replay its WAL, flush and compact without a manual purge. It is recreated
-once usage plus the reserve stays below the effective admission threshold. Pebble and
-older CodeQ releases ignore this file. After a rollback to a release without
-this guard the file stays; deleting it is safe and frees its space.
+once usage plus the reserve stays below the effective admission threshold. Pebble
+ignores this file.
 
 ## Memory sizing
 
@@ -117,9 +116,7 @@ voter that resumes from its store (below) does not read them; one that has to
 restore its only snapshot and cannot fails to start. It then has to
 [start with an empty data directory](#a-node-that-starts-with-an-empty-data-directory)
 and gets the state from the leader, while the other voters keep their own
-copies. Set an explicit value to override. The on-disk format is unchanged, so a
-rollback simply resumes the older release's retention (3) and accumulates
-snapshots again; nothing needs migrating.
+copies. Set an explicit value to override.
 
 The retention is also applied once at startup, **before Pebble opens**, on
 every shard of a Raft node: complete snapshots beyond the retention are reaped
@@ -161,9 +158,8 @@ What the node cannot find out:
 - **Where the others are, when `raft.peerHTTPAddrs` does not say it.** The node then
   takes its old place and votes at once, with a warning in its log. Set the addresses
   on every node.
-- **That a cluster at [version](upgrading.md#the-cluster-version) 0 was there before.**
-  A cluster stays there while a node runs a release before v0.7.0, or has
-  `raft.maxClusterVersion: 0`.
+- **That a cluster without [its record](cluster-operations.md#the-id-of-the-cluster)
+  was there before.** A cluster has none until every member has answered its leader.
 - **That only a part of its data is gone.** Always empty the whole data directory, and
   never that of a single shard.
 - **That there was a cluster, when all nodes are empty**, after a wrong path on each of
@@ -176,9 +172,7 @@ In the first two cases start the empty node [with
 `raft.join`](cluster-operations.md#add-a-node). It then waits to be added without
 asking whether it has to.
 
-The two commands need cluster version 3. When a node loses its data while you upgrade
-from v0.7, [the upgrade guide](upgrading.md#a-node-that-loses-its-data-during-the-upgrade)
-says how to go on.
+The two commands need [the ID of the cluster](cluster-operations.md#the-id-of-the-cluster).
 
 ## When an acknowledged write is on the disk
 
@@ -188,7 +182,7 @@ disk before it is acknowledged. Unset, it follows the mode:
 - with Raft (`raft.enabled: true`) it is `true`;
 - without Raft, with any number of shards, it is `false`.
 
-Before v0.8.0 it was `false` with Raft too. `codeq-server --validate` prints the
+`codeq-server --validate` prints the
 value a configuration leads to. What a crash can take:
 
 | What happens | Without Raft, by default | With Raft, by default | With Raft and `fsyncOnCommit: false` |
@@ -266,13 +260,9 @@ covers the vote too, which makes this unlikely and does not rule it out.
 `syncIntervalMs: 0` turns the background sync off. An acknowledged write then
 stays in the memory of the process until about 32 KiB of later writes push it
 out, or more when the disk or the processor cannot keep up. However long that
-takes, a killed process takes the write along. This is what releases before v0.7.0
-do. The server logs a warning at its start (`event=codeq_storage_unsynced`). A node
+takes, a killed process takes the write along. The server logs a warning at its
+start (`event=codeq_storage_unsynced`). A node
 that is told to stop syncs its stores in this mode too.
-
-`syncIntervalMs` is new in v0.7.0, and v0.6.x does not start with a configuration
-that has it. Set it once every node runs v0.7.0, and remove it before you go back
-to v0.6.x.
 
 `codeq_storage_sync_duration_seconds` shows how long the disk takes for a sync in
 the background. Above a tenth of `syncIntervalMs`, which is 10 ms with the
@@ -312,16 +302,13 @@ writes [since its last sync](#when-an-acknowledged-write-is-on-the-disk). Its
 store then holds everything before them, and the leader sends them again.
 
 When the voter cannot rely on the record it applies its log again from the
-newest snapshot, as releases before v0.6.0 did on every start. Its store goes
+newest snapshot. Its store goes
 through older states then. So the node answers reads with `503`
 `leader_unavailable` until it has everything again that its log held at the
 start, and `GET /readyz` says `applying its log again`. If the node is elected,
 writes wait for the same moment. This happens:
 
-- on the first start after an upgrade from a release before v0.6.0;
-- when another release, or this one without Raft, has opened the store since.
-  Going back to an older release and coming forward again is safe for this
-  reason;
+- when the node has been started without Raft on the store since;
 - when the process was killed at its last start, in the moment in which it
   opened the store;
 - when a snapshot from the leader had arrived and was not applied yet;
@@ -337,8 +324,7 @@ log again from the newest snapshot` (`event=codeq_raft_replay`, with the
 `reason`). The end of the second is `raft voter has applied its log again and
 answers reads` (`event=codeq_raft_replayed`).
 
-The record is local to the node. It is in no log entry and in no snapshot, so
-nodes of different releases work together during a rolling upgrade.
+The record is local to the node. It is in no log entry and in no snapshot.
 
 With `fsyncOnCommit: false`, a crash of a majority of the nodes at once can take
 writes the cluster had committed. A node that still has them and comes back

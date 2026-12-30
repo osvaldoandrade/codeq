@@ -113,7 +113,7 @@ give them certificates and take the variable out:
 ## Upgrading
 
 Replace one node at a time and wait for `GET /readyz` before the next. The
-steps, and until when you can go back, are in
+steps, and when a release needs empty volumes instead, are in
 [`docs/upgrading.md`](../../../docs/upgrading.md).
 
 ## Going multi-shard (M2)

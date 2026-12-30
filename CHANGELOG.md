@@ -125,7 +125,7 @@ contract.
   At 1 or above, delete the settings. At 0, topics and schedules work only because of the
   settings and answer `503 feature_unavailable` without them, so find out first [why the
   version does not
-  rise](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-the-version-does-not-rise).
+  rise](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#when-the-version-does-not-rise).
   `codeq-server --validate` of the new release names the settings that you have. A node
   without Raft never needed them
   ([#799](https://github.com/osvaldoandrade/codeq/issues/799)).
@@ -243,7 +243,7 @@ contract.
   `POST /v1/codeq/workers/subscriptions/{id}/heartbeat`, which v0.8.0 deprecated,
   answer `404`. Before you upgrade, let your workers claim with `waitSeconds` or
   open a worker stream: both get a task as soon as there is one.
-  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/worker-subscriptions.md)
   shows how to change over, and how v0.8.0 tells whether a worker still subscribes.
   The `webhook` of a task, which gets the result, stays
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
@@ -261,7 +261,7 @@ contract.
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
 - What the subscriptions have stored is deleted once every node runs this release
   and the cluster is at
-  [version 4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  [version 4](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#the-cluster-version),
   also after the restore of an older backup. The log says so once
   (`codeq_worker_subscriptions_removed`)
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
@@ -463,7 +463,7 @@ contract.
   `codeq_topic_fanout_tasks_total{topic}` count the messages and the tasks that they
   became ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
 - All of this turns on at [cluster version
-  4](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  4](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#the-cluster-version),
   which a cluster reaches by itself after its last node is upgraded. While a node still
   runs a release before v0.9.0, these requests answer `503 feature_unavailable`
   ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
@@ -972,7 +972,7 @@ contract.
 - `codeq cluster` works from cluster version 3 on. When a node loses its data while you
   upgrade from v0.7, start it empty with the new release, finish the upgrade on the other
   nodes, and then remove it and add it
-  ([the steps](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#a-node-that-loses-its-data-during-the-upgrade),
+  ([the steps](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#a-node-that-loses-its-data-during-the-upgrade),
   [#784](https://github.com/osvaldoandrade/codeq/issues/784)).
 - A server with `raft.enabled: true` syncs every commit to disk, unless
   `fsyncOnCommit` in `persistenceConfig` is `false`. A cluster keeps every write it
@@ -1005,7 +1005,7 @@ contract.
   release on it keeps what it acknowledges. The new nodes sync and the old ones do
   not, so under load a new node can need a while to catch up. Wait until `GET
   /readyz` of the new node answers `200` before you stop the next one
-  ([when it does not](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-a-new-node-does-not-catch-up)).
+  ([when it does not](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#when-a-new-node-does-not-catch-up)).
   A node that goes back to v0.7.0 no longer syncs unless `fsyncOnCommit` is `true`,
   and refuses the tasks of a topic with `absoluteExpiry`
   ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
@@ -1250,7 +1250,7 @@ contract.
   for a slot whose queue was full. The slot is given up, and the schedule goes on
   with the next one. Before, the server tried it again every second, and only the
   log said why. The outcome and the field need
-  [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+  [cluster version](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#the-cluster-version)
   3 ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
 - `POST /v1/codeq/tasks/claim/batch` takes `waitSeconds`: it waits up to 30 seconds
   for a first task and then takes what is there. While a node of the cluster still
@@ -1410,7 +1410,7 @@ contract.
   could stop all writes until the node had caught up. The answer has a new check
   `replication` whose `reason` names the shard and the distance, and the log says it
   once a minute (event `codeq_catching_up`). There is no time limit
-  ([what to do when a node does not catch up](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-a-new-node-does-not-catch-up),
+  ([what to do when a node does not catch up](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#when-a-new-node-does-not-catch-up),
   [#910](https://github.com/osvaldoandrade/codeq/issues/910)).
 - `POST /v1/codeq/tasks/batch`, and a `CreateTaskBatch` on the producer stream, write
   their tasks at once, with one commit for each shard. Until now every task had a
@@ -1438,7 +1438,7 @@ contract.
   first use after a start logs one warning (`codeq_deprecated_route`). Let your
   workers claim with `waitSeconds` or open a worker stream: both get a task as
   soon as there is one. How to change over is in
-  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/worker-subscriptions.md)
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
 - `subscriptionMinIntervalSeconds` and `subscriptionCleanupIntervalSeconds`
   (`SUBSCRIPTION_MIN_INTERVAL_SECONDS`, `SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS`)
@@ -1456,7 +1456,7 @@ contract.
 ### Fixed
 
 - A server that ran without Raft and is started again as a node of a new cluster gives
-  the cluster its [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+  the cluster its [cluster version](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/upgrading.md#the-cluster-version),
   also when it was started twice before the cluster had a leader. Since v0.7.0 it took
   its own version for the one of the cluster then, and the other nodes stayed at
   version 0 ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
@@ -1657,7 +1657,7 @@ contract.
   `POST /v1/codeq/workers/subscriptions/{id}/heartbeat` answer `404`. Before you
   upgrade to it, let your workers claim with `waitSeconds` or open a worker
   stream, as
-  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md)
+  [docs/worker-subscriptions.md](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/worker-subscriptions.md)
   shows. The metric `codeq_webhook_deliveries_total{kind="queue_ready"}` and the
   warning `codeq_deprecated_route` tell whether a worker still subscribes. Tokens
   may keep the scope `codeq:subscribe`, which then opens nothing. The `webhook` of

@@ -29,7 +29,7 @@
 # the groups of a node share its port 7000.
 #
 # To upgrade, replace one node at a time. docs/upgrading.md has the steps and
-# says until when you can go back.
+# says when a release needs empty volumes instead.
 #
 # README.md next to this file has the commands.
 
@@ -87,7 +87,7 @@ services:
       # RAFT_PEER_HTTP_ADDRS surfaces leader HTTP URLs in
       # /v1/codeq/raft/status, and a follower forwards the writes it
       # receives to the leader's address in it. The leader also asks
-      # each node there which release it runs (docs/upgrading.md).
+      # each node there who it is (docs/cluster-operations.md).
       RAFT_PEER_HTTP_ADDRS: "node-a=http://node-a:8080,node-b=http://node-b:8080,node-c=http://node-c:8080"
       PRODUCER_AUTH_PROVIDER: static
       PRODUCER_AUTH_CONFIG: |-

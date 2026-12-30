@@ -178,11 +178,10 @@ make fmt
 | `make test-integration` | Only the end-to-end packages (real HTTP, gRPC, Pebble and Raft). |
 | `make bench` | Benchmarks, including the scenarios behind the `bench` build tag. |
 | `make test-chaos` | Fault injection on three-node clusters of real server processes; see [docs/resilience.md](docs/resilience.md). |
-| `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
-| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
+| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, and another one from plaintext to TLS. Needs Docker, helm, kubectl and the network; never uses your kubeconfig. |
 | `make test-alerts` | `promtool` over the [alert rules](deploy/observability/alerting-rules.yml): when each alert fires and when it does not. Needs Docker. |
 | `make test-browser` | The [web console](docs/console.md) in a headless browser, which has a new profile each time and never uses yours. Needs Chrome or Chromium. `CODEQ_PICTURES=<directory>` also writes a picture of every view, in light and dark, wide and narrow. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
@@ -205,15 +204,12 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   `go test ./...` never runs them. Run one with `go test -tags=bench ...`.
 - **Fault-injection scenarios carry `//go:build chaos`** for the same
   reason. A change to how the server replicates, leases or retries is run
-  against them with `make test-chaos`. The upgrade scenarios use the same
-  harness and also carry the tag `upgrade`.
+  against them with `make test-chaos`.
 - **The chart is held to the server by `pkg/server/chart_test.go`**, which
   renders it and gives the configuration of every pod to the server. What takes
   a Kubernetes cluster to see carries `//go:build helm` and is in
   `internal/charttest`. It runs commands of the chart's README as they are written
-  there, such as those under "Upgrades" and "Moving from the chart of v0.7.0", so
-  change the two together. The cluster of the last release is installed with the
-  commands under "Install" in the README of that release.
+  there, such as those under "Upgrades", so change the two together.
 - **What takes a browser to see carries `//go:build browser`** and is in the files
   `console_*_test.go` of `internal/bootstrap/server`. They drive the browser by
   themselves, so the module needs no library for it. A new view of the web console
@@ -437,7 +433,7 @@ and on every commit of both:
 - **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
   `make ci`, with the end-to-end tests of `make test-integration` and
   `make proto-check`;
-- **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
+- **chaos** is `make test-chaos`;
 - **browser** is `make test-browser`, and has the pictures of the web console as an
   artifact;
 - **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
@@ -464,9 +460,6 @@ minor release from its branch `release/x.y`:
    ````
    This adds the section of the release to `CHANGELOG.md`, deletes the
    fragments it used, and writes the version into `helm/codeq/Chart.yaml`.
-   For a minor release, and from 1.0.0 on for each of its candidates, also close
-   the cluster version in the golden list of
-   `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
    Then correct the pages of the [wiki](https://github.com/osvaldoandrade/codeq/wiki)
    that describe what the release changes, and the version in its footer: nothing
    fails when they are wrong.
