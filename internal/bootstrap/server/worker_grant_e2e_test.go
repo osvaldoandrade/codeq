@@ -13,41 +13,79 @@ import (
 	"google.golang.org/grpc/status"
 
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// The rules about the command grant of a worker token, its eventTypes, over
-// HTTP and on the worker stream.
+// The rules about the command grant of a worker token, over HTTP and on the
+// worker stream (ADR 0030): a token with eventTypes claims what the list allows,
+// and one without the claim that names a worker scope claims every command that
+// is not reserved.
 
-func TestABlankEventTypeGrantsNothing(t *testing.T) {
+const (
+	// The two answers to a valid token that has no grant, on the worker routes
+	// and at the end of a worker stream.
+	saysNoCommands    = "the eventTypes of the token name no command"
+	saysNoWorkerScope = "the token has no worker scope"
+)
+
+// forWorkers gives a token the audience of the workers, so that the worker
+// validator is the one to accept it.
+func forWorkers(claims map[string]any) { claims[claimAudience] = topicTestWorkerAudience }
+
+// audiences are the two ways a token gets to the worker routes: accepted by the
+// worker validator, or by the one of the producers.
+var audiences = map[string]func(map[string]any){"a worker's audience": forWorkers, "a producer's audience": func(map[string]any) {}}
+
+// expectNoWorker holds a token to the answer of a token that is no worker's, on
+// every worker route there is and on the worker stream.
+func (s *bindingSuite) expectNoWorker(ctx context.Context, token, says, label string) {
+	s.t.Helper()
+	asked := 0
+	for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
+		if len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix) {
+			continue
+		}
+		r := s.request(row, token)
+		s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, label+", "+row)
+		if r.body["message"] != says {
+			s.t.Errorf("%s, %s: %s, want the message %q", label, row, r.raw, says)
+		}
+		asked++
+	}
+	if asked < 9 {
+		s.t.Fatalf("%d worker routes were called, want at least 9", asked)
+	}
+	if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != says {
+		s.t.Errorf("%s on the stream: %v, want %s: %s", label, err, codes.PermissionDenied, says)
+	}
+}
+
+// TestEventTypesThatNameNothingGrantNothing: a token whose eventTypes are an
+// empty list, blank entries or no list at all is restricted to nothing. Its
+// worker scopes do not make it a worker, as they do for a token without the
+// claim.
+func TestEventTypesThatNameNothingGrantNothing(t *testing.T) {
 	const command = "blank-grant"
 	s := newBindingSuite(t)
 	scopes := strings.Fields(isoWorkerScopes)
-	forWorkers := func(claims map[string]any) { claims[claimAudience] = topicTestWorkerAudience }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for from, audience := range map[string]func(map[string]any){"a worker's audience": forWorkers, "a producer's audience": func(map[string]any) {}} {
-		for _, eventTypes := range [][]string{{""}, {" ", "\t", ""}} {
-			token := s.scopedToken(isoTenantA, scopes, eventTypes, audience)
-			// Every worker route there is, by the table of scopes.
-			asked := 0
-			for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
-				if len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix) {
-					continue
-				}
-				r := s.request(row, token)
-				s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, from+", "+row)
-				if r.body["message"] != "the token has no eventTypes" {
-					t.Errorf("%s, %q, %s: %s", from, eventTypes, row, r.raw)
-				}
-				asked++
-			}
-			if asked < 9 {
-				t.Fatalf("%d worker routes were called, want at least 9", asked)
-			}
-			if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "the token has no eventTypes" {
-				t.Errorf("%s, %q on the stream: %v, want %s: the token has no eventTypes", from, eventTypes, err, codes.PermissionDenied)
-			}
+	for from, audience := range audiences {
+		for name, eventTypes := range map[string]any{
+			"an empty list":               []string{},
+			"a blank entry":               []string{""},
+			"blank entries":               []string{" ", "\t", ""},
+			"a string in place of a list": command,
+			"the wildcard as a string":    "*",
+			"null":                        nil,
+			"a number":                    7,
+			"an object":                   map[string]any{command: true},
+			"a list of numbers":           []int{1, 2},
+			"a list inside a list":        [][]string{{command}},
+		} {
+			token := s.scopedToken(isoTenantA, scopes, nil, audience, func(claims map[string]any) { claims[claimEventTypes] = eventTypes })
+			s.expectNoWorker(ctx, token, saysNoCommands, from+", "+name)
 		}
 
 		// Next to a command a blank entry is ignored.
@@ -69,16 +107,26 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 func TestAWorkerTokenWithoutAGrantReadsNothing(t *testing.T) {
 	s := newBindingSuite(t)
 	scopes := strings.Fields(isoWorkerScopes)
-	forWorkers := func(claims map[string]any) { claims[claimAudience] = topicTestWorkerAudience }
 	for _, row := range []string{"GET /v1/codeq/tasks/:id", "GET /v1/codeq/tasks/:id/result", "GET /v1/codeq/raft/status"} {
-		r := s.request(row, s.scopedToken(isoTenantA, scopes, nil, forWorkers))
-		s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, row)
-		if r.body["message"] != "the token has no eventTypes" {
-			t.Errorf("%s: %s", row, r.raw)
+		for says, token := range map[string]string{
+			saysNoCommands:    s.scopedToken(isoTenantA, scopes, []string{}, forWorkers),
+			saysNoWorkerScope: s.scopedToken(isoTenantA, []string{auth.ScopeAdmin}, nil, forWorkers),
+		} {
+			r := s.request(row, token)
+			s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, row)
+			if r.body["message"] != says {
+				t.Errorf("%s: %s, want the message %q", row, r.raw, says)
+			}
 		}
 		for who, token := range map[string]string{
-			"a worker with a grant": s.scopedToken(isoTenantA, scopes, []string{"*"}, forWorkers),
-			"a producer":            s.scopedToken(isoTenantA, nil, nil),
+			"a worker with a grant":            s.scopedToken(isoTenantA, scopes, []string{"*"}, forWorkers),
+			"a worker by its scopes":           s.scopedToken(isoTenantA, scopes, nil, forWorkers),
+			"a worker by one scope":            s.scopedToken(isoTenantA, []string{auth.ScopeHeartbeat}, nil, forWorkers),
+			"a producer":                       s.scopedToken(isoTenantA, nil, nil),
+			"a producer with an empty list":    s.scopedToken(isoTenantA, scopes, []string{}),
+			"a producer that administers too":  s.scopedToken(isoTenantA, []string{auth.ScopeAdmin}, nil),
+			"a producer that works by scopes":  s.scopedToken(isoTenantA, scopes, nil),
+			"a producer of a reserved command": s.scopedToken(isoTenantA, nil, []string{"cf-logs"}),
 		} {
 			if r := s.request(row, token); !opened(r) {
 				t.Errorf("%s, %s: %d %s", row, who, r.status, r.raw)
