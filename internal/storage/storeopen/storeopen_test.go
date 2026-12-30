@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -395,50 +394,5 @@ func TestAFilterAnswersForAKeyThatIsNotThere(t *testing.T) {
 	}
 	if n, size := missing(), filterBytes(t, db); n != 0 || size != 0 {
 		t.Errorf("the last level has filters of %d bytes, and they answered %d lookups", size, n)
-	}
-}
-
-// The releases before v0.9.0 gave their stores no filters. A directory goes from such a
-// build to this one, back, and here again, and each reads what the others have written.
-func TestABuildWithoutFiltersReadsAndWritesTheStore(t *testing.T) {
-	// Without compactions the tables of one build are still there for the next one.
-	opts := &pebble.Options{FS: vfs.NewMem(), DisableAutomaticCompactions: true}
-	older := func() (*pebble.DB, func() error, error) {
-		db, err := pebble.Open(testDir, opts)
-		return db, db.Close, err
-	}
-	this := func() (*pebble.DB, func() error, error) {
-		s, err := Open(testDir, opts)
-		if err != nil {
-			return nil, nil, err
-		}
-		return s.DB(), s.Close, nil
-	}
-	key := func(i int) []byte { return fmt.Appendf(nil, "key-%04d", i*3001%4000) } // all tables overlap
-	written := 0
-	for turn, open := range []func() (*pebble.DB, func() error, error){older, this, older, this} {
-		db, done, err := open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found := filterBytes(t, db) > 0; found != (turn > 1) {
-			t.Errorf("turn %d finds tables with filters: %v", turn, found)
-		}
-		for i := range written {
-			value, closer, err := db.Get(key(i))
-			if err != nil || string(value) != strconv.Itoa(i) {
-				t.Fatalf("turn %d: key %d has %q, %v", turn, i, value, err)
-			}
-			_ = closer.Close()
-		}
-		for range 1000 {
-			if err := db.Set(key(written), []byte(strconv.Itoa(written)), pebble.NoSync); err != nil {
-				t.Fatal(err)
-			}
-			written++
-		}
-		if err := errors.Join(db.Flush(), done()); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

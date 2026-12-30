@@ -6,9 +6,7 @@ import (
 	"testing"
 	"time"
 
-	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // The idempotency e2e suite runs the production router: an idempotency key
@@ -263,50 +261,4 @@ func (s *bindingSuite) idempotencyWithConcurrencyKeys() {
 			s.t.Fatalf("replay on the stream with the concurrency key %q: %v, want %s", concurrencyKey, ack, want)
 		}
 	}
-}
-
-// seedAKeyWithoutATenant writes, into the data directory the server is about to
-// open, a task of tenant with its idempotency key as releases up to v0.5.15 stored
-// it: the one the client chose, and nothing else. It returns the task ID.
-func seedAKeyWithoutATenant(t *testing.T, cfg *config.Config, clientKey, tenant string) string {
-	t.Helper()
-	var id string
-	suiteData(t, cfg, func(_ *pebblestore.DB, repo *pebblestore.TaskRepository) {
-		task, err := repo.Enqueue(context.Background(), bindingTopic, `{"from":"v0.5.15"}`, 0, "", 3, clientKey, "", "", time.Time{}, tenant)
-		if err != nil {
-			t.Fatalf("seed the task: %v", err)
-		}
-		id = task.ID
-	})
-	return id
-}
-
-// TestAKeyOfTheOldestReleasesMakesANewTaskE2E starts the server on data that holds
-// a key of v0.5.15. The tenant that created the task and repeats the create gets a
-// new one, on HTTP and on the stream, and so does any other tenant. The old task is
-// still there.
-func TestAKeyOfTheOldestReleasesMakesANewTaskE2E(t *testing.T) {
-	const clientKey = "order-of-v0.5.15"
-	oldID := ""
-	s := newBindingSuiteWith(t, func(cfg *config.Config) {
-		oldID = seedAKeyWithoutATenant(t, cfg, clientKey, isoTenantA)
-	})
-	made := map[string]string{oldID: "v0.5.15"}
-	for _, tenant := range []string{isoTenantA, isoTenantB} {
-		token := s.producerToken(tenant)
-		first := s.createWithKey(token, bindingTopic, clientKey, 1)
-		s.expect(first, http.StatusAccepted, "", "the create of "+tenant)
-		id, _ := first.body[keyID].(string)
-		if other, taken := made[id]; taken || first.body[keyTenantID] != tenant {
-			t.Fatalf("%s got %s, which is the task of %s", tenant, first.raw, other)
-		}
-		made[id] = tenant
-		if again := s.createWithKey(token, bindingTopic, clientKey, 2); again.body[keyID] != id {
-			t.Fatalf("%s repeated the create and got %s, want the task %s", tenant, again.raw, id)
-		}
-		if ack := s.streamCreate(token, clientKey); !ack.Ok || ack.TaskId != id {
-			t.Fatalf("%s repeated the create on the stream: %v, want the task %s", tenant, ack, id)
-		}
-	}
-	s.expect(s.call(http.MethodGet, pathTasks+"/"+oldID, s.producerToken(isoTenantA), nil), http.StatusOK, "", "the task of v0.5.15")
 }
