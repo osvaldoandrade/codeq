@@ -306,19 +306,23 @@ def main(argv):
             lines.append(f"| {figure} | {build} | {number(max(failures)) if failures else '–'} | {number(worst('checks passed', min))} | {int(worst('dropped_iterations count') or 0):,} |")
     write(directory, "k6-errors", lines)
 
-    emit("headlines", [
+    headlines = [
         ("A single node over gRPC, tasks/s", ("node", "cycle", "tasks/s")),
         ("Its processor time for a task, µs", ("node", "cycle-counted", "cpu us/task")),
         ("Its allocations for a task", ("node", "cycle-counted", "allocations/task")),
+        ("What it has written to the disk for a task, bytes", ("node", "cycle-counted", "written to the disk B/task")),
         ("The same in batches, tasks/s", ("node", "cycle-batch", "tasks/s")),
         ("Three nodes over gRPC with the syncs, a disk of 0.3 ms, tasks/s", ("cluster", "0.3ms.grpc-sync", "tasks/s")),
         ("Three nodes over HTTP with the syncs, a disk of 0.3 ms, tasks/s", ("cluster", "0.3ms.http-sync", "tasks/s")),
         ("Three nodes in processes, four shards, gRPC, tasks/s", ("procs", "load.3.0.4", "grpc tasks/s")),
         ("A node that was away, HTTP and one shard: caught up after, s", ("procs", "away.http.1", "after_first_s")),
         ("Claims from a backlog, IDs of the server, tasks/s", ("ids", "backlog", "in order tasks/s")),
+        ("Claims from a backlog, random IDs, tasks/s", ("ids", "backlog", "random tasks/s")),
         ("Creates over REST, creates/s", ("node", "producer-rest", "rate")),
+        ("Creates over the stream, 64 at once, creates/s", ("node", "sat-producer", "c=64")),
         ("k6, 500 tasks a second: a claim at the 99th percentile, ms", ("k6", "01-sustained", "claim p(99) ms")),
-    ], count=False)
+    ]
+    emit("headlines", [row for row in headlines if row[1] in values], count=False)
 
     # the runners
     lines = ["| Runner | Processor | Processors | Memory | Kernel | A sync alone: a file that grows | one that has its size |", "| --- | --- | ---: | ---: | --- | ---: | ---: |"]
