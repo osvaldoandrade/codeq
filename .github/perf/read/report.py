@@ -257,7 +257,7 @@ def main(argv):
                 return pick(runs) if runs else None
             failures = [worst(f"{kind} failed") for kind in ("create", "claim", "result")]
             failures = [f for f in failures if f is not None]
-            lines.append(f"| {figure} | {build} | {number(max(failures)) if failures else '–'} | {number(worst('checks passed', min))} | {number(worst('dropped_iterations count'))} |")
+            lines.append(f"| {figure} | {build} | {number(max(failures)) if failures else '–'} | {number(worst('checks passed', min))} | {int(worst('dropped_iterations count') or 0):,} |")
     write(directory, "k6-errors", lines)
 
     emit("headlines", [
