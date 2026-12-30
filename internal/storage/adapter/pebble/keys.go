@@ -231,8 +231,7 @@ func KeyDone(cmd domain.Command, tenantID string, finishedUnix uint64, id string
 	return k
 }
 
-// PrefixDone covers the finished tasks of a queue. The names of old commands
-// that lie below the same prefix ("a/b/done/c") come behind it.
+// PrefixDone covers the finished tasks of a queue.
 func PrefixDone(cmd domain.Command, tenantID string) (lower, upper []byte) {
 	p := []byte(queueBase(cmd, tenantID) + segDone)
 	return p, append(bytes.Clone(p), be8(queuekey.TimeEnd)...)

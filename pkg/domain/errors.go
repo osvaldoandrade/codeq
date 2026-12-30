@@ -296,8 +296,7 @@ func ValidTaskID(id string) bool { return validName(id) }
 
 // ValidCommand reports whether a task may be created under cmd. The rule is
 // the one of task IDs, and '/' is excluded for the same reason: a command is
-// a segment of the storage keys. Tasks stored under another name by a release
-// that did not have the rule can still be read and claimed.
+// a segment of the storage keys.
 func ValidCommand(cmd Command) bool { return validName(string(cmd)) }
 
 func validName(name string) bool {

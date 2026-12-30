@@ -60,9 +60,7 @@ func (r *TaskRepository) scanFinished(it *pebbledb.Iterator, l *listing, status 
 	for valid := it.Last(); valid; valid = it.Prev() {
 		entry, own := l.entries.find(it.Key())
 		if !own {
-			// The name of an old command can look like a time. An entry of
-			// another queue is not read and is never a cursor.
-			continue
+			continue // what is no entry of the queue is not read and is never a cursor
 		}
 		if l.endsAt(last) || looked >= r.doneScan {
 			return last, nil

@@ -258,10 +258,9 @@ var (
 // command, a webhook that is not an absolute http(s) URL, a malformed task ID,
 // or two keys that would each decide what the create does.
 //
-// It does not hold the command to domain.ValidCommand. Whoever takes a new
+// It does not hold the command to domain.ValidCommand. Whoever takes a
 // command from a client does: the HTTP handlers, the producer stream and the
-// schedule service. A schedule stored before that rule still creates its
-// tasks here.
+// schedule service.
 func validateCreate(cmd domain.Command, webhook, idempotencyKey, deduplicationKey, taskID string) error {
 	if strings.TrimSpace(string(cmd)) == "" {
 		return errCommandRequired

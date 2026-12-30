@@ -18,7 +18,7 @@ const (
 	retentionBudget = 30 * time.Second
 	// retentionRestart is how long a walk trusts what it remembers. The next
 	// one then looks at everything again. That is one pass over the entries
-	// of tasks that are still kept, and one to find the old commands.
+	// of tasks that are still kept.
 	retentionRestart = time.Hour
 	// retentionRest is how many times as long as a step took the walk rests after it. With
 	// one time the claims took longer, and with three they were no faster (#946). See
@@ -40,8 +40,6 @@ type retentionWalk struct {
 	// Without it every round would pass all the failed tasks of two weeks to find the
 	// completed ones of a day.
 	reached map[finishedPart][]byte
-	// old are the commands that no seek finds.
-	old []domain.Command
 	// begun is when reached was empty, and epoch the leadership of then.
 	// Another leader finishes tasks by its own clock, which can be behind.
 	begun time.Time
@@ -72,16 +70,12 @@ func (w *retentionWalk) begin(ctx context.Context, now time.Time) error {
 		w.reached, w.line = nil, nil
 	}
 	if w.reached == nil || now.Sub(w.begun) >= retentionRestart {
-		old, err := w.db.oldCommands()
-		if err != nil {
-			return err
-		}
-		w.reached, w.old, w.begun, w.epoch = map[finishedPart][]byte{}, old, now, epoch
+		w.reached, w.begun, w.epoch = map[finishedPart][]byte{}, now, epoch
 	}
 	if len(w.line) > 0 {
 		return nil
 	}
-	queues, err := w.db.finishedQueues(ctx, w.old)
+	queues, err := w.db.finishedQueues(ctx)
 	if err != nil {
 		return err
 	}

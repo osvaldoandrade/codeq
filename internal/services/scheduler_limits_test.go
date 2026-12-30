@@ -110,29 +110,3 @@ func TestLeasesAreHeldToTheLimit(t *testing.T) {
 		t.Errorf("batch claim with the default lease: %d tasks, %v", len(many), err)
 	}
 }
-
-// TestOldCommandsKeepWorking: the scheduler does not hold a command to the rule
-// for new ones, so a schedule stored before the rule still creates its tasks,
-// and they can be listed and claimed.
-func TestOldCommandsKeepWorking(t *testing.T) {
-	ctx := context.Background()
-	svc := limitedScheduler(t)
-	create := func(cmd domain.Command) (*domain.Task, error) {
-		return svc.CreateTask(ctx, cmd, `{}`, 0, "", 3, "", "", "", time.Time{}, 0, scopeTenantA)
-	}
-	for _, cmd := range []domain.Command{"reports/daily", "reports daily", "-reports", "relatório", domain.Command(strings.Repeat("a", 201))} {
-		task, err := create(cmd)
-		if err != nil {
-			t.Fatalf("create under %q: %v", cmd, err)
-		}
-		if page, err := svc.ListTasks(ctx, cmd, scopeTenantA, domain.QueueStateReady, nil, 10, ""); err != nil || len(page.Tasks) != 1 {
-			t.Errorf("list of %q: %+v, %v; want its task", cmd, page, err)
-		}
-		if claimed, ok, err := svc.ClaimTask(ctx, scopeWorker, []domain.Command{cmd}, 60, 0, scopeTenantA); err != nil || !ok || claimed.ID != task.ID {
-			t.Errorf("claim of %q: %+v, %v; want its task", cmd, claimed, err)
-		}
-	}
-	if _, err := create(" "); !errors.Is(err, errCommandRequired) {
-		t.Errorf("create without a command: %v, want errCommandRequired", err)
-	}
-}

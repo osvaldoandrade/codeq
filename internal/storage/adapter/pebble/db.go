@@ -133,8 +133,6 @@ type DB struct {
 	// state is the replicator when it can replace the state in the store. Raft
 	// runs before it is attached, and NoteApplied reads the store.
 	state atomic.Pointer[replicatedState]
-	// old names the commands that a tenant's queue list has to look for.
-	old oldCommandList
 	// gate keeps a new leader from deciding writes before its store holds
 	// what the previous leaders committed (RequireCurrentLeader).
 	gate leaderGate

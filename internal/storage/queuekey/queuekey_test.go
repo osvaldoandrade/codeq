@@ -3,10 +3,7 @@ package queuekey
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -22,25 +19,6 @@ func order(n uint64) string {
 	return string(binary.BigEndian.AppendUint64(nil, n)) + "/"
 }
 
-var errMissing = errors.New("no such key")
-
-func noBody([]byte) ([]byte, error) { return nil, errMissing }
-
-// bodyOf is a store that holds the body of one task.
-func bodyOf(t *testing.T, id string, command domain.Command, tenant string) func([]byte) ([]byte, error) {
-	t.Helper()
-	body, err := json.Marshal(domain.Task{ID: id, Command: command, TenantID: tenant})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return func(k []byte) ([]byte, error) {
-		if string(k) != "codeq/tasks/"+id {
-			return nil, errMissing
-		}
-		return body, nil
-	}
-}
-
 func TestReadTakesAKeyApart(t *testing.T) {
 	for _, tc := range []struct {
 		key  []byte
@@ -48,11 +26,11 @@ func TestReadTakesAKeyApart(t *testing.T) {
 	}{
 		{key("render", "acme", Pending, "\x07/"+order(42), "t1"), Entry{Command: []byte("render"), Tenant: []byte("acme"), State: domain.QueueStateReady, Priority: 7, Order: 42, ID: []byte("t1")}},
 		{key("render", "_", Delayed, order(1700000000), "t1"), Entry{Command: []byte("render"), State: domain.QueueStateDelayed, Order: 1700000000, ID: []byte("t1")}},
-		{key("jobs/pending", "pending", Inprog, "", "dlq"), Entry{Command: []byte("jobs/pending"), Tenant: []byte("pending"), State: domain.QueueStateInProgress, ID: []byte("dlq")}},
+		{key("pending", "pending", Inprog, "", "dlq"), Entry{Command: []byte("pending"), Tenant: []byte("pending"), State: domain.QueueStateInProgress, ID: []byte("dlq")}},
 		{key("pending", "dlq", DLQ, "", "t1"), Entry{Command: []byte("pending"), Tenant: []byte("dlq"), State: domain.QueueStateDLQ, ID: []byte("t1")}},
-		{key("jobs/done", "done", Done, order(1700000000), "t1"), Entry{Command: []byte("jobs/done"), Tenant: []byte("done"), State: Finished, Order: 1700000000, ID: []byte("t1")}},
+		{key("done", "done", Done, order(1700000000), "t1"), Entry{Command: []byte("done"), Tenant: []byte("done"), State: Finished, Order: 1700000000, ID: []byte("t1")}},
 	} {
-		got, ok := Read(tc.key, noBody)
+		got, ok := Read(tc.key)
 		if !ok || !bytes.Equal(got.Command, tc.want.Command) || !bytes.Equal(got.Tenant, tc.want.Tenant) || !bytes.Equal(got.ID, tc.want.ID) ||
 			got.State != tc.want.State || got.Priority != tc.want.Priority || got.Order != tc.want.Order {
 			t.Errorf("%q: %+v ok=%v, want %+v", tc.key, got, ok, tc.want)
@@ -65,6 +43,7 @@ func TestReadRefusesOtherKeys(t *testing.T) {
 		"", "codeq", "codeq/tasks/t1", "codeq/q", "codeq/q/", "codeq/q/t1",
 		"codeq/q/render/t1", "codeq/q/render/acme/t1", "codeq/q/render/acme/other/t1",
 		"codeq/q/render/dlq/t1",                        // no tenant
+		"codeq/q/jobs/eu/acme/dlq/t1",                  // a slash in the command
 		"codeq/q//dlq/t1",                              // an empty one
 		"codeq/q/render/acme/dlq/",                     // no ID
 		"codeq/q/render/acme/pending/t1",               // no priority and no sequence
@@ -74,90 +53,41 @@ func TestReadRefusesOtherKeys(t *testing.T) {
 		"codeq/q/render/acme/delayed/1234567/t1", // a byte short
 		"codeq/q/render/acme/done/12345678/t1",   // no time
 	} {
-		if e, ok := Read([]byte(k), noBody); ok {
+		if e, ok := Read([]byte(k)); ok {
 			t.Errorf("%q is read as %+v", k, e)
 		}
 	}
 }
 
-// TestTheTaskDecidesBetweenTwoReadings: a key that two queues could have
-// written belongs to the one the task names.
-func TestTheTaskDecidesBetweenTwoReadings(t *testing.T) {
-	type reading struct {
-		command domain.Command
-		tenant  string
-		state   domain.QueueState
-	}
+// TestRawBytesThatSpellAState: the sequence, the score and the time of a key
+// can hold the name of a state. The key is still the one of its queue, because
+// no command holds a slash.
+func TestRawBytesThatSpellAState(t *testing.T) {
 	for name, tc := range map[string]struct {
-		key              []byte
-		likelier, second reading
+		key   []byte
+		state domain.QueueState
 	}{
-		"a sequence that spells a dead letter": {
-			key("Jobs", "eu", Pending, "\x05/acme/dlq/", "t1"),
-			reading{"Jobs", "eu", domain.QueueStateReady},
-			reading{"Jobs/eu/pending/\x05", "acme", domain.QueueStateDLQ},
-		},
-		"a sequence that spells a lease": {
-			key("jobs", "eu", Pending, "\x05/_/inprog/", "t1"),
-			reading{"jobs", "eu", domain.QueueStateReady},
-			reading{"jobs/eu/pending/\x05", "", domain.QueueStateInProgress},
-		},
-		"a score that spells a dead letter is no time": {
-			key("jobs", "eu", Delayed, "acme/dlq/", "t1"),
-			reading{"jobs/eu/delayed", "acme", domain.QueueStateDLQ},
-			reading{"jobs", "eu", domain.QueueStateDelayed},
-		},
-		"a time that ends like a dead letter": {
-			key("jobs", "eu", Delayed, "\x00\x00\x00\x01/dlq/", "t1"),
-			reading{"jobs", "eu", domain.QueueStateDelayed},
-			reading{"jobs/eu/delayed", "\x00\x00\x00\x01", domain.QueueStateDLQ},
-		},
-		"a finish that ends like a dead letter": {
-			key("jobs", "eu", Done, "\x00\x00\x00\x01/dlq/", "t1"),
-			reading{"jobs", "eu", Finished},
-			reading{"jobs/eu/done", "\x00\x00\x00\x01", domain.QueueStateDLQ},
-		},
+		"a sequence that spells a dead letter":         {key("jobs", "eu", Pending, "\x05/acme/dlq/", "t1"), domain.QueueStateReady},
+		"a sequence that spells a lease":               {key("jobs", "eu", Pending, "\x05/_/inprog/", "t1"), domain.QueueStateReady},
+		"a score that spells a dead letter is no time": {key("jobs", "eu", Delayed, "acme/dlq/", "t1"), domain.QueueStateDelayed},
+		"a time that ends like a dead letter":          {key("jobs", "eu", Delayed, "\x00\x00\x00\x01/dlq/", "t1"), domain.QueueStateDelayed},
+		"a finish that ends like a dead letter":        {key("jobs", "eu", Done, "\x00\x00\x00\x01/dlq/", "t1"), Finished},
 	} {
-		tc.key = bytes.ToLower(tc.key)
-		read := func(get func([]byte) ([]byte, error)) reading {
-			e, ok := Read(tc.key, get)
-			if !ok {
-				t.Fatalf("%s: %q is not read", name, tc.key)
-			}
-			return reading{domain.Command(e.Command), string(e.Tenant), e.State}
-		}
-		lower := func(r reading) reading {
-			r.command = domain.Command(strings.ToLower(string(r.command)))
-			return r
-		}
-		for _, r := range []reading{tc.likelier, tc.second} {
-			if got := read(bodyOf(t, "t1", r.command, r.tenant)); got != lower(r) {
-				t.Errorf("%s: the task of %+v is read as %+v", name, r, got)
-			}
-		}
-		broken := func([]byte) ([]byte, error) { return []byte("{"), nil }
-		for what, get := range map[string]func([]byte) ([]byte, error){"no body": noBody, "a broken body": broken, "the body of a third queue": bodyOf(t, "t1", "x", "y")} {
-			if got := read(get); got != lower(tc.likelier) {
-				t.Errorf("%s, %s: read as %+v, want %+v", name, what, got, lower(tc.likelier))
-			}
+		if e, ok := Read(tc.key); !ok || string(e.Command) != "jobs" || string(e.Tenant) != "eu" || e.State != tc.state || string(e.ID) != "t1" {
+			t.Errorf("%s: %q is read as %+v, %v", name, tc.key, e, ok)
 		}
 	}
 }
 
-// TestReadLeavesTheTaskAlone: every key of the index is read at a start, so a
-// key with one reading costs no lookup and no allocation.
-func TestReadLeavesTheTaskAlone(t *testing.T) {
-	get := func(k []byte) ([]byte, error) {
-		t.Errorf("read %q for a key that has one reading", k)
-		return nil, errMissing
-	}
+// TestReadAllocatesNothing: every key of the index is read at a start.
+func TestReadAllocatesNothing(t *testing.T) {
 	for _, k := range [][]byte{
 		key("render", "acme", Pending, "\x05/"+order(1), "t1"), key("render", "pending", Pending, "\x05/"+order('/'), "t1"),
-		key("jobs/delayed", "acme", Delayed, order(1700000000), "t1"), key("jobs/inprog", "inprog", Inprog, "", "t1"),
-		key("jobs/pending/x", "_", DLQ, "", "t1"), key("render", "done", Done, order(1700000000), "t1"),
+		key("delayed", "acme", Delayed, order(1700000000), "t1"), key("inprog", "inprog", Inprog, "", "t1"),
+		key("pending", "_", DLQ, "", "t1"), key("render", "done", Done, order(1700000000), "t1"),
 	} {
 		if n := testing.AllocsPerRun(100, func() {
-			if _, ok := Read(k, get); !ok {
+			if _, ok := Read(k); !ok {
 				t.Fatalf("%q is not read", k)
 			}
 		}); n != 0 {
@@ -167,18 +97,17 @@ func TestReadLeavesTheTaskAlone(t *testing.T) {
 }
 
 // TestBehindEndsAQueueInItsState: every entry of the same queue and state sorts
-// before the key, and what an old command has below the same prefix behind it.
+// before the key.
 func TestBehindEndsAQueueInItsState(t *testing.T) {
 	for _, tc := range []struct {
 		first, last []byte
-		mark        string
 	}{
-		{key("jobs", "eu", Pending, "\x00/"+order(0), "a"), key("jobs", "eu", Pending, "\x09/"+order(math.MaxUint64), "\xff"), Pending},
-		{key("jobs", "_", Delayed, order(0), "a"), key("jobs", "_", Delayed, order(TimeEnd-1), "\xff"), Delayed},
-		{key("jobs", "eu", Done, order(0), "a"), key("jobs", "eu", Done, order(TimeEnd-1), "\xff"), Done},
+		{key("jobs", "eu", Pending, "\x00/"+order(0), "a"), key("jobs", "eu", Pending, "\x09/"+order(math.MaxUint64), "\xff")},
+		{key("jobs", "_", Delayed, order(0), "a"), key("jobs", "_", Delayed, order(TimeEnd-1), "\xff")},
+		{key("jobs", "eu", Done, order(0), "a"), key("jobs", "eu", Done, order(TimeEnd-1), "\xff")},
 	} {
-		first, ok := Read(tc.first, noBody)
-		last, also := Read(tc.last, noBody)
+		first, ok := Read(tc.first)
+		last, also := Read(tc.last)
 		if !ok || !also {
 			t.Fatalf("%q or %q is not read", tc.first, tc.last)
 		}
@@ -186,22 +115,10 @@ func TestBehindEndsAQueueInItsState(t *testing.T) {
 		if !bytes.Equal(behind, last.Behind()) || bytes.Compare(tc.last, behind) >= 0 {
 			t.Errorf("%q and %q end at %q and %q", tc.first, tc.last, behind, last.Behind())
 		}
-		// A command and a tenant below the same prefix: a name begins with
-		// a character that can be seen, or at least with a tab here.
-		below := string(tc.first[:bytes.LastIndex(tc.first, []byte(tc.mark))]) + tc.mark
-		for _, name := range []string{"\t", "!", "0", "c"} {
-			nested := []byte(below + name + "/acme" + DLQ + "t1")
-			if tc.mark != Done && name == "\t" {
-				continue // a tab is the priority nine
-			}
-			if e, ok := Read(nested, noBody); !ok || e.State != domain.QueueStateDLQ || bytes.Compare(behind, nested) >= 0 {
-				t.Errorf("%q comes before %q, the end of another queue (%+v)", nested, behind, e)
-			}
-		}
 	}
 	for _, k := range [][]byte{key("jobs", "eu", Inprog, "", "t1"), key("jobs", "eu", DLQ, "", "t1")} {
-		if e, ok := Read(k, noBody); !ok || e.Behind() != nil {
-			t.Errorf("%q ends at %q, and names of old commands may lie among such entries", k, e.Behind())
+		if e, ok := Read(k); !ok || e.Behind() != nil {
+			t.Errorf("%q ends at %q, want no key", k, e.Behind())
 		}
 	}
 }
@@ -211,18 +128,19 @@ func TestBehindEndsAQueueInItsState(t *testing.T) {
 func FuzzRead(f *testing.F) {
 	for _, k := range [][]byte{
 		key("render", "acme", Pending, "\x05/"+order(1), "t1"), key("pending", "pending", Pending, "\x00/"+order('/'), "t1"),
-		key("jobs/delayed", "acme", Delayed, order(1700000000), "t1"), key("a/b/delayed", "acme", DLQ, "", "t1"),
-		key("a/b/pending/\t", "_", Inprog, "", "t1"), []byte("codeq/q/pending/"), []byte("codeq/q//"),
-		key("a/done", "done", Done, order(1700000000), "t1"),
+		key("delayed", "acme", Delayed, order(1700000000), "t1"), key("a/b/delayed", "acme", DLQ, "", "t1"),
+		key("jobs", "eu", Delayed, "acme/dlq/", "t1"), []byte("codeq/q/pending/"), []byte("codeq/q//"),
+		key("done", "done", Done, order(1700000000), "t1"),
 	} {
-		f.Add(k, "a", "b")
+		f.Add(k)
 	}
-	f.Fuzz(func(t *testing.T, k []byte, command, tenant string) {
-		e, ok := Read(k, func([]byte) ([]byte, error) {
-			return json.Marshal(domain.Task{Command: domain.Command(command), TenantID: tenant})
-		})
+	f.Fuzz(func(t *testing.T, k []byte) {
+		e, ok := Read(k)
 		if !ok {
 			return
+		}
+		if bytes.IndexByte(e.Command, '/') >= 0 || bytes.IndexByte(e.Tenant, '/') >= 0 {
+			t.Fatalf("%q is read as %+v, with a slash in a name", k, e)
 		}
 		name := string(e.Tenant)
 		if name == "" {
@@ -258,7 +176,7 @@ func BenchmarkRead(b *testing.B) {
 	} {
 		b.Run(name, func(b *testing.B) {
 			for b.Loop() {
-				if _, ok := Read(k, noBody); !ok {
+				if _, ok := Read(k); !ok {
 					b.Fatal("not read")
 				}
 			}

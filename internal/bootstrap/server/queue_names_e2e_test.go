@@ -14,11 +14,11 @@ import (
 )
 
 // TestQueuesNamedLikeAStateSurviveARestartE2E: a server that starts over a
-// store finds the tasks of a tenant called "pending", under new and old
-// commands of every name, lists their queues and hands the tasks out.
+// store finds the tasks of a tenant called "pending", under commands that are
+// called like a state too, lists their queues and hands the tasks out.
 func TestQueuesNamedLikeAStateSurviveARestartE2E(t *testing.T) {
 	const tenant = "pending"
-	commands := []string{"render", "pending", "delayed", "reports/daily", "jobs/pending", "jobs/pending/dlq", "jobs/dlq/x"}
+	commands := []string{"render", "pending", "delayed", "inprog", "dlq"}
 	want := map[string]string{}
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
 		suiteData(t, cfg, func(_ *pebblestore.DB, tasks *pebblestore.TaskRepository) {

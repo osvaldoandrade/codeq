@@ -422,9 +422,8 @@ func mustDecode(t *testing.T, db *DB, id string) *domain.Task {
 	return task
 }
 
-// TestPurgeTakesOnlyItsOwnEntries: the entries of an old command with a slash
-// lie below the prefix of other queues. To purge those leaves them where they
-// are, whatever the commands and the tenants are called.
+// TestPurgeTakesOnlyItsOwnEntries: to purge a queue leaves the entries of the
+// others where they are, whatever the commands and the tenants are called.
 func TestPurgeTakesOnlyItsOwnEntries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -355,10 +355,7 @@ func TestRetentionWalkGoesThroughEveryQueue(t *testing.T) {
 			return time.Duration(policy.RetentionSeconds) * time.Second
 		}
 		var all []*domain.Task
-		// Releases before v0.6.0 accepted names with a slash. The keys of the
-		// last three lie below the prefix of the queue "short" of a tenant.
-		nested := domain.Command("short/" + countTenant)
-		for _, cmd := range []domain.Command{"short", "plain", "a/b", "a/done/b", "z", nested + "/a", nested + "/dlq/c", nested + "/done/c"} {
+		for _, cmd := range []domain.Command{"short", "plain", "done", "dlq", "z"} {
 			for _, tenant := range []string{countTenant, "other", ""} {
 				all = append(all, plantFinished(t, f.db, cmd, tenant, start, 400)...)
 				if _, err := f.repo.Enqueue(ctx, cmd, `{}`, 0, "", 1, "", "", "", time.Time{}, tenant); err != nil {
@@ -403,29 +400,6 @@ func TestRetentionWalkGoesThroughEveryQueue(t *testing.T) {
 			t.Errorf("budget %s: a second walk finds %+v, %v", budget, again, err)
 		}
 	}
-}
-
-// TestRetentionTakesOnlyTheTasksOfItsQueue: the name of an old command can even
-// look like the time at which a task finished. Its keys then lie between those of
-// another queue, which keeps its tasks for a shorter time.
-func TestRetentionTakesOnlyTheTasksOfItsQueue(t *testing.T) {
-	f := newPolicyFixture(t)
-	f.topic(t, "short", queuetopic.Policy{RetentionSeconds: 60, DLQRetentionSeconds: 60})
-	hourAgo := time.Now().Add(-time.Hour)
-	own := plantFinished(t, f.db, "short", countTenant, hourAgo, 3)
-	between := plantFinished(t, f.db, domain.Command("short/"+countTenant+segDone+string(be8(1))), "other", hourAgo, 3)
-	f.sweepAll(t)
-	for _, task := range own {
-		if !f.gone(t, task) {
-			t.Errorf("task %s is still there after its minute", task.ID)
-		}
-	}
-	for _, task := range between {
-		if !stored(t, f.db, KeyTask(task.ID)) {
-			t.Errorf("a task of %q went by the retention of another queue", task.Command)
-		}
-	}
-	checkFinishedIndex(t, f.db)
 }
 
 // TestRetentionWalkRemembersHowFarItCame: it does not look again at what it
@@ -529,7 +503,6 @@ func TestCleanupOfATenantFollowsThePolicies(t *testing.T) {
 	plantFinished(t, f.db, "short", countTenant, start, 6)
 	plantFinished(t, f.db, "plain", countTenant, start, 6)
 	plantFinished(t, f.db, "plain", "other", start, 6)
-	plantFinished(t, f.db, "plain/other/x", countTenant, start, 2) // a name from before v0.6.0
 	clean := func(limit int, before time.Time, want int) {
 		t.Helper()
 		if n, err := f.repo.CleanupFinished(ctx, countTenant, limit, before); err != nil || n != want {
@@ -538,7 +511,7 @@ func TestCleanupOfATenantFollowsThePolicies(t *testing.T) {
 	}
 	clean(100, start.Add(12*time.Second), 2) // the first two of "short"
 	clean(3, time.Now(), 3)
-	clean(100, time.Now(), 7) // one of "short", the four completed of "plain" and the two of the old command
+	clean(100, time.Now(), 5) // one of "short" and the four completed of "plain"
 	clean(100, time.Now(), 0)
 	left := 0
 	for key := range finishedEntries(t, f.db) {
@@ -568,11 +541,7 @@ func TestFinishedQueuesAreFoundOnce(t *testing.T) {
 		}
 		want = append(want, name(string(q.cmd), q.tenant))
 	}
-	old, err := db.oldCommands()
-	if err != nil {
-		t.Fatal(err)
-	}
-	found, err := db.finishedQueues(context.Background(), old)
+	found, err := db.finishedQueues(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,13 +557,12 @@ func TestFinishedQueuesAreFoundOnce(t *testing.T) {
 }
 
 // TestNamesBelow: a seek leads from one name to the next and must not pass one
-// that sorts right before or behind it. The ID of a task is no name, and the
-// name of a tenant can begin with it.
+// that sorts right before or behind it.
 func TestNamesBelow(t *testing.T) {
 	db := openTestDB(t)
 	for _, key := range []string{
 		"a/t/dlq/1", "a-b/t/dlq/1", "a.b/t/dlq/1", "a0/t/dlq/1", "b/t/dlq/1",
-		"a/t-1/dlq/1", "a/t0/dlq/1", "a/t/dlq/x", "a/t/dlq/x-1/dlq/1",
+		"a/t-1/dlq/1", "a/t0/dlq/1", "a/t/dlq/x",
 	} {
 		if err := db.Raw().Set([]byte(pQueue+key), nil, pebbledb.NoSync); err != nil {
 			t.Fatal(err)
@@ -606,10 +574,9 @@ func TestNamesBelow(t *testing.T) {
 	}
 	defer it.Close()
 	for path, want := range map[string][]string{
-		"":         {"a-b", "a.b", "a", "a0", "b"},
-		"a/":       {"t-1", "t", "t0"},
-		"a/t/dlq/": {"x-1"},
-		"c/":       nil,
+		"":   {"a-b", "a.b", "a", "a0", "b"},
+		"a/": {"t-1", "t", "t0"},
+		"c/": nil,
 	} {
 		if got := namesBelow(it, path); !slices.Equal(got, want) {
 			t.Errorf("below %q are %q, want %q", path, got, want)

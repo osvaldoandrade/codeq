@@ -278,14 +278,6 @@ func TestDB_SeqRecoveryOnReopen(t *testing.T) {
 			t.Fatalf("seed %q: %v", other, err)
 		}
 	}
-	// This dead letter of an old command also reads as a ready task with the
-	// sequence "acme/dlq". The body of the task tells what it is.
-	if err := d1.Set([]byte("codeq/q/a/b/pending/\t/acme/dlq/id5"), []byte{}); err != nil {
-		t.Fatalf("seed dead letter: %v", err)
-	}
-	if err := d1.Set([]byte("codeq/tasks/id5"), []byte(`{"command":"a/b/pending/\t","tenantId":"acme"}`)); err != nil {
-		t.Fatalf("seed task: %v", err)
-	}
 	_ = d1.Close()
 
 	// Reopen and check seq was recovered to 42.
@@ -319,17 +311,14 @@ func TestRecoverSeqStepsOverFinishedTasks(t *testing.T) {
 		}
 	}
 	seq := func(n byte) string { return string([]byte{0, 0, 0, 0, 0, 0, 0, n}) }
-	for _, queue := range []string{"cmd/t1", "x/done/t1", "z/t2"} {
+	for _, queue := range []string{"cmd/t1", "done/t1", "z/t2"} {
 		for i := range 100 {
 			set(queue, "/done/", string(at), "/", strconv.Itoa(i))
 		}
 	}
 	set("cmd/t1/pending/", "\x05/", seq(41), "/id")
-	set("x/done/t1/pending/", "\x05/", seq(77), "/id")
+	set("done/t1/pending/", "\x05/", seq(77), "/id")
 	set("z/t2/inprog/id")
-	// No name begins with zero bytes. This one shows a walk that reads the
-	// finished tasks of the first queue one by one.
-	set("cmd/t1/done/", string(at), "/x/pending/", "\x05/", seq(99), "/id")
 	if err := batch.Commit(pebbledb.NoSync); err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func indexed(t *testing.T, db *DB) (waiting map[queueRef]WaitingCount, inProgres
 	defer it.Close()
 	waiting, inProgress = map[queueRef]WaitingCount{}, map[queueRef]int64{}
 	for valid := it.First(); valid; valid = it.Next() {
-		entry, ok := queuekey.Read(it.Key(), db.Get)
+		entry, ok := queuekey.Read(it.Key())
 		ref := refOf(domain.Command(entry.Command), string(entry.Tenant))
 		n := waiting[ref]
 		switch {

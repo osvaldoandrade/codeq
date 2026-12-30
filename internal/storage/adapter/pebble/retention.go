@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -53,8 +52,8 @@ func (d *DB) stageTimeEntry(b *pebbledb.Batch, t *domain.Task, now time.Time) er
 
 // finishedQueues returns the queues that have finished tasks. It seeks from
 // queue to queue, so what waits in them costs nothing.
-func (d *DB) finishedQueues(ctx context.Context, old []domain.Command) ([]queueEntries, error) {
-	commands, err := d.commands(old)
+func (d *DB) finishedQueues(ctx context.Context) ([]queueEntries, error) {
+	commands, err := d.commands()
 	if err != nil {
 		return nil, err
 	}
@@ -78,16 +77,14 @@ func (d *DB) finishedQueues(ctx context.Context, old []domain.Command) ([]queueE
 	return queues, it.Error()
 }
 
-// commands returns the commands in the queue index. No seek finds one with a
-// slash in its name, so the caller has to know those: old is a list that
-// oldCommands returned.
-func (d *DB) commands(old []domain.Command) ([]domain.Command, error) {
+// commands returns the commands in the queue index.
+func (d *DB) commands() ([]domain.Command, error) {
 	it, err := d.Iter([]byte(pQueue), prefixUpper([]byte(pQueue)))
 	if err != nil {
 		return nil, err
 	}
 	defer it.Close()
-	commands := slices.Clone(old)
+	var commands []domain.Command
 	for _, name := range namesBelow(it, "") {
 		commands = append(commands, domain.Command(name))
 	}
@@ -96,17 +93,12 @@ func (d *DB) commands(old []domain.Command) ([]domain.Command, error) {
 
 // namesBelow returns the names that follow "codeq/q/<path>" in the keys of the
 // index, each up to the next slash: the commands for an empty path, and the
-// tenants of a command for "<command>/". Some of them only begin the name of an
-// old command and are nothing by themselves.
+// tenants of a command for "<command>/".
 func namesBelow(it *pebbledb.Iterator, path string) []string {
 	prefix := []byte(pQueue + path)
 	var names []string
 	for valid := it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); {
-		name, _, more := bytes.Cut(it.Key()[len(prefix):], []byte{'/'})
-		if !more { // the ID of a task
-			valid = it.Next()
-			continue
-		}
+		name, _, _ := bytes.Cut(it.Key()[len(prefix):], []byte{'/'})
 		names = append(names, string(name))
 		valid = it.SeekGE(append(append(bytes.Clone(prefix), name...), '/'+1))
 	}
@@ -292,11 +284,7 @@ func (d *DB) stageDrop(b *pebbledb.Batch, entry []byte) (task *domain.Task, stag
 // cleanupIndexed removes up to limit finished tasks of a tenant that had been
 // kept long enough at the given time.
 func (r *TaskRepository) cleanupIndexed(ctx context.Context, tenantID string, limit int, at time.Time) (int, error) {
-	old, err := r.db.oldCommands()
-	if err != nil {
-		return 0, err
-	}
-	commands, err := r.db.commands(old)
+	commands, err := r.db.commands()
 	if err != nil {
 		return 0, err
 	}

@@ -833,7 +833,7 @@ func (d *DB) recoverSeq() error {
 
 	var maxSeq uint64
 	for valid := iter.First(); valid; {
-		entry, _ := queuekey.Read(iter.Key(), d.Get)
+		entry, _ := queuekey.Read(iter.Key())
 		if entry.State == queuekey.Finished {
 			valid = iter.SeekGE(entry.Behind())
 			continue

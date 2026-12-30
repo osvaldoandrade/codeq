@@ -455,7 +455,7 @@ func touchesQueues(kind pebbledb.InternalKeyKind, key, value []byte) bool {
 // changeOf names the queue of the entry at key. It is false unless the entry is
 // that of a waiting task or a dead letter.
 func (d *DB) changeOf(key []byte) (entryChange, bool) {
-	entry, ok := d.entryOf(key)
+	entry, ok := queuekey.Read(key)
 	if !ok || !waits(entry.State) {
 		return entryChange{}, false
 	}

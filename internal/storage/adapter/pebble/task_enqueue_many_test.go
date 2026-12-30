@@ -19,6 +19,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -179,7 +180,7 @@ func withoutSequence(t *testing.T, db *DB, key []byte) string {
 		}
 		return string(key[:at+1]) + withoutSequence(t, db, reference)
 	}
-	if entry, ok := db.entryOf(key); ok && entry.State == domain.QueueStateReady {
+	if entry, ok := queuekey.Read(key); ok && entry.State == domain.QueueStateReady {
 		return fmt.Sprintf("ready task %s of %s and %s with the priority %d", entry.ID, entry.Command, entry.Tenant, entry.Priority)
 	}
 	return string(key)
@@ -201,7 +202,7 @@ func (w *batchTwin) turns(t *testing.T, shard worldShard) []int {
 	}
 	defer it.Close()
 	for valid := it.First(); valid; valid = it.Next() {
-		entry, ok := shard.db.entryOf(it.Key())
+		entry, ok := queuekey.Read(it.Key())
 		if !ok {
 			t.Fatalf("%q is no entry", it.Key())
 		}

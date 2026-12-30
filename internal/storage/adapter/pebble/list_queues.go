@@ -73,8 +73,7 @@ func isListed(stats *domain.QueueStats) bool {
 
 // queuesAfter returns the queues of findQueues that come after one of them, in their
 // order. They cost a few looks at each queue. The keys lie in the order of the
-// commands, whatever the tenant is, and an old command with a slash lies elsewhere, so
-// there is no key to go on from.
+// commands, whatever the tenant is, so there is no key to go on from.
 func queuesAfter(ctx context.Context, shards []*TaskRepository, query domain.QueueQuery, after queueRef) ([]queueRef, error) {
 	refs := map[queueRef]struct{}{}
 	for _, shard := range shards {
@@ -106,14 +105,7 @@ func (r *TaskRepository) findQueues(ctx context.Context, query domain.QueueQuery
 			return ctx.Err()
 		})
 	}
-	old, err := r.db.oldCommands()
-	if err != nil {
-		return err
-	}
-	for _, cmd := range old {
-		found(refOf(cmd, query.TenantID))
-	}
-	return r.db.eachPlainCommand(ctx, query.TenantID, func(entry queuekey.Entry) bool {
+	return r.db.eachCommand(ctx, query.TenantID, func(entry queuekey.Entry) bool {
 		if entry.State == queuekey.Finished {
 			return true
 		}

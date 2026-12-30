@@ -33,7 +33,7 @@ func finishedEntries(t *testing.T, db *DB) map[string]string {
 	t.Helper()
 	got := map[string]string{}
 	for key, value := range storeContents(t, db) {
-		if entry, ok := db.entryOf([]byte(key)); ok && entry.State == queuekey.Finished {
+		if entry, ok := queuekey.Read([]byte(key)); ok && entry.State == queuekey.Finished {
 			got[key] = value
 		}
 	}

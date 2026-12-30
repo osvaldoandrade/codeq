@@ -2,7 +2,6 @@ package pebble
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"testing"
 	"time"
@@ -178,51 +177,6 @@ func TestFilteredListingReadsABoundedNumberOfTasks(t *testing.T) {
 				t.Fatalf("without a filter: %d tasks, cursor %q, %v; want all %d in one page", len(page.Tasks), page.NextCursor, err, tasks)
 			}
 		})
-	}
-}
-
-// TestFilterReadsOnlyTheListedQueue: the keys of an old command can lie below
-// the prefix of another queue, here even below the one of another tenant. A
-// filtered listing of that queue shows none of those tasks, spends no read on
-// them, and has no cursor because of them.
-func TestFilterReadsOnlyTheListedQueue(t *testing.T) {
-	ctx := context.Background()
-	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	filter := map[string]string{"owner": "billing"}
-	deadLetter := func(id string, cmd domain.Command, tenant string) {
-		t.Helper()
-		if _, err := repo.EnqueueNamed(coretask.WithMetadata(ctx, filter), id, cmd, `{}`, 5, "", 1, time.Time{}, tenant); err != nil {
-			t.Fatal(err)
-		}
-		if task, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 1, tenant); err != nil || !ok || task.ID != id {
-			t.Fatalf("claim of %s: %+v ok=%v err=%v", id, task, ok, err)
-		}
-		if _, err := repo.Nack(ctx, id, "w", tenant, coretask.Nack{NotRetryable: true}, coretask.Limits{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const inside = domain.Command("generate_master/" + listTenant + "/dlq/old")
-	deadLetter("a1", "GENERATE_MASTER", listTenant)
-	for _, id := range []string{"b1", "b2", "b3"} {
-		deadLetter(id, inside, listOtherTenant)
-	}
-	l := &boundedLister{bound: 1, list: func(state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
-		return repo.listTasks("GENERATE_MASTER", listTenant, state, metadata, limit, cursor, reads)
-	}}
-
-	assertIDs(t, listMatching(t, l, domain.QueueStateDLQ, listTenant, filter, 10), []string{"a1"})
-	if len(l.pages) != 1 {
-		t.Errorf("%d pages for the one task of the queue: only tasks of another queue follow it", len(l.pages))
-	}
-
-	deadLetter("z1", "GENERATE_MASTER", listTenant)
-	l.pages, l.used = nil, nil
-	assertIDs(t, listMatching(t, l, domain.QueueStateDLQ, listTenant, filter, 10), []string{"a1", "z1"})
-	if len(l.used) != 2 || l.used[0] != 1 || l.used[1] != 1 {
-		t.Errorf("the pages read %v entries, want one of the queue each", l.used)
-	}
-	if want := base64.RawURLEncoding.EncodeToString(KeyDLQ("GENERATE_MASTER", listTenant, "a1")); l.pages[0].NextCursor != want {
-		t.Errorf("the cursor is %q, want the key of the last task that was read, %q", l.pages[0].NextCursor, want)
 	}
 }
 
