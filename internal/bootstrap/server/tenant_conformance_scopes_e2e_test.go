@@ -135,14 +135,16 @@ func tableScopes() []string {
 }
 
 // scopedToken mints a token of tenant for the audience of the producers, with
-// scopes and with the grant for eventTypes. mutate may edit its claims.
+// scopes and with the grant for eventTypes. nil eventTypes are a token without
+// that claim, and an empty list is a token whose claim is an empty list: the
+// server tells the two apart (ADR 0030). mutate may edit its claims.
 func (s *bindingSuite) scopedToken(tenant string, scopes, eventTypes []string, mutate ...func(map[string]any)) string {
 	now := time.Now().Unix()
 	claims := map[string]any{
 		claimIssuer: bindingIssuer, claimAudience: producerAudience, claimSubject: "api-key-of-" + tenant, "tid": tenant,
 		claimScope: strings.Join(scopes, " "), claimIssuedAt: now - 5, claimExpiry: now + 295,
 	}
-	if len(eventTypes) > 0 {
+	if eventTypes != nil {
 		claims[claimEventTypes] = eventTypes
 	}
 	for _, edit := range mutate {
@@ -192,24 +194,38 @@ func TestScopeTableNamesEveryRoute(t *testing.T) {
 // TestEachScopeOpensItsRoutes calls every route with a token for each scope.
 // The token gets the answer of the route where the table says so, and 403 on
 // every other route that asks for a scope.
+//
+// It does so twice: with tokens whose eventTypes are the wildcard, and with
+// tokens that have no eventTypes. The scopes of the second kind decide alone
+// whether a token works on tasks (ADR 0030), and each route still asks for its
+// own scope.
 func TestEachScopeOpensItsRoutes(t *testing.T) {
 	s := newBindingSuite(t)
-	everyCommand := []string{"*"}
+	for grant, eventTypes := range map[string][]string{"the wildcard": {"*"}, "no eventTypes": nil} {
+		t.Run(grant, func(t *testing.T) { s.eachScopeOpensItsRoutes(t, eventTypes) })
+	}
+}
+
+// eachScopeOpensItsRoutes holds every route to the table, for tokens with these
+// eventTypes. nil are tokens without the claim.
+func (s *bindingSuite) eachScopeOpensItsRoutes(t *testing.T, eventTypes []string) {
+	t.Helper()
+	s.t = t
 	scopes := tableScopes()
 	if len(scopes) < 11 {
 		t.Fatalf("the table has %d scopes %q; there are 5 for a worker and 6 for administration", len(scopes), scopes)
 	}
 	single := map[string]string{}
 	for _, scope := range scopes {
-		single[scope] = s.scopedToken(isoTenantA, []string{scope}, everyCommand)
+		single[scope] = s.scopedToken(isoTenantA, []string{scope}, eventTypes)
 	}
-	all, none := s.scopedToken(isoTenantA, scopes, everyCommand), s.scopedToken(isoTenantA, nil, everyCommand)
+	all, none := s.scopedToken(isoTenantA, scopes, eventTypes), s.scopedToken(isoTenantA, nil, eventTypes)
 	// The topic controller is refused everywhere here but where it asks what
 	// its token says, because this server has no authority to confirm its
 	// requests. The tests of the middleware give it one.
 	controllers := map[string]string{
 		"a topic controller":                          s.scopedToken(isoTenantA, []string{auth.ScopeTopicsManage}, nil),
-		"a topic controller that carries more scopes": s.scopedToken(isoTenantA, append(slices.Clone(scopes), auth.ScopeTopicsManage, auth.ScopeAdmin), everyCommand),
+		"a topic controller that carries more scopes": s.scopedToken(isoTenantA, append(slices.Clone(scopes), auth.ScopeTopicsManage, auth.ScopeAdmin), eventTypes),
 	}
 
 	for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
@@ -255,7 +271,7 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 				// A token without any scope is no worker's.
 				s.expect(s.request(row, none), http.StatusForbidden, domain.ErrForbidden.Code, "without a scope")
 				others := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return slices.Contains(opens, scope) })
-				refused = forbidden(s.scopedToken(isoTenantA, others, everyCommand), "every scope but the one it needs")
+				refused = forbidden(s.scopedToken(isoTenantA, others, eventTypes), "every scope but the one it needs")
 			}
 			if want := "the token lacks the scope " + strings.Join(opens, " or "); refused.body["message"] != want {
 				t.Errorf("refused with %s; want the message %q", refused.raw, want)

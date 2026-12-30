@@ -880,9 +880,9 @@ func (x *DeadLetter) GetPath() []string {
 //
 //   - with UNAUTHENTICATED when the token is not valid;
 //   - with PERMISSION_DENIED when it is valid and does not allow a worker stream,
-//     for example because it has no eventTypes or no scope, or no subject while
-//     worker_id is empty. The message says what it lacks. Another token of the same
-//     kind does not help;
+//     for example because it names no worker scope, or its eventTypes name no
+//     command, or it has no subject while worker_id is empty. The message says
+//     what it lacks. Another token of the same kind does not help;
 //   - with UNAVAILABLE when the server cannot check it at the moment;
 //   - with DEADLINE_EXCEEDED when no Hello has come for ten seconds. That is about
 //     the time and not about the message: the same Hello can succeed on another
@@ -956,9 +956,9 @@ func (x *Hello) GetWorkerId() string {
 type Ready struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// commands are the ones the worker asks for. Without any, the Ready is for
-	// the ones that the eventTypes of the token list. "*" lists none, so a worker
-	// with that grant alone names them here: a Ready for no command is refused with
-	// the code invalid_request.
+	// the ones that the eventTypes of the token list. "*" lists none, and neither
+	// does a token without eventTypes, so a worker with either names them here: a
+	// Ready for no command is refused with the code invalid_request.
 	Commands []string `protobuf:"bytes,1,rep,name=commands,proto3" json:"commands,omitempty"`
 	// lease_seconds is how long the worker holds a task before it has to report it
 	// or send a Heartbeat. 0 means the default of the server.

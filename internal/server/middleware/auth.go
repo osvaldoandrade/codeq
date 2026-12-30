@@ -65,12 +65,17 @@ var (
 
 // The answers to a valid token that does not allow the request.
 var (
-	errTenantClaims      = domain.ErrForbidden.Withf("invalid tenant claims")
-	errTopicController   = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
-	errMissingEventTypes = domain.ErrForbidden.Withf("the token has no eventTypes")
-	errMissingScope      = domain.ErrForbidden.Withf("the token has no scope")
-	errMissingSubject    = domain.ErrForbidden.Withf("a worker token must name its subject")
-	errNoWorkerScope     = domain.ErrForbidden.Withf("the token has no worker scope")
+	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
+	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
+	errMissingSubject  = domain.ErrForbidden.Withf("a worker token must name its subject")
+)
+
+// The answers to a valid token that is no worker's. They say what the token
+// lacks in the words of authclaims, which the worker stream uses too.
+var (
+	errNoCommands    = domain.ErrForbidden.Withf("%s", authclaims.NoCommands)
+	errMissingScope  = domain.ErrForbidden.Withf("%s", authclaims.NoScope)
+	errNoWorkerScope = domain.ErrForbidden.Withf("%s", authclaims.NoWorkerScope)
 )
 
 // A server without a validator refuses every token, and says why in its log.
@@ -105,7 +110,7 @@ func abortAuthFailure(c *gin.Context, err error) {
 }
 
 func publicRefusal(err error) error {
-	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope, errNoWorkerScope, errTopicController} {
+	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errNoCommands, errMissingScope, errNoWorkerScope, errTopicController} {
 		if errors.Is(err, fixed) {
 			return fixed
 		}

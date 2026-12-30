@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -66,7 +67,10 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 	cfg := &config.Config{Env: "prod"}
 	refused := errValidator{err: errLeakyRefusal}
 	down := errValidator{err: unavailable(12300 * time.Millisecond)}
-	noGrant := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}}}
+	// Two tokens that are no worker's: one whose eventTypes name nothing, and one
+	// without the claim that names no worker scope.
+	noGrant := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}, EventTypes: []string{}}}
+	noWorkerScope := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeAdmin}}}
 
 	cases := []struct {
 		name       string
@@ -86,7 +90,10 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 		{"any refusal", AnyAuthMiddleware(refused, refused, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
 		{"any producer unavailable", AnyAuthMiddleware(refused, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any worker unavailable", AnyAuthMiddleware(down, nil, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
-		{"any, no grant", AnyAuthMiddleware(noGrant, refused, cfg), bearerX, http.StatusForbidden, errMissingEventTypes, ""},
+		{"any, no grant", AnyAuthMiddleware(noGrant, refused, cfg), bearerX, http.StatusForbidden, errNoCommands, ""},
+		{"any, no worker scope", AnyAuthMiddleware(noWorkerScope, refused, cfg), bearerX, http.StatusForbidden, errNoWorkerScope, ""},
+		{"worker, no grant", WorkerAuthMiddleware(noGrant, refused), bearerX, http.StatusForbidden, errNoCommands, ""},
+		{"worker, no worker scope", WorkerAuthMiddleware(noWorkerScope, refused), bearerX, http.StatusForbidden, errNoWorkerScope, ""},
 		{"any, no grant and producer unavailable", AnyAuthMiddleware(noGrant, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any without validators", AnyAuthMiddleware(nil, nil, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
 	}
@@ -110,9 +117,27 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 }
 
 func TestWorkerShapeFailureKeepsFixedMessage(t *testing.T) {
-	shapeless := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}}}
-	rec := runAuth(t, WorkerAuthMiddleware(shapeless, nil), bearerX)
-	expectRefusal(t, rec, errMissingEventTypes)
+	for _, tc := range []struct {
+		claims *auth.Claims
+		want   *domain.Error
+	}{
+		{&auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}, EventTypes: []string{}}, errNoCommands},
+		{&auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}, EventTypes: []string{" "}}, errNoCommands},
+		{&auth.Claims{Subject: "w"}, errNoWorkerScope},
+		{&auth.Claims{Subject: "w", Scopes: []string{auth.ScopeAdmin}}, errNoWorkerScope},
+		{&auth.Claims{Subject: "w", EventTypes: []string{"render"}}, errMissingScope},
+	} {
+		rec := runAuth(t, WorkerAuthMiddleware(fakeValidator{"x": tc.claims}, nil), bearerX)
+		expectRefusal(t, rec, tc.want)
+	}
+	// The texts are the ones of the worker stream.
+	for want, got := range map[authclaims.NotAWorker]*domain.Error{
+		authclaims.NoCommands: errNoCommands, authclaims.NoScope: errMissingScope, authclaims.NoWorkerScope: errNoWorkerScope,
+	} {
+		if got.Code != domain.ErrForbidden.Code || got.Message != string(want) {
+			t.Errorf("%+v, want forbidden with %q", got, want)
+		}
+	}
 }
 
 // A server that has no validator refuses every request as its own failure.

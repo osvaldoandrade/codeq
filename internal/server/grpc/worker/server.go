@@ -153,8 +153,8 @@ type streamSession struct {
 	workerID string
 	tenantID string
 	claims   *auth.Claims
-	// grant is resolved from the eventTypes claim; a wildcard never
-	// matches a reserved cf- command (ADR-0032 §4.8).
+	// grant is what the token of the session may claim (authclaims.Grant); a
+	// wildcard never matches a reserved cf- command (ADR-0032 §4.8).
 	grant commandgrant.Grant
 
 	// sendCh is the writer's inbox. Buffered so per-event goroutines
@@ -476,7 +476,7 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 	sess.workerID = who.workerID
 	sess.tenantID = who.tenantID
 	sess.claims = claims
-	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
+	sess.grant = authclaims.Grant(claims)
 	sess.release = func(claimed []*domain.Task) { s.Scheduler.ReleaseClaims(sess.ctx, claimed) }
 	return sess, nil
 }
@@ -506,7 +506,7 @@ func (s *Server) identify(ctx context.Context, hello *workerv1.Hello) (holder, *
 // no worker's is forbidden, as on the worker routes, and the client is told what it
 // lacks: another token of the same kind would not help.
 func refusedToken(err error) error {
-	var lacks notAWorkerError
+	var lacks authclaims.NotAWorker
 	if errors.As(err, &lacks) {
 		return ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("%s", lacks))
 	}
@@ -828,33 +828,20 @@ func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr
 		return claims, nil
 	}
 	// The token is valid, so the refusal is about what it lacks, unless the worker
-	// validator could not decide about it.
-	return nil, auth.PreferUnavailable(cmp.Or(validateWorkerClaims(claims), error(errNoWorkerScope)), workerErr)
+	// validator could not decide about it. One that authclaims.IsWorker turned down
+	// and that lacks nothing else names no worker scope.
+	return nil, auth.PreferUnavailable(cmp.Or(validateWorkerClaims(claims), error(authclaims.NoWorkerScope)), workerErr)
 }
 
-// notAWorkerError refuses a token that is valid and lacks what makes a worker. The client
-// gets this text, and no other one about a token, because a validator may have written it.
-type notAWorkerError string
-
-func (e notAWorkerError) Error() string { return string(e) }
-
-// The worker routes say the same.
-const (
-	errNoEventTypes  = notAWorkerError("the token has no eventTypes")
-	errNoScope       = notAWorkerError("the token has no scope")
-	errNoWorkerScope = notAWorkerError("the token has no worker scope")
-)
-
+// validateWorkerClaims returns why a token of the worker validator is no worker's, and
+// nil for one that is. authclaims.Lacks decides, as it does for the worker routes. Its
+// answer is an authclaims.NotAWorker: the client gets that text, and no other one about a
+// token, because a validator may have written it.
 func validateWorkerClaims(claims *auth.Claims) error {
-	switch {
-	case claims == nil:
+	if claims == nil {
 		return errors.New("missing claims")
-	case commandgrant.None(claims.EventTypes):
-		return errNoEventTypes
-	case len(claims.Scopes) == 0:
-		return errNoScope
 	}
-	return nil
+	return authclaims.Lacks(claims)
 }
 
 // resolveCommands returns the commands a Ready is for: the ones it requests or,

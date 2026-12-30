@@ -70,7 +70,7 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0015](0015-dispatch-memory-proportional-to-hints.md) | Leader dispatch memory proportional to queued hints | Accepted |
 | [0016](0016-delivery-accounting.md) | Delivery accounting: attempts count deliveries, defer, dead-lettered failures | Accepted |
 | [0017](0017-v1-contract.md) | The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface | Superseded by [0029](0029-a-release-stands-alone.md) |
-| [0018](0018-tenant-isolation-and-scopes.md) | Tenant isolation and least-privilege scopes | Accepted |
+| [0018](0018-tenant-isolation-and-scopes.md) | Tenant isolation and least-privilege scopes | Accepted; rule 6 amended by [0030](0030-the-scopes-of-a-worker-token-decide.md) |
 | [0019](0019-task-cancellation.md) | Task cancellation | Accepted |
 | [0020](0020-enforced-queue-policy.md) | Queue policy is enforced: retry, retention, dead-letter routing, pause and purge | Accepted |
 | [0021](0021-concurrency-limits-and-keys.md) | Concurrency limits, concurrency and ordering keys, throttling and quotas | Accepted |
@@ -82,3 +82,4 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0027](0027-embedded-web-console.md) | Embedded web console | Accepted |
 | [0028](0028-one-change-of-a-task-at-a-time.md) | One change of a task at a time | Accepted |
 | [0029](0029-a-release-stands-alone.md) | A release stands alone | Accepted |
+| [0030](0030-the-scopes-of-a-worker-token-decide.md) | The scopes of a worker token decide | Accepted |

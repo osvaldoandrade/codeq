@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -662,9 +663,10 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 	c.expect(c.call(f[0], http.MethodGet, "/v1/codeq/admin/queues", publish, nil, nil), http.StatusForbidden, "route_not_allowed", "admin via follower")
 	c.expect(c.call(f[0], http.MethodPost, pathClaim, publish, map[string]any{}, nil), http.StatusUnauthorized, "", "publish token claims")
 	for lacking, token := range map[string]string{
-		"a subject":  s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), []string{"*"}, func(claims map[string]any) { delete(claims, claimSubject) }),
-		"a scope":    s.scopedToken(tenantConveste, nil, []string{"*"}),
-		"eventTypes": s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), nil),
+		"a subject":                   s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), []string{"*"}, func(claims map[string]any) { delete(claims, claimSubject) }),
+		"a scope":                     s.scopedToken(tenantConveste, nil, []string{"*"}),
+		"a command in its eventTypes": s.scopedToken(tenantConveste, strings.Fields(isoWorkerScopes), []string{}),
+		"a worker scope":              s.scopedToken(tenantConveste, []string{auth.ScopeAdmin}, nil),
 	} {
 		for _, row := range workerRoutes(t) {
 			method, path, _ := strings.Cut(row, " ")

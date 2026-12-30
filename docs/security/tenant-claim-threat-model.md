@@ -96,9 +96,16 @@ includes (ADR 0018, [scopes](scopes.md)).
   issuer, audience, signature, and expiry checks.
 - Static tokens expose only operator-configured raw claims and use the same
   resolver; they are not a production identity substitute.
-- A token of the producer validator that works on tasks, by its own worker scopes
-  and command grant, keeps its validated raw claims, and the same resolver runs
-  again at the worker boundary.
+- A token of the producer validator that works on tasks keeps its validated raw
+  claims, and the same resolver runs again at the worker boundary. It works by a
+  worker scope that it names itself, and its `eventTypes`, when it has the claim,
+  restrict the commands it claims. Without the claim it claims every command of
+  its own tenant that is not reserved, and nothing of another tenant: the scopes
+  say which routes a token may call, never whose tasks.
+- Only a token that has no claim `eventTypes` at all is not restricted to a list.
+  A claim that is an empty list, or that is no list of strings, restricts the
+  token to the commands that are left in it, which may be none; it never reads as
+  a token without the claim ([scopes](scopes.md#working-on-tasks), ADR 0030).
 - HTTP and both gRPC handshakes reject invalid tenant claims before scheduling,
   claiming, results, or topic administration can execute.
 

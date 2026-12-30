@@ -290,8 +290,8 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
 ```
 
 A claim is for the `commands` it names. Without any it is for the ones in the
-`eventTypes` of the worker's token. `*` there names none, so such a worker has to
-name them.
+`eventTypes` of the worker's token. `*` there names none, and neither does a token
+without `eventTypes`, so such a worker has to name them.
 
 `waitSeconds` (up to 30) holds the request while there is nothing to claim. A
 claim that waits does not poll: it is answered as soon as a task becomes ready
@@ -562,8 +562,9 @@ you set them.
 
 The tenant in a token says whose tasks it works on, and its scopes say which
 routes it may call. Creating, reading and canceling tasks needs no scope. A
-worker needs one scope for each operation, such as `codeq:claim`, and the list of
-commands it may claim in `eventTypes`. One token may create tasks and work on
+worker needs one scope for each operation, such as `codeq:claim`. The claim
+`eventTypes` restricts the commands it may claim to a list; without the claim it
+claims every command that is not reserved. One token may create tasks and work on
 them. The administrative routes below need `codeq:admin`, or the scope of their
 group, such as `codeq:schedules:manage`.
 [docs/security/scopes.md](docs/security/scopes.md) lists every scope and the

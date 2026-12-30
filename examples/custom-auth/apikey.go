@@ -37,9 +37,15 @@ type apiKeyOwner struct {
 	// "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result".
 	// pkg/auth has a constant for each.
 	Scopes []string `json:"scopes,omitempty"`
-	// EventTypes are the commands a worker key may claim. "*" is every
-	// command except the reserved ones that start with "cf-", which have
-	// to be named. A worker key without any is refused.
+	// EventTypes are the commands a worker key may claim, and no other. "*"
+	// is every command except the reserved ones that start with "cf-",
+	// which have to be named.
+	//
+	// A key without "eventTypes" has no such list: Claims.EventTypes is nil,
+	// and a key with a worker scope may claim every command that is not
+	// reserved. A key with an empty list, "eventTypes": [], may claim none
+	// and is refused. Validate hands the list on as it is, so that nil stays
+	// nil and an empty list stays a list.
 	EventTypes []string `json:"eventTypes,omitempty"`
 }
 

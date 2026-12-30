@@ -6,7 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -52,14 +52,15 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 
 // claimant returns the worker that claims and the commands it claims tasks of. Its token
 // must grant every one of them, and a wildcard never matches a reserved cf- command
-// (ADR-0032 §4.8).
+// (ADR-0032 §4.8). authclaims.Grant says what the token grants, as it does on the worker
+// stream.
 func claimant(c *gin.Context, requested []domain.Command) (workerID string, commands []domain.Command, err error) {
 	workerID, ok := middleware.GetWorkerID(c)
 	claims, _ := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
 		return "", nil, domain.ErrUnauthorized
 	}
-	grant := commandgrant.FromEventTypes(claims.EventTypes)
+	grant := authclaims.Grant(claims)
 	commands = grant.ForClaim(requested)
 	if !grant.AllowsAll(commands) {
 		return "", nil, domain.ErrEventTypeNotAllowed

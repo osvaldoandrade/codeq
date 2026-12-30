@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
-	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -25,13 +24,13 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 			}
 			// A binding candidate accepted by the worker validator is judged
 			// here so an invalid one is refused instead of retried as producer.
-			if !commandgrant.None(claims.EventTypes) || authclaims.RequiresBindingScope(claims) {
+			if authclaims.HasGrant(claims) || authclaims.RequiresBindingScope(claims) {
 				anyAuthWorker(c, claims)
 				return
 			}
 			// The token is valid, so the answer says what it lacks, unless it is
 			// a producer's too.
-			workerErr = errMissingEventTypes
+			workerErr = notAWorker(authclaims.Lacks(claims))
 		}
 
 		claims, producerErr := validateWith(c.Request.Context(), producerValidator, header)

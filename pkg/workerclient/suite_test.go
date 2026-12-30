@@ -429,10 +429,17 @@ func TestRunEndsWhenTheServerRefusesTheClaim(t *testing.T) {
 		want   error
 		text   string
 	}{
-		"a token that is not valid":     {want: domain.ErrUnauthorized, cfg: workerclient.Config{Token: "definitely-not-the-token"}},
-		"a token without the scope":     {want: domain.ErrForbidden, change: withAuth(`"codeq:claim",`, ""), text: "codeq:claim"},
-		"a token without any scope":     {want: domain.ErrForbidden, change: withAuth(`"scopes"`, `"unknown"`)},
-		"a token without eventTypes":    {want: domain.ErrForbidden, change: withAuth(`"eventTypes"`, `"unknown"`), text: "eventTypes"},
+		"a token that is not valid": {want: domain.ErrUnauthorized, cfg: workerclient.Config{Token: "definitely-not-the-token"}},
+		"a token without the scope": {want: domain.ErrForbidden, change: withAuth(`"codeq:claim",`, ""), text: "codeq:claim"},
+		"a token without any scope": {want: domain.ErrForbidden, change: withAuth(`"scopes"`, `"unknown"`)},
+		// The scopes of a token without eventTypes decide, so the one that is refused
+		// for its eventTypes has a list that names nothing. The token of this server
+		// is the producers' too, and the message is about what they read in it.
+		"eventTypes that name nothing": {want: domain.ErrForbidden, change: withAuth(`"eventTypes":["*"]`, `"eventTypes":[]`)},
+		"no eventTypes and no worker scope": {want: domain.ErrForbidden, text: "the token has no worker scope", change: func(cfg *config.Config) {
+			withAuth(`"eventTypes"`, `"unknown"`)(cfg)
+			withAuth(`"scopes"`, `"other"`)(cfg)
+		}},
 		"a command it does not cover":   {want: domain.ErrEventTypeNotAllowed, cfg: workerclient.Config{Commands: []string{"cf-reserved"}}},
 		"a grant that names no command": {want: domain.ErrInvalidRequest, cfg: workerclient.Config{Commands: []string{}}},
 		"too many tasks at a time":      {want: domain.ErrInvalidRequest, cfg: workerclient.Config{BatchSize: 1000}, text: "limits.maxClaimBatch"},
@@ -493,6 +500,44 @@ func TestAWorkerWithoutCommands(t *testing.T) {
 			})
 			if err := w.settledAs(t, "a"); err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+// The scopes of a token without eventTypes make it a worker's. It works on the
+// commands that the worker names, and without Commands the server refuses its
+// claim: such a token lists none.
+func TestAWorkerWhoseTokenHasNoEventTypes(t *testing.T) {
+	withoutEventTypes := func(cfg *config.Config) {
+		cfg.WorkerAuthConfig = json.RawMessage(strings.Replace(string(cfg.WorkerAuthConfig), `"eventTypes":["*"],`, "", 1))
+	}
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, withoutEventTypes)
+			s.Create("a", "")
+			w := s.work(connect, workerclient.Config{}, func(context.Context, workerclient.Task) workerclient.Result {
+				return workerclient.Completed(nil)
+			})
+			if err := w.settledAs(t, "a"); err != nil {
+				t.Error(err)
+			}
+			if task := s.Task("a"); task.Status != domain.StatusCompleted {
+				t.Errorf("the task ended as %s", task.Status)
+			}
+
+			nameless := s.work(connect, workerclient.Config{Commands: []string{}}, func(context.Context, workerclient.Task) workerclient.Result {
+				t.Error("the handler ran")
+				return workerclient.Completed(nil)
+			})
+			select {
+			case <-nameless.done:
+				if !errors.Is(nameless.err, domain.ErrInvalidRequest) {
+					t.Errorf("Run without Commands returned %v, want %v", nameless.err, domain.ErrInvalidRequest)
+				}
+			case <-time.After(wait.DefaultTimeout):
+				t.Fatal("Run without Commands goes on")
 			}
 		})
 	}

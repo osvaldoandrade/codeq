@@ -22,10 +22,32 @@ type validatorConfig struct {
 	Scopes []string `json:"scopes,omitempty"`
 
 	// EventTypes is returned as claims.EventTypes (worker claim authorization).
-	EventTypes []string `json:"eventTypes,omitempty"`
+	// Left out, the token has no such claim and its scopes decide: with a
+	// worker scope it claims every command that is not reserved. A list
+	// restricts the token to the commands in it, and [] to none.
+	EventTypes eventTypes `json:"eventTypes,omitempty"`
 
 	// Raw is returned as claims.Raw (used for role-based checks, etc).
 	Raw map[string]any `json:"raw,omitempty"`
+}
+
+// eventTypes is the list eventTypes of a configuration. It stays nil only when
+// the configuration leaves the key out. A key that is there makes it a list,
+// null too, so that a key never reads as no restriction.
+type eventTypes []string
+
+// UnmarshalJSON reads the value of the key. null gives an empty list, and a
+// value that is no list of strings an error, which stops the server.
+func (e *eventTypes) UnmarshalJSON(data []byte) error {
+	list := []string{}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	if list == nil {
+		list = []string{}
+	}
+	*e = list
+	return nil
 }
 
 type validator struct {

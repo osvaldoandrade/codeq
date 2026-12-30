@@ -31,14 +31,16 @@ func asWorker(t *testing.T, worker, producer auth.Validator) (*httptest.Response
 	return rec, claims
 }
 
-// apiKey is a token of the producer validator with scopes and event types.
+// apiKey is a token of the producer validator with scopes and event types. nil
+// event types are a token without the claim.
 func apiKey(scopes, eventTypes []string) *auth.Claims {
 	return &auth.Claims{Subject: "api-key-1", Scopes: scopes, EventTypes: eventTypes, Raw: map[string]any{testClaimTID: mwTenant}}
 }
 
-// TestAnyTokenWithWorkerScopesAndAGrantIsAWorker is ADR 0018 rule 6: the
-// worker validator refuses the token and the producer validator accepts it.
-// What the token carries decides, and it works with that and nothing more.
+// TestAnyTokenWithWorkerScopesAndAGrantIsAWorker is ADR 0018 rule 6, as ADR
+// 0030 amends it: the worker validator refuses the token and the producer
+// validator accepts it. What the token carries decides, and it works with that
+// and nothing more.
 func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 	const command = "render"
 	noWorker := errValidator{err: errLeakyRefusal}
@@ -51,10 +53,19 @@ func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 			claims: apiKey([]string{auth.ScopeAdmin, auth.ScopeClaim}, []string{"*"}),
 		},
 		"a blank entry next to a command": {claims: apiKey([]string{auth.ScopeClaim}, []string{" ", command})},
+		// The scopes decide for a token without the claim eventTypes.
+		"a worker scope and no event types":         {claims: apiKey([]string{auth.ScopeClaim}, nil)},
+		"a worker scope among others, no events":    {claims: apiKey([]string{auth.ScopeSchedulesManage, auth.ScopeResult}, nil)},
+		"an administrator with a worker scope only": {claims: apiKey([]string{auth.ScopeAdmin, auth.ScopeNack}, nil)},
 
-		"a producer":                    {claims: apiKey(nil, nil), refusal: errMissingEventTypes},
-		"no grant":                      {claims: apiKey([]string{auth.ScopeClaim}, nil), refusal: errMissingEventTypes},
-		"a grant of blank entries":      {claims: apiKey([]string{auth.ScopeClaim}, []string{"", " \t"}), refusal: errMissingEventTypes},
+		"a producer":                            {claims: apiKey(nil, nil), refusal: errNoWorkerScope},
+		"an administrator without event types":  {claims: apiKey([]string{auth.ScopeAdmin}, nil), refusal: errNoWorkerScope},
+		"a schedule manager, no event types":    {claims: apiKey([]string{auth.ScopeSchedulesManage}, nil), refusal: errNoWorkerScope},
+		"scopes that only look alike, no event": {claims: apiKey([]string{"codeq:claims", "claim"}, nil), refusal: errNoWorkerScope},
+		// A list that names nothing restricts the token to nothing.
+		"an empty list":                 {claims: apiKey([]string{auth.ScopeClaim}, []string{}), refusal: errNoCommands},
+		"an empty list and no scope":    {claims: apiKey(nil, []string{}), refusal: errNoCommands},
+		"a grant of blank entries":      {claims: apiKey([]string{auth.ScopeClaim}, []string{"", " \t"}), refusal: errNoCommands},
 		"no scope":                      {claims: apiKey(nil, []string{command}), refusal: errMissingScope},
 		"an administrator with a grant": {claims: apiKey([]string{auth.ScopeAdmin}, []string{"*"}), refusal: errNoWorkerScope},
 		"a producer of one command":     {claims: apiKey([]string{auth.ScopeSchedulesManage}, []string{command}), refusal: errNoWorkerScope},
@@ -72,21 +83,31 @@ func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 	}
 }
 
-// TestABlankGrantReadsLikeNoGrant: the routes that take a worker or a producer
-// ask the grant which one a token is. A blank grant makes nobody a worker, as
-// no grant does not, and the producer validator decides.
-func TestABlankGrantReadsLikeNoGrant(t *testing.T) {
+// TestTheGrantSaysWhichOfTheTwoATokenIs: the routes that take a worker or a
+// producer ask the grant which one a token is. A token of the worker validator
+// without a grant is no worker, and the producer validator decides.
+func TestTheGrantSaysWhichOfTheTwoATokenIs(t *testing.T) {
 	refused := errValidator{err: errLeakyRefusal}
+	claim := []string{auth.ScopeClaim}
 	for name, tc := range map[string]struct {
-		eventTypes []string
-		worker     bool
+		scopes, eventTypes []string
+		// refusal is nil for a token that is a worker.
+		refusal *domain.Error
 	}{
-		"no grant":                        {nil, false},
-		"a grant of blank entries":        {[]string{"", " "}, false},
-		"a command":                       {[]string{"render"}, true},
-		"a blank entry next to a command": {[]string{" ", "render"}, true},
+		"a command":                       {claim, []string{"render"}, nil},
+		"a blank entry next to a command": {claim, []string{" ", "render"}, nil},
+		"a command and no scope":          {nil, []string{"render"}, nil},
+		"a worker scope, no event types":  {claim, nil, nil},
+
+		"no event types, no scope":          {nil, nil, errNoWorkerScope},
+		"no event types, an administrator":  {[]string{auth.ScopeAdmin}, nil, errNoWorkerScope},
+		"an empty list":                     {claim, []string{}, errNoCommands},
+		"a grant of blank entries":          {claim, []string{"", " "}, errNoCommands},
+		"an empty list, and no scope":       {nil, []string{}, errNoCommands},
+		"an empty list, and every scope":    {strings.Fields(bindingWorkerScopes), []string{}, errNoCommands},
+		"an empty list, an administrator's": {[]string{auth.ScopeAdmin}, []string{}, errNoCommands},
 	} {
-		token := fakeValidator{"x": apiKey([]string{auth.ScopeClaim}, tc.eventTypes)}
+		token := fakeValidator{"x": apiKey(tc.scopes, tc.eventTypes)}
 		as := func(producer auth.Validator) (*httptest.ResponseRecorder, any) {
 			var kind any
 			rec := runAuth(t, func(c *gin.Context) {
@@ -95,14 +116,14 @@ func TestABlankGrantReadsLikeNoGrant(t *testing.T) {
 			}, bearerX)
 			return rec, kind
 		}
-		if tc.worker {
+		if tc.refusal == nil {
 			if rec, kind := as(refused); kind != "worker" {
 				t.Errorf("%s: %d as %v, want a worker (%s)", name, rec.Code, kind, rec.Body)
 			}
 			continue
 		}
 		rec, kind := as(refused)
-		expectRefusal(t, rec, errMissingEventTypes)
+		expectRefusal(t, rec, tc.refusal)
 		if kind != nil {
 			t.Errorf("%s: goes on as %v", name, kind)
 		}
@@ -164,7 +185,10 @@ func TestEitherValidatorLeadsToTheSameAnswer(t *testing.T) {
 		status int
 	}{
 		"nothing":                        {apiKey(nil, nil), http.StatusForbidden},
-		"worker scopes without a grant":  {apiKey([]string{auth.ScopeClaim}, nil), http.StatusForbidden},
+		"the scope, no event types":      {apiKey([]string{auth.ScopeClaim}, nil), http.StatusNoContent},
+		"another operation, no events":   {apiKey([]string{auth.ScopeNack}, nil), http.StatusForbidden},
+		"an administrator, no events":    {apiKey([]string{auth.ScopeAdmin}, nil), http.StatusForbidden},
+		"the scope and an empty list":    {apiKey([]string{auth.ScopeClaim}, []string{}), http.StatusForbidden},
 		"worker scopes and blank grants": {apiKey([]string{auth.ScopeClaim}, []string{"", " "}), http.StatusForbidden},
 		"a blank grant and a command":    {apiKey([]string{auth.ScopeClaim}, []string{" ", "render"}), http.StatusNoContent},
 		"a grant without a scope":        {apiKey(nil, grant), http.StatusForbidden},

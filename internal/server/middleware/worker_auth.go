@@ -1,12 +1,13 @@
 package middleware
 
 import (
+	"cmp"
+	"errors"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
-	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
@@ -70,14 +71,26 @@ func authenticateWorker(c *gin.Context, workerValidator, producerValidator auth.
 	return claims, nil
 }
 
+// validateWorkerShape returns the answer to a token of the worker validator
+// that is no worker's, and nil for one that is. authclaims.Lacks decides, as it
+// does for the worker stream.
 func validateWorkerShape(claims *auth.Claims) error {
-	if commandgrant.None(claims.EventTypes) {
-		return errMissingEventTypes
-	}
-	if len(claims.Scopes) == 0 {
+	return notAWorker(authclaims.Lacks(claims))
+}
+
+// notAWorker returns the fixed answer that says what a token lacks, and nil for
+// a token that lacks nothing.
+func notAWorker(lacks error) error {
+	switch {
+	case lacks == nil:
+		return nil
+	case errors.Is(lacks, authclaims.NoCommands):
+		return errNoCommands
+	case errors.Is(lacks, authclaims.NoScope):
 		return errMissingScope
+	default:
+		return errNoWorkerScope
 	}
-	return nil
 }
 
 // workerFromProducer decides on a token that the worker validator did not
@@ -107,15 +120,10 @@ func workerFromProducer(c *gin.Context, header string, producerValidator auth.Va
 
 // missingForWorker says what a valid token lacks to be a worker's, with the
 // codes the same token gets when the worker validator is the one to accept it.
+// A token that authclaims.IsWorker turned down and that lacks none of those
+// names no worker scope.
 func missingForWorker(claims *auth.Claims) error {
-	switch {
-	case commandgrant.None(claims.EventTypes):
-		return errMissingEventTypes
-	case len(claims.Scopes) == 0:
-		return errMissingScope
-	default:
-		return errNoWorkerScope
-	}
+	return cmp.Or(validateWorkerShape(claims), error(errNoWorkerScope))
 }
 
 func GetWorkerClaims(c *gin.Context) (*auth.Claims, bool) {

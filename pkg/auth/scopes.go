@@ -38,9 +38,11 @@ const (
 	ScopeTopicsManage = "codeq:topics:manage"
 )
 
-// The scopes of a worker, one per operation. A token that carries at least one
-// of them and names in Claims.EventTypes the commands it may claim is a worker,
-// whichever validator accepted it.
+// The scopes of a worker, one per operation. A token that names at least one
+// of them is a worker, whichever validator accepted it, unless it has a claim
+// eventTypes that names no command. Claims.EventTypes restricts the commands
+// it may claim: a token without the claim claims every command that is not
+// reserved.
 const (
 	// ScopeClaim lets a worker claim tasks.
 	ScopeClaim = "codeq:claim"

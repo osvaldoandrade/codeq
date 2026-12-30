@@ -141,7 +141,9 @@ func TestAllTenantsViewIsForOperators(t *testing.T) {
 // TestOneTokenCreatesAndWorks: a token for the audience of the producers that
 // carries worker scopes and a command grant creates a task and works on it, over
 // HTTP and on the worker stream. It works with what it carries and nothing more,
-// and a producer token without the two does not work at all.
+// and a producer token without a worker scope, or with eventTypes that name
+// nothing, does not work at all. TestTheScopesOfAWorkerTokenDecide has the token
+// with worker scopes and no eventTypes, which works.
 func TestOneTokenCreatesAndWorks(t *testing.T) {
 	const command = "both-ways"
 	s := newBindingSuite(t)
@@ -169,9 +171,9 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", key, nil), http.StatusOK, "", "read the result")
 
 	noScope := s.scopedToken(isoTenantA, nil, []string{command})
-	noGrant := s.scopedToken(isoTenantA, workerScopes, nil)
+	noGrant := s.scopedToken(isoTenantA, workerScopes, []string{})
 	for name, token := range map[string]string{
-		"a producer": s.producerToken(isoTenantA), "an administrator": s.adminToken(isoTenantA), "a grant alone": noScope, "worker scopes alone": noGrant,
+		"a producer": s.producerToken(isoTenantA), "an administrator": s.adminToken(isoTenantA), "a grant alone": noScope, "worker scopes and an empty list": noGrant,
 	} {
 		s.expect(claim(token), http.StatusForbidden, domain.ErrForbidden.Code, name)
 	}
@@ -181,7 +183,7 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 	if task, err := s.streamClaim(key, command); err != nil || task.GetId() != streamed || task.GetTenantId() != isoTenantA {
 		t.Fatalf("claim on the stream: %v, %v; want task %s", task, err, streamed)
 	}
-	for name, token := range map[string]string{"a producer": s.producerToken(isoTenantA), "a grant alone": noScope, "worker scopes alone": noGrant} {
+	for name, token := range map[string]string{"a producer": s.producerToken(isoTenantA), "a grant alone": noScope, "worker scopes and an empty list": noGrant} {
 		// The stream says what the token lacks, in the words of the worker routes.
 		_, err := s.streamClaim(token, command)
 		if end, says := status.Convert(err), claim(token).body["message"]; end.Code() != codes.PermissionDenied || end.Message() != says {

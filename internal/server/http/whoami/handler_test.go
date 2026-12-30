@@ -67,13 +67,27 @@ func TestTheAnswerIsWhatTheTokenSays(t *testing.T) {
 			name:   "a token of the static provider with nothing in it",
 			claims: &auth.Claims{Subject: "static"},
 			header: bearer, status: http.StatusOK,
-			body: `{"subject":"static","tenantId":"static","scopes":[],"eventTypes":[]}`,
+			body: `{"subject":"static","tenantId":"static","scopes":[]}`,
+		},
+		{
+			// The scopes of this token decide whether it works on tasks.
+			name:   "worker scopes and no claim eventTypes",
+			claims: &auth.Claims{Subject: "static", Scopes: []string{auth.ScopeClaim}},
+			header: bearer, status: http.StatusOK,
+			body: `{"subject":"static","tenantId":"static","scopes":["codeq:claim"]}`,
+		},
+		{
+			// This one claims nothing, and the answer shows the difference.
+			name:   "worker scopes and a claim eventTypes that is empty",
+			claims: &auth.Claims{Subject: "static", Scopes: []string{auth.ScopeClaim}, EventTypes: []string{}},
+			header: bearer, status: http.StatusOK,
+			body: `{"subject":"static","tenantId":"static","scopes":["codeq:claim"],"eventTypes":[]}`,
 		},
 		{
 			name:   "a role in a header is not in the token",
 			claims: &auth.Claims{Subject: "static"},
 			header: http.Header{"Authorization": {"Bearer t"}, "X-Role": {"ADMIN"}}, status: http.StatusOK,
-			body: `{"subject":"static","tenantId":"static","scopes":[],"eventTypes":[]}`,
+			body: `{"subject":"static","tenantId":"static","scopes":[]}`,
 		},
 		{
 			name:   "another token",

@@ -7,13 +7,27 @@ import (
 
 // Claims represents authentication token claims
 type Claims struct {
-	Subject    string
-	Email      string
-	Issuer     string
-	Audience   []string
-	ExpiresAt  time.Time
-	IssuedAt   time.Time
-	Scopes     []string
+	Subject   string
+	Email     string
+	Issuer    string
+	Audience  []string
+	ExpiresAt time.Time
+	IssuedAt  time.Time
+	Scopes    []string
+	// EventTypes are the commands that the token names in its claim
+	// eventTypes. Whether it is nil matters, and its length alone does not say
+	// it:
+	//
+	//   - nil: the token has no such claim. Its scopes decide whether it works
+	//     on tasks: one that names a worker scope claims every command that is
+	//     not reserved.
+	//   - not nil: the token has the claim, and claims the commands in the list
+	//     and no other. An empty list names none, so the token claims nothing,
+	//     whatever its scopes.
+	//
+	// A validator sets it to a list, empty or not, whenever the token has the
+	// claim, also when it cannot read the claim. Code that copies Claims keeps
+	// nil as nil and an empty list as an empty list.
 	EventTypes []string
 	Raw        map[string]any
 }

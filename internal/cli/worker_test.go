@@ -63,7 +63,7 @@ func TestAWorkerThatIsRefusedEnds(t *testing.T) {
 		expired  = `401 {"error":"unauthorized","message":"the token has expired"}`
 		foreign  = `403 {"error":"event_type_not_allowed","message":"the token does not allow render_video"}`
 		noScope  = `403 {"error":"forbidden","message":"the token lacks the scope codeq:claim"}`
-		noEvents = `403 {"error":"forbidden","message":"the token has no eventTypes"}`
+		noEvents = `403 {"error":"forbidden","message":"the eventTypes of the token name no command"}`
 
 		another = "Ask whoever issues the token for one that allows this. codeq auth whoami --worker shows what the token has.\n"
 	)
@@ -76,7 +76,7 @@ func TestAWorkerThatIsRefusedEnds(t *testing.T) {
 		"the token ends":             {[]string{order7, noTask, expired}, "claim: unauthorized: the token has expired (HTTP 401, request r-1)\n"},
 		"the events are not allowed": {[]string{foreign}, "claim: event_type_not_allowed: the token does not allow render_video (HTTP 403, request r-1)\n"},
 		"the scope is missing":       {[]string{noScope}, "the scope codeq:claim (HTTP 403, request r-1)\n" + another},
-		"no event is allowed":        {[]string{noEvents}, "forbidden: the token has no eventTypes (HTTP 403, request r-1)\n" + another},
+		"no event is allowed":        {[]string{noEvents}, "forbidden: the eventTypes of the token name no command (HTTP 403, request r-1)\n" + another},
 	} {
 		done, _, _ := startWorker(t, "", "", "200 {}", tc.claims...)
 		if done.status != 1 || !strings.Contains(done.stderr, tc.says) {

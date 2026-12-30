@@ -2,6 +2,7 @@ package commandgrant
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -69,6 +70,46 @@ func TestWildcardPlusExplicitReservedGrant(t *testing.T) {
 	}
 	if g.Allows("cf-communications") {
 		t.Fatal("wildcard extended to an unnamed reserved command")
+	}
+}
+
+// TestTheUnrestrictedGrantIsTheWildcardWithoutAList: it covers what the
+// wildcard covers and nothing more, names no command, and creates no reserved
+// one.
+func TestTheUnrestrictedGrantIsTheWildcardWithoutAList(t *testing.T) {
+	g, wildcard := Unrestricted(), FromEventTypes([]string{Wildcard})
+	if !g.Wildcard() || g.Explicit() != nil {
+		t.Fatalf("the wildcard %v and the names %q, want the wildcard and no name", g.Wildcard(), g.Explicit())
+	}
+	ordinary := []domain.Command{"GENERATE_MASTER", "topic-a", "cfx-logs"}
+	reserved := []domain.Command{"cf-logs", "cf-communications", "CF-LOGS", " cf-logs", "cf-"}
+	for _, cmd := range append(slices.Clone(ordinary), reserved...) {
+		if g.Allows(cmd) != wildcard.Allows(cmd) || g.MayCreate(cmd) != wildcard.MayCreate(cmd) {
+			t.Errorf("%q: allowed %v and created %v, and the wildcard says %v and %v", cmd, g.Allows(cmd), g.MayCreate(cmd), wildcard.Allows(cmd), wildcard.MayCreate(cmd))
+		}
+	}
+	for _, cmd := range reserved {
+		if g.Allows(cmd) || g.MayCreate(cmd) || g.AllowsAll([]domain.Command{"topic-a", cmd}) {
+			t.Errorf("the reserved command %q is claimed or created without its name", cmd)
+		}
+	}
+	if !g.AllowsAll(ordinary) {
+		t.Errorf("%q are not all allowed", ordinary)
+	}
+	// A claim names its commands: the grant has none to stand in for them.
+	if got := g.ForClaim(nil); got != nil {
+		t.Errorf("a claim without commands is for %q, want nothing", got)
+	}
+	if got := g.ForClaim([]domain.Command{" ", ""}); len(got) != 0 {
+		t.Errorf("a claim for blanks is for %q, want nothing", got)
+	}
+	mixed := []domain.Command{"GENERATE_MASTER", "cf-logs", " ", "topic-a"}
+	if got, want := g.Filter(mixed), wildcard.Filter(mixed); !reflect.DeepEqual(got, want) || len(got) != 2 {
+		t.Errorf("Filter() = %q, and the wildcard gives %q", got, want)
+	}
+	// The grant of no token at all is another one: it covers nothing.
+	if none := (Grant{}); none.Wildcard() || none.Allows("topic-a") || none.Explicit() != nil {
+		t.Errorf("the zero grant covers something: %+v", none)
 	}
 }
 
