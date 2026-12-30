@@ -2,6 +2,7 @@ package raft
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -38,6 +39,11 @@ func (s logSink) Accept(_ string, level hclog.Level, msg string, args ...any) {
 	}
 	attrs := make([]slog.Attr, 0, len(args)/2)
 	for pair := range slices.Chunk(args, 2) {
+		// The library logs every request to a peer that fails. For a peer of
+		// another data format the greeting has said so once, with the reason.
+		if err, ok := pair[len(pair)-1].(error); ok && errors.As(err, new(*DataFormatError)) {
+			return
+		}
 		key := fmt.Sprint(pair[0])
 		switch key {
 		case slog.TimeKey, slog.LevelKey, slog.MessageKey:

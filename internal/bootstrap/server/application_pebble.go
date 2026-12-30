@@ -504,9 +504,11 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slo
 // its transport.
 func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
 	groups := make([]raftpkg.Config, len(rt.dbs))
+	refused := &raftpkg.RefusedPeers{}
 	for i, shardDB := range rt.dbs {
 		raftCfg := raftSettings(rt.cfg)
 		raftCfg.Logger = rt.logger.With("shard", i)
+		raftCfg.Refused = refused
 		raftCfg.Path = shardDataPath(rt.pc, i)
 		raftCfg.HTTPAddr = rt.directory.Of
 		// Resolved by snapshotRetain; zero selects the raft package default (2).
@@ -549,6 +551,7 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
 		CommitMS:      cfg.Raft.CommitMS,
 		ApplyTimeout:  time.Duration(cfg.Raft.ApplyTimeoutSeconds) * time.Second,
+		DataFormat:    raftDataFormat,
 		// Zero or less selects the raft package default (2048).
 		TrailingLogs: uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
 	}

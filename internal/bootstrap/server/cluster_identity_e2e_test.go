@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -199,6 +202,56 @@ func TestAClusterGetsItsRecordAndANodeKeepsIt(t *testing.T) {
 	if r := n.app.ClusterReport(); !r.Formed || r.ClusterID != id {
 		t.Fatalf("a restarted node reports %+v, want the record of cluster %s", r, id)
 	}
+}
+
+// node-3 loses its directory and comes back empty with a build of another data
+// format, under its old name. It has no HTTP address to ask the others at, so
+// nothing stops it at its start, and the others still count it as a member. The
+// Raft connections refuse it all the same: it gets no entry and no snapshot, hears
+// of no leader, and is a voter of no group. The cluster goes on without it. With
+// the build of the cluster the same start makes it a voter again.
+func TestAnEmptyNodeOfAnotherDataFormatDoesNotBecomeAVoter(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
+	c := newVersionCluster(t)
+	for _, i := range []int{1, 2, 0} {
+		c.start(c.nodes[i], nil)
+	}
+	c.waitWrites()
+	id := c.waitFormed()
+
+	lost := c.nodes[2]
+	votes := func() bool {
+		return slices.ContainsFunc(lost.app.RaftGroups, func(g RaftGroupStatus) bool { return g.Standing() == membership.Voter })
+	}
+	hears := func() bool {
+		leader, _ := lost.app.RaftGroups[0].LeaderInfo()
+		return leader != "" || votes() || lost.app.ClusterReport().Formed
+	}
+	begin := func(format uint32) {
+		t.Helper()
+		lost.stop()
+		if err := os.RemoveAll(lost.dir); err != nil {
+			t.Fatal(err)
+		}
+		raftDataFormat = format
+		defer func() { raftDataFormat = 0 }()
+		c.start(lost, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = nil })
+	}
+	begin(datadir.FormatVersion + 1)
+	c.waitWrites()
+	if wait.Poll(3*time.Second, hears) {
+		leader, _ := lost.app.RaftGroups[0].LeaderInfo()
+		t.Fatalf("a node of another data format hears of the leader %q, is %s in its first group and reports %+v",
+			leader, lost.app.RaftGroups[0].Standing(), lost.app.ClusterReport())
+	}
+
+	begin(datadir.FormatVersion)
+	wait.Until(t, 20*time.Second, "the node to be a voter of every group with the build of the cluster", func() bool {
+		return !slices.ContainsFunc(lost.app.RaftGroups, func(g RaftGroupStatus) bool { return g.Standing() != membership.Voter })
+	})
+	wait.Until(t, 20*time.Second, "the node to hold the record of the cluster", func() bool { return lost.app.ClusterReport().ClusterID == id })
 }
 
 // A volume of another cluster is refused before Raft can mix the two logs.

@@ -29,10 +29,19 @@ never replicated: neither taking nor installing a Raft snapshot changes it.
 ```
 
 The number covers the records and keys of the stores, the commands that the nodes
-of a cluster replicate, and the layout of the directory. The nodes of a cluster run
-builds with the same number: a node with another one is not added
-([Add a node](cluster-operations.md#add-a-node)), and a node that is to join a
-cluster of another number stops at its start.
+of a cluster replicate, the layout of the directory, and what the nodes say to each
+other. The nodes of a cluster run builds with the same number:
+
+- Every connection between two nodes for Raft begins with the number of each. A
+  node ends a connection that names another number, or none, before it reads or
+  sends a request on it. So a build of another data format gets nothing of the
+  cluster and gives it nothing: no entry, no snapshot, no vote and no heartbeat. Each
+  of the two logs it once for every peer, with both numbers
+  (`event=codeq_raft_data_format_refused`).
+- A node with another number is not added
+  ([Add a node](cluster-operations.md#add-a-node)), and a node that is to join a
+  cluster of another number stops at its start. These two say why before the
+  connections do.
 
 ## The same data format
 

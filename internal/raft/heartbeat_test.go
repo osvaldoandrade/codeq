@@ -52,7 +52,7 @@ func followerOnAHeldDisk(t *testing.T) (node *DB, leader *hraft.NetworkTransport
 	if err != nil {
 		t.Fatal(err)
 	}
-	leader = hraft.NewNetworkTransport(network.join("leader"), 1, time.Minute, io.Discard)
+	leader = hraft.NewNetworkTransport(greeting(network.join("leader"), Config{}), 1, time.Minute, io.Discard)
 	t.Cleanup(func() { _ = leader.Close() })
 	t.Cleanup(disk.Open)
 	return node, leader, disk, store

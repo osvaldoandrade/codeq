@@ -298,9 +298,15 @@ type memoryConn struct {
 	network *memoryNetwork
 	route
 	beating bool // the last request is a heartbeat without an answer; guarded by network.mu
+	// greeted counts the bytes of the greeting that the other end has answered
+	// with. The greeting is no request and its answer no answer to one.
+	greeted int
 }
 
 func (c *memoryConn) Write(request []byte) (int, error) {
+	if len(request) == greetingSize && [4]byte(request[:4]) == greetingMark {
+		return c.Conn.Write(request)
+	}
 	// Raft sends the names of the fields along with a request. A heartbeat has no
 	// entries and does not say where the log goes on.
 	entries := bytes.Contains(request, []byte("AppendedAt"))
@@ -326,6 +332,11 @@ func (c *memoryConn) Write(request []byte) (int, error) {
 // Read takes an answer off the connection, which lets the other side go on,
 // and hands it over once it may arrive.
 func (c *memoryConn) Read(answer []byte) (int, error) {
+	if c.greeted < greetingSize {
+		n, err := c.Conn.Read(answer[:min(len(answer), greetingSize-c.greeted)])
+		c.greeted += n
+		return n, err
+	}
 	n, err := c.Conn.Read(answer)
 	if n > 0 {
 		c.network.answer(c)

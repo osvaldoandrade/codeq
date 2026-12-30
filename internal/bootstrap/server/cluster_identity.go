@@ -32,6 +32,11 @@ const peerCheckTimeout = time.Second
 // sooner.
 var recordRetry time.Duration
 
+// raftDataFormat is the data format that a node says to the others on its Raft
+// connections; zero selects the one of this build. A test sets another one to
+// start a node as a build of another data format would.
+var raftDataFormat uint32
+
 // openDataDirectory refuses a data directory that was created with another
 // number of shards, before anything in it changes.
 func (rt *pebbleRuntime) openDataDirectory() error {

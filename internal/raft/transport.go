@@ -35,6 +35,11 @@ func openTransport(cfg Config) (networkTransport, error) {
 	if err != nil {
 		return nil, err
 	}
+	return transportOn(greeting(layer, cfg), cfg), nil
+}
+
+// transportOn builds the Raft network transport on a listener.
+func transportOn(layer hraft.StreamLayer, cfg Config) networkTransport {
 	conf := hraft.NetworkTransportConfig{
 		Stream:  layer,
 		MaxPool: transportMaxPool,
@@ -44,24 +49,21 @@ func openTransport(cfg Config) (networkTransport, error) {
 	if len(cfg.PeerDialAddrs) > 0 {
 		conf.ServerAddressProvider = newPeerDialer(cfg.SelfID, layer.Addr(), cfg.PeerDialAddrs)
 	}
-	return guarded(newElectionTransport(conf)), nil
+	return guarded(newElectionTransport(conf))
 }
 
 // openHearing is openTransport for a node that hears what h lets through. term is
 // the one that its store holds: Raft starts in it, or in a later one.
 func openHearing(cfg Config, h *hearing, term uint64) (networkTransport, error) {
-	if cfg.Waiting {
-		layer, err := listen(cfg)
-		if err != nil {
-			return nil, err
-		}
-		cfg.StreamLayer = waitingLayer{StreamLayer: layer, admitted: h.admitted}
-	}
-	t, err := openTransport(cfg)
+	base, err := listen(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return newSieve(t, h.hears, term), nil
+	var layer hraft.StreamLayer = greeting(base, cfg)
+	if cfg.Waiting {
+		layer = waitingLayer{StreamLayer: layer, admitted: h.admitted}
+	}
+	return newSieve(transportOn(layer, cfg), h.hears, term), nil
 }
 
 // peerDialer is the hashicorp/raft ServerAddressProvider behind

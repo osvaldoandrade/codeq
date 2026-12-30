@@ -87,7 +87,7 @@ func TestAGroupLogsToItsLogger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, sent := conn.Write([]byte{99}) // no command of the protocol
+		_, sent := conn.Write(append(greeting(nil, Config{}).own(), 99)) // the greeting, and no command of the protocol
 		if err := errors.Join(db.Set([]byte("codeq/a"), nil), db.raft.Snapshot().Error(), sent, conn.Close()); err != nil {
 			t.Error(err)
 		}

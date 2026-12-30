@@ -36,7 +36,7 @@ func TestANodeWithoutMembersKnowsNoLeader(t *testing.T) {
 	network := &memoryNetwork{}
 	patient := Config{HeartbeatMS: 60_000, ElectionMS: 60_000, LeaderLeaseMS: 30_000} // it does not forget the leader during the test
 	added := newcomer(t, []*raftVoter{{network: network, cfg: patient}}, "n4")
-	leader := hraft.NewNetworkTransport(network.join("voter-n1"), 1, time.Second, io.Discard)
+	leader := hraft.NewNetworkTransport(greeting(network.join("voter-n1"), Config{}), 1, time.Second, io.Discard)
 	t.Cleanup(func() { _ = leader.Close() })
 
 	var heard hraft.AppendEntriesResponse

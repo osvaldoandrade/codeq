@@ -3,7 +3,7 @@
   open a data directory of v1.0.0-rc.1 or of an earlier release, and those releases
   do not open one of this release: the server stops at its start and says
   `has data format 1 … and this build reads and writes data format 3 only`. Nothing
-  is converted. Let the old installation finish its tasks, install this release with
+  is converted, and the refused directory keeps its files as they were. Let the old installation finish its tasks, install this release with
   empty data directories, and create the topics and the schedules again. A release
   with the same data format takes the directories over, node after node as for a
   restart. `GET /version` shows the number as `dataFormatVersion`
@@ -19,7 +19,12 @@
   and `codeq admin backup` prints `data format` in place of `cluster version`. Restore
   a backup of an earlier release with that release
   ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
-- The nodes of a cluster run builds with the same data format. `codeq cluster add`
-  refuses a node with another one (`its build reads and writes data format …`), and
-  a node that is to join a cluster of another format stops at its start
+- The nodes of a cluster run builds with the same data format. Every connection
+  between two nodes for Raft begins with the number, and a node ends a connection
+  that names another number or none: a build of another data format, v1.0.0-rc.1
+  and every earlier release among them, exchanges nothing with a node of this
+  release, and both log `codeq_raft_data_format_refused` once for each peer.
+  `codeq cluster add` refuses a node with another data format
+  (`its build reads and writes data format …`), and a node that is to join a
+  cluster of another format stops at its start
   ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
