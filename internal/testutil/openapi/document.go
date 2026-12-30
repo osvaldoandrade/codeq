@@ -40,13 +40,6 @@ const (
 	mediaType   = "application/json"
 )
 
-// What each answer of a deprecated operation has: since when it is deprecated, and where
-// to read what to use instead.
-const (
-	headerDeprecation = "Deprecation"
-	headerLink        = "Link"
-)
-
 // Document is an OpenAPI 3.1 document.
 type Document struct {
 	Tags       []string                      // in the order of the document
@@ -68,7 +61,6 @@ type Operation struct {
 	Summary     string
 	Description string
 	Tags        []string
-	Deprecated  bool
 	// Security names the kinds of token and their scopes. Any entry is enough.
 	Security   []map[string][]string
 	Parameters []*Parameter      `json:"-"` // the ones of the path too
@@ -183,18 +175,6 @@ func (d *Document) addPath(path string, item node) {
 		}
 		at := item.member(method)
 		o := at.operation(strings.ToUpper(method), path, item.member("parameters"))
-		// Operations share most answers, so only the introduction of the document can
-		// say that all answers of a deprecated one have these headers.
-		var deprecation []*Parameter
-		if o.Deprecated {
-			headers := d.at("components").member("headers")
-			for _, name := range []string{headerDeprecation, headerLink} {
-				if !headers.member(name).exists() {
-					d.fail(at, "it is deprecated, and the components have no header %s for its answers", name)
-				}
-				deprecation = append(deprecation, headers.header(name))
-			}
-		}
 		responses := at.member("responses")
 		for _, code := range responses.names() {
 			status, err := strconv.Atoi(code)
@@ -203,7 +183,6 @@ func (d *Document) addPath(path string, item node) {
 				continue
 			}
 			o.Responses[status] = responses.member(code).follow().response()
-			o.Responses[status].Headers = append(o.Responses[status].Headers, deprecation...)
 		}
 		d.Operations = append(d.Operations, o)
 	}

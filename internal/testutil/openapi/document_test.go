@@ -412,7 +412,6 @@ func TestParseRefusesWhatItCannotUse(t *testing.T) {
 		"a range of statuses":           strings.Replace(petStore, "'404':", "4XX:", 1),
 		"a parameter with a wrong type": strings.Replace(petStore, "required: true", "required: always", 1),
 		"an answer of two kinds":        strings.Replace(petStore, "image/png: {}", "image/png: {}, application/json: {schema: {type: string}}", 1),
-		"a deprecation without header":  strings.Replace(petStore, "    Deprecation: {", "    Sunset: {", 1),
 	} {
 		if _, err := Parse([]byte(document)); err == nil {
 			t.Errorf("%s: Parse returns no error", what)
@@ -504,13 +503,6 @@ paths:
       operationId: getPhoto
       responses:
         '200': {description: The photo., content: {image/png: {}}}
-  /cats/{id}:
-    get:
-      operationId: getCat
-      deprecated: true
-      responses:
-        '204': {description: Cats come and go.}
-        '404': {$ref: '#/components/responses/NoPet'}
   /health:
     get:
       operationId: getHealth
@@ -537,9 +529,6 @@ webhooks:
 components:
   securitySchemes:
     token: {type: http, scheme: bearer}
-  headers:
-    Deprecation: {required: true, schema: {type: string, pattern: '^@[0-9]+$'}}
-    Link: {required: true, schema: {type: string}}
   responses:
     Pet:
       description: The pet.

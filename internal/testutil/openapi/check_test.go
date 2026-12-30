@@ -30,7 +30,7 @@ func expect(t *testing.T, what string, err error, wrong string) {
 
 func TestCheckResponse(t *testing.T) {
 	d := parse(t, petStore)
-	get, put, deprecated := d.Find("GET", "/pets/7"), d.Find("PUT", "/pets/7"), d.Find("GET", "/cats/7")
+	get, put := d.Find("GET", "/pets/7"), d.Find("PUT", "/pets/7")
 	photo, png := d.Find("GET", "/pets/7/photo"), http.Header{"Content-Type": {"image/png"}}
 	answered := func(more ...string) http.Header {
 		h := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "Version": {"3"}}
@@ -66,9 +66,6 @@ func TestCheckResponse(t *testing.T) {
 		"a field with a wrong value":    {operation: get, status: 200, header: answered(), body: `{"name":"Rex","legs":-1}`, wrong: "at '/legs'"},
 		"a time that is none":           {operation: get, status: 200, header: answered(), body: `{"name":"Rex","legs":4,"born":"yesterday"}`, wrong: "is not valid date-time"},
 		"a field without a mention":     {operation: get, status: 200, header: answered(), body: `{"name":"Rex","legs":4,"tail":true}`, wrong: "the document does not mention /tail"},
-		"a deprecated operation":        {operation: deprecated, status: 204, header: http.Header{"Deprecation": {"@1798156800"}, "Link": {"</pets>"}}},
-		"its refusal without the date":  {operation: deprecated, status: 404, header: http.Header{"Content-Type": {"application/json"}, "Link": {"</pets>"}}, body: `{"error":"no_pet"}`, wrong: "the header Deprecation is missing"},
-		"the date on another operation": {operation: get, status: 200, header: answered("Deprecation", "@1798156800"), body: pet, wrong: "the document does not mention the header Deprecation"},
 		"another error code":            {operation: put, status: 404, header: http.Header{"Content-Type": {"application/json"}}, body: `{"error":"no_dog"}`, wrong: "value must be 'no_pet'"},
 	} {
 		expect(t, what, tc.operation.CheckResponse(tc.status, tc.header, []byte(tc.body)), tc.wrong)

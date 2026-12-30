@@ -222,7 +222,7 @@ func TestEveryRouteHasACommand(t *testing.T) {
 		delete(unknown, o.ID)
 		names, called := sent[o.ID]
 		switch _, without := withoutCommand[o.ID]; {
-		case o.Deprecated || without && !called:
+		case without && !called:
 			continue
 		case without:
 			t.Errorf("a command calls %s: take it out of withoutCommand", o.ID)
