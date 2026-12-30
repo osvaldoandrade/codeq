@@ -375,8 +375,7 @@ func Open(opts Options) (*DB, error) {
 		// bounded by the container memory budget (see internal/memlimit).
 		MemTableSize:          opts.MemTableBytes,
 		L0StopWritesThreshold: opts.L0StopWritesThreshold,
-		// Never left to Pebble's default: see datadir.PebbleFormat for when
-		// it may be raised.
+		// Never left to Pebble's default: see datadir.PebbleFormat.
 		FormatMajorVersion: datadir.PebbleFormat,
 		FS:                 opts.FS,
 	}

@@ -22,7 +22,8 @@ import (
 
 // PebbleFormat is the format version of every Pebble store of codeQ. It is set
 // explicitly so that a new binary, with whatever Pebble it was built with,
-// never rewrites a store in another format.
+// never rewrites a store in another format. It is a part of the data format: a
+// change of it is a change of FormatVersion.
 const PebbleFormat = pebbledb.FormatMostCompatible
 
 // ShardPath is the directory of one Pebble store. A single shard lives in the
