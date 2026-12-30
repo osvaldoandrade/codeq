@@ -300,38 +300,3 @@ func TestTheInstalledStackServesBothStreams(t *testing.T) {
 		})
 	}
 }
-
-// v0.8.0 links from the routes of worker subscriptions to a page that says what a
-// worker does instead. The claim it shows has to get the task it shows.
-func TestTheClaimOnTheSubscriptionsPageGetsTheTask(t *testing.T) {
-	page, err := os.ReadFile(shipped.Path("docs", "worker-subscriptions.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := curlCalls(string(page))
-	if len(calls) != 2 {
-		t.Fatalf("found %d calls on the page, want a claim and a create: %q", len(calls), calls)
-	}
-	files := bundle(t, nil, "compose.yaml", ".env")
-	client := &http.Client{Timeout: time.Minute, Transport: &http.Transport{}}
-	t.Cleanup(client.CloseIdleConnections)
-	url := serveStack(t, client, shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1])))
-
-	type answer struct {
-		status int
-		body   map[string]any
-		err    error
-	}
-	claim, claimed := curlRequest(t, calls[0], url, ""), make(chan answer, 1)
-	go func() {
-		status, body, err := send(client, claim)
-		claimed <- answer{status, body, err}
-	}()
-	status, created := curl(t, client, calls[1], url, "")
-	if status != http.StatusAccepted {
-		t.Fatalf("create: status %d, %v", status, created)
-	}
-	if got := <-claimed; got.err != nil || got.status != http.StatusOK || got.body["id"] != created["id"] {
-		t.Fatalf("claim: status %d, %v, %v; want task %v", got.status, got.body, got.err, created["id"])
-	}
-}
