@@ -198,6 +198,45 @@ func TestARefusedDirectoryStaysAsItWas(t *testing.T) {
 	}
 }
 
+// The releases up to v1.0.0-rc.1 wrote their stores in the oldest format of
+// Pebble, and this build opens a store for writing in a later one, which would
+// rewrite the files of the store. Such a store is refused by its marker first,
+// and it keeps its files and its Pebble format.
+func TestAStoreOfAnEarlierReleaseKeepsItsPebbleFormat(t *testing.T) {
+	t.Parallel()
+	const earlier = pebbledb.FormatMostCompatible
+	path := t.TempDir()
+	db, err := pebbledb.Open(path, &pebbledb.Options{FormatMajorVersion: earlier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(
+		db.Set([]byte("codeq/tasks/1"), []byte("{}"), pebbledb.Sync),
+		writeMarker(db, Marker{FormatVersion: 1, NumShards: 1, CreatedBy: "1.0.0-rc.1"}),
+		db.Close(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := filesOf(t, path)
+	for range 2 {
+		if _, _, err := start(t, path, 1); !errors.As(err, new(*FormatVersionError)) {
+			t.Fatalf("start = %v, want a FormatVersionError", err)
+		}
+		if after := filesOf(t, path); !maps.Equal(before, after) {
+			t.Fatalf("the refused start changed the directory: it had the files %q and has %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		}
+	}
+	db, err = pebbledb.Open(path, &pebbledb.Options{FormatMajorVersion: earlier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got := db.FormatMajorVersion(); got != earlier {
+		t.Errorf("the store has the Pebble format %d after a refused start, want %d as before", got, earlier)
+	}
+}
+
 // Every way of starting with another number of shards than the directory was
 // created with is refused, and nothing in the directory changes. Stores that
 // hold nothing are no evidence.
@@ -464,7 +503,7 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 // itself.
 func TestAStoreHasThePebbleFormatOfThisBuild(t *testing.T) {
 	t.Parallel()
-	const want = pebbledb.FormatMostCompatible
+	const want = pebbledb.FormatVirtualSSTables
 	store := openStore(t, t.TempDir())
 	defer closeStore(t, store)
 	if got := store.DB().FormatMajorVersion(); got != want || PebbleFormat != want {
