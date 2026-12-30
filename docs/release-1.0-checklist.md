@@ -6,7 +6,7 @@ them does, how it stands, and what is missing. The links to the runs, and what o
 have to confirm, go into
 [#803](https://github.com/osvaldoandrade/codeq/issues/803).
 
-This is the state of `main` after v1.0.0-rc.1, on 30 December 2026. Go through the page
+This is the state of v1.0.0-rc.2, on 30 December 2026. Go through the page
 with every release candidate of 1.0.0 and bring it up to date.
 
 | | Criterion | State |

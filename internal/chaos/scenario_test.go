@@ -596,8 +596,8 @@ func (s *scenario) conclude(final FinalState) verdict {
 		t.Logf("note: %s", note)
 	}
 	if report.OK() && len(s.problems) == 0 {
-		if tally.Batched == 0 {
-			t.Errorf("no create was acknowledged in a batch; the batches did nothing")
+		if tally.BatchesDidNothing() {
+			t.Errorf("no create was acknowledged in a batch, of %d that came in one; the batches did nothing", tally.InBatches)
 		}
 		s.checkTamperingIsDetected(ops, final, opt)
 		s.checkForgedDeliveryIsDetected(ops, final, opt)

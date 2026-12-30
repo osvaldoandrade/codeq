@@ -7,6 +7,224 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [1.0.0-rc.2] - 2026-12-30
+
+This candidate takes the place of v1.0.0-rc.1. It carries nothing for an earlier
+release: no reader of older data, no cluster version, no setting, flag or chart value
+that only an earlier release had, and no promise about what a later release keeps
+([ADR 0029](https://github.com/osvaldoandrade/codeq/blob/main/docs/adr/0029-a-release-stands-alone.md)).
+
+It opens no data directory of v0.9.0 or of v1.0.0-rc.1: install it with an empty one.
+Its nodes form no cluster with a node of another data format.
+
+1.0.0 follows when
+[the checklist](https://github.com/osvaldoandrade/codeq/blob/main/docs/release-1.0-checklist.md)
+is met. One of its points is open: a consumer with its own programs runs on a
+candidate.
+
+### Changed
+
+- The scopes of a token decide whether it works on tasks, and `eventTypes` only
+  restricts the commands it may claim. A token that names a worker scope
+  (`codeq:claim`, `codeq:heartbeat`, `codeq:abandon`, `codeq:nack` or
+  `codeq:result`) and has no claim `eventTypes` was refused on the worker routes
+  and on the worker stream. It now works on every command of its tenant that is
+  not reserved, and names the commands in each claim, as a token with `*` does. If
+  you relied on that refusal, give such tokens an `eventTypes` list, or take the
+  worker scope away from them. A token with `eventTypes` claims what its list
+  allows, as before, and a reserved `cf-` command still takes a token whose
+  `eventTypes` name it. What `codeq:admin` and the role `ADMIN` stand for does not
+  count as a worker scope
+  ([scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md#working-on-tasks),
+  [#1025](https://github.com/osvaldoandrade/codeq/issues/1025)).
+- A token whose `eventTypes` name no command is refused as before, whatever its
+  scopes: an empty list, a list of blank entries, or a claim that is no list, such
+  as a string or `null`. Leave the claim out of a token that is to claim every
+  command. The message of the `403` is
+  `the eventTypes of the token name no command`, and a token without the claim
+  that names no worker scope gets `the token has no worker scope`. No answer says
+  `the token has no eventTypes` any more
+  ([#1025](https://github.com/osvaldoandrade/codeq/issues/1025)).
+- `GET /v1/codeq/whoami` leaves `eventTypes` out for a token without that claim,
+  and answers a list, also an empty one, for a token that has it. Until now it
+  answered `[]` for both. `adminclient.Identity.EventTypes` is `nil` for a token
+  without the claim. A provider written against `pkg/auth` returns `nil` in
+  `Claims.EventTypes` only for a token that has no such list: `nil` and an empty
+  list are different tokens now. The static provider does so for a configuration
+  without the key `eventTypes`
+  ([#1025](https://github.com/osvaldoandrade/codeq/issues/1025)).
+
+### Removed
+
+- codeQ no longer promises that a later release keeps what an earlier one had.
+  `docs/compatibility.md` and `UPGRADING.md` are gone, and no release announces
+  a change one release ahead. Before you install a release, read its section in
+  the [changelog](https://github.com/osvaldoandrade/codeq/blob/main/CHANGELOG.md):
+  the entries under "Breaking changes" and "Removed" say what a client, a
+  program or a configuration has to change
+  ([ADR 0029](https://github.com/osvaldoandrade/codeq/blob/main/docs/adr/0029-a-release-stands-alone.md),
+  [#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The build compares nothing with the last release: `make api-check`,
+  `make go-api-check` and `make proto-breaking` are gone, with their steps in
+  CI. A changelog fragment has one of the categories `security`, `breaking`,
+  `added`, `changed`, `removed` and `fixed`, and `make changelog-check` refuses
+  the categories `deprecated` and `upcoming`
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The Helm chart installs and upgrades releases of this chart only. It no longer moves a
+  release of the chart of v0.7.0, which was a Deployment, and the section of its README
+  about that is gone. Install this chart as a new release
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The value `persistence.artifacts` is gone, and the chart makes no volume for artifacts.
+  Kubernetes refuses an upgrade of a cluster whose StatefulSet has that volume, so such a
+  cluster stays on the chart that installed it. The claims `codeq-artifacts` and
+  `artifacts-<pod>` are yours to delete
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The chart no longer names the values that earlier charts had. `raft.bootstrap`,
+  `raft.restored`, `autoscaling` and `secrets.identityServiceApiKey` are ignored, as Helm
+  ignores any value that a chart does not use. A setting under `config` that the server
+  does not know, such as `config.allowProducerAsWorker`, `config.localArtifactsDir` or
+  `config.subscriptionMinIntervalSeconds`, goes into its configuration file, and the
+  server does not start with it: the pod is not ready, and its log names the key. The
+  chart also says nothing any more about values that `helm upgrade --reuse-values` took
+  from an older chart. Give your own values with `-f`, and check them with
+  `helm template` and `codeq-server --validate` before you install
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The Go clients no longer work around a server of an earlier release. `pkg/workerclient`
+  with a `BatchSize` over HTTP asks for a batch and for nothing else: it does not ask for
+  a single task after an empty answer. `adminclient.Client.ListQueues` returns what the
+  server sent, without `feature_unavailable` for a server that cannot list its queues.
+  The error for a stream address behind which no stream of codeQ is says
+  `is not the worker stream of a codeQ server`, without a release in it. Run the clients
+  of this release against servers of this release
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The cluster version is gone. Every feature works from the first request to a
+  cluster: no route answers `503` `feature_unavailable` because a node may run an
+  earlier release, and nothing is kept back until every node runs this one. A
+  cluster does not run builds of two data formats, so there is nothing to wait for
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `raft.maxClusterVersion` and `RAFT_MAX_CLUSTER_VERSION` are gone. The server does
+  not start with the setting in its file; delete it. There is no way back to an
+  earlier release with the same data directory
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `GET /version` no longer returns `clusterVersion`, `minClusterVersion`,
+  `maxClusterVersion` and `pinnedClusterVersion`. It returns `dataFormatVersion`,
+  the format of the data that the build reads and writes, and `formed`, which is
+  true once the cluster has its ID. `adminclient.ServerVersion` has
+  `DataFormatVersion` and `Formed` in place of the four fields, and the web console
+  shows the data format. A program that read `clusterVersion` to see whether a
+  feature is on needs no check any more
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- A new cluster gets its ID once its leader has heard from every member, as before.
+  Until then `POST /v1/codeq/admin/cluster/backup`, `GET` and
+  `POST /v1/codeq/admin/cluster/members`, `DELETE /v1/codeq/admin/cluster/members/{id}`
+  without `force` and `POST /v1/codeq/admin/cluster/transfer` answer `503`
+  `feature_unavailable` with `the cluster has no ID yet`. The leader logs
+  `the cluster cannot get its record yet` with what it waits for
+  ([the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster),
+  [#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The manifest of a backup has no `clusterVersion`
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The server no longer warns about a schedule whose command the rule for command
+  names refuses (`codeq_schedule_old_command`), and reads no task, schedule,
+  topic, idempotency key or queue entry in a form that only an earlier release
+  wrote ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `make test-upgrade` and the job `upgrade` of CI are gone, with the scenarios that
+  ran two releases in one cluster
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `codeq worker start` has no `--wait-seconds` any more. The flag did nothing and gave a
+  warning; now it is an unknown flag and the command fails. Delete it from your scripts
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `codeq task create` sends a negative `--delay-seconds` or `--max-attempts` as it is,
+  where it sent none before. The server refuses a negative delay with
+  `400 invalid_request`. Leave the flag out when you mean none
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The command line has no advice for a server of another release any more. A `404` with
+  `no such route` is printed as the server sent it, without the line that said that the
+  server is older than the command
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- A data directory carries one number, the format of its data, and a build opens a
+  directory with its own number only. This release has data format 3. It does not
+  open a data directory of v1.0.0-rc.1 or of an earlier release, and those releases
+  do not open one of this release: the server stops at its start and says
+  `has data format 1 … and this build reads and writes data format 3 only`. Nothing
+  is converted, and the refused directory keeps its files as they were. Let the old installation finish its tasks, install this release with
+  empty data directories, and create the topics and the schedules again. A release
+  with the same data format takes the directories over, node after node as for a
+  restart. `GET /version` shows the number as `dataFormatVersion`
+  ([Moving to another release](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md),
+  [#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- A store that holds data and has no marker is refused as well
+  (`holds data and no marker that names its data format`). An earlier release
+  adopted such a directory
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- A backup is restored by a build with the data format of the backup.
+  `codeq-server restore` refuses any other one
+  (`the backup holds data format 1 … and this build reads and writes data format 3 only`),
+  and `codeq admin backup` prints `data format` in place of `cluster version`. Restore
+  a backup of an earlier release with that release
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The nodes of a cluster run builds with the same data format. Every connection
+  between two nodes for Raft begins with the number, and a node ends a connection
+  that names another number or none: a build of another data format, v1.0.0-rc.1
+  and every earlier release among them, exchanges nothing with a node of this
+  release, and both log `codeq_raft_data_format_refused` once for each peer.
+  `codeq cluster add` refuses a node with another data format
+  (`its build reads and writes data format …`), and a node that is to join a
+  cluster of another format stops at its start
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `install.sh` and the npm package read the `SHA256SUMS.txt` of a release in one form,
+  `<checksum>  <name>`. The form of the releases up to v0.6.0, with `dist/` before the
+  name, is malformed now, so these two no longer install such a release
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `POST /v1/codeq/tasks/{id}/result` and `POST /v1/codeq/tasks/batch/results` no longer
+  refuse an artifact with `contentBase64`. The server does not know the field any more and
+  ignores it as any other that it does not know, so an artifact without a `url` is left
+  out of the result without a word. A worker that still sends the content of a file has to
+  store the file itself and send its `url`
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The `.proto` files of the streams no longer reserve the field numbers of the packages
+  `workerpb` and `producerpb`, which earlier releases had. Nothing changes for a client
+  that is generated from the files of this release
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- The server no longer knows the settings that earlier releases removed. A key such as
+  `cluster`, `sharding`, `redisAddr`, `allowProducerAsWorker`, `localArtifactsDir` or
+  `subscriptionMinIntervalSeconds` in the configuration file is an unknown key like any
+  other: the server does not start, and `codeq-server --validate` names the key and its
+  line. `allowProducerAsWorker: false` was a warning before and stops the start now. The
+  variables of these settings, such as `CLUSTER_ENABLED` and `ALLOW_PRODUCER_AS_WORKER`, are
+  not read any more, so the server starts with them and ignores them. Run
+  `codeq-server --validate` with your configuration and delete what it names
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+- `codeq-server --validate` and the log of a start have no line about a deprecated setting
+  any more, and the event `codeq_deprecated_setting` is gone. In Go,
+  `config.Config.Deprecations`, `config.Deprecation` and `config.RemovedKeyError` are gone:
+  a program that names one of them does not compile. `errors.As` finds a
+  `config.UnknownKeyError` where it found a `config.RemovedKeyError`
+  ([#1020](https://github.com/osvaldoandrade/codeq/issues/1020)).
+
+### Fixed
+
+- `codeq auth login` sends the API key of the identity service in the header `X-API-Key`,
+  and the URLs of the login and of the token exchange have no query. The key was in the
+  query of both, as `?key=`. Tikti refuses a request with `key` in its query, whatever its
+  headers say, so a login without `--login-url` and `--exchange-url` failed with `401`,
+  "Invalid or missing API key". A key in a URL also ends up in access logs
+  ([#1028](https://github.com/osvaldoandrade/codeq/issues/1028)).
+- A profile keeps the URLs of its login and of its exchange, and one that was saved with
+  the key in them still sends it there. `codeq auth show` prints such a profile with
+  `?key={{apiKey}}` in `Login URL` or `Exchange URL`. Set it up again with
+  `codeq auth login --login-url '{{iamBaseUrl}}/signInWithPassword' --header 'X-API-Key: {{apiKey}}' --exchange-url '{{iamBaseUrl}}/token/exchange' --exchange-header 'X-API-Key: {{apiKey}}'`,
+  which logs in and keeps these settings
+  ([#1028](https://github.com/osvaldoandrade/codeq/issues/1028)).
+- The value of a header of `--header` and `--exchange-header` takes `{{apiKey}}` and
+  `{{iamBaseUrl}}`, as a URL does, and the one of `--header` takes `{{email}}` and
+  `{{password}}` too. A profile for another identity service has the key where that
+  service wants it: a request to a URL of `--login-url` or `--exchange-url` has the key
+  where its URL, a header or the body names it, and nowhere else. `codeq auth show` prints
+  the headers of the two requests, as `Login Headers` and `Exchange Headers`, with `****`
+  for a value that somebody has put in one
+  ([#1028](https://github.com/osvaldoandrade/codeq/issues/1028)).
+
 ## [1.0.0-rc.1] - 2026-12-29
 
 This is the first candidate of 1.0.0. It has what 1.0.0 will have: everything that

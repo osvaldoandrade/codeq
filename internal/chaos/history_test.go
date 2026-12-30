@@ -119,6 +119,9 @@ func TestSummarize(t *testing.T) {
 		{Kind: KindFault, Fault: "kill"},
 	}
 	tally := Summarize(ops, DefaultOptions())
+	if tally.InBatches != 2 || tally.Batched != 1 {
+		t.Fatalf("%d creates came in a batch and %d of them were acknowledged, want 2 and 1", tally.InBatches, tally.Batched)
+	}
 	if tally.Faults != 1 || tally.Counts[KindCreate][Ack] != 1 || tally.Counts[KindCreate][Unknown] != 3 || tally.Counts[KindCreate][NotWritten] != 1 || tally.Counts[KindResult][Rejected] != 1 {
 		t.Fatalf("Summarize = %+v", tally)
 	}
@@ -131,6 +134,27 @@ func TestSummarize(t *testing.T) {
 	// The most frequent unknown outcome comes first.
 	if strings.Index(text, "outcome_unknown") > strings.Index(text, "timeout") {
 		t.Errorf("unknown outcomes are not ordered by count:\n%s", text)
+	}
+}
+
+// What a run says about the batches depends on whether it had any: a run of a few
+// seconds can end before a producer sends its first one.
+func TestBatchesDidNothing(t *testing.T) {
+	creates := func(n int) map[Kind]map[Outcome]int { return map[Kind]map[Outcome]int{KindCreate: {Ack: n}} }
+	for _, c := range []struct {
+		name  string
+		tally Tally
+		want  bool
+	}{
+		{"a short run without a batch", Tally{Counts: creates(67)}, false},
+		{"a long run without a batch", Tally{Counts: creates(createsWithABatch)}, true},
+		{"batches of which nothing was acknowledged", Tally{Counts: map[Kind]map[Outcome]int{KindCreate: {Ack: 60, Rejected: 7}}, InBatches: 7}, true},
+		{"a batch that was acknowledged", Tally{Counts: creates(67), InBatches: 7, Batched: 5}, false},
+		{"a long run with batches", Tally{Counts: creates(5000), InBatches: 900, Batched: 880}, false},
+	} {
+		if got := c.tally.BatchesDidNothing(); got != c.want {
+			t.Errorf("%s: BatchesDidNothing = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
