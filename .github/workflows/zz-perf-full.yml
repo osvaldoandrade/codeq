@@ -30,7 +30,8 @@ jobs:
       # Other work needs runners too.
       max-parallel: 12
       matrix:
-        part: [k6, ids, node, cluster, procs]
+        # tls runs only when a commit message has [only tls]: cluster has it too.
+        part: [k6, ids, node, cluster, procs, tls]
         # The runners differ in their processors and their disks, so three of them
         # measure the same.
         runner: [a, b, c]
@@ -46,6 +47,8 @@ jobs:
         id: plan
         run: |
           if [[ "$MESSAGE" == *"[only "* && "$MESSAGE" != *"[only $PART]"* ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$PART" == tls && "$MESSAGE" != *"[only tls]"* ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -68,7 +71,7 @@ jobs:
         run: |
           case "$PART" in
             node) bash .github/perf/perf.sh build bench ;;
-            cluster) bash .github/perf/perf.sh build server ;;
+            cluster | tls) bash .github/perf/perf.sh build server ;;
             procs) bash .github/perf/perf.sh build server codeq-server ;;
             ids) bash .github/perf/perf.sh build pebble ;;
             k6) bash .github/perf/perf.sh build codeq-server ;;

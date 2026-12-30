@@ -6,6 +6,7 @@
 #   perf.sh machine                the processor, the disk, and how long a sync takes
 #   perf.sh build <what>...        bench, server, pebble (test binaries) or codeq-server
 #   perf.sh node | cluster | procs | ids | k6
+#   perf.sh tls                    the cost of TLS alone, which cluster has as well
 #
 # PERF_SMOKE=true runs a little of each part, to try the rig.
 set -euo pipefail
@@ -328,6 +329,18 @@ tls() { # <round> <build>
   run cluster tls "$2" "$1" server '^TestRaftBench_GRPCWithTLS$'
 }
 
+# The cost of TLS by itself, when a commit message asks for it with [only tls]:
+# three more runs of each build, and one of each with a CPU profile.
+tls_only() {
+  local build
+  turns "$(rounds 3)" tls
+  for build in "${BUILDS[@]}"; do
+    mkdir -p "$OUT/profiles/cluster/tls"
+    FLAGS=(-test.cpuprofile="$OUT/profiles/cluster/tls/$build.cpu.pb.gz")
+    tls 0 "$build"
+  done
+}
+
 cluster_profiles() {
   local build mode dir
   for build in "${BUILDS[@]}"; do
@@ -511,6 +524,7 @@ k6() {
 
 case "$1" in
   machine | node | cluster | procs | ids | k6) "$1" ;;
+  tls) tls_only ;;
   build)
     shift
     build "$@"
