@@ -193,9 +193,8 @@ announced what v1.0.0 has removed. v1.0.0 itself has nothing that is deprecated.
 
 ## Fixes
 
-The latest minor release and the one before it get fixes, as the
-[security policy](../SECURITY.md#versions-that-get-fixes) says. For an older one, the fix
-is an upgrade.
+The latest minor release and the one before it get fixes. For an older one, the fix is an
+upgrade.
 
 A fix for a security hole can break what depends on the hole, in a patch release too. The
 changelog says then what breaks and what to do.
