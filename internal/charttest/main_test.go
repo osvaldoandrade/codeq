@@ -40,7 +40,6 @@ nodes:
   - role: control-plane
     extraPortMappings:
       - {containerPort: 30080, listenAddress: 127.0.0.1, hostPort: 0}
-      - {containerPort: 30081, listenAddress: 127.0.0.1, hostPort: 0}
       - {containerPort: 30082, listenAddress: 127.0.0.1, hostPort: 0}
 `
 
