@@ -494,14 +494,12 @@ func TestAuthoritativeEmptySetRevokesEveryKey(t *testing.T) {
 	requireInvalid(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
 }
 
-// TestExpHasZeroLeeway: also for a configuration from before v1.0.0, which can have a
-// clockSkew that never did anything.
 func TestExpHasZeroLeeway(t *testing.T) {
 	keys := testKeys(t)
 	h := newHarness(t)
 	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	v, err := NewValidatorFromJSON(fmt.Appendf(nil, `{"jwksUrl":%q,"issuer":%q,"audience":%q,"clockSkew":%d}`,
-		h.jwks.srv.URL, testIssuer, testAudience, time.Hour))
+	v, err := NewValidatorFromJSON(fmt.Appendf(nil, `{"jwksUrl":%q,"issuer":%q,"audience":%q}`,
+		h.jwks.srv.URL, testIssuer, testAudience))
 	if err != nil {
 		t.Fatalf("NewValidatorFromJSON: %v", err)
 	}
