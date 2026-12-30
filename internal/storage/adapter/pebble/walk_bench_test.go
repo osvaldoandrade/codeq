@@ -34,7 +34,7 @@ func openBenchDB(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	enforcePolicies(db)
+	db.SetPolicyDefaults(serverPolicy)
 	return db
 }
 

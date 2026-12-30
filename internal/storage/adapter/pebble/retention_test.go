@@ -213,7 +213,7 @@ func TestOnlyTasksWithADeadlineHaveATimeEntry(t *testing.T) {
 		t.Errorf("an ordinary task has %d entries in the time index", len(entries))
 	}
 	db, repo, _, clock := absoluteFixture(t)
-	enforcePolicies(db)
+	db.SetPolicyDefaults(serverPolicy)
 	absolute := enqueueAbsolute(t, repo, clock, "logs-1", "", time.Time{}, 3)
 	if entries := retentionEntries(t, db, absolute.ID); len(entries) == 0 {
 		t.Error("a task with a deadline has no entry in the time index")
@@ -226,7 +226,7 @@ func TestOnlyTasksWithADeadlineHaveATimeEntry(t *testing.T) {
 func TestRetentionLeavesDeadlinesAlone(t *testing.T) {
 	ctx := context.Background()
 	db, repo, results, clock := absoluteFixture(t)
-	enforcePolicies(db)
+	db.SetPolicyDefaults(serverPolicy)
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
 	task := enqueueAbsolute(t, repo, clock, "logs-failed", "", time.Time{}, 1)
 	exerciseAbsoluteState(t, repo, results, task, absoluteFailedScenario)

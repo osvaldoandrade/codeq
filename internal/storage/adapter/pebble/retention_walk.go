@@ -53,9 +53,6 @@ func newRetentionWalk(db *DB) *retentionWalk {
 // run goes on with the round, or begins one. It comes back when it has removed all
 // tasks whose time is over at now, when its own time is over, and when ctx ends.
 func (w *retentionWalk) run(ctx context.Context, now time.Time) (sweepResult, error) {
-	if !w.db.indexesRetention() {
-		return sweepResult{}, nil
-	}
 	if err := w.begin(ctx, now); err != nil {
 		return sweepResult{}, err
 	}

@@ -394,7 +394,7 @@ func (r *TaskRepository) stageArrival(b *pebbledb.Batch, a *arrival) error {
 	if err := b.Set(KeyTask(task.ID), a.body, nil); err != nil {
 		return err
 	}
-	if err := r.db.stageTimeEntry(b, task, task.CreatedAt); err != nil {
+	if err := stageTimeEntry(b, task); err != nil {
 		return err
 	}
 	// Pending vs delayed bucket. On an ordered queue the delayed task of a

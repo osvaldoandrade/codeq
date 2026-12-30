@@ -83,57 +83,6 @@ func TestSamePolicySeesTheNewFields(t *testing.T) {
 	}
 }
 
-// A cluster that may still have members of the release before stores what that
-// release accepts, and nothing it does not know.
-func TestNewUnenforcedFollowsTheOldRules(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		change  func(*Policy)
-		field   string
-		unknown bool
-	}{
-		{"a policy of today", func(*Policy) {}, "", false},
-		{"priority 10", func(p *Policy) { p.PriorityTiers = []int{10} }, "", false},
-		{"priority 11", func(p *Policy) { p.PriorityTiers = []int{11} }, testFieldPriority, false},
-		{"no attempts", func(p *Policy) { p.MaxAttempts = 0 }, testFieldMaxAttempts, false},
-		{"no dead-letter topic", func(p *Policy) { p.DeadLetterTopicRef = "" }, testFieldDeadLetter, false},
-		{"too many consumers", func(p *Policy) { p.MaxConsumers = 10001 }, testFieldMaxConsumer, false},
-		{"a negative dispatch rate", func(p *Policy) { p.MaxDispatchPerSecond = -1 }, fieldDispatchRate, false},
-		{"retry", func(p *Policy) { p.Retry = &Retry{Policy: "fixed", BaseSeconds: 1, MaxSeconds: 1} }, "", true},
-		{"retention of dead letters", func(p *Policy) { p.DLQRetentionSeconds = 60 }, "", true},
-	} {
-		policy := validPolicy()
-		policy.DeadLetterTopicRef = testDeadLetter
-		tc.change(&policy)
-		_, err := NewUnenforced("acme", testEventsTopic, policy, time.Now(), errors.New("a node is missing"))
-		unavailable, isUnknown := errors.AsType[*UnavailableError](err)
-		if refusedField(err) != tc.field || isUnknown != tc.unknown || (err == nil) != (tc.field == "" && !tc.unknown) {
-			t.Errorf("%s: %v, want field %q, unknown %v", tc.name, err, tc.field, tc.unknown)
-		}
-		if isUnknown && !strings.Contains(unavailable.Reason, "a node is missing") {
-			t.Errorf("%s: %q does not say what the cluster waits for", tc.name, unavailable.Reason)
-		}
-	}
-}
-
-func TestUnenforcedLeavesAbsoluteExpiryAndTheDispatchLimits(t *testing.T) {
-	t.Parallel()
-	floor := time.Now()
-	limits := Dispatch{MaxDispatchPerSecond: 2, DispatchBurst: 3}
-	policy := Policy{
-		PriorityTiers: []int{3}, MaxAttempts: 9, Retry: &Retry{}, DeadLetterTopicRef: testDeadLetter,
-		RetentionSeconds: 60, DLQRetentionSeconds: 60, MaxConsumers: 1, Dispatch: limits,
-	}
-	if got := policy.Unenforced(); !SamePolicy(got, Policy{MaxConsumers: 1, Dispatch: limits}) {
-		t.Errorf("a topic without absolute expiry still says %+v", got)
-	}
-	policy.AbsoluteExpiry, policy.VisibilityFloor = true, &floor
-	if got := policy.Unenforced(); !SamePolicy(got, Policy{AbsoluteExpiry: true, RetentionSeconds: 60, VisibilityFloor: &floor, MaxConsumers: 1, Dispatch: limits}) {
-		t.Errorf("a topic with absolute expiry says %+v", got)
-	}
-}
-
 func TestPrioritiesOfAPolicy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

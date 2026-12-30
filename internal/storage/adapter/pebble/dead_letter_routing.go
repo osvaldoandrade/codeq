@@ -58,8 +58,7 @@ type deadLetterRoute struct {
 
 // stageRoute adds to b a task for the dead-letter topic of the queue of t, which
 // has just failed, if there is one to add. A payload with an absolute deadline
-// must not outlive it, so it goes nowhere. Where policies are not enforced no
-// queue has a dead-letter topic (policyFor).
+// must not outlive it, so it goes nowhere.
 func (d *DB) stageRoute(b *pebbledb.Batch, t *domain.Task, now time.Time) (deadLetterRoute, error) {
 	ctx := context.Background()
 	if t.ExpiresAt != nil {
@@ -102,10 +101,10 @@ func (d *DB) stageRoute(b *pebbledb.Batch, t *domain.Task, now time.Time) (deadL
 		UpdatedAt:         now,
 		DeadLetter:        originOf(t, now),
 	}
-	return route, d.stageCopy(b, route, now)
+	return route, stageCopy(b, route)
 }
 
-func (d *DB) stageCopy(b *pebbledb.Batch, route deadLetterRoute, now time.Time) error {
+func stageCopy(b *pebbledb.Batch, route deadLetterRoute) error {
 	t := route.copied
 	body, err := sonic.Marshal(t)
 	if err != nil {
@@ -114,7 +113,6 @@ func (d *DB) stageCopy(b *pebbledb.Batch, route deadLetterRoute, now time.Time) 
 	return errors.Join(
 		b.Set(KeyTask(t.ID), body, nil),
 		setReady(b, t, route.seq),
-		d.stageTimeEntry(b, t, now),
 	)
 }
 

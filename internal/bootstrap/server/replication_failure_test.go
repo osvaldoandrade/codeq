@@ -270,7 +270,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	finished := claim(create())
 	_, err = app.Results.Submit(ctx, finished, domain.SubmitResultRequest{WorkerID: worker, TenantID: tenant, Status: domain.StatusCompleted, Result: map[string]any{}})
 	must(err)
-	must(db.Set(pebblestore.KeyTTLIndex(1, finished), nil)) // its retention is over
+	moveEndBack(t, db, finished) // its retention is over
 	held := claim(create())
 	waiting := create().ID
 	_, err = app.Queues.Pause(ctx, halted, tenant, "admin", "")

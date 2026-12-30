@@ -249,7 +249,7 @@ func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, s coretask.Submi
 		return followUp{}, fmt.Errorf("marshal result: %w", err)
 	}
 	t.ResultKey = storedResult
-	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), d.stageTimeEntry(b, t, now)); err != nil {
+	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), stageTimeEntry(b, t)); err != nil {
 		return followUp{}, err
 	}
 	return d.stageFinish(b, t, end, now)

@@ -219,10 +219,8 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 }
 
 // seedTaskFinishedLongAgo writes, into the data directory the server is about
-// to open, a task of tenant that finished with status a year ago, which is
-// longer than a queue keeps a task by default. No test can wait for a
-// retention, so the end of the task is moved back here, in its body and in the
-// finished index. It returns the task ID.
+// to open, a task of tenant that finished with status so long ago that its
+// retention is over (moveEndBack). It returns the task ID.
 func seedTaskFinishedLongAgo(t *testing.T, cfg *config.Config, command, tenant string, status domain.TaskStatus) string {
 	t.Helper()
 	const worker = "a-worker-of-long-ago"
@@ -241,30 +239,38 @@ func seedTaskFinishedLongAgo(t *testing.T, cfg *config.Config, command, tenant s
 		}); err != nil {
 			t.Fatalf("finish the seeded task: %v", err)
 		}
-		body, err := db.Get(pebblestore.KeyTask(task.ID))
-		if err != nil {
-			t.Fatalf("read the seeded task: %v", err)
-		}
-		var finished domain.Task
-		if err := json.Unmarshal(body, &finished); err != nil || finished.FinishedAt == nil {
-			t.Fatalf("the seeded task is %s: %v", body, err)
-		}
-		entry := pebblestore.KeyDone(finished.Command, tenant, uint64(finished.FinishedAt.Unix()), task.ID)
-		longAgo := finished.FinishedAt.AddDate(-1, 0, 0)
-		finished.FinishedAt = &longAgo
-		if body, err = json.Marshal(finished); err != nil {
-			t.Fatalf("encode the seeded task: %v", err)
-		}
-		if err := errors.Join(
-			db.Delete(entry),
-			db.Set(pebblestore.KeyDone(finished.Command, tenant, uint64(longAgo.Unix()), task.ID), []byte(status)),
-			db.Set(pebblestore.KeyTask(task.ID), body),
-		); err != nil {
-			t.Fatalf("move the end of the seeded task back: %v", err)
-		}
+		moveEndBack(t, db, task.ID)
 		id = task.ID
 	})
 	return id
+}
+
+// moveEndBack moves the end of the finished task id a year back, in its body
+// and in the finished index. That is longer than a queue keeps a task by
+// default, and no test can wait for a retention.
+func moveEndBack(t *testing.T, db *pebblestore.DB, id string) {
+	t.Helper()
+	body, err := db.Get(pebblestore.KeyTask(id))
+	if err != nil {
+		t.Fatalf("read the finished task: %v", err)
+	}
+	var task domain.Task
+	if err := json.Unmarshal(body, &task); err != nil || task.FinishedAt == nil {
+		t.Fatalf("the finished task is %s: %v", body, err)
+	}
+	entry := pebblestore.KeyDone(task.Command, task.TenantID, uint64(task.FinishedAt.Unix()), id)
+	longAgo := task.FinishedAt.AddDate(-1, 0, 0)
+	task.FinishedAt = &longAgo
+	if body, err = json.Marshal(task); err != nil {
+		t.Fatalf("encode the finished task: %v", err)
+	}
+	if err := errors.Join(
+		db.Delete(entry),
+		db.Set(pebblestore.KeyDone(task.Command, task.TenantID, uint64(longAgo.Unix()), id), []byte(task.Status)),
+		db.Set(pebblestore.KeyTask(id), body),
+	); err != nil {
+		t.Fatalf("move the end of the finished task back: %v", err)
+	}
 }
 
 func topicBody(maxConsumers int) map[string]any {

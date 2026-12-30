@@ -91,9 +91,6 @@ func (f *changeFixture) expectCancelled(t *testing.T, id, want string) *domain.T
 	if _, leased := f.db.Leases.Get(id); leased {
 		t.Fatal("the lease is left")
 	}
-	if len(retentionEntries(t, f.db, id)) == 0 {
-		t.Fatal("the task is never cleaned up")
-	}
 	for _, state := range finishStates {
 		if ids := f.listed(t, task.Command, state); slices.Contains(ids, id) != (state == domain.QueueStateCancelled) {
 			t.Fatalf("state=%s lists %q", state, ids)
@@ -856,25 +853,19 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 
 // TestACancelledTaskLeavesWithItsRetention: like any finished task it goes when
 // its time is up, with its result and its entry in the finished index, whether it
-// waited or a worker held it. The clock stands still: a task that ends in a later
-// second than it was created in has two entries in the time index, and a cleanup
-// leaves one of them to the reaper (finishedDue).
+// waited or a worker held it.
 func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 	ctx := context.Background()
 	f := newChangeFixture(t)
-	now := time.Now()
-	f.repo.clock = func() time.Time { return now }
-	f.results.clock = f.repo.clock
-	later := func() time.Time { return now.Add(taskRetention + time.Hour) }
 	for name, clean := range map[string]func() error{
 		"cleanup by the tenant": func() error {
-			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, later())
+			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue())
 			return err
 		},
 		"sweep of the reaper": func() error {
-			f.reaper.now = later
+			f.reaper.now = allDue
 			defer func() { f.reaper.now = f.repo.clock }()
-			_, err := f.reaper.ttlSweep(ctx)
+			_, err := f.reaper.retentionSweep(ctx)
 			return err
 		},
 	} {
@@ -886,7 +877,7 @@ func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, id := range []string{waited.ID, held.ID} {
-			if stored(t, f.db, KeyTask(id)) || stored(t, f.db, KeyResult(id)) || len(retentionEntries(t, f.db, id)) != 0 {
+			if stored(t, f.db, KeyTask(id)) || stored(t, f.db, KeyResult(id)) {
 				t.Errorf("%s left a part of the task %s", name, id)
 			}
 		}

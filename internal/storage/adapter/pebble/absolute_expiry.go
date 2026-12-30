@@ -236,13 +236,6 @@ func (d *DB) checkTaskExpiry(task *domain.Task) error {
 	return nil
 }
 
-func taskTTLScore(task *domain.Task, fallback time.Time) uint64 {
-	if task.ExpiresAt == nil {
-		return unixSeconds(fallback)
-	}
-	return unixSeconds(wholeSecond(*task.ExpiresAt))
-}
-
 // wholeSecond rounds t up to a whole second, the unit of the retention index
 // and of the lease table. Rounding down would end things before their time.
 func wholeSecond(t time.Time) time.Time {

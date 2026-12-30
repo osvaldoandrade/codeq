@@ -615,7 +615,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.ShareInFlight(inFlight)
-		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
 		db.SetCallbackOutbox(func() bool { return rt.gate.Enabled(clusterversion.CallbackOutbox) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
@@ -869,7 +868,6 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	topics := topicsapp.NewService(
 		rt.topicStore, time.Now,
 		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
-		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
 	)
 	rates := rt.cfg.RateLimit
 	app := &Application{

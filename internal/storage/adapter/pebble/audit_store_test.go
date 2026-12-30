@@ -484,8 +484,8 @@ func TestABulkActionCountsWhatItCommitted(t *testing.T) {
 	for range dlqRequeueChunk + 10 {
 		deadLetter(t, repo, "bulk", dlqTenant, 0)
 	}
-	for i := range cleanupChunk + 10 {
-		finishTask(t, repo, results, "done-"+strconv.Itoa(i), scopeTenantB, domain.StatusCompleted)
+	for i := range retentionChunk + 10 {
+		finishTaskIn(t, repo, results, "done", "done-"+strconv.Itoa(i), scopeTenantB, domain.StatusCompleted)
 	}
 	requeue := func(ctx context.Context) error {
 		_, err := repo.RequeueDLQ(ctx, "bulk", dlqTenant, 1000)

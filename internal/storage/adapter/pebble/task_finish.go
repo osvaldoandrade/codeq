@@ -21,8 +21,7 @@ import (
 // done/<finished_unix_be8>/<id> with the status as its value (ADR 0020). The
 // batch that finishes the task writes the entry, and the batch that takes the
 // task out of its finished state, or removes it, deletes the entry. FinishedAt
-// in the body says that there is one and names its key. Tasks that finished
-// before the cluster kept the index have neither.
+// in the body says that there is one and names its key.
 
 // ending is how a task ends.
 type ending struct {
@@ -143,16 +142,10 @@ func stageUnlist(b *pebbledb.Batch, t *domain.Task) error {
 	return b.Delete(doneKey(t), nil)
 }
 
-// stageRemoval adds to b the removal of the finished task t with everything
-// that belongs to it. Of a callback that stayed nobody would ever get rid.
-func (d *DB) stageRemoval(b *pebbledb.Batch, t *domain.Task) error {
-	return errors.Join(stageRemovalAlone(b, t), d.stageForgetCallbacks(b, t))
-}
-
-// stageRemovalAlone is stageRemoval without the callbacks of t. It reads nothing.
-// A result that stayed would be handed to a later task that takes the ID (ADR
-// 0008). An index entry that stayed would point at nothing, and the dead-letter
-// count would include it for good.
+// stageRemovalAlone adds to b the removal of the finished task t, without its
+// callbacks. It reads nothing. A result that stayed would be handed to a later
+// task that takes the ID (ADR 0008). An index entry that stayed would point at
+// nothing, and the dead-letter count would include it for good.
 func stageRemovalAlone(b *pebbledb.Batch, t *domain.Task) error {
 	return errors.Join(
 		b.Delete(KeyTask(t.ID), nil),

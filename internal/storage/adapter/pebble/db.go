@@ -176,9 +176,6 @@ type DB struct {
 
 	// policyDefaults is the policy of a queue without a topic (policyFor).
 	policyDefaults queuetopic.Policy
-	// enforcement answers whether the cluster enforces topic policies. Nil
-	// means no. See SetPolicyEnforcement.
-	enforcement func() bool
 	// owns reports whether a task with the ID is kept in this shard. Nil means
 	// that every task is.
 	owns func(id string) bool

@@ -721,7 +721,7 @@ func adminCases() []gateCase {
 		r.must(err)
 	}
 	reused := func(r *gateRun) {
-		if n, err := r.before.tasks.CleanupExpired(ctx, 100, inTwoDays); err != nil || n != 1 {
+		if n, err := r.before.tasks.CleanupFinished(ctx, gateTenant, 100, inTwoDays); err != nil || n != 1 {
 			r.t.Fatalf("cleanup before the election: %d, %v", n, err)
 		}
 		r.before.create(r.t, "t1")
@@ -769,9 +769,6 @@ func adminCases() []gateCase {
 				}
 			},
 		},
-		{name: "retention sweep", first: finished, acked: reused, act: sweep(func(tasks *TaskRepository) (int, error) {
-			return tasks.CleanupExpired(ctx, 100, inTwoDays)
-		})},
 		{name: "cleanup of a tenant's finished tasks", first: finished, acked: reused, act: sweep(func(tasks *TaskRepository) (int, error) {
 			return tasks.CleanupFinished(ctx, gateTenant, 100, inTwoDays)
 		})},

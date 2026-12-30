@@ -54,8 +54,8 @@ func finishedTask(t *testing.T, scheduler SchedulerService, results ResultsServi
 }
 
 func TestCleanupExpiredRemovesOnlyTheCallersFinishedTasks(t *testing.T) {
-	// Retention entries are written a day ahead of the wall clock, so a
-	// scheduler clock two days ahead finds them due without a future cutoff.
+	// The retention of a task counts from its end, so a scheduler clock two
+	// days ahead finds the tasks due without a future cutoff.
 	scheduler, results := scopeServices(t, func() time.Time { return time.Now().Add(48 * time.Hour) })
 	ctx := context.Background()
 	mine := finishedTask(t, scheduler, results, "cleanup-a", scopeTenantA)

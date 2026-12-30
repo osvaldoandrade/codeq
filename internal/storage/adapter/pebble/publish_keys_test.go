@@ -25,7 +25,6 @@ func TestMessagesOfAKey(t *testing.T) {
 	db := openTestDB(t)
 	leader := newWorldLeader(t, db)
 	f := newFannedOver(t, []*DB{db}, 0)
-	db.SetPolicyEnforcement(func() bool { return true })
 	db.SetTopicPolicyReader(f.topics)
 	for name, tiers := range map[string][]int{"audit": {3}, "billing": {0, 3}} {
 		sub := subscriptionOf(t, "acme", name, 5, testNow)

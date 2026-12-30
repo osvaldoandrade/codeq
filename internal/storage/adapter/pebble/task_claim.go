@@ -281,7 +281,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID, tenantID s
 
 	b := r.db.Batch()
 	defer b.Close()
-	if err := r.stageClaim(b, pendingKey, h.seq, &t, now); err != nil {
+	if err := r.stageClaim(b, pendingKey, h.seq, &t); err != nil {
 		return nil, claimSkipped, err
 	}
 	// The entry was there under the stripe. Only the retirement of an expired
@@ -353,8 +353,9 @@ func (r *TaskRepository) readClaimable(cmd domain.Command, tenantID, id string) 
 
 // stageClaim stages the lease of t (already marked in progress): its pending
 // key, which has the sequence seq, leaves, its in-progress key and body are
-// written, its dedupe key is released and its TTL index moves.
-func (r *TaskRepository) stageClaim(b *pebbledb.Batch, pendingKey []byte, seq uint64, t *domain.Task, now time.Time) error {
+// written, its dedupe key is released and its time entry, if it has one, is
+// written again.
+func (r *TaskRepository) stageClaim(b *pebbledb.Batch, pendingKey []byte, seq uint64, t *domain.Task) error {
 	updatedJSON, _ := sonic.Marshal(t)
 	if err := b.Delete(pendingKey, nil); err != nil {
 		return err
@@ -370,7 +371,7 @@ func (r *TaskRepository) stageClaim(b *pebbledb.Batch, pendingKey []byte, seq ui
 	}
 	// Phase 6 / M2: lease lives in memory; task body's LeaseUntil
 	// stays as the durable source of truth for recovery.
-	return r.db.stageTimeEntry(b, t, now)
+	return stageTimeEntry(b, t)
 }
 
 // dropEntry deletes an index entry that no longer points at a task in its
@@ -667,7 +668,7 @@ func (r *TaskRepository) commitClaimMany(workerID string, leaseSeconds int, drop
 		t.ClaimedAt = &claimedAt
 		// Phase 6 / M2: lease lives in-memory, recovered from task body
 		// on restart; the caller sets it only after the durable commit.
-		if err := r.stageClaim(b, c.pendingKey, c.seq, &t, now); err != nil {
+		if err := r.stageClaim(b, c.pendingKey, c.seq, &t); err != nil {
 			return nil, nil, err
 		}
 		trimForWorker(&t)

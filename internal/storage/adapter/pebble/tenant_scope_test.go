@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -184,12 +186,17 @@ func TestTheQueueListSkipsCommandsOfOtherTenants(t *testing.T) {
 	}
 }
 
-// finishTask creates a task of tenant with a client-chosen id, leases it and
-// stores a result with the given final status.
+// finishTask creates a task of tenant with a client-chosen id in a queue of its
+// own, leases it and stores a result with the given final status.
 func finishTask(t *testing.T, tasks *TaskRepository, results *ResultRepository, id, tenant string, status domain.TaskStatus) {
 	t.Helper()
+	finishTaskIn(t, tasks, results, domain.Command("cleanup-"+id), id, tenant, status)
+}
+
+// finishTaskIn is finishTask in the queue of cmd.
+func finishTaskIn(t *testing.T, tasks *TaskRepository, results *ResultRepository, cmd domain.Command, id, tenant string, status domain.TaskStatus) {
+	t.Helper()
 	ctx := context.Background()
-	cmd := domain.Command("cleanup-" + id)
 	if _, err := tasks.Enqueue(ctx, cmd, `{}`, 0, "", 3, "", "", id, time.Time{}, tenant); err != nil {
 		t.Fatalf("enqueue %s: %v", id, err)
 	}
@@ -197,6 +204,16 @@ func finishTask(t *testing.T, tasks *TaskRepository, results *ResultRepository, 
 		t.Fatalf("claim %s: %+v ok=%v err=%v", id, got, ok, err)
 	}
 	finishAs(t, results, scopeWorker, tenant, id, status)
+}
+
+// retentionEntryID returns the task ID of a retention index key, which is
+// the prefix, eight bytes of due time, a slash and the ID.
+func retentionEntryID(key []byte) (string, bool) {
+	idAt := len(pTTL) + 8 + 1
+	if len(key) <= idAt {
+		return "", false
+	}
+	return string(key[idAt:]), true
 }
 
 // retentionEntries returns the retention index keys that point at id.
@@ -226,9 +243,12 @@ func stored(t *testing.T, db *DB, key []byte) bool {
 	return yes
 }
 
-// allDue is a cutoff after every retention entry the tests write. The
-// repository takes any cutoff; the scheduler is what refuses a future one.
-func allDue() time.Time { return time.Now().Add(taskRetention + time.Hour) }
+// allDue is a cutoff after the retention of every finished task the tests
+// write. The repository takes any cutoff; the scheduler is what refuses a
+// future one.
+func allDue() time.Time {
+	return time.Now().Add(queuetopic.DefaultRetentionSeconds*time.Second + time.Hour)
+}
 
 func TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks(t *testing.T) {
 	ctx := context.Background()
@@ -251,9 +271,9 @@ func TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks(t *testing.T) {
 	}
 	kept := map[string][]string{}
 	for _, id := range []string{"b-done", "legacy-done", "a-waiting", "a-running"} {
-		kept[id] = retentionEntries(t, db, id)
+		kept[id] = indexKeys(t, db, id)
 		if len(kept[id]) == 0 {
-			t.Fatalf("%s has no retention entry before the cleanup", id)
+			t.Fatalf("%s has no index entry before the cleanup", id)
 		}
 	}
 
@@ -270,9 +290,8 @@ func TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks(t *testing.T) {
 		if !stored(t, db, KeyTask(id)) {
 			t.Fatalf("%s lost its body to a cleanup of tenant A", id)
 		}
-		after := retentionEntries(t, db, id)
-		if strings.Join(after, "|") != strings.Join(before, "|") {
-			t.Fatalf("%s: retention entries changed from %d to %d", id, len(before), len(after))
+		if after := indexKeys(t, db, id); !slices.Equal(after, before) {
+			t.Fatalf("%s: its index entries changed from %q to %q", id, before, after)
 		}
 	}
 	for _, id := range []string{"b-done", "legacy-done"} {
@@ -292,11 +311,12 @@ func TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks(t *testing.T) {
 func TestCleanupFinishedHonorsTheCutoff(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
+	db.SetPolicyDefaults(serverPolicy)
 	tasks := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	results := NewResultRepository(db, time.UTC)
 	finishTask(t, tasks, results, "a-done", scopeTenantA, domain.StatusCompleted)
 
-	// Retention entries are written a day ahead: nothing is due now.
+	// The queue keeps a finished task for a day: nothing is due now.
 	for _, before := range []time.Time{time.Now(), time.Now().Add(-time.Hour), {}} {
 		if n, err := tasks.CleanupFinished(ctx, scopeTenantA, 100, before); err != nil || n != 0 {
 			t.Fatalf("cutoff %s removed %d, %v; want nothing", before, n, err)
@@ -312,11 +332,11 @@ func TestCleanupFinishedStopsAtTheLimitAndSpansCommits(t *testing.T) {
 	db := openTestDB(t)
 	tasks := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	results := NewResultRepository(db, time.UTC)
-	const total = cleanupChunk + 44
+	const total = retentionChunk + 44
 	for i := range total {
-		finishTask(t, tasks, results, "a-"+strconv.Itoa(i), scopeTenantA, domain.StatusCompleted)
+		finishTaskIn(t, tasks, results, "cleanup", "a-"+strconv.Itoa(i), scopeTenantA, domain.StatusCompleted)
 		if i%50 == 0 {
-			finishTask(t, tasks, results, "b-"+strconv.Itoa(i), scopeTenantB, domain.StatusCompleted)
+			finishTaskIn(t, tasks, results, "cleanup", "b-"+strconv.Itoa(i), scopeTenantB, domain.StatusCompleted)
 		}
 	}
 	commits := 0
@@ -337,8 +357,8 @@ func TestCleanupFinishedStopsAtTheLimitAndSpansCommits(t *testing.T) {
 	if n, err := tasks.CleanupFinished(ctx, scopeTenantA, 10*total, allDue()); err != nil || n != rest {
 		t.Fatalf("large limit removed %d, %v; want the remaining %d", n, err, rest)
 	}
-	if want := (rest + cleanupChunk - 1) / cleanupChunk; commits != want {
-		t.Fatalf("%d tasks took %d commits, want %d of at most %d tasks", rest, commits, want, cleanupChunk)
+	if want := (rest + retentionChunk - 1) / retentionChunk; commits != want {
+		t.Fatalf("%d tasks took %d commits, want %d of at most %d tasks", rest, commits, want, retentionChunk)
 	}
 	db.onWrite = nil
 	for i := 0; i < total; i += 50 {
@@ -366,42 +386,6 @@ func TestCleanupFinishedLeavesAbsoluteDeadlinesAlone(t *testing.T) {
 	}
 	if !stored(t, db, KeyTask(task.ID)) || len(retentionEntries(t, db, task.ID)) == 0 {
 		t.Fatal("a task with an absolute deadline lost its body or its retention entry")
-	}
-}
-
-func TestCleanupFinishedTakesATaskIndexedTwiceOnce(t *testing.T) {
-	ctx := context.Background()
-	db := openTestDB(t)
-	tasks := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	results := NewResultRepository(db, time.UTC)
-	finishTask(t, tasks, results, "a-done", scopeTenantA, domain.StatusCompleted)
-	// A second entry under another due time, as a write that straddles a
-	// second boundary leaves behind. The writes of finishTask may have
-	// straddled one themselves, so the entries are counted, not assumed.
-	extra := KeyTTLIndex(unixSeconds(time.Now().Add(taskRetention+30*time.Minute)), "a-done")
-	if err := db.Set(extra, nil); err != nil {
-		t.Fatal(err)
-	}
-	indexed := len(retentionEntries(t, db, "a-done"))
-	if indexed < 2 {
-		t.Fatalf("the task has %d retention entries, want at least its own and the second one", indexed)
-	}
-	if n, err := tasks.CleanupFinished(ctx, scopeTenantA, 100, allDue()); err != nil || n != 1 {
-		t.Fatalf("cleanup = %d, %v; want the task counted once", n, err)
-	}
-	if stored(t, db, KeyTask("a-done")) {
-		t.Fatal("body kept")
-	}
-	// The cleanup removed the entry it took the task through. The others
-	// have no body left; the reaper's sweep drops them.
-	if left := retentionEntries(t, db, "a-done"); len(left) != indexed-1 {
-		t.Fatalf("%d of %d entries left, want one fewer: the rest belong to the reaper", len(left), indexed)
-	}
-	if _, err := tasks.CleanupExpired(ctx, 100, allDue()); err != nil {
-		t.Fatal(err)
-	}
-	if left := retentionEntries(t, db, "a-done"); len(left) != 0 {
-		t.Fatalf("the reaper's sweep left %d entries", len(left))
 	}
 }
 

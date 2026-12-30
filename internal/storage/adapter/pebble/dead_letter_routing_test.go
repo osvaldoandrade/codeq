@@ -286,12 +286,6 @@ func TestTheDeadLetterTopicHasToExist(t *testing.T) {
 	syncCommits(f.db)
 	f.topic(t, "render-dlq", queuetopic.Policy{RetentionSeconds: 60, AbsoluteExpiry: true})
 	step("a topic for tasks with a deadline", "absolute_expiry", 0)
-	if err := f.topics.Delete(ctx, countTenant, "render-dlq"); err != nil {
-		t.Fatal(err)
-	}
-	f.topic(t, "render-dlq", queuetopic.Policy{})
-	f.db.SetPolicyEnforcement(func() bool { return false })
-	step("while the cluster has members that do not route", "", 0)
 }
 
 // TestAPayloadDoesNotOutliveItsDeadline: neither a task with a deadline nor a
@@ -325,16 +319,11 @@ func TestAPayloadDoesNotOutliveItsDeadline(t *testing.T) {
 	}
 }
 
-// TestADeadLetterNeverGoesBack: PUT refuses a circle, but releases before v0.7.0
-// stored some, and there a task passes each queue once at most.
+// TestADeadLetterNeverGoesBack: PUT refuses a circle of topics, but a policy can
+// change while its tasks are on their way. When the last topic of a way comes to
+// name the first one, a task still passes each queue once at most.
 func TestADeadLetterNeverGoesBack(t *testing.T) {
 	f := newPolicyFixture(t)
-	enforced := false
-	f.db.SetPolicyEnforcement(func() bool { return enforced })
-	for name, ref := range map[string]string{"orders": "orders-dlq", "orders-dlq": "orders", "a": "b", "b": "c", "c": "a"} {
-		f.topic(t, name, queuetopic.Policy{DeadLetterTopicRef: ref})
-	}
-	enforced = true
 	for _, tc := range []struct {
 		first domain.Command
 		way   []domain.Command
@@ -346,6 +335,14 @@ func TestADeadLetterNeverGoesBack(t *testing.T) {
 		{"ORDERS", []domain.Command{"ORDERS", "orders-dlq"}},
 		{countTenant + ".b", []domain.Command{countTenant + ".b", countTenant + ".c", countTenant + ".a"}},
 	} {
+		topics := make([]string, len(tc.way))
+		for i, cmd := range tc.way {
+			topics[i] = strings.ToLower(topicOf(cmd, countTenant))
+			f.topic(t, topics[i], queuetopic.Policy{})
+		}
+		for i, name := range topics[:len(topics)-1] {
+			f.topic(t, name, queuetopic.Policy{DeadLetterTopicRef: topics[i+1]})
+		}
 		last := tc.way[len(tc.way)-1]
 		circles := map[string]string{"command": string(last), "outcome": "circle"}
 		before := counterOf(t, routesMetric, circles)
@@ -354,6 +351,10 @@ func TestADeadLetterNeverGoesBack(t *testing.T) {
 			held := f.claim(t, cmd)
 			if held == nil || held.DeadLetter == nil || held.DeadLetter.SourceCommand != tc.way[i] || held.DeadLetter.TaskID != dead.ID || !slices.Equal(held.DeadLetter.Path, tc.way[:i]) {
 				t.Fatalf("from %s: %s has %+v (from %+v); want a copy of %s that came by %s", tc.first, cmd, held, held.DeadLetter, dead.ID, tc.way[:i])
+			}
+			if cmd == last {
+				f.topic(t, topics[0], queuetopic.Policy{})
+				f.topic(t, topics[len(topics)-1], queuetopic.Policy{DeadLetterTopicRef: topics[0]})
 			}
 			dead = f.failHeld(t, held, held.ID)
 		}
@@ -377,7 +378,7 @@ func TestCopiesStayOnTheShardOfTheirDeadLetter(t *testing.T) {
 	var catalog *TopicStore
 	for i := range taskShards {
 		db := openTestDB(t)
-		enforcePolicies(db)
+		db.SetPolicyDefaults(serverPolicy)
 		if i == 0 {
 			catalog = NewTopicStore(db)
 		}

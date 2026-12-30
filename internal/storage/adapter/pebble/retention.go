@@ -14,16 +14,14 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// This file holds the retention of finished tasks where topic policies are
-// enforced (ADR 0020). A task is kept as long as its queue says, counted from
-// the moment it finished, and a failed one as long as the queue keeps its dead
-// letters. The finished index has the tasks of a queue in the order in which
-// they finished, so the ones whose time is over are at its beginning.
+// This file holds the retention of finished tasks (ADR 0020). A task is kept as
+// long as its queue says, counted from the moment it finished, and a failed one
+// as long as the queue keeps its dead letters. The finished index has the tasks
+// of a queue in the order in which they finished, so the ones whose time is
+// over are at its beginning.
 //
-// Two kinds of task go by the rules they always had. One that finished before
-// the cluster kept the index has no entry in it and goes by the time index
-// (dropExpiredBodies). One with an absolute deadline goes at its deadline
-// (ADR 0010) and never earlier, whatever the retention of its queue.
+// A task with an absolute deadline goes at its deadline (ADR 0010) and never
+// earlier, whatever the retention of its queue.
 
 const (
 	// retentionChunk bounds the tasks one commit of retention removes, and so
@@ -35,17 +33,13 @@ const (
 	retentionScan = 10_000
 )
 
-// indexesRetention reports whether finished tasks go by the finished index.
-func (d *DB) indexesRetention() bool { return d.enforcesPolicies() }
-
-// stageTimeEntry adds to b the entry of t in the time index, as of now. It ends
-// the retention of a task where the finished index does not, and takes a task
-// with an absolute deadline out at that deadline. No other task needs it.
-func (d *DB) stageTimeEntry(b *pebbledb.Batch, t *domain.Task, now time.Time) error {
-	if t.ExpiresAt == nil && d.indexesRetention() {
+// stageTimeEntry adds to b the entry of t in the time index, which takes a task
+// with an absolute deadline out at that deadline. No other task has one.
+func stageTimeEntry(b *pebbledb.Batch, t *domain.Task) error {
+	if t.ExpiresAt == nil {
 		return nil
 	}
-	return b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil)
+	return b.Set(KeyTTLIndex(unixSeconds(wholeSecond(*t.ExpiresAt)), t.ID), nil, nil)
 }
 
 // ---------- the queues ----------

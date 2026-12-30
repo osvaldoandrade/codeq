@@ -134,14 +134,10 @@ type Page struct {
 // New validates and normalizes a desired topic. Whether its dead-letter topic
 // can be used depends on the other topics; see CheckDeadLetterTopic.
 func New(tenantID, topicName string, policy Policy, now time.Time) (Topic, error) {
-	return newTopic(tenantID, topicName, policy, now, validatePolicy)
-}
-
-func newTopic(tenantID, topicName string, policy Policy, now time.Time, validate func(string, Policy) error) (Topic, error) {
 	if err := ValidateIdentity(tenantID, topicName); err != nil {
 		return Topic{}, err
 	}
-	if err := validate(topicName, policy); err != nil {
+	if err := validatePolicy(topicName, policy); err != nil {
 		return Topic{}, err
 	}
 	if policy.VisibilityFloor != nil && (policy.VisibilityFloor.IsZero() || policy.VisibilityFloor.After(now)) {
@@ -219,7 +215,7 @@ const nameRule = "must be a DNS label with at most 63 characters"
 func validName(name string) bool { return len(name) <= 63 && namePattern.MatchString(name) }
 
 func validatePolicy(topicName string, policy Policy) error {
-	if err := validatePriorities(policy.PriorityTiers, task.MaxPriority); err != nil {
+	if err := validatePriorities(policy.PriorityTiers); err != nil {
 		return err
 	}
 	if err := validateAttempts(policy); err != nil {
@@ -239,14 +235,14 @@ func validatePolicy(topicName string, policy Policy) error {
 	return policy.validateDispatch(len(policy.PriorityTiers))
 }
 
-func validatePriorities(priorities []int, highest int) error {
+func validatePriorities(priorities []int) error {
 	if len(priorities) == 0 || len(priorities) > maxPriorityTiers {
 		return &ValidationError{Field: fieldPriorityTiers, Message: "must contain between 1 and 10 priorities"}
 	}
 	seen := make(map[int]struct{}, len(priorities))
 	for _, priority := range priorities {
-		if priority < task.MinPriority || priority > highest {
-			return &ValidationError{Field: fieldPriorityTiers, Message: fmt.Sprintf("priorities must be integers from %d through %d", task.MinPriority, highest)}
+		if priority < task.MinPriority || priority > task.MaxPriority {
+			return &ValidationError{Field: fieldPriorityTiers, Message: fmt.Sprintf("priorities must be integers from %d through %d", task.MinPriority, task.MaxPriority)}
 		}
 		if _, exists := seen[priority]; exists {
 			return &ValidationError{Field: fieldPriorityTiers, Message: "priorities must be unique"}

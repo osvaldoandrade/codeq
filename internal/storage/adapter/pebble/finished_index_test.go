@@ -336,7 +336,7 @@ func TestACancelledTaskIsListedAndNotDeadLettered(t *testing.T) {
 			t.Errorf("state=%s lists %q, want %q", state, ids, want)
 		}
 	}
-	if n, err := f.repo.CleanupFinished(ctx, countTenant, 100, time.Now().Add(taskRetention+time.Hour)); err != nil || n != len(logs) {
+	if n, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue()); err != nil || n != len(logs) {
 		t.Fatalf("retention removed %d tasks, %v", n, err)
 	}
 	if entries := finishedEntries(t, f.db); len(entries) != 0 {
@@ -373,7 +373,6 @@ func TestPurgedDeadLettersAreNotListed(t *testing.T) {
 func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 	ctx := context.Background()
 	f := newChangeFixture(t)
-	later := func() time.Time { return time.Now().Add(taskRetention + time.Hour) }
 	removals := []struct {
 		name   string
 		remove func(id string, cmd domain.Command) error
@@ -390,17 +389,13 @@ func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 			return err
 		}, false},
 		{"cleanup by the tenant", func(string, domain.Command) error {
-			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, later())
-			return err
-		}, false},
-		{"cleanup across tenants", func(string, domain.Command) error {
-			_, err := f.repo.CleanupExpired(ctx, 100, later())
+			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue())
 			return err
 		}, false},
 		{"sweep of the reaper", func(string, domain.Command) error {
-			f.reaper.now = later
+			f.reaper.now = allDue
 			defer func() { f.reaper.now = f.repo.clock }()
-			_, err := f.reaper.ttlSweep(ctx)
+			_, err := f.reaper.retentionSweep(ctx)
 			return err
 		}, false},
 	}

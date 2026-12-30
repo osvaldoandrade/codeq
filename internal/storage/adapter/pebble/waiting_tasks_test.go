@@ -230,7 +230,7 @@ func (w *waitingWorld) open(t *testing.T) {
 		shard := worldShard{db: db, walk: &sync.Mutex{}}
 		db.expiryNow = w.now
 		db.CountWaitingIn(w.waiting)
-		enforcePolicies(db)
+		db.SetPolicyDefaults(serverPolicy)
 		db.SetTopicPolicyReader(worldTopics)
 		if w.replicated {
 			shard.leader = newWorldLeader(t, db)

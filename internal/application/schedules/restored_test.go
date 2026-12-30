@@ -74,7 +74,6 @@ func backUp(t *testing.T, db *pebblestore.DB) string {
 // keepForASecond removes a finished task a second after its end.
 func keepForASecond(db *pebblestore.DB) {
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
-	db.SetPolicyEnforcement(func() bool { return true })
 }
 
 // A slot can fire while a backup is taken, so the archive can hold the schedule

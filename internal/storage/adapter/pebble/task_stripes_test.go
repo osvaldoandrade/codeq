@@ -227,14 +227,6 @@ var (
 		_, err := dropExpiredBodies(f.db, hits)
 		return err
 	}}
-	cleanIt = change{"cleanup by the tenant", func(f *changeFixture, task changed) error {
-		var due []dueEntry
-		for _, key := range f.retention(task.id) {
-			due = append(due, dueEntry{key: key, id: task.id})
-		}
-		_, err := f.repo.dropFinished(countTenant, due)
-		return err
-	}}
 	forgetIt = change{"retention of the queue", func(f *changeFixture, task changed) error {
 		found, err := f.repo.Get(context.Background(), task.id)
 		if err != nil || found.FinishedAt == nil {
@@ -357,7 +349,7 @@ var taskStates = []taskState{
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, forgetIt, completeIt, sweepIt, claimIt, cancelIt},
+		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, forgetIt, completeIt, sweepIt, claimIt, cancelIt},
 	},
 	{
 		// Whatever comes first ends it, and nothing brings it back.
@@ -378,7 +370,7 @@ var taskStates = []taskState{
 			f.cancel(t, task, cancelReason)
 			return task
 		},
-		[]change{cancelIt, deleteIt, retainIt, cleanIt, forgetIt, completeIt, requeueIt, sweepIt, claimIt},
+		[]change{cancelIt, deleteIt, forgetIt, completeIt, requeueIt, sweepIt, claimIt},
 	},
 }
 
@@ -495,7 +487,7 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	for _, state := range append(callbackStates, taskStates...) {
 		t.Run("with dead-letter topics and callbacks, "+state.name, func(t *testing.T) {
 			f := newChangeFixture(t)
-			enforcePolicies(f.db)
+			f.db.SetPolicyDefaults(serverPolicy)
 			f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
 				topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
 				if !strings.HasSuffix(name, string(deadLettersOf(""))) {
@@ -712,27 +704,25 @@ func TestSweepFollowsTheLeaseOfTheTask(t *testing.T) {
 // body and its lease.
 func TestRetentionLeavesARequeuedTaskAlone(t *testing.T) {
 	ctx := context.Background()
-	for _, sweep := range []change{retainIt, cleanIt} {
-		f := newChangeFixture(t)
-		const cmd = domain.Command("requeued-in-time")
-		ended := f.claimNew(t, cmd)
-		finishAs(t, f.results, countWorker, countTenant, ended.ID, domain.StatusFailed)
-		due := changed{id: ended.ID, cmd: cmd} // the scan has found it
-		if _, err := f.repo.RequeueDLQTask(ctx, ended.ID); err != nil {
-			t.Fatalf("requeue: %v", err)
-		}
-		if again := f.claim(t, cmd); again == nil || again.ID != ended.ID {
-			t.Fatalf("claim after the requeue: %+v", again)
-		}
-		if err := sweep.run(f, due); err != nil {
-			t.Fatalf("%s: %v", sweep.name, err)
-		}
-		if got := f.stored(t, ended.ID); got.Status != domain.StatusInProgress || got.WorkerID != countWorker {
-			t.Fatalf("after the %s the task is %+v", sweep.name, got)
-		}
-		if _, held := f.db.Leases.Get(ended.ID); !held {
-			t.Fatalf("the %s dropped the lease of a task it left alone", sweep.name)
-		}
+	f := newChangeFixture(t)
+	const cmd = domain.Command("requeued-in-time")
+	ended := f.claimNew(t, cmd)
+	finishAs(t, f.results, countWorker, countTenant, ended.ID, domain.StatusFailed)
+	due := doneKey(f.stored(t, ended.ID)) // the scan has found it
+	if _, err := f.repo.RequeueDLQTask(ctx, ended.ID); err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	if again := f.claim(t, cmd); again == nil || again.ID != ended.ID {
+		t.Fatalf("claim after the requeue: %+v", again)
+	}
+	if _, err := f.db.dropOverdue(f.db.leadershipEpoch(), [][]byte{due}); err != nil {
+		t.Fatalf("retention: %v", err)
+	}
+	if got := f.stored(t, ended.ID); got.Status != domain.StatusInProgress || got.WorkerID != countWorker {
+		t.Fatalf("after the retention the task is %+v", got)
+	}
+	if _, held := f.db.Leases.Get(ended.ID); !held {
+		t.Fatal("the retention dropped the lease of a task it left alone")
 	}
 }
 

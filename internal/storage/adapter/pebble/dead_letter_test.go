@@ -270,7 +270,11 @@ func TestShardedBatchDeadLettersItsFailedResults(t *testing.T) {
 func TestRetentionDropsTheDeadLetterEntry(t *testing.T) {
 	ctx := context.Background()
 	for name, sweep := range map[string]func(f *countFixture) error{
-		"the sweep of the reaper": func(f *countFixture) error { _, err := f.repo.CleanupExpired(ctx, 100, allDue()); return err },
+		"the sweep of the reaper": func(f *countFixture) error {
+			f.reaper.now = allDue
+			_, err := f.reaper.retentionSweep(ctx)
+			return err
+		},
 		"a cleanup by the tenant": func(f *countFixture) error {
 			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue())
 			return err

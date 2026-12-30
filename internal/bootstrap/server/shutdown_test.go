@@ -127,7 +127,6 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	rt := newStoppable(t, 2)
 	shard, topics := rt.dbs[1], &heldTopics{TopicStore: pebblestore.NewTopicStore(rt.dbs[0]), catalog: rt.dbs[0]}
 	shard.SetTopicPolicyReader(topics)
-	shard.SetPolicyEnforcement(func() bool { return true })
 	repo, err := pebblestore.OpenTaskRepository(shard, time.UTC, topicTestBackoffPolicy, 1, 3)
 	if err != nil {
 		t.Fatal(err)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -207,7 +206,6 @@ type dispatchCounters struct {
 }
 
 const (
-	taskRetention       = queuetopic.DefaultRetentionSeconds * time.Second
 	defaultInspectLimit = 200
 
 	// Claims take back expired leases at most once per defaultReconcileInterval

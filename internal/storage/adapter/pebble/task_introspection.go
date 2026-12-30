@@ -90,8 +90,8 @@ func (c *queueCounter) stats(ctx context.Context, cmd domain.Command, tenantID s
 }
 
 // CleanupExpired sweeps the ttl_index for entries older than `before`.
-// A terminal task loses its body. A task still pending or in progress
-// keeps the body; only the due index entry is removed. The sweep judges each
+// A task whose deadline is over goes. Any other task keeps its body; only the
+// due index entry is removed. The sweep judges each
 // task by its body, so it starts behind the leader gate: an ID the previous
 // leader had reused for a new task would otherwise look finished here.
 //
@@ -158,8 +158,9 @@ func dropDeadLetterEntry(b *pebbledb.Batch, task *domain.Task) error {
 	return b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil)
 }
 
-// dropExpiredBodies removes a due TTL index entry. The task body goes
-// with it only when the task has finished and does not go by the finished index.
+// dropExpiredBodies removes a due TTL index entry. The task goes with it only
+// when its deadline is over. Any other task goes by the finished index
+// (retention.go).
 func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 	ids := make([]string, len(hits))
 	for i, hit := range hits {
@@ -214,14 +215,6 @@ func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 		if err = b.Delete(hit.key, nil); err != nil {
 			return 0, err
 		}
-		if !task.Status.Finished() || task.FinishedAt != nil && db.indexesRetention() {
-			continue // it goes on, or it goes by the finished index (retention.go)
-		}
-		if err := db.stageRemoval(b, &task); err != nil {
-			return 0, err
-		}
-		dropped = append(dropped, hit.id)
-		reaped[hit.id] = struct{}{}
 	}
 	retired, err := db.purgeAbsoluteRows(expired)
 	if err != nil {

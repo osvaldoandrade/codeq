@@ -31,19 +31,10 @@ func WithConcurrencyKeys(applied func() error) Option {
 	return func(s *Service) { s.concurrencyKeys = applied }
 }
 
-// WithEnforcement tells the service whether the cluster enforces policies:
-// enforced returns nil when it does, and otherwise what it is waiting for. Until
-// then a topic has to be one that releases before v0.7.0 accept. Without this
-// option policies are enforced.
-func WithEnforcement(enforced func() error) Option {
-	return func(s *Service) { s.enforced = enforced }
-}
-
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
 	store           Store
 	now             func() time.Time
-	enforced        func() error
 	concurrencyKeys func() error
 }
 
@@ -53,7 +44,7 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 		now = time.Now
 	}
 	available := func() error { return nil }
-	s := &Service{store: store, now: now, enforced: available, concurrencyKeys: available}
+	s := &Service{store: store, now: now, concurrencyKeys: available}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -62,7 +53,7 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 
 // Upsert creates or reconciles a topic policy idempotently.
 func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, bool, bool, error) {
-	desired, err := s.build(tenantID, topicName, policy)
+	desired, err := queuetopic.New(tenantID, topicName, policy, s.now())
 	if err == nil {
 		err = s.applied(desired.Policy.Dispatch)
 	}
@@ -79,13 +70,6 @@ func (s *Service) applied(d queuetopic.Dispatch) error {
 		return s.concurrencyKeys()
 	}
 	return nil
-}
-
-func (s *Service) build(tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, error) {
-	if pending := s.enforced(); pending != nil {
-		return queuetopic.NewUnenforced(tenantID, topicName, policy, s.now(), pending)
-	}
-	return queuetopic.New(tenantID, topicName, policy, s.now())
 }
 
 // Get returns a tenant-scoped topic.
