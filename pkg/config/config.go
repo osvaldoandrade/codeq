@@ -289,9 +289,8 @@ func overlay(f *file, errs []error) (*Config, []error) {
 const providerJWKS = "jwks"
 
 // applyAuthDefaults selects the jwks provider for a role that has the URL of
-// a key set and names no provider, which is how one was written before there
-// were others. The settings of the role are the provider's configuration
-// unless it has a block of its own.
+// a key set and names no provider. The settings of the role are the provider's
+// configuration unless it has a block of its own.
 func applyAuthDefaults(c *Config) {
 	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
 		c.ProducerAuthProvider = providerJWKS
@@ -551,8 +550,7 @@ func (c *Config) problems() []error {
 // other name but the default.
 var backoffPolicies = []string{"exp_full_jitter", "exp_equal_jitter", "exponential", "linear", "fixed"}
 
-// validateNames checks the settings that name something the server knows. An
-// unknown name used to select a default: UTC, and exp_full_jitter.
+// validateNames checks the settings that name something the server knows.
 func validateNames(c *Config) []error {
 	var errs []error
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
