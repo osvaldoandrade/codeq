@@ -1392,10 +1392,6 @@ paths:
         `payments-events` or `acme.payments-events`. A change applies at once,
         also to the tasks that wait or have finished. Two things stay as they are:
         the `maxAttempts` of a task that exists, and the `priority` of a schedule.
-
-        `maxInFlightPerKey` and `ordered` need
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2 and are answered with `503` below it.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -4048,9 +4044,7 @@ components:
             What the task has in common with other tasks of its command, such as the
             customer they work for. Only so many tasks with the same key are
             [in progress at once](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md#tasks-that-share-a-key).
-            The rest of them wait, and hold up no other task. It needs
-            [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-            2, and is answered with `feature_unavailable` below it.
+            The rest of them wait, and hold up no other task.
           type: string
           maxLength: 128
           pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'

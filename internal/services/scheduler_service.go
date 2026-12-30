@@ -154,15 +154,6 @@ func WithMaxDeferralsDefault(maxDeferrals int) SchedulerOption {
 	return func(s *schedulerService) { s.maxDeferralsDefault = maxDeferrals }
 }
 
-// WithConcurrencyKeys lets a create give its task a concurrency key while
-// available returns nil. Otherwise such a create fails with what it returns. A
-// release before v0.7.0 does not know the keys, and one of them that leads would
-// hand out more tasks of a key than its limit allows. available is asked for every
-// create with a key. Without this option every such create is accepted.
-func WithConcurrencyKeys(available func() error) SchedulerOption {
-	return func(s *schedulerService) { s.concurrencyKeys = available }
-}
-
 // WithClaimsUntil lets nobody claim a task any more once end is over. A claim that
 // waits ends then, like one whose queue stayed empty, and a later one finds nothing. A
 // node that stops needs that: whoever got a task from it now would have to report to
@@ -183,9 +174,6 @@ type schedulerService struct {
 	maxAttemptsDefault  int
 	maxDeferralsDefault int
 	backoffMaxSeconds   int
-	// concurrencyKeys says why no task can get a concurrency key now; nil means
-	// that every task can.
-	concurrencyKeys func() error
 	// cancelNotice is told of cancel requests; nil when nobody listens.
 	cancelNotice func(task *domain.Task)
 	// claimsEnd is over once nobody may claim a task any more.
@@ -298,13 +286,7 @@ func (s *schedulerService) validateRequested(ctx context.Context) error {
 		return err
 	}
 	key, limit := coretask.RequestedConcurrency(ctx)
-	if err := domain.ValidateConcurrency(key, limit); err != nil {
-		return err
-	}
-	if key == "" || s.concurrencyKeys == nil {
-		return nil
-	}
-	return s.concurrencyKeys()
+	return domain.ValidateConcurrency(key, limit)
 }
 
 // keepTrace returns ctx with the trace context the new task keeps. It is the

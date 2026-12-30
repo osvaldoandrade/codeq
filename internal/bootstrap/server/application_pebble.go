@@ -675,7 +675,6 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithLimits(declaredLimits(rt.cfg)),
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
 		services.WithCancelNotice(rt.workers.CancelTask),
-		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		services.WithClaimsUntil(rt.claims),
 	)
 	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
@@ -865,10 +864,7 @@ func accessLogger(cfg *config.Config) *slog.Logger {
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
-	topics := topicsapp.NewService(
-		rt.topicStore, time.Now,
-		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
-	)
+	topics := topicsapp.NewService(rt.topicStore, time.Now)
 	rates := rt.cfg.RateLimit
 	app := &Application{
 		Config:     rt.cfg,

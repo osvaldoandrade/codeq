@@ -20,56 +20,27 @@ type Store interface {
 	Delete(context.Context, string, string) error
 }
 
-// Option sets an optional collaborator of the Service.
-type Option func(*Service)
-
-// WithConcurrencyKeys tells the service whether the cluster applies what a policy
-// says about the tasks of one concurrency key: applied returns nil when it does,
-// and otherwise what it is waiting for. Until then such a policy is refused with
-// that error. Without this option it is always accepted.
-func WithConcurrencyKeys(applied func() error) Option {
-	return func(s *Service) { s.concurrencyKeys = applied }
-}
-
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store           Store
-	now             func() time.Time
-	concurrencyKeys func() error
+	store Store
+	now   func() time.Time
 }
 
 // NewService builds a topic administration service.
-func NewService(store Store, now func() time.Time, opts ...Option) *Service {
+func NewService(store Store, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	available := func() error { return nil }
-	s := &Service{store: store, now: now, concurrencyKeys: available}
-	for _, opt := range opts {
-		opt(s)
-	}
-	return s
+	return &Service{store: store, now: now}
 }
 
 // Upsert creates or reconciles a topic policy idempotently.
 func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, bool, bool, error) {
 	desired, err := queuetopic.New(tenantID, topicName, policy, s.now())
-	if err == nil {
-		err = s.applied(desired.Policy.Dispatch)
-	}
 	if err != nil {
 		return queuetopic.Topic{}, false, false, err
 	}
 	return s.store.Upsert(ctx, desired)
-}
-
-// applied returns nil when the cluster applies every field that d sets, and
-// otherwise what it is waiting for.
-func (s *Service) applied(d queuetopic.Dispatch) error {
-	if d.MaxInFlightPerKey != 0 || d.Ordered {
-		return s.concurrencyKeys()
-	}
-	return nil
 }
 
 // Get returns a tenant-scoped topic.

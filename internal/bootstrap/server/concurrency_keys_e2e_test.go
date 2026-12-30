@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
@@ -362,48 +360,6 @@ func TestKeysHoldAfterARestart(t *testing.T) {
 		s.complete(t, a[i])
 		requireDelivered(t, waiting, id)
 	}
-}
-
-// A server whose version is pinned below the keys, to be able to go back, refuses
-// what the previous release would not understand. Everything else works as before.
-func TestKeysWaitForTheClusterVersion(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	previous := int(clusterversion.ConcurrencyKeys.Since()) - 1
-	addr, stream := withProducerStream(t)
-	s := startWakeupServerAt(t, dir, 1, stream, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &previous })
-	requireUnavailable := func(what string, r apiResult) {
-		t.Helper()
-		message, _ := r.body["message"].(string)
-		if r.status != http.StatusServiceUnavailable || r.body["error"] != "feature_unavailable" || !strings.Contains(message, "concurrency-keys") {
-			t.Fatalf("%s at version %d: status %d, %s", what, previous, r.status, r.raw)
-		}
-	}
-	keyed := map[string]any{keyCommand: limitedQueue, keyPayload: 1, keyConcurrencyKey: "a"}
-	requireUnavailable("a create with a key", s.call(t, http.MethodPost, pathTasks, keyed))
-	for field, value := range map[string]any{keyOrdered: true, keyPerKey: 2} {
-		requireUnavailable(field, s.call(t, http.MethodPut, pathTopic(limitedQueue), limitedPolicy(map[string]any{field: value})))
-	}
-	batch := s.call(t, http.MethodPost, pathTasks+"/batch", map[string]any{"tasks": []map[string]any{keyed, {keyCommand: limitedQueue, keyPayload: 1}}})
-	results, _ := batch.body["results"].([]any)
-	if batch.status != http.StatusOK || len(results) != 2 || results[0].(map[string]any)["error"] != "feature_unavailable" || results[1].(map[string]any)["task"] == nil {
-		t.Fatalf("batch at version %d: status %d, %s", previous, batch.status, batch.raw)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
-	defer cancel()
-	_, err := producerOn(t, addr).Produce(ctx, producerclient.CreateRequest{Command: limitedQueue, ConcurrencyKey: "a"})
-	if refused := (*domain.Error)(nil); !errors.As(err, &refused) || refused.Code != "feature_unavailable" {
-		t.Fatalf("a create on the stream at version %d: %v", previous, err)
-	}
-	if got := s.takeAll(t, limitedQueue); len(got) != 1 {
-		t.Fatalf("took %v, want the one task without a key", got)
-	}
-	s.stop()
-
-	s = startWakeupServerAt(t, dir, 1)
-	s.limitQueue(t, limitedQueue, map[string]any{keyOrdered: true})
-	a := s.fillKey(t, limitedQueue, "a", 0, 2)
-	requireSame(t, "after the pin is gone", s.takeAll(t, limitedQueue), a[:1])
 }
 
 // createKeyed creates n tasks of a queue with a concurrency key on a node.

@@ -171,11 +171,6 @@ its limit, and its rate, once per leading node. After a failure that lasts until
 some seconds later. The limit and the order of a key are always exact, because all
 tasks of a key are in one shard.
 
-`maxInFlightPerKey`, `ordered` and `concurrencyKey` need
-[cluster version](upgrading.md#the-cluster-version) 2, which a Raft cluster
-reaches once every node runs v0.7.0 or later. Until then a policy or a create with
-one of them is refused with `503` `feature_unavailable`.
-
 ## What the statistics say
 
 `GET /v1/codeq/admin/queues/{command}` shows the limits of a queue and how much

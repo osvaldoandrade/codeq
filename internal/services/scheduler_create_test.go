@@ -50,12 +50,12 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 		{Context: ctx, RunAt: limitsNow.Add(time.Minute), DelaySeconds: 5},
 		{Context: coretask.WithMaxDeferrals(ctx, -1)},
 		{Context: coretask.WithMetadata(ctx, map[string]string{"": "no name"})},
-		{Context: coretask.WithConcurrency(ctx, "customer", 0)}, // which the cluster does not know yet
+		{Context: coretask.WithConcurrency(ctx, "customer", 0)},
 		{Context: ctx, IdempotencyKey: "once"},
 		{Context: ctx, TenantID: "tenant-b", TaskID: "named"}, // of somebody else
 		{Context: ctx},
 	}
-	refusedBefore := 7 // of these the store hears nothing
+	refusedBefore := 6 // of these the store hears nothing
 	for i := range creates {
 		c := &creates[i]
 		c.Command, c.Payload = domain.Command(fmt.Sprint("command-", i)), fmt.Sprintf(`{"n":%d}`, i)
@@ -72,7 +72,7 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	newWorld := func() world {
 		w := world{store: &batchStore{TaskRepository: openPebbleStores(t).tasks}}
 		w.SchedulerService = NewSchedulerService(w.store, nil, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900,
-			WithLimits(limits.Limits{MaxDelaySeconds: 3600}), WithWebhookPolicy(denyPrivate(t)), WithConcurrencyKeys(func() error { return errors.New("not yet") }))
+			WithLimits(limits.Limits{MaxDelaySeconds: 3600}), WithWebhookPolicy(denyPrivate(t)))
 		return w
 	}
 	alone, together := newWorld(), newWorld()
