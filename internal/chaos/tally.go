@@ -29,8 +29,9 @@ type Tally struct {
 	// Joined is the number of creates with a deduplication key that were
 	// answered with the task of another create.
 	Joined int
-	// Batched is the number of creates that were acknowledged in a batch.
-	Batched int
+	// InBatches is the number of creates that came in a batch, whatever became of
+	// them, and Batched how many of them were acknowledged.
+	InBatches, Batched int
 	// Deliveries is the number of claims that returned a task, and
 	// Redelivered the number of tasks more than one claim returned.
 	Deliveries, Redelivered int
@@ -277,6 +278,25 @@ func (t *Tally) countMessage(m *message, copies map[string]bool) {
 	}
 }
 
+// createsWithABatch is the number of creates of a run that cannot have gone by
+// without a batch: a producer sends one in about every eighth turn.
+const createsWithABatch = 500
+
+// BatchesDidNothing says whether the run shows that the batches are of no use:
+// creates came in batches and none of them was acknowledged, or none came in a
+// batch in a run that had the time for many. A run of a few seconds can end
+// before the first batch, and shows nothing about them.
+func (t Tally) BatchesDidNothing() bool {
+	if t.Batched > 0 {
+		return false
+	}
+	creates := 0
+	for _, n := range t.Counts[KindCreate] {
+		creates += n
+	}
+	return t.InBatches > 0 || creates >= createsWithABatch
+}
+
 func (t *Tally) count(op *Op) {
 	if t.Counts[op.Kind] == nil {
 		t.Counts[op.Kind] = map[Outcome]int{}
@@ -291,6 +311,9 @@ func (t *Tally) countCreate(op *Op, sent map[string]int) {
 	names := op.TaskID != "" || op.IdemKey != ""
 	if names {
 		sent[op.Logical]++
+	}
+	if op.Batched {
+		t.InBatches++
 	}
 	if op.Outcome != Ack || op.Task == nil {
 		return
