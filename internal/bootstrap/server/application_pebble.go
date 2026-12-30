@@ -792,8 +792,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 }
 
 // startSchedules wires the recurring schedule catalog on the first shard
-// and starts the runner gated on that shard's leadership (ADR 0006). What
-// schedules gained in v0.7.0 waits for its cluster version.
+// and starts the runner gated on that shard's leadership (ADR 0006).
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService) *schedulesapp.Service {
@@ -816,8 +815,7 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 	)
 	opts := schedulesapp.RunnerOptions{
 		Logger: rt.logger, LeaderGate: rt.firesSchedules,
-		Upgraded: func() bool { return rt.gate.Enabled(clusterversion.SchedulesV2) },
-		Reasons:  func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
+		Reasons: func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
 	}
 	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
 	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now,
@@ -825,7 +823,6 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 		schedulesapp.WithQueuePolicy(rt.dbs[0]),
 		schedulesapp.WithTasks(creator),
 		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
-		schedulesapp.WithUpgraded(func() error { return rt.gate.Require(clusterversion.SchedulesV2) }),
 	)
 }
 

@@ -207,19 +207,6 @@ a day, whose closest two come after the first hundred, can pass.
 
 ## While a cluster is upgraded
 
-A node of v0.6 does not know `jitterSeconds`, `catchUp`, `overlap`, the history or
-the run route. It would drop the fields when it writes a schedule as the leader,
-and it neither fires a rule with the day 7 nor serves a name of more than 63
-characters. All of this is therefore the feature `schedules-v2`, which waits for
-[cluster version](upgrading.md#the-cluster-version) 2.
-
-Below that version a `PUT` that uses one of these, and a run, answer
-`503 feature_unavailable`, and no history is kept. The version rises by itself
-once every node runs v0.7.0 or later, unless `raft.maxClusterVersion` holds it
-back. A node of v0.6 answers as it always did: `400` to a field it does not know,
-also when a newer node sends it the `PUT` because it leads, and `404` to a run that
-a client sends to it. Schedules that use none of this work all along.
-
 A node of v0.7.0 knows neither the outcome `refused` nor `error`. Until the cluster
 version is 3, which needs v0.8.0 on every node, a refused slot is in the history as
 `missed`, and no entry has an `error`. This is the feature `schedule-reasons`. The

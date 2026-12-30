@@ -127,7 +127,7 @@ func SetupMappings(app *Application) {
 		schedules.GET("/schedules", scheduleHandler.List)
 		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
 		// A run creates a task, so it counts as a create.
-		schedules.POST("/schedules/:name/run", control, middleware.RequireAvailable(scheduleService.RunAvailable), fwd.Single(), limitCreate, scheduleHandler.Run)
+		schedules.POST("/schedules/:name/run", control, fwd.Single(), limitCreate, scheduleHandler.Run)
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)

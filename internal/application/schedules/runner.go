@@ -66,10 +66,6 @@ type RunnerOptions struct {
 	// LeaderGate reports whether this node may fire. Nil means always (a
 	// node without Raft is its own leader).
 	LeaderGate func() bool
-	// Upgraded reports whether every node of the cluster knows the fields
-	// schedules gained in v0.7.0. Until it does the runner writes none of
-	// them, so it keeps no history. Nil means always.
-	Upgraded func() bool
 	// Reasons reports whether every node of the cluster knows why a slot created
 	// no task: schedule.OutcomeRefused and Run.Error, which are new in v0.8.0.
 	// Until it does the history has such a slot as missed. Nil means always.
@@ -94,7 +90,6 @@ type Runner struct {
 	parse    schedule.Parser
 	interval time.Duration
 	leader   func() bool
-	upgraded func() bool
 	reasons  func() bool
 	now      func() time.Time
 	logger   *slog.Logger
@@ -108,16 +103,13 @@ type Runner struct {
 func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptions) *Runner {
 	r := &Runner{
 		store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate,
-		upgraded: opts.Upgraded, reasons: opts.Reasons, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
+		reasons: opts.Reasons, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
 	}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
 	}
 	if r.leader == nil {
 		r.leader = always
-	}
-	if r.upgraded == nil {
-		r.upgraded = always
 	}
 	if r.reasons == nil {
 		r.reasons = always
@@ -233,9 +225,7 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 		runs = append(runs, schedule.Run{Slot: missed, Outcome: schedule.OutcomeMissed})
 	}
 	step.Next, step.CatchUpRuns = decision.Next, decision.CatchUpRuns
-	if r.upgraded() {
-		step.Runs = r.recordable(runs)
-	}
+	step.Runs = r.recordable(runs)
 	after, applied, err := r.store.Advance(ctx, s.ScheduleID, step)
 	if err != nil {
 		r.logger.Warn("schedule advance failed; the slot replays to the same task", "schedule", s.ScheduleID, "slot", slot, "err", err)

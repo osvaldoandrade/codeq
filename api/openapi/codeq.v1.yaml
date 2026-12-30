@@ -1915,11 +1915,6 @@ paths:
 
         A request that changes nothing except `paused` to `true` always works,
         whatever the topic, the limits or the outbound policy say by now.
-
-        These need
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2, and the answer is `503` below it: `jitterSeconds`, `catchUp`, `overlap`,
-        Sunday as `7`, and a name with more than 63 characters.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']
@@ -2041,10 +2036,6 @@ paths:
         Every request creates a task. If an answer leaves open whether the request
         was applied, look for the task before you send it again: `recentRuns` of the
         schedule has the last runs.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']

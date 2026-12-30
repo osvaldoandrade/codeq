@@ -388,29 +388,6 @@ func TestRunnerDrawsFromTheWholeRange(t *testing.T) {
 	}
 }
 
-// TestRunnerWithoutTheUpgrade: while a node of v0.6 may lead, a fire writes
-// what that release writes, and no history. The question is asked for every
-// slot, because the answer changes while the server runs.
-func TestRunnerWithoutTheUpgrade(t *testing.T) {
-	upgraded := false
-	r, store, creator, clk := newRunnerFixture(t, "* * * * *")
-	r.upgraded = func() bool { return upgraded }
-	clk.t = runnerStart.Add(3*time.Minute + time.Second)
-	r.tick(context.Background())
-	if len(creator.calls) != 1 || store.sc.LastTaskID == "" || !store.sc.NextRunAt.Equal(runnerStart.Add(4*time.Minute)) {
-		t.Fatalf("a cluster that is still upgrading did not fire as before: %q %+v", creator.calls, store.sc)
-	}
-	if store.sc.RecentRuns != nil || store.sc.CatchUpRuns != 0 {
-		t.Fatalf("stored fields a node of v0.6 does not know: %+v", store.sc)
-	}
-	upgraded = true
-	clk.t = runnerStart.Add(4 * time.Minute)
-	r.tick(context.Background())
-	if got := history(store.sc); got != "10:04 fired" {
-		t.Fatalf("history after the upgrade: %q", got)
-	}
-}
-
 // A stored rule that no longer parses says nothing about its slots, so it
 // creates no task either.
 func TestRunnerLeavesARuleItCannotRead(t *testing.T) {
