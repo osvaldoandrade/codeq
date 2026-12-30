@@ -250,24 +250,19 @@ func TestRunnerMissesASlotWhoseQueueIsFull(t *testing.T) {
 
 // TestRunnerGivesUpASlotWhoseTaskIsRefused: the task would be refused on the next
 // tick too, so the history says why, once for each slot. Any other failure may
-// pass, and the slot is tried again. A node of v0.7.0 knows neither the outcome
-// nor the reason.
+// pass, and the slot is tried again.
 func TestRunnerGivesUpASlotWhoseTaskIsRefused(t *testing.T) {
 	noExpiry := domain.ErrInvalidRequest.Withf("no 'expiresAt'")
 	for name, tc := range map[string]struct {
 		answer error
-		older  bool
 		tried  []string
 		want   string
 	}{
-		"refused":                          {noExpiry, false, slotKeys(1, 2), "10:02 refused (no 'expiresAt'), 10:01 refused (no 'expiresAt')"},
-		"refused while a node is of v0.7":  {noExpiry, true, slotKeys(1, 2), "10:02 missed, 10:01 missed"},
-		"full while a node is of v0.7":     {errFull, true, slotKeys(1, 2), "10:02 missed, 10:01 missed"},
-		"a feature that is not there yet":  {domain.ErrFeatureUnavailable, false, slotKeys(1, 1, 1, 1), ""},
-		"a store that does not work today": {errors.New("disk on fire"), false, slotKeys(1, 1, 1, 1), ""},
+		"refused":                          {noExpiry, slotKeys(1, 2), "10:02 refused (no 'expiresAt'), 10:01 refused (no 'expiresAt')"},
+		"a feature that is not there yet":  {domain.ErrFeatureUnavailable, slotKeys(1, 1, 1, 1), ""},
+		"a store that does not work today": {errors.New("disk on fire"), slotKeys(1, 1, 1, 1), ""},
 	} {
 		r, store, creator, clk := newRunnerFixture(t, "* * * * *")
-		r.reasons = func() bool { return !tc.older }
 		creator.refuse = tc.answer
 		for minute := 1; minute <= 2; minute++ {
 			clk.t = runnerStart.Add(time.Duration(minute) * time.Minute)

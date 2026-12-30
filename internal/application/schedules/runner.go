@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -66,12 +65,8 @@ type RunnerOptions struct {
 	// LeaderGate reports whether this node may fire. Nil means always (a
 	// node without Raft is its own leader).
 	LeaderGate func() bool
-	// Reasons reports whether every node of the cluster knows why a slot created
-	// no task: schedule.OutcomeRefused and Run.Error, which are new in v0.8.0.
-	// Until it does the history has such a slot as missed. Nil means always.
-	Reasons func() bool
-	Now     func() time.Time
-	Logger  *slog.Logger
+	Now        func() time.Time
+	Logger     *slog.Logger
 	// Draw returns a random number from 0 up to and without n, for the jitter
 	// of a schedule. Nil means the random source of the process.
 	Draw func(n int) int
@@ -90,7 +85,6 @@ type Runner struct {
 	parse    schedule.Parser
 	interval time.Duration
 	leader   func() bool
-	reasons  func() bool
 	now      func() time.Time
 	logger   *slog.Logger
 	draw     func(n int) int
@@ -103,16 +97,13 @@ type Runner struct {
 func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptions) *Runner {
 	r := &Runner{
 		store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate,
-		reasons: opts.Reasons, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
+		now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
 	}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
 	}
 	if r.leader == nil {
 		r.leader = always
-	}
-	if r.reasons == nil {
-		r.reasons = always
 	}
 	if r.now == nil {
 		r.now = time.Now
@@ -225,7 +216,7 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 		runs = append(runs, schedule.Run{Slot: missed, Outcome: schedule.OutcomeMissed})
 	}
 	step.Next, step.CatchUpRuns = decision.Next, decision.CatchUpRuns
-	step.Runs = r.recordable(runs)
+	step.Runs = runs
 	after, applied, err := r.store.Advance(ctx, s.ScheduleID, step)
 	if err != nil {
 		r.logger.Warn("schedule advance failed; the slot replays to the same task", "schedule", s.ScheduleID, "slot", slot, "err", err)
@@ -237,21 +228,6 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 	}
 	count(runs)
 	return after, true
-}
-
-// recordable returns runs as every node of the cluster can read them.
-func (r *Runner) recordable(runs []schedule.Run) []schedule.Run {
-	if r.reasons() {
-		return runs
-	}
-	known := slices.Clone(runs)
-	for i := range known {
-		known[i].Error = ""
-		if known[i].Outcome == schedule.OutcomeRefused {
-			known[i].Outcome = schedule.OutcomeMissed
-		}
-	}
-	return known
 }
 
 // settle creates the task of the due slot of s, unless the overlap policy holds

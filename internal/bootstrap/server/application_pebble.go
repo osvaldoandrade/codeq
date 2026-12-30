@@ -813,10 +813,7 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)
-	opts := schedulesapp.RunnerOptions{
-		Logger: rt.logger, LeaderGate: rt.firesSchedules,
-		Reasons: func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
-	}
+	opts := schedulesapp.RunnerOptions{Logger: rt.logger, LeaderGate: rt.firesSchedules}
 	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
 	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),

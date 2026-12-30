@@ -205,18 +205,6 @@ limit of 300 refuses `0,1 9 * * *`, whose two slots of a day are a minute apart.
 The hour that a change to summer time skips does not count. A rule with many slots
 a day, whose closest two come after the first hundred, can pass.
 
-## While a cluster is upgraded
-
-A node of v0.7.0 knows neither the outcome `refused` nor `error`. Until the cluster
-version is 3, which needs v0.8.0 on every node, a refused slot is in the history as
-`missed`, and no entry has an `error`. This is the feature `schedule-reasons`. The
-log and the metric say `refused` before that.
-
-A node of a release before v0.9.0 has no pages. It ignores `limit` and `cursor` and
-answers every schedule, without a `nextCursor`. A client that goes on until there is
-no `nextCursor` still gets them all, but some of them twice when one node answers
-with a page and an older one with the whole list.
-
 ## Metrics
 
 - `codeq_schedule_fires_total{outcome}` counts slots as `enqueued` (fired),
