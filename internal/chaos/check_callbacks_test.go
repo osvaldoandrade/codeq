@@ -16,23 +16,16 @@ func event(id, kind, status, token string) Event {
 	return Event{ID: id, Attempt: 1, Type: kind, Result: Result{Status: status, Token: token}, Digest: "body of " + id}
 }
 
-// callbacksKept is when the cluster of toldRun has begun to keep its callbacks.
-const callbacksKept = 1_500
-
 // toldRun is the run with cancels, in which some tasks have a webhook. It breaks
 // no invariant either.
 func toldRun() *run {
 	r := cancelledRun()
 	r.eachNode(func(n *NodeState) {
-		for _, id := range []string{"t-a", "u-b", "u-c", "u-e", "u-f", "x-1", "x-3"} {
+		for _, id := range []string{"t-a", "u-b", "u-e", "u-f", "x-1", "x-3"} {
 			t := n.Tasks[id]
 			t.Webhook = "http://receiver/"
 			n.Tasks[id] = t
 		}
-		// It ended before the cluster kept callbacks, and its callback was lost.
-		early := n.Tasks["u-c"]
-		early.UpdatedAt = at(1_110)
-		n.Tasks["u-c"] = early
 		// Nobody sent a result for a dead letter, and the nodes return one that says so.
 		n.Results["u-e"] = Result{Status: StatusFailed, Token: "max attempts exceeded"}
 	})
@@ -53,14 +46,8 @@ func toldRun() *run {
 	return r
 }
 
-func checkTold(r *run) Report {
-	opt := bothSchedules()
-	opt.CallbacksSince = at(callbacksKept)
-	return Check(r.ops, r.final, opt)
-}
-
 func TestCheck_CallbacksThatArriveBreakNothing(t *testing.T) {
-	if rep := checkTold(toldRun()); !rep.OK() || len(rep.Notes) != 0 {
+	if rep := checkRun(toldRun()); !rep.OK() || len(rep.Notes) != 0 {
 		t.Fatalf("a valid run was rejected: %v %v", rep.Violations, rep.Notes)
 	}
 }
@@ -136,23 +123,13 @@ func TestCheck_I13_ABrokenCallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := toldRun()
 			tc.harm(r)
-			rep := checkTold(r)
+			rep := checkRun(r)
 			wantViolation(t, rep, i13, tc.rule)
 			if len(rep.Violations) != 1 || rep.Violations[0].Task != tc.task {
 				t.Fatalf("want the one violation about %s, got %v", tc.task, rep.Violations)
 			}
 		})
 	}
-}
-
-// A cluster that has not kept its callbacks up to the end has promised nothing.
-func TestCheck_I13_NeedsAClusterThatKeepsCallbacks(t *testing.T) {
-	r := toldRun()
-	r.ops = slices.DeleteFunc(r.ops, func(op Op) bool { return op.Kind == KindCallback })
-	if rep := checkRun(r); !rep.OK() {
-		t.Fatalf("reported: %v", rep.Violations)
-	}
-	wantViolation(t, checkTold(r), i13, "callback-lost")
 }
 
 func TestSummarize_CountsWhoWasTold(t *testing.T) {

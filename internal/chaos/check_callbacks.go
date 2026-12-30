@@ -16,11 +16,8 @@ const (
 // owed it. All callbacks for the task are one event, and what the event says is
 // what became of the task.
 func (c *checker) checkCallbacks() {
-	if c.opt.CallbacksSince.IsZero() {
-		return
-	}
 	for _, id := range c.taskIDs() {
-		if t, ok := c.final.view(id); ok && owesCallback(t, c.opt) {
+		if t, ok := c.final.view(id); ok && owesCallback(t) {
 			c.checkTold(t)
 		}
 	}
@@ -31,9 +28,9 @@ func (c *checker) checkCallbacks() {
 	}
 }
 
-// owesCallback reports whether the end of t has a callback that the cluster kept.
-func owesCallback(t Task, opt Options) bool {
-	return t.Webhook != "" && terminal(t.Status) && t.UpdatedAt.After(opt.CallbacksSince.Add(opt.ClockSlack))
+// owesCallback reports whether the end of t has a callback.
+func owesCallback(t Task) bool {
+	return t.Webhook != "" && terminal(t.Status)
 }
 
 // checkTold judges the callbacks for a task that has ended.

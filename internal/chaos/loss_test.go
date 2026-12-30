@@ -160,9 +160,7 @@ func toldAcrossTheLoss() *run {
 
 func TestLoss_TheReceiverHearsOfWhatTheRestoredClusterKnows(t *testing.T) {
 	check := func(r *run) Report {
-		opt := DefaultOptions()
-		opt.CallbacksSince = at(100)
-		return Check(loss.After(r.ops), r.final, opt)
+		return Check(loss.After(r.ops), r.final, DefaultOptions())
 	}
 	if rep := check(toldAcrossTheLoss()); !rep.OK() {
 		t.Fatalf("a restored cluster was rejected: %v", rep.Violations)

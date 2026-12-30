@@ -618,23 +618,20 @@ func (a *api) ResumeQueue(client, node, command string) Op {
 }
 
 // CallbacksOwed asks a node whether its own store holds a callback that has not
-// arrived yet. refused says that the cluster does not keep callbacks: not before a
-// later cluster version, or not at all.
-func (a *api) CallbacksOwed(node string) (owed, refused bool, err error) {
+// arrived yet.
+func (a *api) CallbacksOwed(node string) (owed bool, err error) {
 	ans := a.fetch(node, "/v1/codeq/admin/callbacks?state=pending&limit=1")
 	switch {
 	case ans.err != nil:
-		return false, false, ans.err
-	case ans.status == http.StatusNotFound || ans.reason() == featureUnavailable:
-		return false, true, nil
+		return false, ans.err
 	case ans.status != http.StatusOK:
-		return false, false, fmt.Errorf("list the callbacks of %s: status %d: %s", node, ans.status, ans.reason())
+		return false, fmt.Errorf("list the callbacks of %s: status %d: %s", node, ans.status, ans.reason())
 	}
 	var page struct {
 		Callbacks []json.RawMessage `json:"callbacks"`
 	}
 	err = json.Unmarshal(ans.body, &page)
-	return len(page.Callbacks) > 0, false, err
+	return len(page.Callbacks) > 0, err
 }
 
 // GetTask reads a task from one node's own store. The bool is false when

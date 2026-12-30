@@ -79,7 +79,7 @@ func (s *scenario) killInItsFirstMilliseconds(node string) bool {
 	// What the node says of the schedules right before it goes: the checker
 	// compares every later answer of the node with it.
 	var known []string
-	for _, command := range s.schedules {
+	for _, command := range scheduleCommands {
 		if s.api.ReadSchedule(node, command).Outcome == Ack {
 			known = append(known, command)
 		}

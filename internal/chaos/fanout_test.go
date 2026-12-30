@@ -524,7 +524,6 @@ func (s *scenario) fanOut() error {
 	if err := s.api.CreateTopics(s.work.fan, startTimeout); err != nil {
 		return err
 	}
-	s.fanout = true
 	s.work.startFanOut()
 	return nil
 }
@@ -570,7 +569,7 @@ func TestChaos_FanOut(t *testing.T) {
 // leaders one by one, often on different nodes, and a publish that arrives then has
 // to be refused as a whole or to leave something that a repeat completes.
 func TestChaos_FanOutShards(t *testing.T) {
-	runPlan(t, plan{cluster: clusterSpec{shards: 3}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: publishThroughFaults})
+	runPlan(t, plan{cluster: clusterSpec{shards: 3}, nemesis: publishThroughFaults})
 }
 
 // leaderAway takes the node that leads away from the two others for a time.
@@ -859,11 +858,7 @@ func (s *scenario) checkLostCopyIsDetected(ops []Op, final FinalState, opt Optio
 		}
 		return
 	}
-	if refuses(ops, KindPublish) {
-		s.t.Logf("the cluster publishes no message; the run says nothing about I14")
-	} else {
-		s.t.Errorf("no message was acknowledged with a task; the publishers did nothing")
-	}
+	s.t.Errorf("no message was acknowledged with a task; the publishers did nothing")
 }
 
 // checkLateCopyIsDetected gives a message to a subscription that was asked for
@@ -897,9 +892,6 @@ func (s *scenario) checkLateCopyIsDetected(ops []Op, final FinalState, opt Optio
 			}
 			return
 		}
-	}
-	if refuses(ops, KindPublish) {
-		return
 	}
 	s.t.Errorf("no subscription was asked for after a message of its topic was acknowledged; the subscriber did nothing")
 }
