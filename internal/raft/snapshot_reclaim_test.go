@@ -12,8 +12,8 @@ import (
 )
 
 // seedSnapshots publishes complete snapshots with the real hashicorp store
-// under the layout openInternal uses, as an older release with retain=3 left
-// them, and returns the store's directory.
+// under the layout openInternal uses, as a voter that keeps three of them
+// left them, and returns the store's directory.
 func seedSnapshots(t *testing.T, path string, indexes ...uint64) string {
 	t.Helper()
 	store, err := newSnapshotStore(snapshotDirName(path), 3, slog.Default())

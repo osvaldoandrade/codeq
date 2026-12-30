@@ -212,8 +212,8 @@ func peekGuarded(snapshot io.ReadCloser, key []byte) (value []byte, found bool, 
 // written, because another leader may have written the key in between. A
 // failure is an ApplyError.
 //
-// The write is a log entry of its own, never merged with others. A build that
-// has no guard applies it like any other entry.
+// The write is a log entry of its own, never merged with others. The state
+// machine behind the guard applies it like any other entry.
 func (d *DB) SetGuarded(value []byte, epoch uint64) error {
 	if d.cfg.Guard == nil {
 		return errNoGuard

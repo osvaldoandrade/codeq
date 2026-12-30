@@ -713,7 +713,7 @@ func (d *DB) Close() error {
 // store, or built again from the newest snapshot and the log.
 func (d *DB) StartPoint() StartPoint { return d.start }
 
-// Raw exposes the underlying *pebble.DB. Test/migration use only.
+// Raw exposes the underlying *pebble.DB. Test use only.
 func (d *DB) Raw() *pebbledb.DB { return d.pebble }
 
 // LocalAddr returns the bound address of the raft transport (useful in

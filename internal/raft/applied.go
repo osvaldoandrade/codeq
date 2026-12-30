@@ -14,8 +14,8 @@ import (
 // hashicorp/raft takes the state machine for volatile: on every start it
 // restores the newest snapshot and applies the log after it again. The state
 // machine of codeQ is the Pebble store, which already holds the result, so
-// that replay took the store back in time, and a voter elected meanwhile
-// served nothing until it ended (#813).
+// that replay would take the store back in time, and a voter elected meanwhile
+// would serve nothing until it ended (#813).
 //
 // The state machine therefore records the last entry the state holds, under
 // appliedKey, and a start resumes after it. The record is local to the node:
@@ -55,8 +55,8 @@ import (
 //     longer has and lacks the ones that replaced them. The term of entry A
 //     in the log shows it at the start, and cutLog when it happens later.
 //
-// A record that fails any of these is dropped, and the start is the one every
-// voter made before: the newest snapshot, then the log.
+// A record that fails any of these is dropped, and the start is the one of a
+// voter without a record: the newest snapshot, then the log.
 //
 // # Reads during a replay
 //
@@ -122,9 +122,9 @@ func decodeAppliedRecord(value []byte) (appliedRecord, bool) {
 
 // KeepRecord carries the record of a store over to this open of it. The server calls
 // it as soon as a store is open that Raft is going to run on, and opens the group
-// later. A process that is killed in between leaves a record that this build vouches
-// for. Without it, the record would look as if the store had been opened without
-// Raft (appliedKey, 3), and the next start would apply the whole log again.
+// later. A process that is killed in between leaves a record that still counts.
+// Without it, the record would look as if the store had been opened without Raft
+// (appliedKey, 3), and the next start would apply the whole log again.
 //
 // A record that does not count is left for the start of the group, which drops it.
 func KeepRecord(store *pebbledb.DB, marks storeopen.Marks) error {
@@ -404,10 +404,10 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 }
 
 // rebuild replaces the state by what the newest snapshot and the log say, up
-// to the last entry Raft has handed over: the start every voter made before
-// the record existed. The entries from index from on are the ones that were
-// lost. It only runs while the state machine resumes, when no snapshot is taken
-// and the log after the newest one is complete. The caller holds f.mu.
+// to the last entry Raft has handed over: the start of a voter without a
+// record. The entries from index from on are the ones that were lost. It only
+// runs while the state machine resumes, when no snapshot is taken and the log
+// after the newest one is complete. The caller holds f.mu.
 //
 // If the snapshot or the log cannot be read the voter stops, as Raft does
 // when its log fails it. The record is gone by then, so the next start does
