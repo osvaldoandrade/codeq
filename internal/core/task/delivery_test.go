@@ -17,7 +17,7 @@ func TestAttemptsSpent(t *testing.T) {
 	}{
 		{"first of three deliveries", 1, 3, 5, false},
 		{"last of three deliveries", 3, 3, 5, true},
-		{"more deliveries than the limit, counted by an older release", 4, 3, 5, true},
+		{"more deliveries than the limit", 4, 3, 5, true},
 		{"the limit of the task wins over a lower one of the server", 3, 5, 2, false},
 		{"no limit of its own, below the server's", 1, 0, 2, false},
 		{"no limit of its own, at the server's", 2, 0, 2, true},

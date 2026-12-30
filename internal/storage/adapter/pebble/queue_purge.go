@@ -113,7 +113,7 @@ func (p *purge) remove(keys [][]byte, held map[string]struct{}) error {
 	b := p.db.Batch()
 	defer b.Close()
 	entries := 0
-	tasks := make(map[string]struct{}, len(held)) // an older release can have left two entries of a task
+	tasks := make(map[string]struct{}, len(held)) // a task with two entries is one task
 	var keyed []*domain.Task
 	for _, key := range keys {
 		id := indexedID(key)
@@ -179,7 +179,7 @@ func (p *purge) stage(b *pebbledb.Batch, key []byte, id string) (found bool, tas
 }
 
 // waitsHere reports whether t is in the state that is purged. A task has one
-// state, whatever entries an older release left of it.
+// state, whatever entries lead to it.
 func (p *purge) waitsHere(t *domain.Task) bool {
 	switch p.entries.state {
 	case domain.QueueStateReady:

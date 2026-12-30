@@ -34,9 +34,8 @@ import (
 const (
 	// routeCopied: the queue of that topic has a new task.
 	routeCopied = "copied"
-	// routeNoTopic: the tenant has no such topic. Until v0.7.0 every topic had
-	// to name one and nothing came of it, so many name a queue without a
-	// consumer, which copies would fill for good.
+	// routeNoTopic: the tenant has no such topic. A queue that nobody has set
+	// up may have no consumer, and copies would fill it for good.
 	routeNoTopic = "no_topic"
 	// routeAbsolute: that topic takes tasks with a deadline only (ADR 0010).
 	routeAbsolute = "absolute_expiry"
@@ -131,8 +130,8 @@ func originOf(t *domain.Task, failedAt time.Time) *domain.DeadLetter {
 
 // hasBeenIn reports whether the payload of t is or was in the queue of a topic,
 // itself or in the tasks that t is a copy of. A copy never goes back, so none
-// goes around in a circle: PUT refuses one, but a topic from before v0.7.0 can
-// be part of it, and a policy can change while its tasks are on their way.
+// goes around in a circle: PUT refuses one, but a policy can change while its
+// tasks are on their way.
 func hasBeenIn(t *domain.Task, topic string) bool {
 	queues := []domain.Command{t.Command}
 	if origin := t.DeadLetter; origin != nil {

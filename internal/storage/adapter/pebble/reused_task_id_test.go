@@ -269,10 +269,9 @@ func TestDueEntryIsCheckedUnderTheStripe(t *testing.T) {
 	}
 }
 
-// TestEntryOfAnotherQueueIsDropped: before v0.6.0 a reused ID could leave the
-// entry of its second task in the index, and after a restart that entry has a
-// hint. When the ID is used once more, for another command, the entry leads to a
-// task that is not in its queue.
+// TestEntryOfAnotherQueueIsDropped: an entry that is left in the index after
+// its task went has a hint after a restart. When the ID is used once more, for
+// another command, the entry leads to a task that is not in its queue.
 func TestEntryOfAnotherQueueIsDropped(t *testing.T) {
 	const id = "reused-thrice"
 	// The rebuild goes through the queues by name: the entry that was left

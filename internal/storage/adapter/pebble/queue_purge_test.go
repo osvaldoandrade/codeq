@@ -465,7 +465,7 @@ func TestPurgeTakesOnlyItsOwnEntries(t *testing.T) {
 	}
 }
 
-// Releases before v0.6.0 could leave a task with two entries. It is one task.
+// A task with two entries is one task.
 func TestPurgeCountsATaskWithTwoEntriesOnce(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	delayed := enqueueTask(t, repo, 0, inAnHour(), dlqTenant)

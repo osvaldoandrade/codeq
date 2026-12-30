@@ -526,7 +526,7 @@ var worldDeeds = []deed{
 		}
 		return some(out.Purged, nil)
 	}},
-	{"entry of an older release", func(w *waitingWorld, r *rand.Rand) error {
+	{"entry that leads to no task of its queue", func(w *waitingWorld, r *rand.Rand) error {
 		q, id := worldQueues[r.IntN(len(worldQueues))], w.aTask(r)
 		db := w.shards[w.tasks.shardOf(id)].db
 		if r.IntN(2) == 0 {
@@ -938,8 +938,8 @@ func TestRecountWaitsForACommitOnItsWay(t *testing.T) {
 }
 
 // TestCreateOverAnEntryThatIsThere: the key of a delayed entry is the second and
-// the ID of the task, so an entry that an older release has left behind can be the
-// very one that a create adds. In a batch the entries of the other tasks can be new.
+// the ID of the task, so an entry that is there already can be the very one that a
+// create adds. In a batch the entries of the other tasks can be new.
 func TestCreateOverAnEntryThatIsThere(t *testing.T) {
 	for name, quota := range map[string]int64{"no quota": 0, "a quota": 10} {
 		for way, create := range map[string]func(*TaskRepository, []coretask.Create) []coretask.Created{

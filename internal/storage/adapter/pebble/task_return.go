@@ -136,8 +136,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 		return coretask.Returned{}, err
 	}
 	if t == nil {
-		// The scan that found the entry is older than the task, or a release
-		// before v0.6.0 left the entry behind.
+		// The scan that found the entry is older than the task.
 		return coretask.Returned{}, r.dropEntry(entry)
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {

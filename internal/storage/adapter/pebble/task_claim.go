@@ -225,9 +225,9 @@ const (
 //
 // It holds the stripe of the task, although no other claim can meet it while
 // its hint is in flight. Without the stripe the delayed move could reset the
-// task under its new worker, if a release before v0.6.0 left two entries of it,
-// and the nack that returned the task could drop the lease of a claim that found
-// it by refilling a deep queue, before the nack was done.
+// task under its new worker, if the task has a delayed entry too, and the nack
+// that returned the task could drop the lease of a claim that found it by
+// refilling a deep queue, before the nack was done.
 //
 // Ghosts: if the task body is missing (admin cleanup raced), we drop the
 // matching pending key by exact key — no scan — and signal empty.

@@ -150,12 +150,9 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 			return moved, err
 		}
 		// A stale delayed key must not move a task that no longer waits in
-		// the delayed set. Before v0.6.0 the reaper and the claim path could
-		// both requeue one expired lease, and each left a key with its own
-		// jittered score. Once the first key moved the task, the second would
-		// reset a re-claimed task to PENDING with no worker (its owner's
-		// result is then refused as not_lease_owner) or resurrect a completed one.
-		// Drop such a key only.
+		// the delayed set. It would reset a re-claimed task to PENDING with
+		// no worker (its owner's result is then refused as not_lease_owner)
+		// or resurrect a completed one. Drop such a key only.
 		if _, dup := movedIDs[e.id]; dup || !coretask.AwaitsDelayedMove(&t) {
 			if err := b.Delete(e.delayedKey, nil); err != nil {
 				return moved, err

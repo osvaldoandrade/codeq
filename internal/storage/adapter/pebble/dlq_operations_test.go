@@ -203,13 +203,12 @@ func TestRequeueDLQTaskRefusesTasksOutsideTheDLQ(t *testing.T) {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	finishAs(t, results, dlqWorker, dlqOtherTenant, failedByResult.ID, domain.StatusFailed)
-	// Releases before v0.6.0 wrote no dead-letter entry for such a task, and
-	// it does not get one afterwards.
+	// A failed task without a dead-letter entry does not get one afterwards.
 	if err := db.Delete(KeyDLQ(dlqCmd, dlqOtherTenant, failedByResult.ID)); err != nil {
 		t.Fatalf("drop the entry: %v", err)
 	}
 
-	for name, id := range map[string]string{"pending": pending.ID, "failed by result on an older release": failedByResult.ID} {
+	for name, id := range map[string]string{"pending": pending.ID, "failed and without an entry": failedByResult.ID} {
 		before := mustGet(t, repo, id)
 		if _, err := repo.RequeueDLQTask(ctx, id); !errors.Is(err, domain.ErrTaskNotInDLQ) {
 			t.Fatalf("%s: err %v, want ErrTaskNotInDLQ", name, err)
@@ -291,7 +290,7 @@ func TestRequeueDLQDropsStaleEntries(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	live := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
 	reaped := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
-	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // what the retention sweep did before v0.6.0
+	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // an entry without a task
 		t.Fatalf("delete body: %v", err)
 	}
 	otherTenant := deadLetter(t, repo, dlqCmd, dlqOtherTenant, 0)

@@ -249,8 +249,7 @@ func TestARefusedDeadLetterLeavesNoCopy(t *testing.T) {
 }
 
 // TestTheDeadLetterTopicHasToExist: a reference takes effect while its topic is
-// in the catalog of the tenant. A topic from before v0.7.0 had to name one, and
-// most name a queue that nobody has set up.
+// in the catalog of the tenant.
 func TestTheDeadLetterTopicHasToExist(t *testing.T) {
 	ctx := context.Background()
 	f := newPolicyFixture(t)

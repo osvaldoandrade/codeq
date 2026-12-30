@@ -388,8 +388,8 @@ func queueKey(cmd domain.Command, tenantID string, prio int) string {
 }
 
 // inQueue reports whether t is a task of (cmd, tenantID), by the names the index
-// uses. An entry that leads to a task of another queue is stale: before v0.6.0
-// an ID that was used again could leave the entry of an earlier task behind.
+// uses. An entry that leads to a task of another queue is stale: its ID names
+// another task by now.
 func inQueue(t *domain.Task, cmd domain.Command, tenantID string) bool {
 	return cmdSeg(t.Command) == cmdSeg(cmd) && tenantSeg(t.TenantID) == tenantSeg(tenantID)
 }

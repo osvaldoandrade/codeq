@@ -263,7 +263,7 @@ func (f *changeFixture) retention(id string) [][]byte {
 	return keys
 }
 
-// put writes the keys of entries that an older release left behind.
+// put writes the keys of entries that no change of a task wrote.
 func (f *changeFixture) put(t *testing.T, keys ...[]byte) {
 	t.Helper()
 	for _, key := range keys {
@@ -325,8 +325,6 @@ var taskStates = []taskState{
 		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
 	},
 	{
-		// Two requeues of one lease, one with a delay, could leave this
-		// behind before v0.6.0.
 		"its delay is over and an old ready entry is queued",
 		func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task {
 			t.Helper()

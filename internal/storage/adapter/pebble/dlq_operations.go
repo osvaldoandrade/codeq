@@ -327,8 +327,7 @@ func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, 
 }
 
 // dlqTask loads the task a dead-letter entry of (cmd, tenant) points at, or nil
-// when the entry is a leftover (queuedTask). The retention sweep of releases
-// before v0.6.0 deleted a FAILED body but not its entry.
+// when the entry is a leftover (queuedTask).
 func (r *TaskRepository) dlqTask(id string, cmd domain.Command, tenantID string) (*domain.Task, error) {
 	return r.queuedTask(id, cmd, tenantID, func(t *domain.Task) bool { return t.Status == domain.StatusFailed })
 }

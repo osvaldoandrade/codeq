@@ -64,8 +64,7 @@ func (f *policyFixture) gone(t *testing.T, task *domain.Task) bool {
 }
 
 // TestRetentionCountsFromTheEndOfTheTask: a finished task and its result are
-// kept as long as its queue says, whatever it waited before. Until v0.7.0 a
-// task that waited 23 hours lost its result an hour after it was done.
+// kept as long as its queue says, whatever it waited before.
 func TestRetentionCountsFromTheEndOfTheTask(t *testing.T) {
 	day := 24 * time.Hour
 	for _, tc := range []struct {

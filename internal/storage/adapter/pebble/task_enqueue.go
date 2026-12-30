@@ -378,8 +378,8 @@ func (r *TaskRepository) commitArrivals(arrivals []*arrival) error {
 		}
 	}
 	// The entry of a ready task is new, because its sequence is. The key of a
-	// delayed one is the second and the ID of the task, and an entry that an
-	// older release has left behind can have the same.
+	// delayed one is the second and the ID of the task, and an entry that is
+	// there already can have the same.
 	err := r.db.commitBatchKnown(context.Background(), b, ready, places)
 	if err != nil {
 		return fmt.Errorf("commit enqueue: %w", err)
