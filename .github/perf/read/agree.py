@@ -34,7 +34,7 @@ def per_op(artifact, group, figure, build, pattern):
 
 def main(argv):
     figure, pattern, artifacts = argv[0], argv[1], argv[2:]
-    group = "ids" if figure.startswith("backlog") else "node"
+    group = "ids" if figure.startswith("backlog") else "cluster" if figure == "tls" else "node"
     runs = [(per_op(a, group, figure, "base", pattern), per_op(a, group, figure, "head", pattern)) for a in artifacts]
     print("operations, base and head:", ", ".join(f"{b[2]:.0f} {h[2]:.0f} ({h[2] / b[2]:.1%})" for b, h in runs))
     for which, title in ((1, "cumulative"), (0, "flat")):
