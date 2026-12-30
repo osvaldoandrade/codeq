@@ -26,7 +26,7 @@ def cycle(text, add):
     add("tasks/s", done.group(2), "tasks/s")
     if made:
         add("created/s", made.group(2), "tasks/s")
-    perf = re.search(r"PERF cpu_s=(%s) mallocs=(\d+) bytes=(\d+)" % FLOAT, text)
+    perf = re.search(r"PERF cpu_s=(%s) mallocs=(\d+) bytes=(\d+)(?: written=(\d+) read=(\d+))?" % FLOAT, text)
     tasks = float(done.group(1))
     if perf and tasks:
         add("cpu us/task", float(perf.group(1)) * 1e6 / tasks, "us")
@@ -34,6 +34,9 @@ def cycle(text, add):
         add("allocated kB/task", float(perf.group(3)) / tasks / 1000, "kB")
         add("tasks in the window", tasks, "")
         add("cpu s in the window", perf.group(1), "s")
+        if perf.group(4) is not None:
+            add("written to the disk B/task", float(perf.group(4)) / tasks, "B/task")
+            add("read from the disk B/task", float(perf.group(5)) / tasks, "B/task")
 
 
 def saturation(text, add):
@@ -92,6 +95,12 @@ def processes(text, add):
             add("%s tasks/s" % f["load"], f["rate"], "tasks/s")
             add("%s server cpu us/task" % f["load"], f["server_cpu_us"], "us")
             add("%s threads" % f["load"], f["threads"], "")
+            if "written_per_task" in f:
+                add("%s written to the disk B/task" % f["load"], f["written_per_task"], "B/task")
+                add("%s read from the disk B/task" % f["load"], f["read_per_task"], "B/task")
+                add("%s syncs/task" % f["load"], f["syncs_per_task"], "syncs/task")
+                add("%s store MB" % f["load"], float(f["disk_bytes"]) / 1e6, "MB")
+                add("%s compaction debt MB" % f["load"], float(f["debt_bytes"]) / 1e6, "MB")
         else:
             for key, unit in (("missed", "entries"), ("first_s", "s"), ("caught_up_s", "s"), ("after_first_s", "s"), ("ready_s", "s"),
                               ("still_behind", "entries"), ("rate_with", "tasks/s"), ("rate_without", "tasks/s"),
@@ -109,6 +118,28 @@ def backlog(text, add):
         add("%s reads/task" % name, m.group(5), "")
         add("%s claim p50 ms" % name, duration_ms(m.group(6)), "ms")
         add("%s claim p99 ms" % name, duration_ms(m.group(7)), "ms")
+
+
+def store(text, add):
+    """What Pebble did for the backlog (zz_perf_store_test.go)."""
+    for line in text.splitlines():
+        if not line.startswith("STORE "):
+            continue
+        f = dict(pair.split("=", 1) for pair in line.split()[1:])
+        who, tasks = "%s %s" % (f["ids"], f["phase"]), float(f["tasks"])
+        if f["phase"] == "claims":
+            add("%s tasks/s" % who, f["rate"], "tasks/s")
+        for key, what in (("flushed_bytes", "flushed"), ("compacted_bytes", "compacted"), ("wal_bytes", "written to the log")):
+            add("%s %s B/task" % (who, what), float(f[key]) / tasks, "B/task")
+        add("%s written by the store B/task" % who, (float(f["flushed_bytes"]) + float(f["compacted_bytes"]) + float(f["wal_bytes"])) / tasks, "B/task")
+        add("%s blocks read/task" % who, float(f["misses"]) / tasks, "reads/task")
+        add("%s blocks from the cache/task" % who, float(f["hits"]) / tasks, "")
+        for key, what in (("flushes", "flushes"), ("compactions", "compactions"), ("moves", "compactions that only move a table"),
+                          ("delete_only", "compactions that only delete"), ("elision_only", "compactions that only drop tombstones"),
+                          ("read_triggered", "compactions after reads"), ("files", "tables at the end"), ("level0_files", "tables in level 0 at the end"),
+                          ("tombstones", "tombstones at the end")):
+            add("%s %s" % (who, what), f[key], "")
+        add("%s store MB at the end" % who, float(f["disk_bytes"]) / 1e6, "MB")
 
 
 def duration_ms(text):
@@ -181,7 +212,7 @@ def parser(group, figure):
     if group == "procs":
         return processes
     if group == "ids":
-        return backlog
+        return {"backlog": backlog, "backlog-store": store}.get(figure)
     return None
 
 

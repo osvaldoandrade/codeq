@@ -37,8 +37,11 @@ func (w *perfWork) add(m *pebbledb.Metrics) {
 	w.deleteOnly += m.Compact.DeleteOnlyCount
 	w.elisionOnly += m.Compact.ElisionOnlyCount
 	w.readTriggered += m.Compact.ReadCount
-	w.flushed += total.BytesFlushed
-	w.compacted += total.BytesCompacted
+	// The total of Pebble counts the log with the flushes, so the levels are added up here.
+	for _, level := range m.Levels {
+		w.flushed += level.BytesFlushed
+		w.compacted += level.BytesCompacted
+	}
 	w.wal += m.WAL.BytesWritten
 	w.hits += m.BlockCache.Hits
 	w.misses += m.BlockCache.Misses

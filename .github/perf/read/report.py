@@ -19,7 +19,7 @@ import statistics
 import sys
 
 HIGHER = ("tasks/s", "creates/s", "1/s")
-LOWER = ("us", "ms", "kB", "ns/op", "B/op", "allocs/op", "p50-ms", "p99-ms", "create-p99-ms")
+LOWER = ("us", "ms", "kB", "ns/op", "B/op", "allocs/op", "p50-ms", "p99-ms", "create-p99-ms", "B/task", "reads/task")
 
 
 def direction(metric, unit):
@@ -102,11 +102,13 @@ class Figure:
         up, down = sum(1 for b in beyond if b > 0), sum(1 for b in beyond if b < 0)
         self.verdict = ""
         need = 2 if len(self.rows) >= 2 else 1
-        if self.sign and self.ratio is not None and self.turns >= 2:
+        if self.ratio is not None and self.turns >= 2:
+            # A figure that is neither good nor bad, a count of compactions for
+            # example, is only said to be more or less.
             if up >= need and self.ratio > 1:
-                self.verdict = "better" if self.sign > 0 else "worse"
+                self.verdict = {1: "better", -1: "worse", 0: "more"}[self.sign]
             elif down >= need and self.ratio < 1:
-                self.verdict = "worse" if self.sign > 0 else "better"
+                self.verdict = {1: "worse", -1: "better", 0: "less"}[self.sign]
 
     def cells(self):
         pct = "–" if self.ratio is None else f"{self.ratio:.1%}" if self.verdict and abs(self.ratio - 1) < 0.02 else f"{self.ratio:.0%}"
@@ -182,6 +184,48 @@ def main(argv):
         ids.append((f"{what}: a claim, median, ms", ("ids", "backlog", f"{name} claim p50 ms")))
         ids.append((f"{what}: a claim, 99th percentile, ms", ("ids", "backlog", f"{name} claim p99 ms")))
     emit("ids", ids)
+    rows = []
+    for name, what in (("in-order", "IDs that begin with the time"), ("random", "Random IDs")):
+        who = f"{name} claims"
+        rows += [(f"{what}: tasks/s", ("ids", "backlog-store", f"{who} tasks/s")),
+                 (f"{what}: blocks read for a task", ("ids", "backlog-store", f"{who} blocks read/task")),
+                 (f"{what}: blocks from the cache for a task", ("ids", "backlog-store", f"{who} blocks from the cache/task")),
+                 (f"{what}: bytes that the store wrote for a task", ("ids", "backlog-store", f"{who} written by the store B/task")),
+                 (f"{what}: – into its log", ("ids", "backlog-store", f"{who} written to the log B/task")),
+                 (f"{what}: – by flushes", ("ids", "backlog-store", f"{who} flushed B/task")),
+                 (f"{what}: – by compactions", ("ids", "backlog-store", f"{who} compacted B/task")),
+                 (f"{what}: flushes", ("ids", "backlog-store", f"{who} flushes")),
+                 (f"{what}: compactions", ("ids", "backlog-store", f"{who} compactions")),
+                 (f"{what}: – that only move a table", ("ids", "backlog-store", f"{who} compactions that only move a table")),
+                 (f"{what}: – that only delete", ("ids", "backlog-store", f"{who} compactions that only delete")),
+                 (f"{what}: – that only drop tombstones", ("ids", "backlog-store", f"{who} compactions that only drop tombstones")),
+                 (f"{what}: tables at the end", ("ids", "backlog-store", f"{who} tables at the end")),
+                 (f"{what}: – in level 0", ("ids", "backlog-store", f"{who} tables in level 0 at the end")),
+                 (f"{what}: tombstones at the end", ("ids", "backlog-store", f"{who} tombstones at the end")),
+                 (f"{what}: the store at the end, MB", ("ids", "backlog-store", f"{who} store MB at the end"))]
+    emit("store-claims", rows, "While the backlog is claimed")
+    rows = []
+    for name, what in (("in-order", "IDs that begin with the time"), ("random", "Random IDs")):
+        who = f"{name} plant"
+        rows += [(f"{what}: bytes that the store wrote for a task", ("ids", "backlog-store", f"{who} written by the store B/task")),
+                 (f"{what}: – into its log", ("ids", "backlog-store", f"{who} written to the log B/task")),
+                 (f"{what}: – by flushes", ("ids", "backlog-store", f"{who} flushed B/task")),
+                 (f"{what}: – by compactions", ("ids", "backlog-store", f"{who} compacted B/task")),
+                 (f"{what}: flushes", ("ids", "backlog-store", f"{who} flushes")),
+                 (f"{what}: compactions", ("ids", "backlog-store", f"{who} compactions")),
+                 (f"{what}: – that only move a table", ("ids", "backlog-store", f"{who} compactions that only move a table")),
+                 (f"{what}: tables at the end", ("ids", "backlog-store", f"{who} tables at the end")),
+                 (f"{what}: the store at the end, MB", ("ids", "backlog-store", f"{who} store MB at the end"))]
+    emit("store-plant", rows, "While the backlog is planted")
+    rows = []
+    for nodes, procs, count in ((1, 0, 1), (1, 0, 4), (1, 0, 8), (3, 0, 1), (3, 0, 4), (3, 0, 12)):
+        for load_ in ("grpc", "http"):
+            label = f"{nodes} node{'s' if nodes > 1 else ''}, {count} shard{'s' if count > 1 else ''}, {'gRPC' if load_ == 'grpc' else 'HTTP'}"
+            figure = f"load.{nodes}.{procs}.{count}"
+            rows += [(f"{label}: bytes written to the disk for a task", ("procs", figure, f"{load_} written to the disk B/task")),
+                     (f"{label}: processor time of the servers for a task, µs", ("procs", figure, f"{load_} server cpu us/task")),
+                     (f"{label}: the stores at the end, MB", ("procs", figure, f"{load_} store MB"))]
+    emit("procs-disk", rows, "Servers in processes of their own")
 
     # 2. the full cycle
     for figure in ("cycle-counted", "cycle-batch"):
@@ -191,6 +235,8 @@ def main(argv):
         rows += [(f"– {who}", ("node", figure, f"{s} allocations/task")) for s, who in (("server", "the server"), ("client", "the Go clients"))]
         rows += [("Allocated per task, kB", ("node", figure, "allocated kB/task"))]
         rows += [(f"– {who}, kB", ("node", figure, f"{s} allocated kB/task")) for s, who in (("server", "the server"), ("client", "the Go clients"))]
+        if ("node", figure, "written to the disk B/task") in values:
+            rows += [("Written to the disk per task, bytes", ("node", figure, "written to the disk B/task"))]
         emit(figure, rows)
     emit("cycle-keyed", [("With a concurrency key on every task, tasks/s", ("node", "cycle-keyed", "tasks/s"))])
 
@@ -293,9 +339,13 @@ def main(argv):
         lines.append(f"| {runner} | {disks[disk]} | {loads[mode]} | {count(both.get('base'))} | {count(both.get('head'))} | {took(both.get('base'))} | {took(both.get('head'))} |")
     write(directory, "syncs", lines)
     lines = ["| Figure | base | head | head / base | on the runners | spread | |", "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
-    titles = {"cycle-counted": "The full cycle: ", "cycle-batch": "The full cycle in batches: ", "gobench": ""}
+    titles = {"cycle-counted": "The full cycle: ", "cycle-batch": "The full cycle in batches: ", "cycle-keyed": "The full cycle: ",
+              "cluster": "Three nodes: ", "cluster4": "Three nodes, four shards, the runner's own disk: ", "away": "A node that was away, ",
+              "ids": "The backlog: ", "store-claims": "The backlog while it is claimed: ", "store-plant": "The backlog while it is planted: ",
+              "sat-producer": "Producer stream, ", "sat-worker": "Worker stream, ", "k6": "k6, "}
     for name, f in flagged:
-        lines.append(f"| {titles.get(name, name + ': ')}{f.label[0].lower() + f.label[1:] if name in titles and titles[name] else f.label} | " + " | ".join(f.cells()) + " |")
+        label = f.label[0].lower() + f.label[1:] if name in titles and not f.label.startswith(("IDs", "HTTP", "TLS", "`")) else f.label
+        lines.append(f"| {titles.get(name, '')}{label} | " + " | ".join(f.cells()) + " |")
     write(directory, "flagged", lines)
     lines = ["| Group | Figure | Value | base | head | head / base | on the runners | spread | |", "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for key in sorted(values):
@@ -318,7 +368,8 @@ def main(argv):
             lines.append(f"| {key[0]} | {key[1]} | {key[2]} | {runner} | {n} | {number(mb)} | {number(mh)} | {'–' if ratio is None else f'{ratio:.0%}'} | {s:.0%} | {f.verdict} |")
     write(directory, "all", lines)
     facts = {"FIGURES": len(shown), "BETTER": sum(1 for _, f in flagged if f.verdict == "better"),
-             "WORSE": sum(1 for _, f in flagged if f.verdict == "worse")}
+             "WORSE": sum(1 for _, f in flagged if f.verdict == "worse"),
+             "OTHER": sum(1 for _, f in flagged if f.verdict in ("more", "less"))}
     with open(os.path.join(directory, "facts.json"), "w", encoding="utf-8") as f:
         json.dump(facts, f)
     print(f"{len(values)} values, {facts['FIGURES']} figures in the tables, {facts['BETTER']} better and {facts['WORSE']} worse beyond the spread, {len(failed)} runs failed")
