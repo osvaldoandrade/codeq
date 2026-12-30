@@ -192,18 +192,18 @@ func newFanOut(t *testing.T, shards int, names ...string) *fanOut {
 	f.tasks, err = pebblestore.NewShardedTaskRepository(repos)
 	must(err)
 
-	topics, always := pebblestore.NewTopicStore(dbs[0], dbs[1:]...), func() error { return nil }
+	topics := pebblestore.NewTopicStore(dbs[0], dbs[1:]...)
 	policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 5, DeadLetterTopicRef: "dlq"}
 	_, _, _, err = topicsapp.NewService(topics, time.Now).Upsert(t.Context(), fanOutTenant, fanTopic, policy)
 	must(err)
-	subscriptions := topicsapp.NewSubscriptions(topics, f.tasks, always, slog.New(slog.DiscardHandler), time.Now)
+	subscriptions := topicsapp.NewSubscriptions(topics, f.tasks, slog.New(slog.DiscardHandler), time.Now)
 	for _, name := range names {
 		_, _, err = subscriptions.Upsert(t.Context(), fanOutTenant, fanTopic, name, policy, nil)
 		must(err)
 	}
 
 	admin := claimsByToken{"admin": {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": fanOutTenant}}}
-	messages := topicsapp.NewPublisher(pebblestore.NewPublisher(topics, repos...), nil, limits.Limits{}, always, time.Now)
+	messages := topicsapp.NewPublisher(pebblestore.NewPublisher(topics, repos...), nil, limits.Limits{}, time.Now)
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	engine.Use(middleware.RequestIDMiddleware(), middleware.AuthMiddleware(admin, &config.Config{}))

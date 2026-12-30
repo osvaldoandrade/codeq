@@ -680,7 +680,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
-		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
+		declaredLimits(rt.cfg), time.Now)
 	app.Schedules = rt.startSchedules(callback)
 	app.Callbacks = rt.startCallbacks()
 	app.Queues = queuesapp.NewService(rt.queueStates, rt.taskRepo, rt.logger, time.Now)
@@ -879,7 +879,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
-		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.subscriptionsAvailable, rt.logger, time.Now),
+		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.logger, time.Now),
 
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
@@ -891,13 +891,6 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
-}
-
-// subscriptionsAvailable returns an error while some node of the cluster may not
-// know the subscriptions of a topic (ADR 0025). Such a node would work through the
-// queue of a subscription without its policy, and delete a topic that has some.
-func (rt *pebbleRuntime) subscriptionsAvailable() error {
-	return rt.gate.Require(clusterversion.Subscriptions)
 }
 
 func (rt *pebbleRuntime) attachRaft(app *Application) {

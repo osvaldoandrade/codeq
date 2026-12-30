@@ -231,8 +231,8 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		Logger:        discard,
 		LeaderForward: forwarder,
 
-		TopicSubscriptions: topicsapp.NewSubscriptions(topics, tasks, always, discard, time.Now),
-		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, tasks), nil, limits.Limits{}, always, time.Now),
+		TopicSubscriptions: topicsapp.NewSubscriptions(topics, tasks, discard, time.Now),
+		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, tasks), nil, limits.Limits{}, time.Now),
 		ProducerValidator: claimsByToken{
 			"admin":    {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant}},
 			"operator": {Subject: "operator", Scopes: []string{"codeq:operator"}, Raw: map[string]any{"tenantId": tenant}},

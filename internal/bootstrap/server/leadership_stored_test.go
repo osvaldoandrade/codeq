@@ -202,8 +202,8 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		}},
 		LeaderForward: leaderforward.New(leaderforward.Config{SelfID: "node-1", Groups: leadership, Logger: discard}),
 
-		TopicSubscriptions: topicsapp.NewSubscriptions(topics, n.tasks, always, discard, time.Now),
-		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, taskShards...), nil, limits.Limits{}, always, time.Now),
+		TopicSubscriptions: topicsapp.NewSubscriptions(topics, n.tasks, discard, time.Now),
+		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, taskShards...), nil, limits.Limits{}, time.Now),
 	}
 	SetupMappings(app)
 	n.engine = openapi.Check(t, app.Engine)

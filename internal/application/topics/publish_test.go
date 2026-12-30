@@ -46,16 +46,13 @@ func (h onlyHost) Check(rawURL string) error {
 type publisherFixture struct {
 	*Publisher
 	store *messageStore
-	// closed is what the cluster waits for before messages can be published.
-	closed error
 }
 
 var publishedAt = time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 
 func newPublisherFixture() *publisherFixture {
 	f := &publisherFixture{store: &messageStore{}}
-	f.Publisher = NewPublisher(f.store, onlyHost("example.com"), limits.Limits{MaxDelaySeconds: 60},
-		func() error { return f.closed }, func() time.Time { return publishedAt })
+	f.Publisher = NewPublisher(f.store, onlyHost("example.com"), limits.Limits{MaxDelaySeconds: 60}, func() time.Time { return publishedAt })
 	return f
 }
 
@@ -132,15 +129,6 @@ func TestPublishRefusesBeforeItStores(t *testing.T) {
 		if f.store.calls != 0 || !reflect.DeepEqual(out, fanout.Published{}) {
 			t.Errorf("%s: %d calls of the store, %+v", name, f.store.calls, out)
 		}
-	}
-
-	f := newPublisherFixture()
-	f.closed = domain.ErrFeatureUnavailable
-	if _, err := f.Publish(t.Context(), fanout.Message{Topic: "orders"}, time.Time{}, 0); !errors.Is(err, f.closed) || f.store.calls != 0 {
-		t.Errorf("while the cluster is upgraded: %v, %d calls", err, f.store.calls)
-	}
-	if err := f.Available(); !errors.Is(err, f.closed) {
-		t.Errorf("Available: %v", err)
 	}
 }
 

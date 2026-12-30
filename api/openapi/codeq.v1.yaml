@@ -1548,10 +1548,6 @@ paths:
 
         A create is no publish: with the name of the topic as its `command` it puts one
         task in the queue of that name, whatever subscriptions the topic has.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: []
       parameters:
@@ -1619,10 +1615,6 @@ paths:
         behind that of the leader.
 
         A parameter that is not in this list, or that is there twice, is refused.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1649,7 +1641,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/topics/{topicName}/subscriptions/{name}:
     parameters:
@@ -1676,10 +1668,6 @@ paths:
 
         A subscription cannot have `absoluteExpiry`, and neither can a topic with
         subscriptions.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -1737,7 +1725,7 @@ paths:
         '429': {$ref: '#/components/responses/QuotaExceeded'}
         '500': {$ref: '#/components/responses/Internal'}
         '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
-        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
     get:
       operationId: getTopicSubscription
@@ -1747,10 +1735,6 @@ paths:
         Returns the subscription with its policy and its filter. It needs the scope
         `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
         controller.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1767,7 +1751,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
     delete:
       operationId: deleteTopicSubscription
       tags: [messages]
@@ -1784,10 +1768,6 @@ paths:
         gone already. Send it again, and it goes on with the others.
 
         Tasks that a worker holds stay, and the worker can finish them.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -3696,9 +3676,6 @@ components:
           request now. Send the message again under its ID.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
-        - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -3709,7 +3686,7 @@ components:
               - $ref: '#/components/schemas/PublishError'
               - properties:
                   error:
-                    enum: [publish_incomplete, leader_unavailable, auth_unavailable, feature_unavailable]
+                    enum: [publish_incomplete, leader_unavailable, auth_unavailable]
           example:
             error: publish_incomplete
             message: >-
@@ -3725,9 +3702,6 @@ components:
           request now.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
-        - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3739,7 +3713,7 @@ components:
           schema:
             allOf:
               - $ref: '#/components/schemas/Error'
-              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable]}}
     OutcomeUnknown:
       description: |
         The request may or may not have been applied. Send a create again only

@@ -430,7 +430,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
 				rt.cfg.ProducerStreamAddr = addr
 				messages := topicsapp.NewPublisher(pebblestore.NewPublisher(pebblestore.NewTopicStore(rt.dbs[0]), rt.taskShards...),
-					nil, limits.Limits{}, func() error { return nil }, time.Now)
+					nil, limits.Limits{}, time.Now)
 				srv, err := startProducerStreamServer(rt.cfg, held, heldMessages{messages, held.gate}, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
 				return nil, srv, err
 			},

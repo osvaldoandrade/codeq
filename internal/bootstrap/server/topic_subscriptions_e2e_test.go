@@ -5,13 +5,11 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The subscriptions of a topic (ADR 0025) through the whole server.
@@ -263,82 +261,4 @@ func TestSubscriptionsThroughAFollower(t *testing.T) {
 	call(follower, http.MethodDelete, path+confirmDelete, nil, http.StatusConflict, codeInUse)
 	call(follower, http.MethodDelete, path+confirmDelete+"&purge=true", nil, http.StatusNoContent, "")
 	eachShows([]int{next, follower}, http.StatusNotFound, "")
-}
-
-// fanOutRequest is a request for a route of the subscriptions or a publish, and the
-// status it succeeds with.
-type fanOutRequest struct {
-	method, path string
-	body         map[string]any
-	status       int
-}
-
-// fanOutRequests uses each of these routes. Once the topic is there all of them succeed,
-// in this order, and also when the whole list is sent again.
-var fanOutRequests = []fanOutRequest{
-	{http.MethodPut, subscriptionPath(fanTopic, fanBilling), limitedPolicy(nil), http.StatusCreated},
-	{http.MethodGet, subscriptionPath(fanTopic, fanBilling), nil, http.StatusOK},
-	{http.MethodGet, topicPath(fanTopic) + "/subscriptions", nil, http.StatusOK},
-	{http.MethodPost, publishPath(fanTopic), map[string]any{keyPayload: 1}, http.StatusAccepted},
-	{http.MethodDelete, subscriptionPath(fanTopic, fanBilling) + confirmDelete + "&purge=true", nil, http.StatusNoContent},
-}
-
-// While the cluster is below the version of the feature nothing of it can be
-// written or read.
-func TestSubscriptionsWaitForTheirClusterVersion(t *testing.T) {
-	held := int(clusterversion.Subscriptions.Since()) - 1
-	s := startWakeupServerAt(t, t.TempDir(), 1, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &held })
-	for _, r := range fanOutRequests {
-		s.want(t, http.StatusServiceUnavailable, domain.ErrFeatureUnavailable.Code, r.method, r.path, r.body)
-	}
-}
-
-// While one member runs the previous release no node stores a subscription: as the
-// leader that member would work through its queue without its policy. It does not have
-// the routes either, so the other nodes refuse a request themselves instead of passing
-// its 404 on. Once the last member has the new build, every node takes all of them.
-func TestSubscriptionsOpenWithTheLastUpgradedMember(t *testing.T) {
-	if inOwnProcess(t) {
-		return
-	}
-	c, old, upgraded := startBehindAnOldLeader(t)
-	send := func(n *versionNode, r fanOutRequest) (int, string) {
-		var body any
-		if r.body != nil {
-			body = r.body
-		}
-		return doJSON(t, t.Context(), r.method, n.server.URL+r.path, fwdToken, body, nil)
-	}
-	for _, r := range fanOutRequests {
-		if status, body := send(old, r); status != http.StatusNotFound {
-			t.Fatalf("the previous release answers %s %s with %d %s; the test proves nothing", r.method, r.path, status, body)
-		}
-		for _, n := range upgraded {
-			if status, body := send(n, r); status != http.StatusServiceUnavailable || !strings.Contains(body, `"error":"`+domain.ErrFeatureUnavailable.Code+`"`) {
-				t.Fatalf("%s %s on %s next to the previous release: %d %s, want 503 %s", r.method, r.path, n.id, status, body, domain.ErrFeatureUnavailable.Code)
-			}
-		}
-	}
-
-	c.restart(old, current, nil)
-	c.waitVersion(clusterversion.Build().Max)
-	c.waitWrites()
-	topic := fanOutRequest{http.MethodPut, topicPath(fanTopic), limitedPolicy(nil), http.StatusCreated}
-	if status, body := send(old, topic); status != topic.status {
-		t.Fatalf("create the topic: %d %s", status, body)
-	}
-	for _, n := range c.nodes {
-		for _, r := range fanOutRequests {
-			var status int
-			var body string
-			wait.Poll(wakeupTimeout, func() bool {
-				status, body = send(n, r)
-				// A follower reads its own copy, which can be a moment behind.
-				return status != http.StatusNotFound || r.method != http.MethodGet
-			})
-			if status != r.status {
-				t.Fatalf("%s %s on %s after the upgrade: %d %s, want %d", r.method, r.path, n.id, status, body, r.status)
-			}
-		}
-	}
 }
