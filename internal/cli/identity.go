@@ -21,6 +21,10 @@ const (
 	identityAnswer = 1 << 20
 
 	contentJSON = "application/json"
+
+	// keyHeader is the header that the identity service takes its API key from. It refuses a
+	// request with the key in the query.
+	keyHeader = "X-API-Key"
 )
 
 // authConfig says how to get a token from the identity service. It is a part of a profile.
@@ -67,13 +71,14 @@ func (c authConfig) moved(base, before string) authConfig {
 }
 
 // withDefaults returns the settings with the usual routes at base for a request that has
-// none.
+// none. The API key goes to them in a header.
 func (c authConfig) withDefaults(base string) authConfig {
 	base = strings.TrimRight(base, "/")
 	if c.Login.URLTemplate == "" && base != "" {
 		c.Login = loginConfig{
-			URLTemplate:  base + "/signInWithPassword?key={{apiKey}}",
+			URLTemplate:  base + "/signInWithPassword",
 			Method:       http.MethodPost,
+			Headers:      map[string]string{keyHeader: "{{apiKey}}"},
 			ContentType:  contentJSON,
 			TokenPath:    "idToken",
 			BodyTemplate: `{"email":"{{email}}","password":"{{password}}"}`,
@@ -81,8 +86,9 @@ func (c authConfig) withDefaults(base string) authConfig {
 	}
 	if c.Exchange.URLTemplate == "" && base != "" {
 		c.Exchange = exchangeConfig{
-			URLTemplate: base + "/token/exchange?key={{apiKey}}",
+			URLTemplate: base + "/token/exchange",
 			Method:      http.MethodPost,
+			Headers:     map[string]string{keyHeader: "{{apiKey}}"},
 			ContentType: contentJSON,
 			TokenPath:   "accessToken",
 			Audience:    defaultIdentityAudience,
@@ -97,12 +103,15 @@ type identity struct{ base, apiKey string }
 // login returns the token for an email address and a password.
 func (i identity) login(ctx context.Context, cfg loginConfig, email, password string) (string, error) {
 	r := tokenRequest{
-		what: nameLogin, base: i.base, flag: "--login-url", method: cfg.Method, headers: cfg.Headers,
+		what: nameLogin, base: i.base, flag: "--login-url", method: cfg.Method,
 		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "idToken"),
 	}
 	vars := map[string]string{"email": email, "password": password, "apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")}
 	var err error
 	if r.url, err = renderTemplate(cfg.URLTemplate, vars); err != nil {
+		return "", err
+	}
+	if r.headers, err = renderHeaders(cfg.Headers, vars); err != nil {
 		return "", err
 	}
 	if strings.HasPrefix(r.contentType, contentJSON) {
@@ -129,7 +138,12 @@ func inJSON(s string) string {
 
 // exchange returns the token for codeQ that belongs to the one of a login.
 func (i identity) exchange(ctx context.Context, cfg exchangeConfig, idToken string) (string, error) {
-	target, err := renderTemplate(cfg.URLTemplate, map[string]string{"apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")})
+	vars := map[string]string{"apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")}
+	target, err := renderTemplate(cfg.URLTemplate, vars)
+	if err != nil {
+		return "", err
+	}
+	headers, err := renderHeaders(cfg.Headers, vars)
 	if err != nil {
 		return "", err
 	}
@@ -143,7 +157,7 @@ func (i identity) exchange(ctx context.Context, cfg exchangeConfig, idToken stri
 		return "", err
 	}
 	return tokenRequest{
-		what: "token exchange", base: i.base, flag: "--exchange-url", method: cfg.Method, url: target, headers: cfg.Headers, body: body,
+		what: "token exchange", base: i.base, flag: "--exchange-url", method: cfg.Method, url: target, headers: headers, body: body,
 		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "accessToken"),
 	}.send(ctx)
 }
@@ -211,13 +225,13 @@ func (r tokenRequest) redirected(status int, from, to *url.URL) error {
 }
 
 // withoutQuery returns a URL without what can be a secret in it: the user, and the query,
-// which has the API key.
+// where a profile can have the API key.
 func withoutQuery(u *url.URL) string {
 	return printable(u.Scheme + "://" + u.Host + u.EscapedPath())
 }
 
 // withoutURL returns the error of a request with the server alone in the place of its URL,
-// which has the API key.
+// where a profile can have the API key.
 func withoutURL(err error) error {
 	var failed *url.Error
 	if !errors.As(err, &failed) {
@@ -228,6 +242,22 @@ func withoutURL(err error) error {
 		server = u.Scheme + "://" + u.Host
 	}
 	return fmt.Errorf("%s: %w", server, failed.Err)
+}
+
+// renderHeaders returns headers with what their values name in the place of it. A value
+// stands in a header as it is: what a body of JSON escapes is not escaped here.
+func renderHeaders(headers, vars map[string]string) (map[string]string, error) {
+	rendered := make(map[string]string, len(headers))
+	for name, value := range headers {
+		if strings.TrimSpace(value) != "" {
+			var err error
+			if value, err = renderTemplate(value, vars); err != nil {
+				return nil, fmt.Errorf("header %s: %w", name, err)
+			}
+		}
+		rendered[name] = value
+	}
+	return rendered, nil
 }
 
 func renderTemplate(tpl string, vars map[string]string) (string, error) {

@@ -31,9 +31,13 @@ func (a *app) loginCmd() *cobra.Command {
 		Short: "Get a token from an identity service and keep it in the profile",
 		Long: "Logs in at an identity service with an email address and a password, exchanges the token that it returns\n" +
 			"for one of codeQ, and keeps that in the profile. Asks for what is missing.\n\n" +
-			"The address of the service comes from --iam-base-url, CODEQ_IAM_BASE_URL or the profile. The other flags are\n" +
-			"for a service with other routes. A URL and a body can have {{email}}, {{password}}, {{apiKey}} and\n" +
-			"{{iamBaseUrl}} in them.\n\n" +
+			"The address of the service comes from --iam-base-url, CODEQ_IAM_BASE_URL or the profile. The login goes to its\n" +
+			"route signInWithPassword and the exchange to token/exchange, with the API key of the service in the header\n" +
+			keyHeader + " and with no query.\n\n" +
+			"The other flags are for a service with other routes. The URL, the value of a header and the body of the login\n" +
+			"can have {{email}}, {{password}}, {{apiKey}} and {{iamBaseUrl}} in them, and the URL and the value of a header\n" +
+			"of the exchange {{apiKey}} and {{iamBaseUrl}}. A request with a URL of its own has the API key where one of\n" +
+			"these names it, and nowhere else.\n\n" +
 			"codeq auth set keeps a token that you have from somewhere else.",
 		Example: "codeq auth login --iam-base-url https://id.example.com/v1/accounts --email you@example.com",
 		RunE:    func(cmd *cobra.Command, _ []string) error { return a.login(cmd, l) },
@@ -71,7 +75,7 @@ func (a *app) login(cmd *cobra.Command, l *login) error {
 	if err := a.complete(l, prof.Auth, newDialog(cmd)); err != nil {
 		return err
 	}
-	settings, err := l.apply(prof.Auth.moved(a.iamBaseURL, prof.IAMBaseURL).withDefaults(a.iamBaseURL))
+	settings, err := l.apply(prof.Auth.moved(a.iamBaseURL, prof.IAMBaseURL), a.iamBaseURL)
 	if err != nil {
 		return err
 	}
@@ -135,8 +139,18 @@ func (l *login) needsAddress(saved authConfig) bool {
 		!l.noExchange && firstNonEmpty(l.second.URLTemplate, saved.Exchange.URLTemplate) == ""
 }
 
-// apply returns the settings with what the flags say.
-func (l *login) apply(settings authConfig) (authConfig, error) {
+// apply returns the settings of a profile with the usual routes at base for a request that
+// has no URL, and with what the flags say.
+func (l *login) apply(saved authConfig, base string) (authConfig, error) {
+	settings := saved.withDefaults(base)
+	// The header with the API key is a part of the usual route. A URL of a flag is another
+	// route, which gets the key where the flags name it.
+	if saved.Login.URLTemplate == "" && l.first.URLTemplate != "" {
+		settings.Login.Headers = saved.Login.Headers
+	}
+	if saved.Exchange.URLTemplate == "" && l.second.URLTemplate != "" {
+		settings.Exchange.Headers = saved.Exchange.Headers
+	}
 	if l.bodyFile != "" {
 		body, err := os.ReadFile(filepath.Clean(l.bodyFile))
 		if err != nil {

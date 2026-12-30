@@ -335,9 +335,14 @@ codeq auth clear [flags]
 Logs in at an identity service with an email address and a password, exchanges the token that it returns
 for one of codeQ, and keeps that in the profile. Asks for what is missing.
 
-The address of the service comes from `--iam-base-url`, `CODEQ_IAM_BASE_URL` or the profile. The other flags are
-for a service with other routes. A URL and a body can have `{{email}}`, `{{password}}`, `{{apiKey}}` and
-`{{iamBaseUrl}}` in them.
+The address of the service comes from `--iam-base-url`, `CODEQ_IAM_BASE_URL` or the profile. The login goes to its
+route signInWithPassword and the exchange to token/exchange, with the API key of the service in the header
+X-API-Key and with no query.
+
+The other flags are for a service with other routes. The URL, the value of a header and the body of the login
+can have `{{email}}`, `{{password}}`, `{{apiKey}}` and `{{iamBaseUrl}}` in them, and the URL and the value of a header
+of the exchange `{{apiKey}}` and `{{iamBaseUrl}}`. A request with a URL of its own has the API key where one of
+these names it, and nowhere else.
 
 `codeq auth set` keeps a token that you have from somewhere else.
 
