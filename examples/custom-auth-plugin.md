@@ -160,12 +160,3 @@ err := server.Run(ctx,
 of loading one. Run validates it and overlays nothing on it: no configuration
 variable of the environment and no default. `CODEQ_PPROF`, `CODEQ_PPROF_ADDR`,
 `GOMAXPROCS` and `GOMEMLIMIT` are not part of the configuration and are still read.
-
-## Coming from `pkg/app`
-
-`pkg/app` was removed in v0.6.0. A program that called `app.NewApplication`
-with `app.WithProducerValidator` or `app.WithWorkerValidator`, then
-`app.SetupMappings`, and served the engine itself, now calls `server.Run` with
-the option of the same name. `server.Run` owns the HTTP server and the
-shutdown, and does not expose the application, its gin engine or its
-services.
