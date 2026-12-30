@@ -138,7 +138,7 @@ func TestTheClusterRecordIsTheFirstReplicatedKey(t *testing.T) {
 		pTasks, pResults, pIdempo, pDedupe, pLease, pTTL, pQueue,
 		pAbsolute, pAbsoluteRefs, pAbsoluteTopics, absoluteCountKey, topicKeyPrefix, scheduleKeyPrefix,
 	}
-	for _, prefix := range append(prefixes, workerSubscriptionPrefixes...) {
+	for _, prefix := range prefixes {
 		if prefix <= clusterKey {
 			t.Errorf("%q sorts before the cluster record %q", prefix, clusterKey)
 		}

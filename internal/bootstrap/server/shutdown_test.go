@@ -304,15 +304,6 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 			holdWrites(rt, gate)
 			rt.startSchedules()
 		},
-		"sweep of worker subscriptions": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
-			t.Helper()
-			if err := rt.dbs[0].Set([]byte("codeq/sub/s1"), []byte(`{"id":"s1"}`)); err != nil {
-				t.Fatal(err)
-			}
-			rt.gate.Raise(clusterversion.WorkerSubSweep.Since())
-			holdWrites(rt, gate)
-			rt.sweepWorkerSubscriptions()
-		},
 		// The new certificate is in use, and the loop has the other ones to read.
 		"certificates": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
 			t.Helper()

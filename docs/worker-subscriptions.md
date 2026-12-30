@@ -81,12 +81,3 @@ Then clean up the configuration:
   write both, so upgrade the chart no later than the server. The chart of v0.9.0
   refuses values that have one of them.
 - Tokens may keep the scope `codeq:subscribe`. It opens nothing.
-
-## What the upgrade does
-
-While a cluster has nodes of both releases, a node of v0.9.0 answers `404` on the
-two routes, and a leader that still runs v0.8.0 goes on calling the workers that
-have subscribed. The subscriptions stay stored until the
-[cluster version](upgrading.md#the-cluster-version) is 4, when no node needs them.
-Then codeQ deletes all of them and logs `codeq_worker_subscriptions_removed` once. A
-backup of v0.8.0 can hold subscriptions too: they go in the same way after a restore.

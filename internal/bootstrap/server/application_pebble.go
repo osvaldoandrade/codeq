@@ -664,7 +664,6 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
 	rt.startReapers()
-	rt.sweepWorkerSubscriptions()
 	scheduler := services.NewSchedulerService(
 		rt.taskRepo, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -723,14 +722,6 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 		rt.logger.Warn("tracing shutdown", "err", err)
 	}
 	rt.stopTracing = nil
-}
-
-// sweepWorkerSubscriptions removes what the worker subscriptions of earlier
-// releases have stored. It waits for the cluster version of v0.9.0, because a
-// node of v0.8.0 still works with those records.
-func (rt *pebbleRuntime) sweepWorkerSubscriptions() {
-	enabled := func() bool { return rt.gate.Enabled(clusterversion.WorkerSubSweep) }
-	rt.background(pebblestore.NewWorkerSubscriptionSweep(rt.dbs[0], rt.logger, enabled).Start)
 }
 
 // reaperOptions returns what the reapers of all shards have in common.
