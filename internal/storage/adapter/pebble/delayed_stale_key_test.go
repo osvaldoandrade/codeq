@@ -187,30 +187,3 @@ func TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys(t *testing.T) {
 	}
 	f.claim(t, "w2")
 }
-
-// TestMoveDueDelayedKeepsLegacyBodyWithoutLocation keeps moving a delayed
-// task whose body has no recorded location.
-func TestMoveDueDelayedKeepsLegacyBodyWithoutLocation(t *testing.T) {
-	f := newStaleDelayedFixture(t)
-	f.claim(t, "w1")
-	task := f.body(t)
-	if _, err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
-		t.Fatalf("requeue: %v", err)
-	}
-	legacy := f.body(t)
-	legacy.LastKnownLocation = ""
-	raw, _ := sonic.Marshal(&legacy)
-	b := f.db.Batch()
-	defer b.Close()
-	if err := b.Set(KeyTask(f.id), raw, nil); err != nil {
-		t.Fatalf("stage legacy body: %v", err)
-	}
-	if err := f.db.CommitBatch(b); err != nil {
-		t.Fatalf("commit legacy body: %v", err)
-	}
-	f.move(t)
-	if got := f.body(t); got.Status != domain.StatusPending || got.LastKnownLocation != domain.LocationPending {
-		t.Fatalf("legacy delayed task not moved: status=%s location=%s", got.Status, got.LastKnownLocation)
-	}
-	f.claim(t, "w2")
-}

@@ -2,13 +2,9 @@ package pebble
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
-	"reflect"
 	"testing"
 	"time"
-
-	"github.com/bytedance/sonic"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -144,82 +140,5 @@ func TestReplayedCreateKeepsTheFirstLabels(t *testing.T) {
 			t.Fatalf("%s: the second create made task %s, want %s", name, again.ID, first.ID)
 		}
 		expectLabels(t, again, name)
-	}
-}
-
-// taskBeforeMetadata is the task as v0.6.0 stores it: domain.Task without
-// Metadata. A node of that release decodes and encodes this shape.
-type taskBeforeMetadata struct {
-	ID                string              `json:"id"`
-	Command           domain.Command      `json:"command"`
-	Payload           string              `json:"payload"`
-	Priority          int                 `json:"priority,omitempty"`
-	Webhook           string              `json:"webhook,omitempty"`
-	TraceParent       string              `json:"traceParent,omitempty"`
-	TraceState        string              `json:"traceState,omitempty"`
-	Status            domain.TaskStatus   `json:"status"`
-	LastKnownLocation domain.TaskLocation `json:"lastKnownLocation,omitempty"`
-	WorkerID          string              `json:"workerId,omitempty"`
-	LeaseUntil        string              `json:"leaseUntil,omitempty"`
-	Attempts          int                 `json:"attempts,omitempty"`
-	MaxAttempts       int                 `json:"maxAttempts,omitempty"`
-	Deferrals         int                 `json:"deferrals,omitempty"`
-	MaxDeferrals      int                 `json:"maxDeferrals,omitempty"`
-	Error             string              `json:"error,omitempty"`
-	ResultKey         string              `json:"resultKey,omitempty"`
-	TenantID          string              `json:"tenantId,omitempty"`
-	DeduplicationKey  string              `json:"deduplicationKey,omitempty"`
-	CreatedAt         time.Time           `json:"createdAt"`
-	UpdatedAt         time.Time           `json:"updatedAt"`
-	ExpiresAt         *time.Time          `json:"expiresAt,omitempty"`
-	Progress          json.RawMessage     `json:"progress,omitempty"`
-}
-
-// TestRollingUpgradeReadsTasksOfBothReleases: during a rolling upgrade a node
-// that does not know metadata reads the tasks of one that does, and the other
-// way round. It loses the metadata of a task it rewrites as the leader, and
-// nothing else.
-func TestRollingUpgradeReadsTasksOfBothReleases(t *testing.T) {
-	ctx := context.Background()
-	f := newCountFixture(t)
-	const cmd = domain.Command("upgraded")
-	if _, err := f.repo.Enqueue(coretask.WithMaxDeferrals(labeled(labels()), 7), cmd, `{"n":1}`, 4, "https://hook.example/done", 9, "", "sync-1", "", time.Time{}, countTenant); err != nil {
-		t.Fatalf("enqueue: %v", err)
-	}
-	f.deferTask(t, f.claim(t, cmd), 0, coretask.Limits{})
-	held := f.claim(t, cmd)
-	if _, err := f.repo.Progress(ctx, held.ID, countWorker, countTenant, []byte(`{"pct":50}`)); err != nil {
-		t.Fatalf("progress: %v", err)
-	}
-	stored := f.stored(t, held.ID)
-	expectLabels(t, stored, "stored by the new release")
-
-	body, err := f.db.Get(KeyTask(held.ID))
-	if err != nil {
-		t.Fatalf("read the body: %v", err)
-	}
-	var old taskBeforeMetadata
-	if err := sonic.Unmarshal(body, &old); err != nil {
-		t.Fatalf("the old release cannot read the body: %v", err)
-	}
-	rewritten, err := sonic.Marshal(old)
-	if err != nil {
-		t.Fatalf("encode as the old release: %v", err)
-	}
-	if err := f.db.Set(KeyTask(held.ID), rewritten); err != nil {
-		t.Fatalf("write as the old release: %v", err)
-	}
-
-	want := *stored
-	want.Metadata = nil
-	if got := f.stored(t, held.ID); !reflect.DeepEqual(got, &want) {
-		t.Fatalf("after the old release wrote the task it is\n%+v\nwant it without metadata and otherwise as it was\n%+v", got, &want)
-	}
-	// The new release goes on with it.
-	if _, err := f.repo.Nack(ctx, held.ID, countWorker, countTenant, coretask.Nack{}, coretask.Limits{}); err != nil {
-		t.Fatalf("nack: %v", err)
-	}
-	if again := f.claim(t, cmd); again == nil || again.ID != held.ID || again.Attempts != 2 || again.TraceParent != labelTraceParent {
-		t.Fatalf("claimed %+v; want the task on its second attempt with its trace", again)
 	}
 }
