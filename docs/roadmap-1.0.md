@@ -145,15 +145,17 @@ The larger features, built on the contract of the earlier releases.
 
 ## v1.0.0: the release
 
+Released: [v1.0.0](https://github.com/osvaldoandrade/codeq/releases/tag/v1.0.0).
+
 Tracking issue: #808.
 
 | ID | Feature | Why | Size | ADR | Issue | State |
 |---|---|---|---|---|---|---|
-| R1 | Final removals, and nothing kept for an earlier release | 1.0 carries one form of everything | M | [0029](adr/0029-a-release-stands-alone.md) | #799, #1020 | open |
+| R1 | Final removals, and nothing kept for an earlier release | 1.0 carries one form of everything | M | [0029](adr/0029-a-release-stands-alone.md) | #799, #1020 | v1.0.0 |
 | R2 | A release pipeline that can be trusted | The release workflow fails on every tag; installers verify nothing | M | — | #800 | v0.8.0 |
-| R3 | Documentation that matches the product | The landing page, examples and many links describe what no longer exists | M | — | #801 | open |
+| R3 | Documentation that matches the product | The landing page, examples and many links describe what no longer exists | M | — | #801 | v1.0.0 |
 | R4 | Resilience evidence | No test partitions a cluster, kills a node or fills a disk | L | — | #802 | v0.9.0 |
-| R5 | Release candidates and the Sous gate | Exit criterion 6 | M | — | #803 | open |
+| R5 | Release candidates and the Sous gate | Exit criterion 6 | M | — | #803 | v1.0.0 |
 
 ## After 1.0
 

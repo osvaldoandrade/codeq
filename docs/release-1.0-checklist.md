@@ -6,8 +6,7 @@ them does, how it stands, and what is missing. The links to the runs, and what o
 have to confirm, go into
 [#803](https://github.com/osvaldoandrade/codeq/issues/803).
 
-This is the state of v1.0.0-rc.2, on 30 December 2026. Go through the page
-with every release candidate of 1.0.0 and bring it up to date.
+This is the state of v1.0.0, on 30 December 2026.
 
 | | Criterion | State |
 |---|---|---|
@@ -16,7 +15,7 @@ with every release candidate of 1.0.0 and bring it up to date.
 | [3](#3-tenants) | No route reads or changes the data of another tenant | Met |
 | [4](#4-a-cluster-on-kubernetes) | A cluster is installed, repaired and restored with the chart | Met |
 | [5](#5-tls) | TLS is available on every listener | Met |
-| [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Open. Cannot be shown here |
+| [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Met on v1.0.0-rc.2, in the repository of the consumer |
 | [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of a candidate is the summary of its run of the long tests |
 
 "Met" means that CI fails when it no longer holds. The jobs are those of
@@ -93,24 +92,24 @@ The profiles stay plaintext. They are off, and on loopback, unless somebody
 
 ## 6. The main consumer on a candidate
 
-No test of this repository can stand in for this. The main consumer talks to codeQ with
-an HTTP driver of its own today, and carries the workarounds that
-[#803](https://github.com/osvaldoandrade/codeq/issues/803) lists. What it needs from
-here is there: the [Go clients](../README.md#go-sdk) came with v0.9.0.
+No test of this repository can stand in for this. The main consumer,
+[Sous](https://github.com/osvaldoandrade/sous), shows it in its own repository: the pull
+request that moved it to v1.0.0-rc.2
+([sous#132](https://github.com/osvaldoandrade/sous/pull/132)) is merged, and
+[#803](https://github.com/osvaldoandrade/codeq/issues/803) has the links to its runs.
 
-Its maintainers confirm in #803, with links, that all of this holds for one
-installation:
-
-- `GET /version` answers with the `version` and the `commit` of the candidate on every
-  node.
-- Its `go.mod` has codeQ at the version of the candidate. It creates tasks with
-  `pkg/producerclient` and works on them with `pkg/workerclient`, and the driver of its
-  own is gone.
-- The tokens of its workers name the worker scopes that they use. One that has
-  `eventTypes` claims the commands in that list and no other
+- Its `go.mod` has codeQ at v1.0.0-rc.2. It creates tasks with `pkg/producerclient` and
+  works on them with `pkg/workerclient`, and the HTTP driver of its own is gone.
+- In its CI, `stack` builds the server from the tag of the candidate, starts it with the
+  identity provider and the store of an installation, and runs the end-to-end tests of
+  Sous against them.
+- The tokens of its workers come from API keys of its identity provider. They name the
+  worker scopes that they use and have no `eventTypes`
   ([scopes](security/scopes.md#working-on-tasks)).
-- None of the workarounds is left. One that has to stay shows that codeQ still lacks
-  something: that gets an issue, and the criterion stays open.
+- None of the workarounds that #803 listed is left.
+
+Not shown there: its Helm chart on a Kubernetes cluster, the streams over TLS, and its
+invoker under the load of an installation in use.
 
 ## 7. Faults
 
@@ -144,11 +143,11 @@ report in full.
 2. Start from the commit of the last candidate, on the branch `release/1.0` when `main`
    has gone on since. Make the section of 1.0.0 out of those of its candidates, as
    [for every release](../CONTRIBUTING.md#cutting-a-release).
-3. Nothing else may differ from the candidate. This has to print nothing:
+3. Nothing but documents may differ from the candidate. This has to print nothing:
 
    ```bash
    git diff --stat v1.0.0-rc.2 HEAD -- . ':!CHANGELOG.md' ':!changelog.d' \
-     ':!helm/codeq/Chart.yaml'
+     ':!helm/codeq/Chart.yaml' ':!docs'
    ```
 4. The new commit needs green long tests and a green CI of its own, as every release
    does. Then cut it.
