@@ -44,6 +44,18 @@ func identityService(t *testing.T, answers map[string]http.HandlerFunc) (srv *ht
 	}
 }
 
+// asTikti answers as the identity service does. A request with the API key of logIn in the
+// header X-API-Key gets a token. One without it is refused, and so is one with key in its
+// query, whatever its headers say.
+func asTikti(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("key") || r.Header.Get("X-API-Key") != "secret-key" {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Invalid or missing API key"}`)
+		return
+	}
+	_, _ = io.WriteString(w, `{"idToken":"token-of-the-login","accessToken":"token-of-the-exchange"}`)
+}
+
 // logIn logs in as somebody with an API key.
 func logIn(t *testing.T, flags string) ended {
 	t.Helper()
@@ -137,10 +149,11 @@ func TestALoginAtAnotherService(t *testing.T) {
 	}
 }
 
-// The usual login exchanges its token for one of codeQ.
+// The usual login exchanges its token for one of codeQ. Both requests have the API key in a
+// header, and no query.
 func TestTheExchangeOfALogin(t *testing.T) {
 	withoutSettings(t)
-	srv, asked := identityService(t, nil)
+	srv, asked := identityService(t, map[string]http.HandlerFunc{loginRoute: asTikti, exchangeRoute: asTikti})
 	for _, tc := range []struct{ flags, want, token string }{
 		{"", `{"idToken":"token-of-the-login","audience":"codeq-producer"}`, "token-of-the-exchange"},
 		{
@@ -154,9 +167,9 @@ func TestTheExchangeOfALogin(t *testing.T) {
 			t.Fatalf("with %q: %+v", tc.flags, done)
 		}
 		got := asked()[before:]
-		want := []string{"POST " + loginRoute + `?key=secret-key {"email":"ops@example.com","password":"secret-password"}`}
+		want := []string{"POST " + loginRoute + ` {"email":"ops@example.com","password":"secret-password"}`}
 		if tc.want != "" {
-			want = append(want, "POST "+exchangeRoute+"?key=secret-key "+tc.want)
+			want = append(want, "POST "+exchangeRoute+" "+tc.want)
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("with %q the service got %q, want %q", tc.flags, got, want)
@@ -165,6 +178,48 @@ func TestTheExchangeOfALogin(t *testing.T) {
 		if p := cfg.Profiles["default"]; err != nil || p.Token != tc.token || p.Auth.Login.URLTemplate != "" {
 			t.Errorf("with %q the profile is %+v (%v), want the token %q and no settings of the login", tc.flags, p, err, tc.token)
 		}
+	}
+}
+
+// A profile for another identity service has the API key where that service wants it. The
+// value of a header takes {{apiKey}} and {{iamBaseUrl}} as a URL does, and has them as they
+// are, where a body of JSON escapes them. The header of the usual routes goes to them alone,
+// and not to a URL of a flag.
+func TestAHeaderTakesTheAPIKey(t *testing.T) {
+	withoutSettings(t)
+	const key = `secret-"key"\of-a-service`
+	var mu sync.Mutex
+	var got []string
+	keeps := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, fmt.Sprintf("%s %q %q %q", r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Service"), r.Header.Values("X-API-Key")))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"idToken":"token-of-the-login","accessToken":"token-of-the-exchange"}`)
+	}
+	srv, asked := identityService(t, map[string]http.HandlerFunc{"/session": keeps, "/swap": keeps})
+	base := srv.URL + "/v1/accounts"
+	for _, flags := range []string{
+		"--login-url " + srv.URL + "/session --header 'Authorization: Key {{apiKey}}' --header 'X-Service: {{iamBaseUrl}}' " +
+			`--payload {"user":"{{email}}","key":"{{apiKey}}"} ` +
+			"--exchange-url " + srv.URL + "/swap --exchange-header 'Authorization: Key {{apiKey}}' --exchange-header 'X-Service: {{iamBaseUrl}}'",
+		"", // the profile has them
+	} {
+		line := "auth login --no-prompt --email ops@example.com --password secret-password --iam-base-url " + base + " --iam-api-key " + key + " " + flags
+		if done := (shell{}).codeq(t, line); done.status != 0 || strings.Contains(done.stdout+done.stderr, "secret-") {
+			t.Fatalf("codeq %s: %+v", line, done)
+		}
+	}
+	header := fmt.Sprintf("%q %q []", "Key "+key, base)
+	if want := []string{"/session " + header, "/swap " + header, "/session " + header, "/swap " + header}; !slices.Equal(got, want) {
+		t.Errorf("the service got the headers\n%q\nwant\n%q", got, want)
+	}
+	if got, want := asked()[0], `POST /session {"user":"ops@example.com","key":"secret-\"key\"\\of-a-service"}`; got != want {
+		t.Errorf("the service got the login\n%s\nwant\n%s", got, want)
+	}
+	cfg, _, err := loadConfig()
+	if kept := cfg.Profiles["default"].Auth; err != nil || kept.Login.Headers["Authorization"] != "Key {{apiKey}}" ||
+		kept.Exchange.Headers["Authorization"] != "Key {{apiKey}}" {
+		t.Errorf("the profile keeps %+v (%v), want the headers as the flags have them", kept, err)
 	}
 }
 

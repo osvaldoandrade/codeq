@@ -29,6 +29,9 @@ func newUI() *ui {
 // unset is what a setting shows that has no value.
 const unset = "<unset>"
 
+// hidden stands in the place of a secret that is not shown.
+const hidden = "****"
+
 // maskToken returns enough of a secret to tell it from another one.
 func maskToken(v string) string {
 	v = strings.TrimSpace(v)
@@ -36,7 +39,7 @@ func maskToken(v string) string {
 		return unset
 	}
 	if len(v) <= 8 {
-		return "****"
+		return hidden
 	}
 	return v[:4] + "..." + v[len(v)-4:]
 }

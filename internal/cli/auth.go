@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -120,8 +122,10 @@ type shownProfile struct {
 	IAMBaseURL        string `json:"iamBaseUrl"`
 	IAMAPIKey         string `json:"iamApiKey"`
 	LoginURL          string `json:"loginUrl"`
+	LoginHeaders      string `json:"loginHeaders"`
 	TokenPath         string `json:"tokenPath"`
 	ExchangeURL       string `json:"exchangeUrl"`
+	ExchangeHeaders   string `json:"exchangeHeaders"`
 	ExchangeTokenPath string `json:"exchangeTokenPath"`
 	Audience          string `json:"audience"`
 	ProducerToken     string `json:"producerToken"`
@@ -134,6 +138,24 @@ type shownProfile struct {
 // givenParameter matches a parameter of a URL that somebody has put a value in, where the
 // template has {{apiKey}}.
 var givenParameter = regexp.MustCompile(`([?&][^=&#]+=)[^&#{][^&#]*`)
+
+// namesAlone matches the value of a header that has nothing of its own in it, only names of
+// what stands in their place, as {{apiKey}}.
+var namesAlone = regexp.MustCompile(`^(\{\{\s*[A-Za-z]+\s*\}\})+$`)
+
+// shownHeaders returns the headers of a request in the order of their names. A value that
+// somebody has put in, where the template has {{apiKey}}, is not shown.
+func shownHeaders(headers map[string]string) string {
+	shown := make([]string, 0, len(headers))
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		value := headers[name]
+		if !namesAlone.MatchString(value) {
+			value = hidden
+		}
+		shown = append(shown, name+": "+value)
+	}
+	return strings.Join(shown, ", ")
+}
 
 // partOf returns what is shown of the first secret that there is, and nothing for none.
 func partOf(secrets ...string) string {
@@ -150,10 +172,12 @@ func (p *profile) shown(name string) shownProfile {
 		Profile: name, BaseURL: p.BaseURL,
 		CACert: p.TLS.CACert, ClientCert: p.TLS.ClientCert, Insecure: p.TLS.Insecure,
 		IAMBaseURL: p.IAMBaseURL, IAMAPIKey: partOf(p.IAMAPIKey),
-		LoginURL: givenParameter.ReplaceAllString(auth.Login.URLTemplate, "$1****"), TokenPath: auth.Login.TokenPath,
-		ExchangeURL: givenParameter.ReplaceAllString(auth.Exchange.URLTemplate, "$1****"), ExchangeTokenPath: auth.Exchange.TokenPath,
-		Audience:      auth.Exchange.Audience,
-		ProducerToken: partOf(p.ProducerToken, p.Token), WorkerToken: partOf(p.WorkerToken, p.Token),
+		LoginURL: givenParameter.ReplaceAllString(auth.Login.URLTemplate, "$1"+hidden), TokenPath: auth.Login.TokenPath,
+		LoginHeaders: shownHeaders(auth.Login.Headers),
+		ExchangeURL:  givenParameter.ReplaceAllString(auth.Exchange.URLTemplate, "$1"+hidden), ExchangeTokenPath: auth.Exchange.TokenPath,
+		ExchangeHeaders: shownHeaders(auth.Exchange.Headers),
+		Audience:        auth.Exchange.Audience,
+		ProducerToken:   partOf(p.ProducerToken, p.Token), WorkerToken: partOf(p.WorkerToken, p.Token),
 		Admin: p.Admin,
 		token: partOf(p.Token, p.ProducerToken, p.WorkerToken),
 	}
@@ -193,8 +217,10 @@ func (a *app) printProfile(out io.Writer, p *shownProfile) error {
 		{"IAM URL:  ", p.IAMBaseURL},
 		{"API Key:  ", p.IAMAPIKey},
 		{"Login URL: ", p.LoginURL},
+		{"Login Headers: ", p.LoginHeaders},
 		{"Token Path: ", p.TokenPath},
 		{"Exchange URL: ", p.ExchangeURL},
+		{"Exchange Headers: ", p.ExchangeHeaders},
 		{"Exchange Token Path: ", p.ExchangeTokenPath},
 		{"Audience: ", p.Audience},
 		{"Token:    ", p.token},
