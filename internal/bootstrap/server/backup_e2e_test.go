@@ -425,38 +425,6 @@ func TestANodeThatStopsEndsTheBackup(t *testing.T) {
 	refusedBackup(t, leader, domain.ErrLeaderUnavailable)
 }
 
-// While a cluster is held at the version of the release before, the leader of that
-// release would not know the request. So nobody passes it on, and the answer names
-// the leader, which takes the backup. The state in it is of that version, and stays so
-// where it is restored under the same setting.
-func TestABackupBeforeTheVersionRises(t *testing.T) {
-	parallelCluster(t)
-	below := clusterversion.ClusterBackup.Since() - 1
-	c := newMemberClusterAt(t, below, 1, pinAt(int(below)))
-	task, leader := c.createTask(), c.leaderOf(0, c.nodes...)
-	for _, n := range c.nodes {
-		if n == leader {
-			continue
-		}
-		if body := refusedBackup(t, n, domain.ErrLeaderUnavailable); !strings.Contains(fmt.Sprint(body["message"]), leader.id+" leads every shard: ask that node") {
-			t.Errorf("%s does not say whom to ask: %v", n.id, body)
-		}
-	}
-	backup := saveBackup(t, leader)
-	for _, n := range c.nodes {
-		n.stop()
-	}
-
-	restored, done := newRestoredCluster(t, 1, backup, pinAt(int(below)))
-	first := restored.nodes[0]
-	if at := first.app.ClusterReport().Current; done.Backup.ClusterVersion != below || at != below {
-		t.Errorf("the backup is of cluster version %d and the restored cluster at %d, want %d", done.Backup.ClusterVersion, at, below)
-	}
-	if status, answer := restored.operate(first, http.MethodGet, pathTasks+"/"+task, nil, nil); status != http.StatusOK {
-		t.Errorf("the task from before the backup: %d %s", status, answer)
-	}
-}
-
 func TestABackupNeedsOneLeader(t *testing.T) {
 	parallelCluster(t)
 	together := false

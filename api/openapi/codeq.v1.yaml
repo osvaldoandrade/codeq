@@ -2460,10 +2460,7 @@ paths:
         checks it; `codeq admin backup --verify <file>` checks one that you have.
 
         In a Raft cluster the node that leads every shard takes the backup. The others
-        pass the request on to it from
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3 on. Below it they answer `leader_unavailable`, and the message names the node
-        to ask.
+        pass the request on to it.
       security:
         - producer: ['codeq:operator']
       responses:

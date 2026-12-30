@@ -168,11 +168,10 @@ func SetupMappings(app *Application) {
 		callbacks.POST("/callbacks/:id/redeliver", control, fwd.Single(), callbackHandler.Redeliver)
 
 		// A copy of everything the cluster stores, of every tenant, sent by the
-		// node that leads every shard. That one takes it at every cluster version: a
-		// backup from before a raise is the way back from it.
+		// node that leads every shard.
 		backups := admin(middleware.RequireScope(auth.ScopeOperator))
 		backups.Use(middleware.EndWith(app.downloads))
-		backups.POST("/cluster/backup", control, middleware.When(app.Backups.Everywhere, fwd.Stream(download.Idle)), backuphttp.NewHandler(app.Backups, download.Idle).Take)
+		backups.POST("/cluster/backup", control, fwd.Stream(download.Idle), backuphttp.NewHandler(app.Backups, download.Idle).Take)
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)
