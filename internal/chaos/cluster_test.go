@@ -228,7 +228,8 @@ type clusterSpec struct {
 }
 
 // startCluster starts three nodes under dir, each with its own data
-// directory and log file, and waits until one of them leads.
+// directory and log file, and waits until one of them leads and the cluster
+// has its ID.
 func startCluster(spec clusterSpec, dir string, env *environment, delay time.Duration, logf func(string, ...any)) (*Cluster, error) {
 	c := &Cluster{
 		ids:   []string{"n1", "n2", "n3"},
@@ -266,6 +267,10 @@ func startCluster(spec clusterSpec, dir string, env *environment, delay time.Dur
 	}
 	leader, err := c.WaitLeader(startTimeout)
 	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	if err := c.waitFormed(startTimeout); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -427,6 +432,31 @@ func (c *Cluster) waitReady(id string, timeout time.Duration) error {
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s was not ready (GET %s/readyz) within %s\n%s", id, n.url(), timeout, c.LogTail(id, 40))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// waitFormed waits until every node says that the cluster has its ID, which it
+// gets once its leader has heard from every member. A backup and a change of the
+// members need it.
+func (c *Cluster) waitFormed(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		formed := 0
+		for _, id := range c.ids {
+			var said struct {
+				Formed bool `json:"formed"`
+			}
+			if status, body, err := c.get(id, "/version", "", time.Second); err == nil && status == http.StatusOK && json.Unmarshal(body, &said) == nil && said.Formed {
+				formed++
+			}
+		}
+		if formed == len(c.ids) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the cluster did not get its ID within %s: %d of its %d nodes hold its record", timeout, formed, len(c.ids))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
