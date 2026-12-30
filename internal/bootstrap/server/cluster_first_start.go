@@ -9,7 +9,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -59,9 +59,9 @@ func (rt *pebbleRuntime) readFirstStart() error {
 }
 
 // beginEmpty has a node that holds nothing of a cluster wait to be added when raft.join
-// says so, and ask the others otherwise. outside says that no older release may start on
-// its directory, which would let it take part at once (datadir.Joining). One with tasks
-// from a time without Raft stays open to it: they are nowhere else.
+// says so, and ask the others otherwise. outside says that its directory gets the mark of
+// a node that does not hold the state of its cluster yet (datadir.Joining). One with
+// tasks from a time without Raft does not get it: with them it is never added.
 func (rt *pebbleRuntime) beginEmpty() (outside bool, err error) {
 	if join := rt.cfg.Raft.Join; len(join) > 0 {
 		return true, rt.checkOwnData(join[0])
@@ -89,7 +89,7 @@ func (rt *pebbleRuntime) stayAlone() error {
 
 // firstStart is what this node knows when it holds nothing of a cluster and the
 // others have given these answers.
-func (rt *pebbleRuntime) firstStart(answers map[string]clusterversion.Report) membership.FirstStart {
+func (rt *pebbleRuntime) firstStart(answers map[string]clusterid.Report) membership.FirstStart {
 	others := rt.directory.All()
 	delete(others, rt.cfg.Raft.SelfID)
 	return membership.FirstStart{
@@ -200,15 +200,16 @@ func (f *firstStart) ask() (again bool, err error) {
 			return false, err
 		}
 	}
+	if err := checkFormats(answers); err != nil {
+		return false, err
+	}
 	do, from := rt.firstStart(answers).Decide()
 	if do == membership.FormsCluster || do == membership.IsFounder {
 		// The mark goes before the node gets anything. With a part of the state and
 		// the mark, the next start would take it for one that is being added.
 		//
 		// If the process dies right after this, its directory is that of a node that
-		// has never started. This release asks again then. An older one takes part at
-		// once, and nothing is lost by it: every other node has just said that it holds
-		// nothing, or is at version 0.
+		// has never started, and the next start asks again.
 		if err := rt.dbs[0].WhileOpen(datadir.Joined); err != nil {
 			return false, err
 		}
@@ -272,7 +273,7 @@ func (rt *pebbleRuntime) takePart() error {
 
 // waitToBeAdded makes this node one that joins a cluster, as raft.join does. Its
 // directory has had the mark for that since it began to ask.
-func (rt *pebbleRuntime) waitToBeAdded(formed []string, answers map[string]clusterversion.Report) error {
+func (rt *pebbleRuntime) waitToBeAdded(formed []string, answers map[string]clusterid.Report) error {
 	if err := rt.checkOwnData(formed[0]); err != nil {
 		return err
 	}

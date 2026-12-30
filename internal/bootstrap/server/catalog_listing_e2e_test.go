@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -146,7 +145,7 @@ func TestCatalogListings(t *testing.T) {
 // is there all the time once, and no entry twice.
 func TestCatalogListingsWhileTheCatalogsChange(t *testing.T) {
 	c := startForwardCluster(t, fwdOptions{shards: 2, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.ScheduleCatalog.Since())
+	c.waitFormed()
 
 	// In the order of the names, one that stays is next to one that does not.
 	var kept, others []string

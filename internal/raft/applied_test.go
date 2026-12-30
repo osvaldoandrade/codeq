@@ -18,7 +18,6 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
 
-	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
@@ -89,7 +88,7 @@ func (h history) after(t *testing.T, index uint64) state {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	oldBuild{db}.apply(t, h[:index]...)
+	unrecorded{db}.apply(t, h[:index]...)
 	return dump(t, db)
 }
 
@@ -117,41 +116,21 @@ func requireState(t *testing.T, db pebbledb.Reader, want state, when string) {
 	}
 }
 
-// oldBuild writes a store the way releases before v0.6.0 do: it opens Pebble
-// directly, applies entries without a record and restores a snapshot over
-// whatever is there (internal/raft/fsm.go and snapshot.go at v0.5.15).
-type oldBuild struct{ db *pebbledb.DB }
+// unrecorded writes a store without the state machine: a commit for each
+// entry, and no record of the last one. A test computes the state it expects
+// with it, and writes a closed store with it as a start without Raft would.
+type unrecorded struct{ db *pebbledb.DB }
 
-func (o oldBuild) apply(t *testing.T, entries ...*hraft.Log) {
+func (u unrecorded) apply(t *testing.T, entries ...*hraft.Log) {
 	t.Helper()
 	for _, entry := range entries {
 		if !hasWrites(entry) {
 			continue
 		}
-		b := o.db.NewBatch()
+		b := u.db.NewBatch()
 		if err := errors.Join(b.SetRepr(bytes.Clone(entry.Data)), b.Commit(pebbledb.NoSync), b.Close()); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-// restoreInto replaces the state of a store with a snapshot and leaves
-// everything else in it alone.
-func restoreInto(db *pebbledb.DB, snapshot io.Reader) error {
-	entries, err := statestream.NewReader(snapshot)
-	if err != nil {
-		return err
-	}
-	return errors.Join(
-		db.DeleteRange([]byte(statestream.Prefix), []byte(statestream.End), pebbledb.NoSync),
-		statecopy.Load(entries, walsync.NewWriter(db, false), nil),
-	)
-}
-
-func (o oldBuild) restore(t *testing.T, content []byte) {
-	t.Helper()
-	if err := restoreInto(o.db, bytes.NewReader(content)); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -440,19 +419,18 @@ func TestAppliedRecordEncoding(t *testing.T) {
 		}
 		another := bytes.Clone(encoded)
 		another[0] ^= 3 // the other of the two formats, whose length it does not have
-		newer := bytes.Clone(encoded)
-		newer[0] = 3
+		unknown := bytes.Clone(encoded)
+		unknown[0] = 3
 		for name, value := range map[string][]byte{
 			"empty": nil, "short": encoded[:len(encoded)-1], "long": append(bytes.Clone(encoded), 0),
-			"another format": another, "a newer format": newer, "no entry": appliedRecord{opener: 1, through: want.through}.encode(),
+			"another format": another, "an unknown format": unknown, "no entry": appliedRecord{opener: 1, through: want.through}.encode(),
 		} {
 			if got, ok := decodeAppliedRecord(value); ok {
 				t.Errorf("%s: decoded as %+v", name, got)
 			}
 		}
 	}
-	// Releases before v0.9.0 know the first format only, and take the record of a
-	// state that is not whole for none.
+	// The record of a whole state has the first format, without a write to wait for.
 	if got := whole.encode(); got[0] != 1 || len(got) != 25 {
 		t.Errorf("the record of a whole state is %v", got)
 	}
@@ -584,15 +562,15 @@ func TestStartReplaysWhenTheRecordCannotBeTrusted(t *testing.T) {
 		// agreed is the history the node must end with; its own by default.
 		agreed func(h history) history
 	}{
-		{name: "no record, as after an upgrade", reason: replayNoRecord, spoil: func(n *diskNode, _ history) error {
+		{name: "no record", reason: replayNoRecord, spoil: func(n *diskNode, _ history) error {
 			return n.store.DB().Delete(appliedKey, nil)
 		}},
-		{name: "a record of another format", reason: replayNoRecord, spoil: func(n *diskNode, _ history) error {
+		{name: "a record that cannot be read", reason: replayNoRecord, spoil: func(n *diskNode, _ history) error {
 			return n.store.DB().Set(appliedKey, []byte("?"), nil)
 		}},
-		{name: "another build opened the store", reason: replayReopened, stopped: func(t *testing.T, n *diskNode) {
+		{name: "the store was opened without Raft", reason: replayReopened, stopped: func(t *testing.T, n *diskNode) {
 			t.Helper()
-			n.runOldBuild(t, func(oldBuild) {})
+			n.withoutRaft(t, nil)
 		}},
 		{name: "the opens cannot be told apart", reason: replayReopened, marks: storeopen.Marks{Current: 1 << 20}},
 		{
@@ -658,8 +636,7 @@ func TestStartReplaysWhenTheRecordCannotBeTrusted(t *testing.T) {
 }
 
 // A voter that is not told which open came before, like one over a store its
-// caller opened, works as before the record existed: it records nothing and
-// builds its state again on every start.
+// caller opened, records nothing and builds its state again on every start.
 func TestWithoutMarksNothingIsRecorded(t *testing.T) {
 	n, h := ranNode(t, false, true)
 	n.close(t)
@@ -715,20 +692,20 @@ func TestAStartThatIsKilledEarlyCostsNoReplay(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		starts []bool // whether each of them has renewed the record
-		old    bool   // an older release has run before them
+		before bool   // the store was opened without Raft before them
 		replay string
 	}{
 		{"once", []bool{true}, false, ""},
 		{"three times", []bool{true, true, true}, false, ""},
 		{"before it could renew the record", []bool{true, false}, false, replayReopened},
 		{"and the one after such a one", []bool{false, true}, false, replayReopened},
-		{"after an older release", []bool{true}, true, replayReopened},
+		{"after an open without Raft", []bool{true}, true, replayReopened},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, h := ranNode(t, false, true)
 			n.close(t)
-			if tc.old {
-				n.runOldBuild(t, func(oldBuild) {})
+			if tc.before {
+				n.withoutRaft(t, nil)
 			}
 			for _, keep := range tc.starts {
 				early(t, n, keep)
@@ -768,7 +745,7 @@ func (n *diskNode) expectReplaying(t *testing.T, when string) {
 func (n *diskNode) openAnew(t *testing.T) {
 	t.Helper()
 	n.close(t)
-	n.runOldBuild(t, func(oldBuild) {})
+	n.withoutRaft(t, nil)
 	n.open(t)
 	if n.at.Replay != replayReopened {
 		t.Fatalf("start = %+v, want a replay", n.at)
@@ -923,66 +900,65 @@ func TestASnapshotOfTheLeaderEndsAReplay(t *testing.T) {
 	}
 }
 
-// runOldBuild runs fn as a build that knows nothing of the record over the
-// closed store.
-func (n *diskNode) runOldBuild(t *testing.T, fn func(oldBuild)) {
+// withoutRaft opens the closed store as a start without Raft does: Pebble
+// directly, and nothing that knows of the record. write, when not nil, writes
+// the state meanwhile.
+func (n *diskNode) withoutRaft(t *testing.T, write func(unrecorded)) {
 	t.Helper()
 	db, err := pebbledb.Open(nodeDir, &pebbledb.Options{FS: n.fs, Logger: quiet{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fn(oldBuild{db})
+	if write != nil {
+		write(unrecorded{db})
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The hard case. An operator goes back to an older release, which restores the
-// snapshot and applies the log over the store, or applies the whole log when
-// there is no snapshot, and stops after any number of entries. Then this
-// build comes back. The store is older than the record says; trusting the
-// record would lose the writes in between without a trace. For every point
-// where the old build can stop, this build must end with the whole state.
-func TestRollbackToABuildWithoutTheRecord(t *testing.T) {
+// The hard case. A start without Raft writes the state and leaves the record
+// alone. Here it writes again what entries of the log wrote before, up to any
+// one of them, so keys go back to values that the record says they have left
+// behind. Trusting the record would keep them without a trace. For every entry
+// it can stop at, the next start with Raft must end with the whole state.
+func TestAStoreWrittenWithoutRaftIsBuiltAgain(t *testing.T) {
 	for _, withSnapshot := range []bool{true, false} {
 		first := uint64(1)
 		if withSnapshot {
 			first = 11
 		}
-		older := 0
+		changed := 0
 		for stop := first - 1; stop <= 20; stop++ {
 			n, h := ranNode(t, false, withSnapshot)
 			n.close(t)
-			n.runOldBuild(t, func(old oldBuild) {
-				if withSnapshot {
-					old.restore(t, n.snaps.done[0].content.Bytes())
-				}
-				old.apply(t, h[first-1:stop]...)
-				if !maps.Equal(dump(t, old.db), h.after(t, 20)) {
-					older++
+			n.withoutRaft(t, func(store unrecorded) {
+				store.apply(t, h[first-1:stop]...)
+				if !maps.Equal(dump(t, store.db), h.after(t, 20)) {
+					changed++
 				}
 			})
 			n.open(t)
 			if n.at.Resumed != 0 || n.at.Replay != replayReopened {
-				t.Fatalf("the old build stopped after entry %d: start = %+v, want a replay", stop, n.at)
+				t.Fatalf("written without Raft up to entry %d: start = %+v, want a replay", stop, n.at)
 			}
 			n.begin(t)
 			n.commit(t, 20)
-			requireState(t, n.store.DB(), h.after(t, 20), fmt.Sprintf("the old build stopped after entry %d", stop))
+			requireState(t, n.store.DB(), h.after(t, 20), fmt.Sprintf("written without Raft up to entry %d", stop))
 
-			// From here on the record is this build's again.
+			// From here on the record counts again.
 			n.append(t, h[20:]...)
 			n.commit(t, 28)
 			n.reopen(t)
 			if n.at.Resumed != 28 {
-				t.Fatalf("start after a run of this build = %+v", n.at)
+				t.Fatalf("start after a run with Raft = %+v", n.at)
 			}
 			n.begin(t)
-			requireState(t, n.store.DB(), h.after(t, 28), "after coming forward again")
+			requireState(t, n.store.DB(), h.after(t, 28), "after the next writes")
 			n.close(t)
 		}
-		if older == 0 {
-			t.Fatal("the old build never left the store behind the record; the test proves nothing")
+		if changed == 0 {
+			t.Fatal("the writes without Raft never changed the state; the test proves nothing")
 		}
 	}
 }

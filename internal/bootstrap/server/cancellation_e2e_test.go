@@ -6,11 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -170,27 +168,6 @@ func TestAWaitingTaskIsCancelledAtOnce(t *testing.T) {
 	s.t = t
 	late := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: commands, "waitSeconds": 2})
 	s.expect(late, http.StatusNoContent, "", "claim after the delays")
-}
-
-// TestNoCancelBelowItsClusterVersion: a server that is held at the version of the
-// previous release, so that it can go back, writes nothing which that release does
-// not know. It refuses a cancel and says what it waits for, and the task goes its
-// way.
-func TestNoCancelBelowItsClusterVersion(t *testing.T) {
-	const command = "cancel-held-back"
-	s := newBindingSuiteWith(t, pinAt(int(clusterversion.Cancellation.Since())-1))
-	id := s.accountedTask(command, nil)
-	path := pathTasks + "/" + id
-	before := s.call(http.MethodGet, path, staticProducerTok, nil)
-	refused := s.call(http.MethodPost, pathCancel(id), s.producerToken(suiteTenant), nil)
-	s.expect(refused, http.StatusServiceUnavailable, domain.ErrFeatureUnavailable.Code, "cancel")
-	if message, _ := refused.body["message"].(string); !strings.Contains(message, "cancellation needs cluster version 2 and the cluster is at 1") {
-		t.Errorf("the refusal says %q, want what it waits for", message)
-	}
-	if after := s.call(http.MethodGet, path, staticProducerTok, nil); after.raw != before.raw {
-		t.Fatalf("a refused cancel changed the task:\n before %s\n after  %s", before.raw, after.raw)
-	}
-	s.deliver(command, id, 1, 0)
 }
 
 // workerAnswer sends ev on a worker stream and returns the answer. The stream

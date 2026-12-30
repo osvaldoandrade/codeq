@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 // LostAfter is for how long a node must have heard of no leader before it can be
@@ -131,7 +131,7 @@ func (g Stalled) votes(id string) bool {
 
 // CheckLost judges the answer that came from the address of a member of a cluster
 // that is said to be lost.
-func CheckLost(id, addr, cluster string, r clusterversion.Report) error {
+func CheckLost(id, addr, cluster string, r clusterid.Report) error {
 	if isLost(id, cluster, r) {
 		return nil
 	}
@@ -139,9 +139,9 @@ func CheckLost(id, addr, cluster string, r clusterversion.Report) error {
 }
 
 // isLost reports whether a member can be lost although its address answers. Another
-// node may have that by now, or the member itself without its data. A build that
+// node may have that by now, or the member itself without its data. An answer that
 // does not say who it is counts as the member.
-func isLost(id, cluster string, r clusterversion.Report) bool {
+func isLost(id, cluster string, r clusterid.Report) bool {
 	return r.NodeID != "" && (r.NodeID != id || r.ClusterID != cluster)
 }
 

@@ -137,7 +137,7 @@ func TestErrorMapping(t *testing.T) {
 	}{
 		{&schedule.ValidationError{Field: "cron", Message: "bad"}, http.StatusUnprocessableEntity, "validation_failed"},
 		{&schedule.NotFoundError{ScheduleID: "acme.nightly"}, http.StatusNotFound, "not_found"},
-		{&schedule.UnavailableError{Reason: "the cluster is at version 0"}, http.StatusServiceUnavailable, "feature_unavailable"},
+		{&schedule.UnavailableError{Reason: "schedule service not configured"}, http.StatusServiceUnavailable, "feature_unavailable"},
 		{errors.New("disk"), http.StatusInternalServerError, "internal"},
 	} {
 		svc := &fakeService{err: tc.err}

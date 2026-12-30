@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -22,13 +21,6 @@ const (
 	outcomeEnqueued   = "enqueued"
 	outcomeFailed     = "failed"
 	outcomeSuperseded = "superseded"
-
-	// oldCommandWarnEvery is how often the log repeats that one schedule fires
-	// under a command new schedules may not have.
-	oldCommandWarnEvery = time.Hour
-	// maxLoggedCommand bounds the command in that line: a name stored before
-	// the rule existed may have any length.
-	maxLoggedCommand = 128
 )
 
 // TaskCreator enqueues the task of a slot. The scheduler service satisfies
@@ -66,16 +58,8 @@ type RunnerOptions struct {
 	// LeaderGate reports whether this node may fire. Nil means always (a
 	// node without Raft is its own leader).
 	LeaderGate func() bool
-	// Upgraded reports whether every node of the cluster knows the fields
-	// schedules gained in v0.7.0. Until it does the runner writes none of
-	// them, so it keeps no history. Nil means always.
-	Upgraded func() bool
-	// Reasons reports whether every node of the cluster knows why a slot created
-	// no task: schedule.OutcomeRefused and Run.Error, which are new in v0.8.0.
-	// Until it does the history has such a slot as missed. Nil means always.
-	Reasons func() bool
-	Now     func() time.Time
-	Logger  *slog.Logger
+	Now        func() time.Time
+	Logger     *slog.Logger
 	// Draw returns a random number from 0 up to and without n, for the jitter
 	// of a schedule. Nil means the random source of the process.
 	Draw func(n int) int
@@ -94,33 +78,22 @@ type Runner struct {
 	parse    schedule.Parser
 	interval time.Duration
 	leader   func() bool
-	upgraded func() bool
-	reasons  func() bool
 	now      func() time.Time
 	logger   *slog.Logger
 	draw     func(n int) int
-	// warned is when the log last named a schedule that fires under an old
-	// command. Only the firing loop uses it, and nothing adds such schedules.
-	warned map[string]time.Time
 }
 
 // NewRunner builds the firing loop; Start runs it.
 func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptions) *Runner {
 	r := &Runner{
 		store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate,
-		upgraded: opts.Upgraded, reasons: opts.Reasons, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
+		now: opts.Now, logger: opts.Logger, draw: opts.Draw,
 	}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
 	}
 	if r.leader == nil {
 		r.leader = always
-	}
-	if r.upgraded == nil {
-		r.upgraded = always
-	}
-	if r.reasons == nil {
-		r.reasons = always
 	}
 	if r.now == nil {
 		r.now = time.Now
@@ -233,9 +206,7 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 		runs = append(runs, schedule.Run{Slot: missed, Outcome: schedule.OutcomeMissed})
 	}
 	step.Next, step.CatchUpRuns = decision.Next, decision.CatchUpRuns
-	if r.upgraded() {
-		step.Runs = r.recordable(runs)
-	}
+	step.Runs = runs
 	after, applied, err := r.store.Advance(ctx, s.ScheduleID, step)
 	if err != nil {
 		r.logger.Warn("schedule advance failed; the slot replays to the same task", "schedule", s.ScheduleID, "slot", slot, "err", err)
@@ -247,21 +218,6 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 	}
 	count(runs)
 	return after, true
-}
-
-// recordable returns runs as every node of the cluster can read them.
-func (r *Runner) recordable(runs []schedule.Run) []schedule.Run {
-	if r.reasons() {
-		return runs
-	}
-	known := slices.Clone(runs)
-	for i := range known {
-		known[i].Error = ""
-		if known[i].Outcome == schedule.OutcomeRefused {
-			known[i].Outcome = schedule.OutcomeMissed
-		}
-	}
-	return known
 }
 
 // settle creates the task of the due slot of s, unless the overlap policy holds
@@ -286,7 +242,6 @@ func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run,
 	if err != nil {
 		return r.giveUp(s, run, err)
 	}
-	r.warnOldCommand(s)
 	run.Outcome, run.TaskID, run.FiredAt = schedule.OutcomeFired, task.ID, r.now().UTC()
 	return run, nil
 }
@@ -314,23 +269,6 @@ func (r *Runner) giveUp(s schedule.Schedule, run schedule.Run, err error) (sched
 	r.logger.Warn(message, "event", event, "schedule", s.ScheduleID, "slot", run.Slot, "err", err)
 	run.Error = domain.AsError(err).Message
 	return run, nil
-}
-
-// warnOldCommand tells the operator that a schedule fires under a command
-// domain.ValidCommand refuses. The schedule was stored before the rule and
-// keeps firing; only storing one is refused.
-func (r *Runner) warnOldCommand(s schedule.Schedule) {
-	command := s.Spec.Command
-	if domain.ValidCommand(domain.Command(command)) {
-		return
-	}
-	now := r.now()
-	if last, named := r.warned[s.ScheduleID]; named && now.Sub(last) < oldCommandWarnEvery {
-		return
-	}
-	r.warned[s.ScheduleID] = now
-	r.logger.Warn("schedule fires under a command that new schedules may not have; store it again under another one, see docs/limits.md",
-		"event", "codeq_schedule_old_command", "schedule", s.ScheduleID, "command", command[:min(len(command), maxLoggedCommand)])
 }
 
 // unfinished reports whether a task still waits or runs. One that is no longer

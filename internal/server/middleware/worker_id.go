@@ -22,19 +22,12 @@ var errWorkerID = domain.ErrInvalidRequest.Withf("invalid header '%s' (use 1 to 
 // workers of their own. The name is a label inside the tenant of the token (ADR 0018
 // rule 2) and means what worker_id means in the Hello of a stream.
 //
-// The header counts once enabled says so, and never if enabled is nil. A node of the
-// release before drops it when it forwards a request, so the holder of a lease would
-// depend on the way to the leader.
-//
 // It never counts for a binding-scoped token, which may work on the tasks of its
 // subject and on no others (ADR 0003).
-func NameWorker(enabled func() bool) gin.HandlerFunc {
-	if enabled == nil {
-		enabled = func() bool { return false }
-	}
+func NameWorker() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		names := c.Request.Header.Values(HeaderWorkerID)
-		if _, bound := GetBindingScope(c); len(names) == 0 || bound || !enabled() {
+		if _, bound := GetBindingScope(c); len(names) == 0 || bound {
 			c.Next()
 			return
 		}

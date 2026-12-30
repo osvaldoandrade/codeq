@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -23,9 +22,9 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 	const shards, tasks, command = 2, 6, "timed"
 	cluster := newVersionCluster(t)
 	for _, n := range slices.Backward(cluster.nodes) { // the node that bootstraps goes last
-		cluster.start(n, current, withShards(t, shards))
+		cluster.start(n, withShards(t, shards))
 	}
-	cluster.waitVersion(clusterversion.Build().Max)
+	cluster.waitFormed()
 	// The tasks took between least and most each.
 	requireTimes := func(name string, least, most time.Duration) {
 		t.Helper()
@@ -61,7 +60,7 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 	afterClaims := time.Now()
 	requireTimes("codeq_task_wait_seconds", beforeClaims.Sub(afterCreates), afterClaims.Sub(beforeCreates))
 
-	cluster.start(first, current, withShards(t, shards))
+	cluster.start(first, withShards(t, shards))
 	cluster.leader().stop()
 	c = c.at(cluster.leader())
 	beforeResults := time.Now()

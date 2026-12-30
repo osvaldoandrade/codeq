@@ -70,8 +70,7 @@ var labelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // TestIdempotencyKeyFormsNeverCollide checks the proof in idempotency.go on
 // values chosen to sit at the boundaries between the forms: every form of
 // every input is a different stored key, and a form is recognized by the
-// number of NULs it holds. A key as v0.5.15 stored it, which a store can
-// still hold, has none, so no form meets it.
+// number of NULs it holds.
 func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 	t.Parallel()
 	labels := []string{"a", "acme", "acme-eu", "b", "invoices", "schedule", "a-b", "b-c"}
@@ -97,7 +96,6 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 		}
 	}
 	for _, key := range keys {
-		add(key, "v0.5.15("+key+")", 0)
 		for _, tenant := range labels {
 			keyed(task.TenantIdempotencyKey(tenant, key), "tenant("+tenant+","+key+")", 1)
 			for _, eventType := range labels {
@@ -114,8 +112,7 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 }
 
 // FuzzIdempotencyKeyForms looks for two accepted inputs that share a stored
-// key, across the tenant, binding and keyed forms and the client key alone, as
-// v0.5.15 stored it.
+// key, across the tenant, binding and keyed forms.
 func FuzzIdempotencyKeyForms(f *testing.F) {
 	f.Add("acme", "invoices", "order-42", "acme", "invoices", "order-42")
 	f.Add("a", "b-c", "d", "a-b", "c", "d")
@@ -137,15 +134,15 @@ func FuzzIdempotencyKeyForms(f *testing.F) {
 		if (b1 == b2) != (tenant1 == tenant2 && event1 == event2 && key1 == key2) {
 			t.Fatalf("binding forms: (%q,%q,%q)=%q vs (%q,%q,%q)=%q", tenant1, event1, key1, b1, tenant2, event2, key2, b2)
 		}
-		if t1 == b2 || t1 == key2 || b1 == key2 {
-			t.Fatalf("forms collide: tenant %q, binding %q, client key %q", t1, b2, key2)
+		if t1 == b2 {
+			t.Fatalf("forms collide: tenant %q, binding %q", t1, b2)
 		}
 		// The labels serve as a command and as a concurrency key too.
 		k1, k2 := task.KeyedIdempotencyKey(domain.Command(event1), tenant2, t1), task.KeyedIdempotencyKey(domain.Command(event2), tenant1, t2)
 		if (k1 == k2) != (event1 == event2 && tenant1 == tenant2 && key1 == key2) {
 			t.Fatalf("keyed forms: %q vs %q", k1, k2)
 		}
-		if k1 == t2 || k1 == b2 || k1 == key2 || k1 == task.KeyedIdempotencyKey(domain.Command(event2), tenant1, b2) {
+		if k1 == t2 || k1 == b2 || k1 == task.KeyedIdempotencyKey(domain.Command(event2), tenant1, b2) {
 			t.Fatalf("the keyed form %q is also another form of (%q,%q,%q)", k1, tenant2, event2, key2)
 		}
 	})

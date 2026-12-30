@@ -22,7 +22,6 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
@@ -30,7 +29,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -86,20 +85,17 @@ type pebbleRuntime struct {
 	syncs *walsync.Loop
 	// dataDir is the data directory, checked against numShards.
 	dataDir *datadir.Directory
-	// gate answers which features the cluster may use. Whatever writes a
-	// record the previous release does not know asks it (clusterversion).
-	gate *clusterversion.Gate
 	// member is this node as a member of its cluster, and peers asks the
-	// other members which versions they support.
+	// other members who they are.
 	member *clusterMember
-	peers  *peerversion.Client
+	peers  *peerreport.Client
 	// directory resolves the HTTP address of every node of the cluster. It is
 	// nil without Raft, as peers is.
 	directory *memberaddr.Directory
 	// asking is set while this node holds nothing of a cluster and does not know
 	// whether it was a member of one before. joining says that it waits to be added
 	// to a cluster, or is being added and does not hold the state of it yet. turn
-	// keeps a change of the members and a raise of the cluster version apart.
+	// keeps a change of the members and the writing of the cluster record apart.
 	asking  atomic.Pointer[membership.UndecidedError]
 	joining atomic.Bool
 	turn    *membersapp.Turn
@@ -309,7 +305,7 @@ func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.
 			return nil, err
 		}
 		dbs = append(dbs, db)
-		_, err = dir.Claim(i, db.Raw(), db.OpenMarks())
+		_, err = dir.Claim(i, db.Raw())
 		if err == nil && raft {
 			err = raftpkg.KeepRecord(db.Raw(), db.OpenMarks())
 		}
@@ -355,7 +351,7 @@ func (rt *pebbleRuntime) openRaft() error {
 		return rt.stayAlone()
 	}
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
-	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
+	rt.peers = peerreport.New(rt.directory.Of, rt.tls.dialPeers(peerreport.DialTimeout))
 	peers, err := rt.checkPeers()
 	if err != nil {
 		return err
@@ -508,9 +504,11 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slo
 // its transport.
 func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
 	groups := make([]raftpkg.Config, len(rt.dbs))
+	refused := &raftpkg.RefusedPeers{}
 	for i, shardDB := range rt.dbs {
 		raftCfg := raftSettings(rt.cfg)
 		raftCfg.Logger = rt.logger.With("shard", i)
+		raftCfg.Refused = refused
 		raftCfg.Path = shardDataPath(rt.pc, i)
 		raftCfg.HTTPAddr = rt.directory.Of
 		// Resolved by snapshotRetain; zero selects the raft package default (2).
@@ -553,6 +551,7 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
 		CommitMS:      cfg.Raft.CommitMS,
 		ApplyTimeout:  time.Duration(cfg.Raft.ApplyTimeoutSeconds) * time.Second,
+		DataFormat:    raftDataFormat,
 		// Zero or less selects the raft package default (2048).
 		TrailingLogs: uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
 	}
@@ -614,11 +613,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.CountWaitingIn(waiting)
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
-		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
 		db.ShareInFlight(inFlight)
-		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
-		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
-		db.SetCallbackOutbox(func() bool { return rt.gate.Enabled(clusterversion.CallbackOutbox) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -667,28 +662,24 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.workers = worker.NewSessions()
 	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
-	callback := rt.newResultCallback()
-	rt.startReapers(callback)
-	rt.sweepWorkerSubscriptions()
+	rt.startReapers()
 	scheduler := services.NewSchedulerService(
-		rt.taskRepo, callback, rt.loc, time.Now,
+		rt.taskRepo, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
-		services.WithCancellation(func() error { return rt.gate.Require(clusterversion.Cancellation) }),
 		services.WithCancelNotice(rt.workers.CancelTask),
-		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		services.WithClaimsUntil(rt.claims),
 	)
-	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
+	results := services.NewResultsService(rt.resultRepo, rt.logger, time.Now, rt.loc)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
-		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
-	app.Schedules = rt.startSchedules(callback)
+		declaredLimits(rt.cfg), time.Now)
+	app.Schedules = rt.startSchedules()
 	app.Callbacks = rt.startCallbacks()
-	app.Queues = rt.newQueueService()
+	app.Queues = queuesapp.NewService(rt.queueStates, rt.taskRepo, rt.logger, time.Now)
 	app.downloads, app.endDownloads = context.WithCancel(rt.bgCtx)
 	app.Backups = rt.startBackups(app.downloads, app.Audit.Announce)
 	if err := rt.applyOptions(app); err != nil {
@@ -732,54 +723,23 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 	rt.stopTracing = nil
 }
 
-func (rt *pebbleRuntime) newResultCallback() services.ResultCallbackService {
-	return services.NewResultCallbackService(
-		rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.ResultWebhookMaxAttempts,
-		rt.cfg.ResultWebhookBaseBackoffSeconds, rt.cfg.ResultWebhookMaxBackoffSeconds,
-		rt.limiter, ratelimit.Bucket(rt.cfg.RateLimit.Webhook), rt.webhook,
-	)
-}
-
-// sweepWorkerSubscriptions removes what the worker subscriptions of earlier
-// releases have stored. It waits for the cluster version of v0.9.0, because a
-// node of v0.8.0 still works with those records.
-func (rt *pebbleRuntime) sweepWorkerSubscriptions() {
-	enabled := func() bool { return rt.gate.Enabled(clusterversion.WorkerSubSweep) }
-	rt.background(pebblestore.NewWorkerSubscriptionSweep(rt.dbs[0], rt.logger, enabled).Start)
-}
-
-// newQueueService builds the service that pauses, resumes and purges queues. It
-// waits for the cluster version that introduces the record of a paused queue
-// (ADR 0020): a leader of an older release ignores the record and goes on
-// handing out the tasks.
-func (rt *pebbleRuntime) newQueueService() *queuesapp.Service {
-	available := func() error { return rt.gate.Require(clusterversion.QueueState) }
-	return queuesapp.NewService(rt.queueStates, rt.taskRepo, available, rt.logger, time.Now)
-}
-
 // reaperOptions returns what the reapers of all shards have in common.
-func (rt *pebbleRuntime) reaperOptions(callback services.ResultCallbackService) pebblestore.ReaperOptions {
+func (rt *pebbleRuntime) reaperOptions() pebblestore.ReaperOptions {
 	return pebblestore.ReaperOptions{
 		BackoffPolicy:      rt.cfg.BackoffPolicy,
 		BackoffBaseSeconds: rt.cfg.BackoffBaseSeconds,
 		BackoffMaxSeconds:  rt.cfg.BackoffMaxSeconds,
 		MaxAttemptsDefault: rt.cfg.MaxAttemptsDefault,
 		AuditRetention:     time.Duration(rt.cfg.Audit.OrDefaults().RetentionSeconds) * time.Second,
-		DLQCallback: func(ctx context.Context, task domain.Task, rec domain.ResultRecord) {
-			if callback != nil {
-				callback.Send(ctx, task, rec)
-			}
-		},
 	}
 }
 
-func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
-	opts := rt.reaperOptions(callback)
+func (rt *pebbleRuntime) startReapers() {
+	opts := rt.reaperOptions()
 	for i, shardDB := range rt.dbs {
 		shardOpts := opts
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
-		repo.SetDeadLetterCallback(opts.DLQCallback)
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader
@@ -792,12 +752,10 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 }
 
 // startSchedules wires the recurring schedule catalog on the first shard
-// and starts the runner gated on that shard's leadership (ADR 0006). Both
-// wait for the cluster version that introduces the replicated catalog, and
-// what schedules gained in v0.7.0 waits for its own.
+// and starts the runner gated on that shard's leadership (ADR 0006).
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
-func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService) *schedulesapp.Service {
+func (rt *pebbleRuntime) startSchedules() *schedulesapp.Service {
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
 	store.SetLimits(declaredLimits(rt.cfg))
 	var tasks repository.TaskRepository = rt.taskShards[0]
@@ -811,31 +769,22 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 	// create would give up every slot. It takes no declared limits for the same
 	// reason: a jitter may be longer than the delay a client can ask for.
 	creator := services.NewSchedulerService(
-		tasks, callback, rt.loc, time.Now,
+		tasks, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)
-	opts := schedulesapp.RunnerOptions{
-		Logger: rt.logger, LeaderGate: rt.firesSchedules,
-		Upgraded: func() bool { return rt.gate.Enabled(clusterversion.SchedulesV2) },
-		Reasons:  func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
-	}
+	opts := schedulesapp.RunnerOptions{Logger: rt.logger, LeaderGate: rt.firesSchedules}
 	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
-	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
-	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
+	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
 		schedulesapp.WithQueuePolicy(rt.dbs[0]),
 		schedulesapp.WithTasks(creator),
 		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
-		schedulesapp.WithUpgraded(func() error { return rt.gate.Require(clusterversion.SchedulesV2) }),
 	)
 }
 
 // firesSchedules reports whether this node is the one that fires schedules.
 func (rt *pebbleRuntime) firesSchedules() bool {
-	if !rt.gate.Enabled(clusterversion.ScheduleCatalog) {
-		return false
-	}
 	return !rt.cfg.Raft.Enabled || rt.raftNodes[0].IsLeader()
 }
 
@@ -889,12 +838,7 @@ func accessLogger(cfg *config.Config) *slog.Logger {
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
-	topics := topicsapp.NewService(
-		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
-		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
-		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
-		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
-	)
+	topics := topicsapp.NewService(rt.topicStore, time.Now)
 	rates := rt.cfg.RateLimit
 	app := &Application{
 		Config:     rt.cfg,
@@ -902,16 +846,15 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Scheduler:  scheduler,
 		Results:    results,
 		Topics:     topics,
-		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), func() bool { return rt.gate.Enabled(clusterversion.AuditTrail) }, time.Now, rt.logger),
+		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), time.Now, rt.logger),
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
 		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
-		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.subscriptionsAvailable, rt.logger, time.Now),
+		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.logger, time.Now),
 
-		WorkerNames:   func() bool { return rt.gate.Enabled(clusterversion.WorkerNames) },
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
 		CheckServing:  rt.checkServing,
@@ -922,13 +865,6 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
-}
-
-// subscriptionsAvailable returns an error while some node of the cluster may not
-// know the subscriptions of a topic (ADR 0025). Such a node would work through the
-// queue of a subscription without its policy, and delete a topic that has some.
-func (rt *pebbleRuntime) subscriptionsAvailable() error {
-	return rt.gate.Require(clusterversion.Subscriptions)
 }
 
 func (rt *pebbleRuntime) attachRaft(app *Application) {
@@ -1038,7 +974,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	app.Streams = peerversion.Streams{
+	app.Streams = peerreport.Streams{
 		Worker:   workerStream.announced(rt.cfg.WorkerStreamAdvertiseAddr),
 		Producer: producerStream.announced(rt.cfg.ProducerStreamAdvertiseAddr),
 	}
@@ -1054,7 +990,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	}
 	rt.startStorageMonitor()
 	rt.findOut()
-	rt.startRaiser()
+	rt.startRecordWriter()
 	rt.startGathering(app.gatherAfter)
 	rt.watchStanding(workerStream, producerStream)
 	rt.watchCatchUp()

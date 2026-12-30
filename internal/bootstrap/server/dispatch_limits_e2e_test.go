@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -254,53 +253,12 @@ func TestCapHoldsAfterARestart(t *testing.T) {
 	requireDelivered(t, waiting, all...)
 }
 
-// A server whose version is pinned below the limits, to be able to go back,
-// takes the policies that the previous release takes and dispatches as it did. A
-// policy with a rate has to wait. Without the pin the limits apply, also those
-// that were stored before.
-func TestLimitsWaitForTheClusterVersion(t *testing.T) {
-	dir := t.TempDir()
-	previous := int(clusterversion.DispatchLimits.Since()) - 1
-	s := startWakeupServerAt(t, dir, 1, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &previous })
-	s.limitQueue(t, limitedQueue, map[string]any{keyMaxConsumers: 1})
-	s.fill(t, limitedQueue, 4)
-	if got := s.takeAll(t, limitedQueue); len(got) != 4 {
-		t.Fatalf("took %d of 4 tasks: a limit applies at version %d", len(got), previous)
-	}
-	s.expectStats(t, limitedQueue, map[string]any{keyInFlight: 4, keyMaxInFlight: nil})
-
-	rate := limitedPolicy(map[string]any{keyMaxDispatch: 0.001})
-	refused := s.call(t, http.MethodPut, pathTopic(limitedOtherQueue), rate)
-	if message, _ := refused.body["message"].(string); refused.status != http.StatusServiceUnavailable || refused.body["error"] != "feature_unavailable" ||
-		!strings.Contains(message, "dispatch-limits") {
-		t.Fatalf("a rate at version %d: status %d, %s", previous, refused.status, refused.raw)
-	}
-	if r := s.call(t, http.MethodGet, pathTopic(limitedOtherQueue), nil); r.status != http.StatusNotFound {
-		t.Fatalf("the refused policy: status %d, %s", r.status, r.raw)
-	}
-	s.stop()
-
-	s = startWakeupServerAt(t, dir, 1)
-	s.fill(t, limitedQueue, 1)
-	if id := s.take(t, limitedQueue); id != "" {
-		t.Fatalf("took %s with four tasks in progress and a limit of 1", id)
-	}
-	s.expectStats(t, limitedQueue, map[string]any{keyInFlight: 4, keyMaxInFlight: 1})
-	if r := s.call(t, http.MethodPut, pathTopic(limitedOtherQueue), rate); r.status != http.StatusCreated {
-		t.Fatalf("a rate after the pin is gone: status %d, %s", r.status, r.raw)
-	}
-	s.fill(t, limitedOtherQueue, 2)
-	if got := s.takeAll(t, limitedOtherQueue); len(got) != 1 {
-		t.Fatalf("took %d tasks at once at a rate with a burst of 1", len(got))
-	}
-}
-
-// waitClusterVersion waits until every node is at version v or a later one.
-func (c *fwdCluster) waitClusterVersion(v clusterversion.Version) {
+// waitFormed waits until every node holds the record of the cluster.
+func (c *fwdCluster) waitFormed() {
 	c.t.Helper()
-	wait.Until(c.t, 20*time.Second, "every node to reach the cluster version", func() bool {
+	wait.Until(c.t, 20*time.Second, "every node to hold the record of the cluster", func() bool {
 		for _, n := range c.nodes {
-			if n.app.ClusterReport().Current < v {
+			if !n.app.ClusterReport().Formed {
 				return false
 			}
 		}
@@ -344,7 +302,7 @@ func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
-	c.waitClusterVersion(clusterversion.DispatchLimits.Since())
+	c.waitFormed()
 	c.limitQueue(old, limitedQueue, map[string]any{keyMaxConsumers: 3})
 	for range 8 {
 		c.create(old, fwdToken, limitedQueue)
@@ -386,33 +344,6 @@ func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
 		if id := c.take(next, limitedQueue); id != "" {
 			t.Fatalf("the new leader handed out %s over the limit", id)
 		}
-	}
-}
-
-// A cluster in which one node does not know the limits dispatches without them,
-// whichever node leads.
-func TestClusterAppliesNoCapsBeforeEveryNodeKnowsThem(t *testing.T) {
-	previous := clusterversion.DispatchLimits.Since() - 1
-	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig, raft: func(cfg *config.RaftConfig) {
-		if cfg.SelfID == topicNodeThree {
-			pin := int(previous)
-			cfg.MaxClusterVersion = &pin
-		}
-	}})
-	leader := c.waitLeaderOfAll(10 * time.Second)
-	c.waitClusterVersion(previous)
-	c.limitQueue(leader, limitedQueue, map[string]any{keyMaxConsumers: 1})
-	for range 3 {
-		c.create(leader, fwdToken, limitedQueue)
-	}
-	for i := range 3 {
-		if c.take(leader, limitedQueue) == "" {
-			t.Fatalf("claim %d found nothing: a limit applies", i+1)
-		}
-	}
-	r := c.call(leader, http.MethodGet, queuePath(limitedQueue), fwdToken, nil, nil)
-	if r.body[keyInFlight] != 3.0 || r.body[keyMaxInFlight] != nil {
-		t.Fatalf("statistics: %s", r.raw)
 	}
 }
 

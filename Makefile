@@ -77,8 +77,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet, including the tagged performance, fault-injection, upgrade, chart and browser tests.
-	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG),$(HELM_TAG),$(BROWSER_TAG) $(PKGS)
+vet: ## Run go vet, including the tagged performance, fault-injection, chart and browser tests.
+	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(HELM_TAG),$(BROWSER_TAG) $(PKGS)
 
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
@@ -283,16 +283,6 @@ SOAK_ROUND ?= 10m
 test-chaos-soak: ## Run rounds of random faults for SOAK (default 2h), each round for SOAK_ROUND on a new cluster.
 	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=0 -v ./internal/chaos/ -run '^TestChaos_Soak$$' \
 		-chaos.soak=$(SOAK) -chaos.duration=$(SOAK_ROUND) $(CHAOS_ARGS)
-
-##@ Upgrades
-
-# The upgrade scenarios run on the harness of internal/chaos and also build the
-# server of the previous release from its tag, so they have a tag of their own.
-UPGRADE_TAG := upgrade
-
-.PHONY: test-upgrade
-test-upgrade: ## Upgrade a three-node cluster from the previous release, and roll one back (docs/upgrading.md).
-	$(GO) test -tags=$(CHAOS_TAG),$(UPGRADE_TAG) -count=1 -timeout=20m -v -run '^TestUpgrade_' ./internal/chaos/ $(CHAOS_ARGS)
 
 ##@ Helm chart
 

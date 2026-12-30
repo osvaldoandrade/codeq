@@ -236,13 +236,6 @@ func (d *DB) checkTaskExpiry(task *domain.Task) error {
 	return nil
 }
 
-func taskTTLScore(task *domain.Task, fallback time.Time) uint64 {
-	if task.ExpiresAt == nil {
-		return unixSeconds(fallback)
-	}
-	return unixSeconds(wholeSecond(*task.ExpiresAt))
-}
-
 // wholeSecond rounds t up to a whole second, the unit of the retention index
 // and of the lease table. Rounding down would end things before their time.
 func wholeSecond(t time.Time) time.Time {
@@ -855,32 +848,32 @@ func stageAbsoluteIdentityKeysRemoval(b *pebbledb.Batch, identity *absoluteIdent
 // in the same batch.
 //
 // s is the result the task ends with. Only its callback keeps it, for as long as
-// it takes to deliver that. The answer says whether there is one.
-func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task, s coretask.Submission) (bool, error) {
+// it takes to deliver that.
+func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task, s coretask.Submission) error {
 	d.absoluteMu.Lock()
 	defer d.absoluteMu.Unlock()
 	task, err := d.acknowledgedAbsoluteRow(seen)
 	if err != nil {
-		return false, err
+		return err
 	}
 	b, keys := d.Batch(), d.freeKeys()
 	defer b.Close()
 	defer keys.Unlock()
 	owed, err := d.stageRetiredCallback(b, task, s)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = d.stageCompletedRetirement(b, keys, task); err != nil {
-		return false, err
+		return err
 	}
 	if err = commitAuditedWith(ctx, b, d.commitBatchRaw); err != nil {
-		return false, fmt.Errorf("retire completed absolute task: %w", err)
+		return fmt.Errorf("retire completed absolute task: %w", err)
 	}
 	d.Leases.Delete(task.ID)
 	d.noteOwed(owed)
 	d.observeAbsoluteCount()
 	metrics.AbsoluteCompletedPurged.Inc()
-	return owed != nil, nil
+	return nil
 }
 
 // acknowledgedAbsoluteRow re-reads the row under the absolute lock and
@@ -1070,8 +1063,8 @@ func (r *absoluteRetirement) stage(id string, expired bool, mark *bool, fn func(
 	return nil
 }
 
-// stageExpiredRow stages what the v0.5.12 per-row purge committed for one row
-// and sets *retired once that commits. A row that is not expired is skipped.
+// stageExpiredRow stages the purge of one row and sets *retired once that
+// commits. A row that is not expired is skipped.
 func (r *absoluteRetirement) stageExpiredRow(task *domain.Task, retired *bool) error {
 	d := r.d
 	if err := d.checkTaskExpiry(task); !errors.Is(err, domain.ErrTaskExpired) {

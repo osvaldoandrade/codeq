@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -59,7 +59,7 @@ func backUp(t *testing.T, db *pebblestore.DB) string {
 	t.Helper()
 	view := db.Raw().NewSnapshot()
 	defer func() { _ = view.Close() }()
-	m := archive.Manifest{ClusterID: "old", ClusterVersion: 1, DataFormatVersion: datadir.FormatVersion, Shards: []archive.Shard{{CapturedAt: time.Now()}}}
+	m := archive.Manifest{ClusterID: "old", DataFormatVersion: datadir.FormatVersion, Shards: []archive.Shard{{CapturedAt: time.Now()}}}
 	var backup bytes.Buffer
 	if _, err := archive.Write(&backup, m, func(_ int, w io.Writer) error { return statecopy.Write(w, view) }); err != nil {
 		t.Fatal(err)
@@ -74,8 +74,6 @@ func backUp(t *testing.T, db *pebblestore.DB) string {
 // keepForASecond removes a finished task a second after its end.
 func keepForASecond(db *pebblestore.DB) {
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
-	db.SetPolicyEnforcement(func() bool { return true })
-	db.SetFinishedIndex(func() error { return nil })
 }
 
 // A slot can fire while a backup is taken, so the archive can hold the schedule
@@ -87,7 +85,7 @@ func TestASlotAroundTheCaptureHasOneTask(t *testing.T) {
 	ctx := context.Background()
 	db, store, repo, scheduler := openStorage(t, t.TempDir(), time.Now)
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Raw().Set(pebblestore.ClusterKey(), clusterversion.State{ID: "old", Version: 1}.Encode(), nil); err != nil {
+	if err := db.Raw().Set(pebblestore.ClusterKey(), clusterid.State{ID: "old"}.Encode(), nil); err != nil {
 		t.Fatal(err)
 	}
 	putSchedule(t, store, "sync", schedule.Spec{Cron: "* * * * *", Command: string(command)}, runnerStart)
@@ -111,7 +109,7 @@ func TestASlotAroundTheCaptureHasOneTask(t *testing.T) {
 			}
 			t.Run(moment+" and the task "+meanwhile, func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "restored")
-				_, err := restore.Run(ctx, restore.Options{From: backups[moment], DataDir: dir, Versions: clusterversion.Range{Min: 1, Max: 1}, Sizes: pebblestore.Options{MemTableBytes: 1 << 20}})
+				_, err := restore.Run(ctx, restore.Options{From: backups[moment], DataDir: dir, Sizes: pebblestore.Options{MemTableBytes: 1 << 20}})
 				if err != nil {
 					t.Fatal(err)
 				}

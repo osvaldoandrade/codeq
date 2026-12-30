@@ -77,8 +77,8 @@ function ofQueue(params) {
     queue,
     state: 'dlq',
     // The finished tasks come with the last one first. The dead-letter queue itself
-    // is in the order of the IDs, and all there is before cluster version 2.
-    source: ['failed', 'dlq'],
+    // is in the order of the IDs.
+    source: 'failed',
     extra: (self) => (can('codeq:dlq:manage') ? [again(self)] : []),
     actions: (stats, self, filtered) => can('codeq:dlq:manage') && stats.dlq > 0
       && [button('Requeue all …', () => requeueAll(queue, stats.dlq, self, filtered))],

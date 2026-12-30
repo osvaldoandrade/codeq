@@ -11,10 +11,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// entryOf reads a key of the queue index back to what it was written for, and
-// reports false for any other key. The entry points into key.
-func (d *DB) entryOf(key []byte) (queuekey.Entry, bool) { return queuekey.Read(key, d.Get) }
-
 // eachEntry calls visit with every entry of the queue index in one of states, and
 // with its value. Both are valid until visit returns.
 func (d *DB) eachEntry(visit func(entry queuekey.Entry, value []byte), states ...domain.QueueState) error {
@@ -27,17 +23,16 @@ func (d *DB) eachEntry(visit func(entry queuekey.Entry, value []byte), states ..
 	var entry queuekey.Entry
 	for valid := it.First(); valid; valid = past(it, entry) {
 		var ok bool
-		if entry, ok = d.entryOf(it.Key()); ok && slices.Contains(states, entry.State) {
+		if entry, ok = queuekey.Read(it.Key()); ok && slices.Contains(states, entry.State) {
 			visit(entry, it.Value())
 		}
 	}
 	return it.Error()
 }
 
-// eachPlainCommand calls visit with the entries of a tenant whose command has no
-// slash, command by command. When visit returns false it goes on with the next
-// command.
-func (d *DB) eachPlainCommand(ctx context.Context, tenantID string, visit func(entry queuekey.Entry) bool) error {
+// eachCommand calls visit with the entries of a tenant, command by command. When
+// visit returns false it goes on with the next command.
+func (d *DB) eachCommand(ctx context.Context, tenantID string, visit func(entry queuekey.Entry) bool) error {
 	lower := []byte(pQueue)
 	it, err := d.Iter(lower, prefixUpper(lower))
 	if err != nil {
@@ -58,8 +53,7 @@ func (d *DB) eachPlainCommand(ctx context.Context, tenantID string, visit func(e
 		prefix := append(append([]byte(nil), first...), tenant...)
 		var entry queuekey.Entry
 		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = past(it, entry) {
-			// An old command can start with these two segments.
-			if entry, ok = d.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 && !visit(entry) {
+			if entry, ok = queuekey.Read(it.Key()); ok && !visit(entry) {
 				break
 			}
 		}
@@ -68,9 +62,8 @@ func (d *DB) eachPlainCommand(ctx context.Context, tenantID string, visit func(e
 	return it.Error()
 }
 
-// firstSegment returns the "codeq/q/<segment>/" a queue key starts with, as a
-// copy the caller may keep while the iterator moves. For a command without a
-// slash the segment is the command.
+// firstSegment returns the "codeq/q/<command>/" a queue key starts with, as a
+// copy the caller may keep while the iterator moves.
 func firstSegment(key []byte) ([]byte, bool) {
 	rest, ok := bytes.CutPrefix(key, []byte(pQueue))
 	end := bytes.IndexByte(rest, '/')
@@ -91,7 +84,7 @@ func (d *DB) eachQueue(visit func(entry queuekey.Entry) error) error {
 	}
 	defer it.Close()
 	for valid := it.First(); valid; {
-		entry, ok := d.entryOf(it.Key())
+		entry, ok := queuekey.Read(it.Key())
 		if ok {
 			if err := visit(entry); err != nil {
 				return err
@@ -125,9 +118,6 @@ func (d *DB) readReady(b bucketRef, from, to uint64, visit func(entry queuekey.E
 	ready := d.entriesOf(b.cmd, b.tenantID, domain.QueueStateReady)
 	last, read := uint64(0), 0
 	for valid := it.First(); valid; valid = it.Next() {
-		// Some keys here can belong to an old command with a slash. They count,
-		// and what they have in the place of the sequence is as good to go on
-		// from.
 		seq := beUint64(it.Key()[len(bucket):])
 		if read >= entriesPerRead && seq != last {
 			return seq, nil
@@ -152,9 +142,7 @@ func past(it *pebbledb.Iterator, entry queuekey.Entry) bool {
 }
 
 // queueEntries are the entries of one queue in one state. They share a
-// prefix, and entries of another queue may lie below it too: "a/b/dlq/" starts
-// the dead letters of command a and tenant b, and also every key of an old
-// command "a/b/dlq/c". So whoever walks the prefix reads each key with find.
+// prefix, and whoever walks it reads each key with find.
 type queueEntries struct {
 	db       *DB
 	command  string // as the keys spell it
@@ -173,7 +161,7 @@ func (d *DB) entriesOf(cmd domain.Command, tenantID string, state domain.QueueSt
 
 // find returns the entry at key, and false when key is no entry of q.
 func (q queueEntries) find(key []byte) (queuekey.Entry, bool) {
-	entry, ok := q.db.entryOf(key)
+	entry, ok := queuekey.Read(key)
 	return entry, ok && entry.State == q.state && string(entry.Command) == q.command && string(entry.Tenant) == q.tenantID
 }
 

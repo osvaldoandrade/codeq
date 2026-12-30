@@ -13,9 +13,10 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/codeq/internal/application/upgrade"
+	"github.com/osvaldoandrade/codeq/internal/application/clusterrecord"
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -26,15 +27,15 @@ import (
 // name their cluster.
 const peerCheckTimeout = time.Second
 
-// Tests replace these to run nodes of different builds in one process and to
-// see a raise sooner.
-var (
-	// buildVersions returns the cluster versions the build of a node supports.
-	buildVersions = clusterversion.Build
-	// raiseRetry separates two rounds of asking the members; zero selects
-	// the raiser's default.
-	raiseRetry time.Duration
-)
+// recordRetry separates two rounds of asking the members before the cluster
+// record is written; zero selects the default. Tests set it to see the record
+// sooner.
+var recordRetry time.Duration
+
+// raftDataFormat is the data format that a node says to the others on its Raft
+// connections; zero selects the one of this build. A test sets another one to
+// start a node as a build of another data format would.
+var raftDataFormat uint32
 
 // openDataDirectory refuses a data directory that was created with another
 // number of shards, before anything in it changes.
@@ -52,14 +53,12 @@ func (rt *pebbleRuntime) openDataDirectory() error {
 	return nil
 }
 
-// joinCluster reads which cluster the open stores belong to and at which
-// version it is, and refuses a build that cannot run there. It runs before
-// Raft opens. Without Raft the version rises here to what the build supports:
-// there is no other member to wait for.
+// joinCluster reads which cluster the open stores belong to. It runs before
+// Raft opens. Without Raft the record is written here: there is no other member
+// to wait for.
 func (rt *pebbleRuntime) joinCluster() error {
-	rt.logDataDirectory()
 	store := pebblestore.NewClusterStore(rt.dbs[0], nil)
-	state, _, err := store.Load()
+	state, found, err := store.Load()
 	if err != nil {
 		return err
 	}
@@ -67,31 +66,24 @@ func (rt *pebbleRuntime) joinCluster() error {
 	if err != nil {
 		return err
 	}
-	rt.gate = clusterversion.NewGate(earlyFeatures(rt.cfg)...)
-	rt.member = newClusterMember(rt.cfg, id, rt.gate, rt.dbs, rt.logger)
-	if err := rt.member.build.Check(state.Version); err != nil {
-		return fmt.Errorf("data directory %s: %w", rt.pc.Path, err)
-	}
-	if rt.cfg.Raft.Enabled {
-		shared, err := inGroup(rt.dbs[0])
-		if err != nil {
+	rt.member = newClusterMember(rt.cfg, id, rt.dbs, rt.logger)
+	if found && rt.cfg.Raft.Enabled {
+		// A directory that ran without Raft until now can hold a record its
+		// new peers have never seen. The leader replicates it.
+		if found, err = inGroup(rt.dbs[0]); err != nil {
 			return err
 		}
-		if !shared {
-			// A directory that ran without Raft until now can hold a record
-			// its new peers have never seen. The raiser replicates it.
-			state.Version = 0
-		}
 	}
-	if state.Version > 0 {
+	if found {
 		rt.member.apply(state)
 	}
 	if !rt.cfg.Raft.Enabled {
-		if err := rt.raiseAlone(store); err != nil {
+		if err := rt.recordAlone(store); err != nil {
 			return err
 		}
 	}
-	rt.member.logVersion()
+	rt.logger.Info("data directory", "path", rt.pc.Path, "numShards", rt.pc.NumShards,
+		"formatVersion", datadir.FormatVersion, "clusterId", rt.member.membership.ID())
 	return nil
 }
 
@@ -111,32 +103,19 @@ func inGroup(db *pebblestore.DB) (in bool, err error) {
 	return in, err
 }
 
-// logDataDirectory says when this start has marked a directory that an
-// earlier release wrote: the first time, and again after a rollback.
-func (rt *pebbleRuntime) logDataDirectory() {
-	if rt.dataDir.Adopted() {
-		rt.logger.Info("data directory adopted: the release that wrote it did not mark it, and it is marked now",
-			"path", rt.pc.Path, "numShards", rt.pc.NumShards, "formatVersion", datadir.FormatVersion)
-	}
-	if shards := rt.dataDir.Reopened(); len(shards) > 0 {
-		rt.logger.Info("data directory marked again: an earlier release has opened it since, or a start was interrupted",
-			"path", rt.pc.Path, "numShards", rt.pc.NumShards, "shards", shards)
-	}
-}
-
-// raiseAlone brings a node without Raft to the highest version it accepts.
-func (rt *pebbleRuntime) raiseAlone(store *pebblestore.ClusterStore) error {
-	r := rt.member.report()
-	if r.Current >= r.Accepts() {
+// recordAlone gives a node without Raft the record of its cluster.
+func (rt *pebbleRuntime) recordAlone(store *pebblestore.ClusterStore) error {
+	if rt.member.membership.Formed() {
 		return nil
 	}
-	if r.ClusterID == "" {
-		r.ClusterID = uuid.NewString()
+	id := rt.member.membership.ID()
+	if id == "" {
+		id = uuid.NewString()
 	}
-	if err := store.Raise(rt.bgCtx, r.Accepts(), r.ClusterID); err != nil {
+	if err := store.Write(rt.bgCtx, id); err != nil {
 		return err
 	}
-	rt.member.apply(clusterversion.State{ID: r.ClusterID, Version: r.Accepts()})
+	rt.member.apply(clusterid.State{ID: id})
 	return nil
 }
 
@@ -159,15 +138,11 @@ func clusterOfStores(id string, stores []*pebblestore.DB) (string, error) {
 }
 
 // clusterMember is this node as a member of its cluster: which cluster its
-// data belongs to and the version that cluster is at (ADR 0024). A node
-// without Raft is a cluster of its own.
+// data belongs to. A node without Raft is a cluster of its own.
 type clusterMember struct {
-	build clusterversion.Range
-	pin   *clusterversion.Version
 	// nodeID is raft.selfId, or empty without Raft.
 	nodeID     string
-	gate       *clusterversion.Gate
-	membership *clusterversion.Membership
+	membership *clusterid.Membership
 	stores     []*pebblestore.DB
 	logger     *slog.Logger
 	// known is what this node knows about the history of the cluster.
@@ -178,14 +153,10 @@ type clusterMember struct {
 	stopped chan error
 }
 
-func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion.Gate, stores []*pebblestore.DB, logger *slog.Logger) *clusterMember {
-	m := &clusterMember{build: buildVersions(), gate: gate, stores: stores, logger: logger, stopped: make(chan error, 1)}
-	m.membership = clusterversion.NewMembership(m.build, clusterID, m.gate)
+func newClusterMember(cfg *config.Config, clusterID string, stores []*pebblestore.DB, logger *slog.Logger) *clusterMember {
+	m := &clusterMember{stores: stores, logger: logger, stopped: make(chan error, 1)}
+	m.membership = clusterid.NewMembership(clusterID)
 	m.known.Store(&clusterHistory{})
-	if cfg.Raft.MaxClusterVersion != nil {
-		pin := clusterversion.Version(*cfg.Raft.MaxClusterVersion)
-		m.pin = &pin
-	}
 	if cfg.Raft.Enabled {
 		m.nodeID = cfg.Raft.SelfID
 	}
@@ -193,10 +164,10 @@ func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion
 }
 
 // report is what this node says about itself on GET /version.
-func (m *clusterMember) report() clusterversion.Report {
+func (m *clusterMember) report() clusterid.Report {
 	h := m.history()
-	r := clusterversion.Report{
-		Min: m.build.Min, Max: m.build.Max, Current: m.gate.Version(), Pin: m.pin,
+	r := clusterid.Report{
+		DataFormat: datadir.FormatVersion, Formed: m.membership.Formed(),
 		ClusterID: m.membership.ID(), NodeID: m.nodeID, Losses: h.Losses, Stayed: h.Stayed,
 	}
 	if m.nodeID != "" {
@@ -217,56 +188,40 @@ func (m *clusterMember) holdsNothing() bool {
 	return m.empty.Load()
 }
 
-// logVersion says at startup where the cluster is and whether this node lets
-// it go on.
-func (m *clusterMember) logVersion() {
-	r := m.report()
-	m.logger.Info("cluster version", "clusterVersion", r.Current, "minSupported", r.Min, "maxSupported", r.Max, "clusterId", r.ClusterID)
-	switch {
-	case r.Pin == nil:
-	case *r.Pin < r.Current:
-		m.logger.Warn("raft.maxClusterVersion is below the version the cluster has reached; a cluster version never goes down",
-			"maxClusterVersion", *r.Pin, "clusterVersion", r.Current)
-	case *r.Pin < r.Max:
-		m.logger.Info("raft.maxClusterVersion holds the cluster version back", "maxClusterVersion", *r.Pin, "clusterVersion", r.Current)
-	}
-}
-
-// apply takes over a cluster record that is in the store: the gate rises,
-// and the marker of every shard names the cluster. It returns the version
-// this node was at.
-func (m *clusterMember) apply(state clusterversion.State) clusterversion.Version {
-	from := m.membership.Observe(state)
+// apply takes over a cluster record that is in the store: the marker of every
+// shard names the cluster. It reports whether this node held the record of its
+// cluster before.
+func (m *clusterMember) apply(state clusterid.State) (formed bool) {
+	formed = m.membership.Observe(state)
 	for i, db := range m.stores {
 		if err := datadir.SetCluster(db.Raw(), state.ID); err != nil {
 			// The next start writes it from the record.
 			m.logger.Warn("could not write the cluster ID into the marker of a store", "shard", i, "err", err)
 		}
 	}
-	return from
+	return formed
 }
 
 // guard makes the state machine of the first shard ask this member before it
-// applies a cluster record. A node of another cluster, or with a build the
-// cluster has moved past, applies nothing more, and the server stops.
+// applies a cluster record. A node of another cluster applies nothing more, and
+// the server stops.
 func (m *clusterMember) guard() *raftpkg.KeyGuard {
 	return &raftpkg.KeyGuard{
 		Key: pebblestore.ClusterKey(),
 		Accept: func(value []byte) error {
-			state, err := clusterversion.DecodeState(value)
+			state, err := clusterid.DecodeState(value)
 			if err != nil {
 				return err
 			}
 			return m.membership.Check(state)
 		},
 		Applied: func(value []byte) {
-			state, err := clusterversion.DecodeState(value)
+			state, err := clusterid.DecodeState(value)
 			if err != nil {
 				return // Accept has decoded the same bytes
 			}
-			if from := m.apply(state); from < state.Version {
-				m.logger.Info("cluster version raised", "from", from, "to", state.Version,
-					"enabled", featureNames(clusterversion.Between(from, state.Version)), "clusterId", state.ID)
+			if formed := m.apply(state); !formed {
+				m.logger.Info("the cluster has its record", "clusterId", state.ID)
 			}
 		},
 		Refused: m.stop,
@@ -282,35 +237,18 @@ func (m *clusterMember) stop(reason error) {
 	}
 }
 
-func featureNames(features []clusterversion.Feature) []string {
-	names := make([]string, len(features))
-	for i, f := range features {
-		names[i] = f.Name()
-	}
-	return names
-}
-
-// earlyFeatures returns the features that do not wait for the cluster version on
-// this node: without Raft both catalogs, which such a node has always had.
-func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
-	if cfg.Raft.Enabled {
-		return nil
-	}
-	return []clusterversion.Feature{clusterversion.TopicCatalog, clusterversion.ScheduleCatalog}
-}
-
 // askPeers asks the other nodes who they are. The answers have the ID of the node
 // that was asked, or its URL when raft.join names it. silent has the reason for each
 // one that does not answer in time: when a whole cluster starts, nobody does yet.
-func (rt *pebbleRuntime) askPeers() (reports map[string]clusterversion.Report, silent map[string]error) {
+func (rt *pebbleRuntime) askPeers() (reports map[string]clusterid.Report, silent map[string]error) {
 	ctx, cancel := context.WithTimeout(rt.bgCtx, peerCheckTimeout)
 	defer cancel()
 	var (
 		mu    sync.Mutex
 		asked sync.WaitGroup
 	)
-	reports, silent = map[string]clusterversion.Report{}, map[string]error{}
-	ask := func(peer string, question func() (clusterversion.Report, error)) {
+	reports, silent = map[string]clusterid.Report{}, map[string]error{}
+	ask := func(peer string, question func() (clusterid.Report, error)) {
 		asked.Go(func() {
 			report, err := question()
 			mu.Lock()
@@ -324,11 +262,11 @@ func (rt *pebbleRuntime) askPeers() (reports map[string]clusterversion.Report, s
 	}
 	for id := range rt.directory.All() {
 		if id != rt.cfg.Raft.SelfID {
-			ask(id, func() (clusterversion.Report, error) { return rt.peers.Report(ctx, id) })
+			ask(id, func() (clusterid.Report, error) { return rt.peers.Report(ctx, id) })
 		}
 	}
 	for _, addr := range rt.cfg.Raft.Join {
-		ask(addr, func() (clusterversion.Report, error) { return rt.peers.At(ctx, addr) })
+		ask(addr, func() (clusterid.Report, error) { return rt.peers.At(ctx, addr) })
 	}
 	asked.Wait()
 	return reports, silent
@@ -337,7 +275,7 @@ func (rt *pebbleRuntime) askPeers() (reports map[string]clusterversion.Report, s
 // checkPeers asks the peers which cluster they belong to, before Raft can
 // mix this node's log with theirs. A node that has no cluster yet asks only
 // the members it is to join.
-func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterversion.Report, err error) {
+func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterid.Report, err error) {
 	switch own := rt.member.membership.ID(); {
 	case own != "":
 		peers, _ = rt.askPeers()
@@ -350,12 +288,23 @@ func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterversion.Report, e
 	}
 }
 
+// checkFormats keeps a node that holds nothing of a cluster from becoming a
+// member next to a node whose build reads and writes another data format.
+func checkFormats(peers map[string]clusterid.Report) error {
+	for _, peer := range slices.Sorted(maps.Keys(peers)) {
+		if theirs := peers[peer].DataFormat; theirs != datadir.FormatVersion && !peers[peer].WithoutRaft() {
+			return fmt.Errorf("this node cannot be in a cluster with %s: %w", peer, &membership.FormatError{Theirs: theirs, Ours: datadir.FormatVersion})
+		}
+	}
+	return nil
+}
+
 // checkCluster refuses to start when a peer names another cluster and none
 // names this node's.
-func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterversion.Report) error {
+func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterid.Report) error {
 	var (
 		same    bool
-		foreign []*clusterversion.ForeignClusterError
+		foreign []*clusterid.ForeignClusterError
 	)
 	for _, peer := range slices.Sorted(maps.Keys(peers)) {
 		switch id := peers[peer].ClusterID; id {
@@ -363,7 +312,7 @@ func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterversio
 		case own:
 			same = true
 		default:
-			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: id, Peer: peer})
+			foreign = append(foreign, &clusterid.ForeignClusterError{Own: own, Other: id, Peer: peer})
 		}
 	}
 	if len(foreign) == 0 {
@@ -376,13 +325,14 @@ func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterversio
 	return foreign[0]
 }
 
-// raftCluster is the cluster as the raiser sees it. The group of the first
-// shard holds the record, and the members of every group have to agree.
+// raftCluster is the cluster as the writer of its record sees it. The group of
+// the first shard holds the record, and the members of every group have to
+// answer.
 type raftCluster struct {
 	groups []*raftpkg.DB
 }
 
-// IsLeader reports whether this node may raise the version.
+// IsLeader reports whether this node may write the record.
 func (c raftCluster) IsLeader() bool { return c.groups[0].IsLeader() }
 
 // Peers returns the other members of all groups, voters or not.
@@ -403,18 +353,18 @@ func (c raftCluster) Peers() ([]string, error) {
 	return peers, nil
 }
 
-// startRaiser raises the cluster version in the background while this node
-// leads the first shard. A node without Raft has raised it at startup.
-func (rt *pebbleRuntime) startRaiser() {
+// startRecordWriter writes the cluster record in the background while this
+// node leads the first shard. A node without Raft has written it at startup.
+func (rt *pebbleRuntime) startRecordWriter() {
 	if !rt.cfg.Raft.Enabled {
 		return
 	}
 	store := pebblestore.NewClusterStore(rt.dbs[0], rt.raftNodes[0].SetGuarded)
-	raiser := upgrade.NewRaiser(rt.member.report, raftCluster{groups: rt.raftNodes}, rt.peers, store,
-		upgrade.Options{Retry: raiseRetry, Turn: rt.turn, Logger: rt.logger})
+	writer := clusterrecord.NewWriter(rt.member.report, raftCluster{groups: rt.raftNodes}, rt.peers, store,
+		clusterrecord.Options{Retry: recordRetry, Turn: rt.turn, Logger: rt.logger})
 	rt.background(func(ctx context.Context) (wait func()) {
 		var rounds sync.WaitGroup
-		rounds.Go(func() { raiser.Run(ctx) })
+		rounds.Go(func() { writer.Run(ctx) })
 		return rounds.Wait
 	})
 }

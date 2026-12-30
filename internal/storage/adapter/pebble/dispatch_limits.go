@@ -29,22 +29,11 @@ func (l dispatchLimits) restrict() bool {
 	return l.maxInFlight > 0 || l.tenantMaxInFlight > 0 || l.rate > 0
 }
 
-// SetDispatchLimits installs the switch of the dispatch limits. While enabled
-// returns false every queue is dispatched as v0.6.0 did, without a limit: a
-// cluster in the middle of an upgrade has nodes that do not know the limits,
-// and which of them leads must not decide what is delivered. Without a switch
-// the limits apply. Like AttachReplicator it must run before the store has a
-// repository.
-func (d *DB) SetDispatchLimits(enabled func() bool) { d.dispatchLimitsOn = enabled }
-
 // limitsOf returns the limits of the queue that a command of a tenant names.
 // The queue is the same however the command is spelled, so its topic is looked
 // up under the one spelling a topic can have.
 func (d *DB) limitsOf(ctx context.Context, cmd domain.Command, tenantID string) (dispatchLimits, error) {
 	lim := dispatchLimits{queue: refOf(cmd, tenantID)}
-	if d.dispatchLimitsOn != nil && !d.dispatchLimitsOn() {
-		return lim, nil
-	}
 	policy, err := d.policyFor(ctx, lim.queue.cmd, tenantID)
 	if err != nil {
 		return dispatchLimits{}, err

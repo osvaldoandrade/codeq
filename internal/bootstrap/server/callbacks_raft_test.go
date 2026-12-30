@@ -10,7 +10,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/chaos"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -38,7 +37,7 @@ func startCallbackCluster(t *testing.T, shards, attempts int) *callbackCluster {
 	})
 	// A node that stops waits for the answers of the others.
 	t.Cleanup(c.links.heal)
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	return c
 }
 

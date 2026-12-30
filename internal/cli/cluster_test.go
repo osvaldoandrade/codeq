@@ -14,7 +14,7 @@ const (
 	doneNode4  = `{"id":"node-4","groups":2,"changed":true}`
 	notReady   = `{"error":"member_not_ready","message":"node-4 has entry 10 and the leader has 20"}`
 	noLeader   = `{"error":"leader_unavailable","message":"group 1 has no leader now"}`
-	upgrading  = `{"error":"feature_unavailable","message":"needs cluster version 3"}`
+	noID       = `{"error":"feature_unavailable","message":"the cluster has no ID yet"}`
 	refusedNow = `{"error":"member_refused","message":"node-4 cannot join"}`
 )
 
@@ -145,7 +145,7 @@ func TestWhatAChangeDoesNotWaitFor(t *testing.T) {
 	}{
 		"nobody listens":         {"nobody", 2, "connection refused"}, // it can be about to start
 		"it is refused":          {"409 " + refusedNow, 1, "member_refused: node-4 cannot join"},
-		"the cluster upgrades":   {"503 " + upgrading, 1, "feature_unavailable: needs cluster version 3"},
+		"the cluster has no ID":  {"503 " + noID, 1, "feature_unavailable: the cluster has no ID yet"},
 		"something else answers": {"403 <html>", 1, "403 Forbidden"},
 	} {
 		for _, line := range clusterChanges {

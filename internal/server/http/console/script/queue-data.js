@@ -37,16 +37,10 @@ export async function nextTask(name, signal) {
   return tasks[0];
 }
 
-// lastFailure asks for the task of a queue that failed last. A cluster that keeps
-// no list of finished tasks yet has none.
+// lastFailure asks for the task of a queue that failed last.
 export async function lastFailure(name, signal) {
-  try {
-    const { tasks } = await call('GET', ['admin', 'queues', name, 'tasks'], { signal, query: { state: 'failed', limit: 1 } });
-    return tasks[0];
-  } catch (error) {
-    if (error.code === 'feature_unavailable') return undefined;
-    throw error;
-  }
+  const { tasks } = await call('GET', ['admin', 'queues', name, 'tasks'], { signal, query: { state: 'failed', limit: 1 } });
+  return tasks[0];
 }
 
 // What a topic can have for a name, and a subscription as well.

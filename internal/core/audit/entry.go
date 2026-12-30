@@ -25,8 +25,7 @@ type Subject struct {
 // that no administrator made.
 type Entry struct {
 	now func() time.Time
-	// kept says that the trail takes records. A cluster that still runs an
-	// older release does not (ADR 0024).
+	// kept says that the trail takes records. One without a store does not.
 	kept bool
 
 	mu     sync.Mutex

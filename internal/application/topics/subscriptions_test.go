@@ -88,15 +88,13 @@ func (q *waitingTasks) PurgeQueue(_ context.Context, cmd domain.Command, tenantI
 	return &domain.QueuePurge{Purged: n, Remaining: q.tasks[state] > 0}, nil
 }
 
-func available() error { return nil }
-
 // newSubscriptions returns the service over a stored subscription and tasks,
 // and what the service writes to the log.
 func newSubscriptions(t *testing.T, tasks map[domain.QueueState]int) (*Subscriptions, *subscriptionStore, *waitingTasks, *strings.Builder) {
 	t.Helper()
 	log := &strings.Builder{}
 	store, queues := &subscriptionStore{}, &waitingTasks{t: t, tasks: tasks}
-	service := NewSubscriptions(store, queues, available, slog.New(slog.NewTextHandler(log, nil)), time.Now)
+	service := NewSubscriptions(store, queues, slog.New(slog.NewTextHandler(log, nil)), time.Now)
 	if _, created, err := service.Upsert(t.Context(), "payments", "events", "billing", subscriptionPolicy(), nil); err != nil || !created {
 		t.Fatalf("create the subscription: created=%v, %v", created, err)
 	}
@@ -111,7 +109,7 @@ func TestSubscriptionUseCases(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	store := &subscriptionStore{}
-	service := NewSubscriptions(store, nil, available, nil, func() time.Time { return now })
+	service := NewSubscriptions(store, nil, nil, func() time.Time { return now })
 	filter := &queuetopic.Filter{Metadata: map[string]string{"region": "eu"}}
 
 	stored, created, err := service.Upsert(t.Context(), "payments", "events", "billing", subscriptionPolicy(), filter)
@@ -151,27 +149,6 @@ func TestSubscriptionUseCases(t *testing.T) {
 	}
 	if store.calls != calls {
 		t.Errorf("the store was asked about a bad name or for a bad page")
-	}
-}
-
-func TestSubscriptionsWaitForTheCluster(t *testing.T) {
-	t.Parallel()
-	waiting := errors.New("the cluster is being upgraded")
-	store := &subscriptionStore{}
-	service := NewSubscriptions(store, nil, func() error { return waiting }, nil, time.Now)
-	_, _, put := service.Upsert(t.Context(), "payments", "events", "billing", subscriptionPolicy(), nil)
-	_, get := service.Get(t.Context(), "payments", "events", "billing")
-	_, list := service.List(t.Context(), "payments", "events", 0, "")
-	for name, err := range map[string]error{
-		"Available": service.Available(), "Upsert": put, "Get": get, "List": list,
-		"Delete": service.Delete(t.Context(), "payments", "events", "billing", "ops", true),
-	} {
-		if !errors.Is(err, waiting) {
-			t.Errorf("%s = %v", name, err)
-		}
-	}
-	if store.calls != 0 {
-		t.Error("the store was asked before the cluster is ready")
 	}
 }
 

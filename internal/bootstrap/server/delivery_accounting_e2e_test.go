@@ -409,8 +409,8 @@ func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
 // a removed task any more (#744). That the stored result goes as well shows only
 // in the store: TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks.
 //
-// The tasks finished under a release before v0.7.0. The rules of the ones that
-// finish now are in TestTopicPolicyIsEnforcedE2E.
+// The tasks finished a year ago. How long a queue keeps the ones that finish
+// now is in TestTopicPolicyIsEnforcedE2E.
 func TestRetentionForgetsDeadLetters(t *testing.T) {
 	const failing, completing = "old-failure", "old-success"
 	var failed, completed string

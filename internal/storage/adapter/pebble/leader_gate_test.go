@@ -238,8 +238,8 @@ func serveVoter(db *DB) *voter {
 		schedules: NewScheduleStore(db),
 		topics:    NewTopicStore(db),
 	}
-	v.scheduler = services.NewSchedulerService(v.tasks, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
-	v.submit = services.NewResultsService(v.results, nil, slog.New(slog.DiscardHandler), time.Now, time.UTC)
+	v.scheduler = services.NewSchedulerService(v.tasks, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
+	v.submit = services.NewResultsService(v.results, slog.New(slog.DiscardHandler), time.Now, time.UTC)
 	return v
 }
 
@@ -598,13 +598,13 @@ func cancelCases() []gateCase {
 	claimed := func(r *gateRun) { r.before.claim(r.t, gateWorker) }
 	return []gateCase{
 		{name: "cancel of a task that was created", acked: created, act: func(r *gateRun) {
-			if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+			if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusCancelled {
 				r.t.Fatalf("cancel: %+v err=%v", got, err)
 			}
 			r.expectCancelled()
 		}},
 		{name: "cancel of a task that was handed out", first: created, acked: claimed, act: func(r *gateRun) {
-			if got, err := r.after.cancel("t1"); err != nil || got.Ended {
+			if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusInProgress {
 				r.t.Fatalf("cancel: %+v err=%v", got, err)
 			}
 			if got := r.after.task(r.t, "t1"); got.Status != domain.StatusInProgress || got.WorkerID != gateWorker || got.CancelRequestedAt == nil {
@@ -619,7 +619,7 @@ func cancelCases() []gateCase {
 				r.must(err)
 			},
 			act: func(r *gateRun) {
-				if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+				if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusCancelled {
 					r.t.Fatalf("cancel: %+v err=%v", got, err)
 				}
 				r.expectCancelled()
@@ -721,7 +721,7 @@ func adminCases() []gateCase {
 		r.must(err)
 	}
 	reused := func(r *gateRun) {
-		if n, err := r.before.tasks.CleanupExpired(ctx, 100, inTwoDays); err != nil || n != 1 {
+		if n, err := r.before.tasks.CleanupFinished(ctx, gateTenant, 100, inTwoDays); err != nil || n != 1 {
 			r.t.Fatalf("cleanup before the election: %d, %v", n, err)
 		}
 		r.before.create(r.t, "t1")
@@ -769,9 +769,6 @@ func adminCases() []gateCase {
 				}
 			},
 		},
-		{name: "retention sweep", first: finished, acked: reused, act: sweep(func(tasks *TaskRepository) (int, error) {
-			return tasks.CleanupExpired(ctx, 100, inTwoDays)
-		})},
 		{name: "cleanup of a tenant's finished tasks", first: finished, acked: reused, act: sweep(func(tasks *TaskRepository) (int, error) {
 			return tasks.CleanupFinished(ctx, gateTenant, 100, inTwoDays)
 		})},

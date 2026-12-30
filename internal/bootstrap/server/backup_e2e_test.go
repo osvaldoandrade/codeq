@@ -14,7 +14,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
@@ -181,7 +180,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 	parallelCluster(t)
 	const shards = 2
 	c, _, _ := newLedCluster(t, shards)
-	id := c.waitVersion(clusterversion.Build().Max)
+	id := c.waitFormed()
 	l := startProducers(t, c.nodes...)
 	for _, n := range c.nodes {
 		start := time.Now()
@@ -195,7 +194,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 			t.Fatalf("a backup through %s: %d %.500s", n.id, resp.status, body)
 		}
 		got := readArchive(t, resp.body)
-		if got.ClusterID != id || got.ClusterVersion != clusterversion.Build().Max || got.DataFormatVersion != datadir.FormatVersion ||
+		if got.ClusterID != id || got.DataFormatVersion != datadir.FormatVersion ||
 			got.NumShards != shards || len(got.keys) != shards || got.CreatedBy.Version == "" {
 			t.Fatalf("manifest %+v with %d streams", got.Manifest, len(got.keys))
 		}
@@ -217,7 +216,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 func TestBackupOfANodeWithoutRaft(t *testing.T) {
 	c := newVersionCluster(t)
 	n := c.nodes[0]
-	c.start(n, current, func(cfg *config.Config) {
+	c.start(n, func(cfg *config.Config) {
 		operated(3)(cfg)
 		cfg.Raft = config.RaftConfig{}
 	})
@@ -423,38 +422,6 @@ func TestANodeThatStopsEndsTheBackup(t *testing.T) {
 		})
 	}
 	refusedBackup(t, leader, domain.ErrLeaderUnavailable)
-}
-
-// While a cluster is held at the version of the release before, the leader of that
-// release would not know the request. So nobody passes it on, and the answer names
-// the leader, which takes the backup. The state in it is of that version, and stays so
-// where it is restored under the same setting.
-func TestABackupBeforeTheVersionRises(t *testing.T) {
-	parallelCluster(t)
-	below := clusterversion.ClusterBackup.Since() - 1
-	c := newMemberClusterAt(t, below, 1, pinAt(int(below)))
-	task, leader := c.createTask(), c.leaderOf(0, c.nodes...)
-	for _, n := range c.nodes {
-		if n == leader {
-			continue
-		}
-		if body := refusedBackup(t, n, domain.ErrLeaderUnavailable); !strings.Contains(fmt.Sprint(body["message"]), leader.id+" leads every shard: ask that node") {
-			t.Errorf("%s does not say whom to ask: %v", n.id, body)
-		}
-	}
-	backup := saveBackup(t, leader)
-	for _, n := range c.nodes {
-		n.stop()
-	}
-
-	restored, done := newRestoredCluster(t, 1, backup, pinAt(int(below)))
-	first := restored.nodes[0]
-	if at := first.app.ClusterReport().Current; done.Backup.ClusterVersion != below || at != below {
-		t.Errorf("the backup is of cluster version %d and the restored cluster at %d, want %d", done.Backup.ClusterVersion, at, below)
-	}
-	if status, answer := restored.operate(first, http.MethodGet, pathTasks+"/"+task, nil, nil); status != http.StatusOK {
-		t.Errorf("the task from before the backup: %d %s", status, answer)
-	}
 }
 
 func TestABackupNeedsOneLeader(t *testing.T) {

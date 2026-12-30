@@ -63,9 +63,6 @@ func (s *Server) cancelAck(ctx context.Context, sess *streamSession, req *produc
 }
 
 func (s *Server) cancel(ctx context.Context, sess *streamSession, req *producerv1.CancelTask) (*domain.Task, error) {
-	if err := s.Scheduler.CancellationAvailable(); err != nil {
-		return nil, err
-	}
 	if refusal := s.RateLimits.Take(ctx, ratelimit.CancelTask, sess.tenantID); refusal != nil {
 		return nil, refusal.Err()
 	}

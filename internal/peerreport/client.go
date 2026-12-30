@@ -1,8 +1,7 @@
-// Package peerversion asks the other nodes of a Raft cluster which cluster
-// versions they support (ADR 0024), where they take gRPC streams, and whether
-// they are ready. A node answers on GET /version and GET /readyz, at its HTTP
-// address.
-package peerversion
+// Package peerreport asks the other nodes of a Raft cluster who they are, where
+// they take gRPC streams, and whether they are ready. A node answers on GET
+// /version and GET /readyz, at its HTTP address.
+package peerreport
 
 import (
 	"cmp"
@@ -17,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 const (
@@ -86,28 +85,25 @@ func (s Streams) at(httpAddr string) Streams {
 
 // answer is what this package reads of GET /version.
 type answer struct {
-	clusterversion.Report
+	clusterid.Report
 	Streams
 }
 
 // Report asks one member.
-func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report, error) {
+func (c *Client) Report(ctx context.Context, node string) (clusterid.Report, error) {
 	got, err := c.ask(ctx, node)
 	return got.Report, err
 }
 
 // Streams asks one member where it takes streams. Each address it returns has a host
-// and a port. A release before v0.9.0 does not say: that is the zero Streams, not an
-// error.
+// and a port.
 func (c *Client) Streams(ctx context.Context, node string) (Streams, error) {
 	got, err := c.ask(ctx, node)
 	return got.at(c.address(node)), err
 }
 
-// At asks whichever node answers at an HTTP base URL. A release that serves no
-// /version, or one whose answer has no cluster versions, supports version 0
-// and nothing above it: that is the zero Report, not an error.
-func (c *Client) At(ctx context.Context, addr string) (clusterversion.Report, error) {
+// At asks whichever node answers at an HTTP base URL.
+func (c *Client) At(ctx context.Context, addr string) (clusterid.Report, error) {
 	got, err := c.get(ctx, versionURL(addr))
 	return got.Report, err
 }
@@ -144,8 +140,6 @@ func (c *Client) get(ctx context.Context, target string) (answer, error) {
 	switch {
 	case err != nil:
 		return answer{}, fmt.Errorf("read its version: %w", err)
-	case resp.StatusCode == http.StatusNotFound:
-		return answer{}, nil
 	case resp.StatusCode != http.StatusOK:
 		return answer{}, &StatusError{URL: target, Status: resp.StatusCode}
 	}
@@ -158,7 +152,7 @@ func (c *Client) get(ctx context.Context, target string) (answer, error) {
 
 // Ready asks a member whether it takes requests now, and returns why not. It does not
 // while it shuts down, has no store or misses the leader of a shard, and it does not
-// answer when it is gone. v0.7.0 has the route too.
+// answer when it is gone.
 func (c *Client) Ready(ctx context.Context, node string) error {
 	addr := c.address(node)
 	if addr == "" {
@@ -183,7 +177,7 @@ func (c *Client) Ready(ctx context.Context, node string) error {
 }
 
 // NoAddressError reports a member that has no record and that
-// raft.peerHTTPAddrs does not name. Nobody can tell which build it runs.
+// raft.peerHTTPAddrs does not name. Nobody can ask it.
 type NoAddressError struct {
 	Node string
 }
@@ -192,8 +186,7 @@ func (e *NoAddressError) Error() string {
 	return "raft.peerHTTPAddrs has no address for " + e.Node
 }
 
-// StatusError reports an answer that is neither a version nor the 404 of a
-// release that serves none.
+// StatusError reports an answer with another status than 200.
 type StatusError struct {
 	URL    string
 	Status int

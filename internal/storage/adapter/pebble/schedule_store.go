@@ -300,10 +300,9 @@ func (s *ScheduleStore) scan(prefix []byte, wanted func(record []byte) bool) ([]
 }
 
 // mayBeDue looks up the next slot in a stored schedule. It is false when that
-// slot has yet to come, or when there is none, as for a paused schedule. Such a
-// record has no field for it, or the zero time if a release before v0.8.0 wrote
-// it. A record it cannot read is for the decoder, which says what is wrong with
-// it.
+// slot has yet to come, or when there is none, as for a paused schedule: such a
+// record has no field for it. A record it cannot read is for the decoder, which
+// says what is wrong with it.
 func mayBeDue(record []byte, now time.Time) bool {
 	node, err := sonic.Get(record, "nextRunAt")
 	if errors.Is(err, ast.ErrNotExist) {
@@ -317,7 +316,7 @@ func mayBeDue(record []byte, now time.Time) bool {
 		return true
 	}
 	next, err := time.Parse(time.RFC3339, text)
-	return err != nil || !next.IsZero() && !next.After(now)
+	return err != nil || !next.After(now)
 }
 
 func decodeSchedule(payload []byte) (schedule.Schedule, error) {

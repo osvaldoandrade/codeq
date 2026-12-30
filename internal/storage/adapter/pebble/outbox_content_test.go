@@ -63,7 +63,7 @@ func TestAnAttemptAfterTheDeadlineHasNoContent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, end := range []change{completeIt, batchIt, failIt, cancelIt} {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		owed := endBeforeDeadline(t, f, end)
 		whole := readEvent(t, owed.Body)
 		if whole.ContentExpired || whole.Task.Metadata["note"] != endingNote || whole.Error == "" && whole.Result == nil {
@@ -99,7 +99,7 @@ func TestAnAttemptAfterTheDeadlineHasNoContent(t *testing.T) {
 func TestTheSweepRemovesTheContent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newEndingFixture(t, true)
+	f := newEndingFixture(t)
 	early := endBeforeDeadline(t, f, completeIt)
 	given := endBeforeDeadline(t, f, failIt)
 	if _, kept, err := f.outbox.GiveUp(ctx, given.Delivery, given.Delivery); err != nil || !kept {
@@ -141,7 +141,7 @@ func TestTheSweepRemovesTheContent(t *testing.T) {
 func TestARedeliveryKeepsToTheDeadline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newEndingFixture(t, true)
+	f := newEndingFixture(t)
 	owed := endBeforeDeadline(t, f, failIt)
 	if _, kept, err := f.outbox.GiveUp(ctx, owed.Delivery, owed.Delivery); err != nil || !kept {
 		t.Fatalf("give up: %v, %v", kept, err)
@@ -182,7 +182,7 @@ func TestContentKeepsToTheTopic(t *testing.T) {
 		"no topic any more":     {func(time.Time) (queuetopic.Policy, error) { return queuetopic.Policy{}, &queuetopic.NotFoundError{} }, true, nil},
 		"nobody knows":          {func(time.Time) (queuetopic.Policy, error) { return queuetopic.Policy{}, broken }, true, broken},
 	} {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		owed := endBeforeDeadline(t, f, completeIt)
 		f.skew += 2 * time.Minute
 		f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {

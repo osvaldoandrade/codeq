@@ -221,54 +221,6 @@ func TestRunIsRecordedAfterTheClientLeft(t *testing.T) {
 	}
 }
 
-// TestNothingNewIsStoredBeforeTheUpgrade: while a node of v0.6 may lead, a
-// schedule may only use what that release knows, and a manual run is not
-// offered. Everything v0.6 accepts is accepted all along.
-func TestNothingNewIsStoredBeforeTheUpgrade(t *testing.T) {
-	ctx := context.Background()
-	upgrading := errors.New("one node still runs v0.6")
-	store, tasks := &upserts{}, &creates{}
-	svc := NewService(store, ParseCron, time.Now, WithTasks(tasks), WithUpgraded(func() error { return upgrading }))
-	put := func(name string, change func(*schedule.Spec)) error {
-		spec := schedule.Spec{Cron: "0 0 * * 0", Command: "SYNC"}
-		change(&spec)
-		_, _, err := svc.Upsert(ctx, "acme", name, spec)
-		return err
-	}
-	newer := map[string]func() error{
-		"jitterSeconds": func() error { return put("a", func(s *schedule.Spec) { s.JitterSeconds = 1 }) },
-		"catchUp":       func() error { return put("a", func(s *schedule.Spec) { s.CatchUp = &schedule.CatchUp{Policy: "one"} }) },
-		"overlap":       func() error { return put("a", func(s *schedule.Spec) { s.Overlap = "allow" }) },
-		"63 characters": func() error { return put(strings.Repeat("a", 64), func(*schedule.Spec) {}) },
-		"week 7":        func() error { return put("a", func(s *schedule.Spec) { s.Cron = "0 0 * * 1,7" }) },
-		"a manual run":  func() error { _, err := svc.Run(ctx, "acme", "a", anyCommand); return err },
-		"manual run":    svc.RunAvailable, // the same answer without a run
-	}
-	for part, call := range newer {
-		if err := call(); !errors.Is(err, domain.ErrFeatureUnavailable) || !strings.Contains(err.Error(), part+" is not available yet: one node still runs v0.6") {
-			t.Errorf("%s before the upgrade: %v, want feature_unavailable with the part and the reason", part, err)
-		}
-	}
-	if store.stored != 0 || len(tasks.calls) != 0 {
-		t.Fatalf("stored %d schedules and created %d tasks before the upgrade", store.stored, len(tasks.calls))
-	}
-	// What v0.6 knows, and a mistake, get the answer they always got.
-	if err := put(strings.Repeat("a", 63), func(s *schedule.Spec) { s.Priority, s.Paused = 3, true }); err != nil || store.stored != 1 {
-		t.Errorf("a schedule of v0.6: %v", err)
-	}
-	var invalid *schedule.ValidationError
-	if err := put("a", func(s *schedule.Spec) { s.JitterSeconds = -1 }); !errors.As(err, &invalid) {
-		t.Errorf("an invalid jitter before the upgrade: %v, want a validation error", err)
-	}
-
-	upgrading = nil
-	for part, call := range newer {
-		if err := call(); err != nil {
-			t.Errorf("%s after the upgrade: %v", part, err)
-		}
-	}
-}
-
 // Whether a rule fires too often is a property of the rule: the answer is the
 // same at every time of the day and of the year.
 func TestUpsertHoldsTheMinimumInterval(t *testing.T) {

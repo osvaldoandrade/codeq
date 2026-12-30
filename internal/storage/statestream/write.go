@@ -14,9 +14,8 @@
 //	    [4] vlen     uint32 BE
 //	    [vlen] value raw bytes
 //
-// Every release so far writes this version, so members of different releases
-// read each other's snapshots, and a backup can be read by a later release. A
-// change raises the version, and then no earlier release reads the stream.
+// A build writes this version and reads no other (VersionError). A change of
+// the form raises the version.
 //
 // This package knows no store, so a program that only checks a backup does not
 // carry one. Package statecopy moves a state between a store and a stream.

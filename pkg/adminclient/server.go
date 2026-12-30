@@ -5,20 +5,19 @@ import (
 	"net/http"
 )
 
-// ServerVersion is the build of a node and the cluster version it is at.
+// ServerVersion is the build of a node and the cluster it belongs to.
 type ServerVersion struct {
 	Version   string `json:"version"`
 	Commit    string `json:"commit"`
 	BuiltAt   string `json:"builtAt"`
 	GoVersion string `json:"goVersion"`
-	// MinClusterVersion and MaxClusterVersion are what the build can run at, and
-	// ClusterVersion is what it runs at.
-	MinClusterVersion int `json:"minClusterVersion"`
-	MaxClusterVersion int `json:"maxClusterVersion"`
-	ClusterVersion    int `json:"clusterVersion"`
-	// PinnedClusterVersion is raft.maxClusterVersion, when the node sets it.
-	PinnedClusterVersion *int   `json:"pinnedClusterVersion,omitempty"`
-	ClusterID            string `json:"clusterId,omitempty"`
+	// DataFormatVersion is the format of the data that the build reads and writes.
+	// The nodes of a cluster have the same.
+	DataFormatVersion int `json:"dataFormatVersion"`
+	// Formed is true once the cluster of the node has its record, which gives it
+	// its ID: the leader has heard from every member.
+	Formed    bool   `json:"formed,omitempty"`
+	ClusterID string `json:"clusterId,omitempty"`
 	// NodeID is the raft.selfId of the node.
 	NodeID string `json:"nodeId,omitempty"`
 	// Empty is true while the node holds nothing of its cluster: it is there for the

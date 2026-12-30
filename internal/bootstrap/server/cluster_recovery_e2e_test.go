@@ -71,7 +71,7 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	one.stop()
 	beginRecovery(t, one, settings, two.id, three.id)
 	two.handler.Store(isBack)
-	c.start(one, current, c.configured(one, nil))
+	c.start(one, c.configured(one, nil))
 	two.handler.Store(http.HandlerFunc(nil))
 	c.expectMembers(one, one)
 	if overview := c.members(one); overview.Recovery != nil {
@@ -104,8 +104,8 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	one.stop()
 	two.stop()
 	behind := []shardCopy{copyShard(t, one, 1), copyShard(t, two, 0)}
-	c.start(one, current, c.configured(one, nil))
-	c.start(two, current, c.configured(two, nil))
+	c.start(one, c.configured(one, nil))
+	c.start(two, c.configured(two, nil))
 	var tasks []string
 	for range 20 { // enough for some in each group
 		tasks = append(tasks, c.createTask())
@@ -120,7 +120,7 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	}
 	left := []*versionNode{one, two}
 	for _, n := range left {
-		c.start(n, current, c.configured(n, nil))
+		c.start(n, c.configured(n, nil))
 	}
 	for group, ahead := range left {
 		if at, other := ahead.groups()[group].Progress(), left[1-group].groups()[group].Progress(); at.LastIndex <= other.LastIndex {
@@ -136,7 +136,7 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 			}
 		}
 	}
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 	var (
 		awaiting *membership.AwaitingError
 		outdated *membership.OutdatedError
@@ -156,7 +156,7 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	if one.leads() || two.leads() {
 		t.Error("somebody leads a group before both have gone on")
 	}
-	c.restart(two, current, c.configured(two, nil))
+	c.restart(two, c.configured(two, nil))
 	c.waitHeld(left, left)
 	for _, n := range left {
 		for _, id := range tasks {
@@ -191,7 +191,7 @@ func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
 			t.Fatalf("leave %s behind: %d %s", lost, status, answer)
 		}
 	}
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 
 	var overview membership.Overview
 	if status, answer := c.operate(one, http.MethodGet, pathMembers, nil, &overview); status != http.StatusOK || overview.Recovery != nil ||
@@ -213,7 +213,7 @@ func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
 	if status, answer, outcome := c.leaveBehind(one, two.id); status != http.StatusAccepted || !slices.Equal(outcome.Recovery.Stay, []string{one.id}) {
 		t.Fatalf("leave node-2 behind: %d %s", status, answer)
 	}
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 	c.waitHeld([]*versionNode{one}, []*versionNode{one})
 	if status, answer := doJSON(t, t.Context(), http.MethodGet, one.server.URL+pathTasks+"/"+kept, fwdToken, nil, nil); status != http.StatusOK {
 		t.Errorf("the task of before = %d %s", status, answer)
@@ -243,19 +243,19 @@ func TestThoseLeftBehindStop(t *testing.T) {
 			t.Fatalf("leave %s behind: %d %s", n.id, status, answer)
 		}
 	}
-	c.restart(left, current, c.configured(left, nil))
+	c.restart(left, c.configured(left, nil))
 	for range 10 {
 		kept = append(kept, c.createTask())
 	}
 
 	var gone *membership.LeftBehindError
-	if err := c.tryStart(lost[0], current, c.configured(lost[0], nil)); !errors.As(err, &gone) || gone.ID != lost[0].id || gone.By != left.id {
+	if err := c.tryStart(lost[0], c.configured(lost[0], nil)); !errors.As(err, &gone) || gone.ID != lost[0].id || gone.By != left.id {
 		t.Fatalf("a node that was left behind starts next to the one that has gone on: %v", err)
 	}
 
 	left.stop()
 	for _, n := range lost {
-		c.start(n, current, c.configured(n, nil))
+		c.start(n, c.configured(n, nil))
 	}
 	var own struct {
 		ID string `json:"id"`
@@ -264,7 +264,7 @@ func TestThoseLeftBehindStop(t *testing.T) {
 		status, _ := doJSON(t, t.Context(), http.MethodPost, lost[1].server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, &own)
 		return status == http.StatusAccepted
 	})
-	c.start(left, current, c.configured(left, nil))
+	c.start(left, c.configured(left, nil))
 	for _, n := range lost {
 		select {
 		case err := <-n.app.Fatal:
@@ -295,7 +295,7 @@ func TestThoseLeftBehindStop(t *testing.T) {
 	again := lost[0]
 	c.loseDisk(again, left.server.URL)
 	c.add(left, again)
-	c.restart(again, current, c.configured(again, nil))
+	c.restart(again, c.configured(again, nil))
 	c.expectMembers(left, left, again)
 	c.change(left, http.MethodDelete, pathMembers+"/"+again.id+"?force=true", nil)
 	c.add(left, again)

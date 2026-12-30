@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -259,83 +257,16 @@ func TestRestartAppliesNothingAgain(t *testing.T) {
 	}
 }
 
-// oldVoter runs the state machine of an older release under Raft: no record,
-// a replay on every start. After keep entries it drops the rest, as if the
-// process had been killed at that point of the replay.
-type oldVoter struct {
-	oldBuild
-	mu      sync.Mutex
-	applied int
-	keep    int
-}
-
-func (o *oldVoter) Apply(entry *hraft.Log) any {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if !hasWrites(entry) || o.applied == o.keep {
-		return nil
-	}
-	o.applied++
-	b := o.db.NewBatch()
-	defer b.Close()
-	return errors.Join(b.SetRepr(append([]byte(nil), entry.Data...)), b.Commit(pebbledb.NoSync))
-}
-
-func (o *oldVoter) Snapshot() (hraft.FSMSnapshot, error) {
-	return &fsmSnapshot{snap: o.db.NewSnapshot()}, nil
-}
-
-func (o *oldVoter) Restore(rc io.ReadCloser) error {
-	defer rc.Close()
-	return restoreInto(o.db, rc)
-}
-
-// runOldRelease runs the voter's directory with an older release until fn
-// returns: Pebble opened directly, the same log, stable and snapshot stores,
-// and Raft restoring the snapshot on start.
-func (v *raftVoter) runOldRelease(t *testing.T, keep int, fn func(o *oldVoter, r *hraft.Raft)) {
-	t.Helper()
-	db, err := pebbledb.Open(v.statePath(), &pebbledb.Options{Logger: quiet{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	snaps, err := newSnapshotStore(snapshotDirName(v.cfg.Path), v.cfg.snapshotRetain(), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	trans := hraft.NewNetworkTransport(v.network.join(v.cfg.BindAddr), 3, time.Second, io.Discard)
-	cfg := hraft.DefaultConfig()
-	cfg.LocalID = hraft.ServerID(v.cfg.SelfID)
-	cfg.HeartbeatTimeout, cfg.ElectionTimeout, cfg.LeaderLeaseTimeout = v.cfg.heartbeat(), v.cfg.election(), v.cfg.leaderLease()
-	cfg.LogOutput = io.Discard
-	o := &oldVoter{oldBuild: oldBuild{db}, keep: keep}
-	w := walsync.NewWriter(db, false)
-	r, err := hraft.NewRaft(cfg, o, newLogStore(w), newStableStore(w), snaps, trans)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fn(o, r)
-	if err := errors.Join(r.Shutdown().Error(), trans.Close(), db.Close()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestRollbackWithRaftRunning takes one directory through the releases an
-// operator may run over it: this build, an older one killed somewhere in its
-// replay, this build, the older one long enough to write, and this build again.
-// Nothing a client was told is written may be missing at the end of any step.
-func TestRollbackWithRaftRunning(t *testing.T) {
-	for _, tc := range []struct {
-		withSnapshot, durable bool
-		keep                  int // entries the older release applies before it is killed
-	}{
-		{withSnapshot: true, keep: 0},
-		{withSnapshot: true, keep: 25},
-		{withSnapshot: false, keep: 70},
-		{withSnapshot: true, durable: true, keep: 40},
-		{withSnapshot: false, durable: true, keep: 10},
+// A start without Raft writes the state of a voter and leaves the record alone. Here it
+// overwrites and deletes what entries of the log wrote, so the store is no longer what
+// the record says. The next start with Raft builds the state again from the newest
+// snapshot and the log: nothing a client was told is written is missing or changed. The
+// start after that one resumes.
+func TestAVoterWrittenWithoutRaftIsBuiltAgain(t *testing.T) {
+	for _, tc := range []struct{ withSnapshot, durable bool }{
+		{withSnapshot: true}, {withSnapshot: false}, {withSnapshot: true, durable: true}, {withSnapshot: false, durable: true},
 	} {
-		t.Run(fmt.Sprintf("snapshot=%v,fsyncOnCommit=%v,keep=%d", tc.withSnapshot, tc.durable, tc.keep), func(t *testing.T) {
+		t.Run(fmt.Sprintf("snapshot=%v,fsyncOnCommit=%v", tc.withSnapshot, tc.durable), func(t *testing.T) {
 			t.Parallel()
 			voters := startVoters(t, 1, tc.durable)
 			v := voters[0]
@@ -348,53 +279,32 @@ func TestRollbackWithRaftRunning(t *testing.T) {
 			write(t, voters, 41, 100)
 			v.stop(t)
 
-			v.runOldRelease(t, tc.keep, func(o *oldVoter, _ *hraft.Raft) {
-				wait.Until(t, wait.DefaultTimeout, "the old release to be stopped in its replay", func() bool {
-					o.mu.Lock()
-					defer o.mu.Unlock()
-					return o.applied == tc.keep
-				})
-				if maps.Equal(dump(t, o.db), written(100)) {
-					t.Fatal("the old release left the store as it was; the test proves nothing")
+			v.withoutRaft(t, func(db *pebbledb.DB) error {
+				// Write 70 once more, and take away what two later ones left.
+				err := errors.Join(numbered(db, 70), db.Delete([]byte("codeq/trace/0090"), nil), db.Delete([]byte("codeq/own/0095"), nil))
+				if maps.Equal(dump(t, db), written(100)) {
+					t.Fatal("the writes without Raft left the store as it was; the test proves nothing")
 				}
+				return err
 			})
 
 			v.start(t)
 			if at := v.StartPoint(); at.Resumed != 0 || at.Replay != replayReopened {
-				t.Fatalf("started at %+v after another release ran", at)
+				t.Fatalf("started at %+v after the store was written without Raft", at)
 			}
 			leaderOf(t, voters)
 			if err := v.Barrier(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			requireState(t, v.pebble, written(100), "after coming forward")
+			requireState(t, v.pebble, written(100), "after the log was applied again")
 			write(t, voters, 101, 110)
 			v.stop(t)
 
-			v.runOldRelease(t, -1, func(o *oldVoter, r *hraft.Raft) {
-				wait.Until(t, wait.DefaultTimeout, "the old release to lead", func() bool { return r.State() == hraft.Leader })
-				for i := 111; i <= 120; i++ {
-					b := o.db.NewBatch()
-					err := numbered(b, i)
-					if err := errors.Join(err, r.Apply(slices.Clone(b.Repr()), time.Second).Error(), b.Close()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				requireState(t, o.db, written(120), "in the old release")
-			})
-
-			v.start(t)
-			leaderOf(t, voters)
-			if err := v.Barrier(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			requireState(t, v.pebble, written(120), "after coming forward again")
-			v.stop(t)
 			v.start(t)
 			if at := v.StartPoint(); at.Resumed == 0 {
-				t.Fatalf("started at %+v after a run of this build", at)
+				t.Fatalf("started at %+v after a run with Raft", at)
 			}
-			requireState(t, v.pebble, written(120), "after a restart of this build")
+			requireState(t, v.pebble, written(110), "after a restart")
 		})
 	}
 }
@@ -491,15 +401,19 @@ func TestReadsNeverGoBackAcrossARestart(t *testing.T) {
 	}
 }
 
-// reopened has another build open the store of a voter that is stopped, so the next
-// start applies the log again.
-func (v *raftVoter) reopened(t *testing.T) {
+// withoutRaft opens the store of a voter that is stopped as a start without Raft does:
+// it leaves the applied record alone, so the next start with Raft applies the log again.
+// change, when not nil, writes the state meanwhile.
+func (v *raftVoter) withoutRaft(t *testing.T, change func(db *pebbledb.DB) error) {
 	t.Helper()
 	db, err := pebbledb.Open(v.statePath(), &pebbledb.Options{FS: v.disk, Logger: quiet{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
+	if change != nil {
+		err = change(db)
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -523,7 +437,7 @@ func TestReadsNeverGoBackWhileTheLogIsAppliedAgain(t *testing.T) {
 				write(t, voters, 81, 200)
 				v.awaitState(t, written(200))
 				v.stop(t)
-				v.reopened(t)
+				v.withoutRaft(t, nil)
 
 				v.apply.Close()
 				t.Cleanup(v.apply.Open)

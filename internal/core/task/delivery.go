@@ -102,10 +102,6 @@ type Returned struct {
 	// Cancelled reports that somebody had asked to cancel the task: it has
 	// ended CANCELLED and does not go back (ADR 0019).
 	Cancelled bool
-	// CallbackStored reports that the task has ended and that its callback is
-	// in the outbox (ADR 0026). When a task with a webhook has ended without
-	// that, the caller sends the callback.
-	CallbackStored bool
 }
 
 // Deferrals is how many deliveries of the task have been undone so far.
@@ -154,9 +150,7 @@ type Submission struct {
 // that nothing happened to it.
 type Finished struct {
 	Task *domain.Task
-	// CallbackStored is as in Returned.
-	CallbackStored bool
-	Err            error
+	Err  error
 }
 
 // SubmitterMay reports why workerID may not finish t, a task of its tenant. The

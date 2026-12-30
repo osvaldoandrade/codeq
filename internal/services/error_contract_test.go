@@ -59,7 +59,7 @@ func (expiredTasks) Enqueue(context.Context, domain.Command, string, int, string
 // task to every request but the create that names it.
 func TestOnlyACreateSaysThatATaskExpired(t *testing.T) {
 	ctx := context.Background()
-	svc := NewSchedulerService(expiredTasks{}, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
+	svc := NewSchedulerService(expiredTasks{}, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 
 	got := schedulerLeaseCalls(svc, "t-1", scopeWorker, scopeTenantA)
 	_, got["get"] = svc.GetTask(ctx, "t-1")
@@ -117,7 +117,7 @@ func (r *failingResults) FinishMany(ctx context.Context, submissions []coretask.
 func TestResultsReportAStorageFailureAsOne(t *testing.T) {
 	ctx := context.Background()
 	disk := errors.New("pebble: input/output error")
-	svc := NewResultsService(&failingResults{get: disk}, nil, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(&failingResults{get: disk}, slog.Default(), time.Now, time.UTC)
 
 	_, submitErr := svc.Submit(ctx, "t-1", domain.SubmitResultRequest{Status: domain.StatusCompleted, Result: map[string]any{}})
 	_, _, getErr := svc.Get(ctx, "t-1")
@@ -128,7 +128,7 @@ func TestResultsReportAStorageFailureAsOne(t *testing.T) {
 	}
 
 	for op, get := range map[string]error{"expired": domain.ErrTaskExpired, "unknown": domain.ErrTaskNotFound} {
-		svc := NewResultsService(&failingResults{get: get}, nil, slog.Default(), time.Now, time.UTC)
+		svc := NewResultsService(&failingResults{get: get}, slog.Default(), time.Now, time.UTC)
 		if _, _, err := svc.Get(ctx, "t-1"); domain.CodeOf(err) != domain.ErrTaskNotFound.Code {
 			t.Errorf("%s task: %v, want %v", op, err, domain.ErrTaskNotFound)
 		}
@@ -143,7 +143,7 @@ func claimedBatch(t *testing.T, n int) (pebbleStores, []domain.BatchSubmitItem) 
 	stores := openPebbleStores(t)
 	items := make([]domain.BatchSubmitItem, n)
 	for i := range items {
-		if _, err := stores.tasks.Enqueue(ctx, "render", fmt.Sprintf(`{"n":%d}`, i), 0, "", 3, "", "", "", time.Time{}, scopeTenantA); err != nil {
+		if _, err := stores.tasks.Enqueue(ctx, "render", fmt.Sprintf(`{"n":%d}`, i), 0, "https://hook.example/done", 3, "", "", "", time.Time{}, scopeTenantA); err != nil {
 			t.Fatal(err)
 		}
 		task, ok, err := stores.tasks.Claim(ctx, scopeWorker, []domain.Command{"render"}, 60, 50, 3, scopeTenantA)
@@ -165,8 +165,7 @@ func TestBatchSubmitAnswersEachItemForItself(t *testing.T) {
 	stores, items := claimedBatch(t, 3)
 	refused := fmt.Errorf("save: %w", domain.ErrLeaderUnavailable)
 	repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[1].TaskID: refused}}
-	cb := &captureCallback{}
-	svc := NewResultsService(repo, cb, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(repo, slog.Default(), time.Now, time.UTC)
 
 	out, err := svc.BatchSubmit(ctx, items)
 	if err != nil || len(out) != 3 {
@@ -184,12 +183,12 @@ func TestBatchSubmitAnswersEachItemForItself(t *testing.T) {
 	if !errors.Is(out[1].Err, domain.ErrLeaderUnavailable) {
 		t.Fatalf("refused item: %v, want its own error", out[1].Err)
 	}
-	for _, call := range cb.snapshot() {
-		if call.task.ID == items[1].TaskID {
-			t.Fatal("a callback was sent for the refused item")
+	for _, call := range stores.events(t) {
+		if call.Task.ID == items[1].TaskID {
+			t.Fatal("a callback is owed for the refused item")
 		}
 	}
-	if got := len(cb.snapshot()); got != 2 {
+	if got := len(stores.events(t)); got != 2 {
 		t.Fatalf("%d callbacks, want one per stored result", got)
 	}
 }
@@ -202,7 +201,7 @@ func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 		stores, items := claimedBatch(t, 2)
 		repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[0].TaskID: want, items[1].TaskID: want}}
 		invalid := domain.BatchSubmitItem{TaskID: "no-such-task", SubmitResultRequest: items[0].SubmitResultRequest}
-		out, err := NewResultsService(repo, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(ctx, append(items, invalid))
+		out, err := NewResultsService(repo, slog.Default(), time.Now, time.UTC).BatchSubmit(ctx, append(items, invalid))
 		if !errors.Is(err, want) || len(out) != 3 {
 			t.Fatalf("%s: %+v, %v; want %v", name, out, err, want)
 		}
@@ -222,7 +221,7 @@ func TestARefusedItemNeverAnswersForTheBatch(t *testing.T) {
 	stores, items := claimedBatch(t, 2)
 	batch := func(first, second error) error {
 		repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[0].TaskID: first, items[1].TaskID: second}}
-		out, err := NewResultsService(repo, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(context.Background(), items)
+		out, err := NewResultsService(repo, slog.Default(), time.Now, time.UTC).BatchSubmit(context.Background(), items)
 		if len(out) != 2 || out[0].Err == nil || out[1].Err == nil {
 			t.Fatalf("items %+v; want both refused", out)
 		}
@@ -255,8 +254,7 @@ func TestACompletionNeedsNoPayload(t *testing.T) {
 	for i := range items {
 		items[i].SubmitResultRequest.Result = nil
 	}
-	callbacks := &captureCallback{}
-	svc := NewResultsService(stores.results, callbacks, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 
 	if _, err := svc.Submit(ctx, items[0].TaskID, items[0].SubmitResultRequest); err != nil {
 		t.Fatalf("a completion without a payload: %v", err)
@@ -270,13 +268,13 @@ func TestACompletionNeedsNoPayload(t *testing.T) {
 			t.Errorf("task %+v with the result %+v, %v; want it completed without a payload", task, rec, err)
 		}
 	}
-	sent := callbacks.snapshot()
+	sent := stores.events(t)
 	if len(sent) != len(items) {
 		t.Fatalf("%d callbacks, want one per task", len(sent))
 	}
 	for _, call := range sent {
-		if call.rec.Result != nil {
-			t.Errorf("the callback of %s got the payload %v", call.task.ID, call.rec.Result)
+		if call.Result != nil {
+			t.Errorf("the callback of %s got the payload %v", call.Task.ID, call.Result)
 		}
 	}
 }
@@ -297,7 +295,7 @@ func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
 	items[2].SubmitResultRequest.WorkerID = "another-worker"
 	unknown := items[0]
 	unknown.TaskID = "no-such-task"
-	svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 
 	wants := []error{errErrorRequired, domain.ErrTaskNotFound, domain.ErrNotLeaseOwner, domain.ErrTaskNotInProgress, domain.ErrTaskNotFound}
 	out, err := svc.BatchSubmit(ctx, append(items, unknown))
@@ -314,7 +312,7 @@ func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
 			t.Errorf("single result %d: %v, want %v", i, err, wants[i])
 		}
 	}
-	failing := NewResultsService(&failingResults{get: domain.ErrTaskExpired}, nil, slog.Default(), time.Now, time.UTC)
+	failing := NewResultsService(&failingResults{get: domain.ErrTaskExpired}, slog.Default(), time.Now, time.UTC)
 	if out, err := failing.BatchSubmit(ctx, items[:1]); err != nil || !errors.Is(out[0].Err, domain.ErrTaskNotFound) {
 		t.Errorf("expired task: %+v, %v; want ErrTaskNotFound", out, err)
 	}

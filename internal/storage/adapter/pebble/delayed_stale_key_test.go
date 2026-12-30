@@ -101,10 +101,10 @@ func TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue(t *testing.T) {
 
 	first := f.body(t)
 	second := first // the concurrent repair read the same IN_PROGRESS body
-	if _, err := f.reaper.requeueExpiredOne(&first, 0); err != nil {
+	if err := f.reaper.requeueExpiredOne(&first, 0); err != nil {
 		t.Fatalf("first requeue: %v", err)
 	}
-	if _, err := f.reaper.requeueExpiredOne(&second, 1); err != nil {
+	if err := f.reaper.requeueExpiredOne(&second, 1); err != nil {
 		t.Fatalf("second requeue: %v", err)
 	}
 	lower, upper := PrefixDelayed(f.cmd, "")
@@ -167,7 +167,7 @@ func TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys(t *testing.T) {
 	f := newStaleDelayedFixture(t)
 	f.claim(t, "w1")
 	task := f.body(t)
-	if _, err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
+	if err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
 		t.Fatalf("requeue: %v", err)
 	}
 	f.injectDueDelayedKey(t)
@@ -184,33 +184,6 @@ func TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys(t *testing.T) {
 	pl, pu := PrefixPendingAllPrios(f.cmd, "")
 	if n := f.count(t, pl, pu); n != 1 {
 		t.Fatalf("pending keys = %d, want exactly 1", n)
-	}
-	f.claim(t, "w2")
-}
-
-// TestMoveDueDelayedKeepsLegacyBodyWithoutLocation keeps moving a delayed
-// task whose body has no recorded location.
-func TestMoveDueDelayedKeepsLegacyBodyWithoutLocation(t *testing.T) {
-	f := newStaleDelayedFixture(t)
-	f.claim(t, "w1")
-	task := f.body(t)
-	if _, err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
-		t.Fatalf("requeue: %v", err)
-	}
-	legacy := f.body(t)
-	legacy.LastKnownLocation = ""
-	raw, _ := sonic.Marshal(&legacy)
-	b := f.db.Batch()
-	defer b.Close()
-	if err := b.Set(KeyTask(f.id), raw, nil); err != nil {
-		t.Fatalf("stage legacy body: %v", err)
-	}
-	if err := f.db.CommitBatch(b); err != nil {
-		t.Fatalf("commit legacy body: %v", err)
-	}
-	f.move(t)
-	if got := f.body(t); got.Status != domain.StatusPending || got.LastKnownLocation != domain.LocationPending {
-		t.Fatalf("legacy delayed task not moved: status=%s location=%s", got.Status, got.LastKnownLocation)
 	}
 	f.claim(t, "w2")
 }

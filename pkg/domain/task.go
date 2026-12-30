@@ -108,10 +108,9 @@ type Task struct {
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 	// FinishedAt is when the task ended. A task that has it is in the finished
-	// index of its queue and can be listed (ADR 0020). One that ended before
-	// the cluster kept that index has none.
+	// index of its queue and can be listed (ADR 0020).
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	// ExpiresAt is immutable for opt-in absolute-expiry topics; absent on legacy tasks.
+	// ExpiresAt is immutable for opt-in absolute-expiry topics; absent on the tasks of other topics.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// Progress is the last JSON value reported by the worker holding the
 	// lease. It is kept across nack, abandon and retries; absent until the

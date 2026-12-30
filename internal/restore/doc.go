@@ -22,7 +22,7 @@
 //  2. The file codeq-restore.incomplete is created in the directory and synced.
 //  3. For each shard, a store is created and filled with the entries of the
 //     archive, without those that describe the old cluster. The first shard gets
-//     the cluster record with the new ID and the version of the archive. The
+//     the cluster record with the new ID. The
 //     marker of the store says that its state is from a backup
 //     (datadir.Restored). Then the store is synced and closed.
 //  4. The file codeq-restore.incomplete is removed.
@@ -43,10 +43,9 @@
 // that was filled like this must not simply start, is described in
 // internal/raft (restored.go).
 //
-// A release that has never heard of restored directories would simply start. So
-// the marker names a data format that no earlier release knows
-// (datadir.RestoredFormatVersion), and they refuse it. The start that puts the
-// state into a Raft log puts the format back too. A node without Raft has no log
-// and keeps the mark: it may become the first member of a cluster at any later
-// start, and its state has to enter the log then.
+// The marker of each store says that its state is from a backup
+// (datadir.Restored). The start that puts the state into a Raft log takes that
+// out of the marker. A node without Raft has no log and keeps the mark: it may
+// become the first member of a cluster at any later start, and its state has to
+// enter the log then.
 package restore

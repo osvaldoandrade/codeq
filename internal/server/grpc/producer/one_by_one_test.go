@@ -25,7 +25,6 @@ func (o oneByOne) CreateTasks(creates []coretask.Create) []coretask.Created {
 }
 
 // It has no task to cancel.
-func (oneByOne) CancellationAvailable() error { return nil }
 
 func (oneByOne) TaskToCancel(context.Context, string) (*domain.Task, error) {
 	return nil, domain.ErrTaskNotFound

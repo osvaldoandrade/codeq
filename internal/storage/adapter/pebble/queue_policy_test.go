@@ -25,17 +25,11 @@ var serverPolicy = queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: queuetopi
 
 func newPolicyFixture(t *testing.T) *policyFixture {
 	t.Helper()
-	f := &policyFixture{changeFixture: newFinishFixture(t)}
-	enforcePolicies(f.db)
+	f := &policyFixture{changeFixture: newChangeFixture(t)}
+	f.db.SetPolicyDefaults(serverPolicy)
 	f.topics = NewTopicStore(f.db)
 	f.db.SetTopicPolicyReader(f.topics)
 	return f
-}
-
-// enforcePolicies opens the gate of topic policies on a store.
-func enforcePolicies(db *DB) {
-	db.SetPolicyDefaults(serverPolicy)
-	db.SetPolicyEnforcement(func() bool { return true })
 }
 
 // topic stores the policy of a queue of countTenant. What the test leaves open
@@ -68,8 +62,6 @@ func TestPolicyFor(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	db.SetPolicyDefaults(serverPolicy)
-	enforced := false
-	db.SetPolicyEnforcement(func() bool { return enforced })
 	if got, err := db.policyFor(ctx, "events", "acme"); err != nil || got.hasTopic || got.MaxAttempts != 5 {
 		t.Fatalf("without a catalog: %+v err=%v", got, err)
 	}
@@ -80,38 +72,29 @@ func TestPolicyFor(t *testing.T) {
 	syncCommits(db)
 	storeTopic(t, store, namedTopic(t, "acme", "logs", queuetopic.Policy{PriorityTiers: []int{3}, MaxAttempts: 7, RetentionSeconds: 60, AbsoluteExpiry: true}))
 	for _, tc := range []struct {
-		tenant   string
-		cmd      domain.Command
-		hasTopic bool
-		// what applies when policies are enforced, and before
+		tenant                    string
+		cmd                       domain.Command
+		hasTopic                  bool
 		attempts, retention, dead int
 		absolute                  bool
-		attemptsBefore, before    int
-		absoluteBefore            bool
 	}{
-		{"acme", "events", true, 10, 86400, 1209600, false, 5, 86400, false},
-		{"acme", "acme.events", true, 10, 86400, 1209600, false, 5, 86400, false},
-		{"acme", "short", true, 1, 60, 90, false, 5, 86400, false},
-		{"acme", "logs", true, 7, 60, 1209600, true, 5, 60, true},
-		{"acme", "ordinary", false, 5, 86400, 1209600, false, 5, 86400, false},
-		{"acme", "acme.", false, 5, 86400, 1209600, false, 5, 86400, false},
-		{"other", "events", false, 5, 86400, 1209600, false, 5, 86400, false},
-		{"", "events", false, 5, 86400, 1209600, false, 5, 86400, false},
+		{"acme", "events", true, 10, 86400, 1209600, false},
+		{"acme", "acme.events", true, 10, 86400, 1209600, false},
+		{"acme", "short", true, 1, 60, 90, false},
+		{"acme", "logs", true, 7, 60, 1209600, true},
+		{"acme", "ordinary", false, 5, 86400, 1209600, false},
+		{"acme", "acme.", false, 5, 86400, 1209600, false},
+		{"other", "events", false, 5, 86400, 1209600, false},
+		{"", "events", false, 5, 86400, 1209600, false},
 		// The same queues, whose keys are in lower case. The rules of absolute
-		// expiry were never looked up for them.
-		{"acme", "EVENTS", true, 10, 86400, 1209600, false, 5, 86400, false},
-		{"acme", "acme.Short", true, 1, 60, 90, false, 5, 86400, false},
-		{"acme", "LOGS", true, 7, 60, 1209600, false, 5, 86400, false},
+		// expiry are not looked up for them.
+		{"acme", "EVENTS", true, 10, 86400, 1209600, false},
+		{"acme", "acme.Short", true, 1, 60, 90, false},
+		{"acme", "LOGS", true, 7, 60, 1209600, false},
 	} {
-		enforced = true
 		got, err := db.policyFor(ctx, tc.cmd, tc.tenant)
 		if err != nil || got.hasTopic != tc.hasTopic || got.MaxAttempts != tc.attempts || got.RetentionSeconds != tc.retention || got.DLQRetentionSeconds != tc.dead || got.AbsoluteExpiry != tc.absolute {
-			t.Errorf("%s of %q, enforced: %+v err=%v", tc.cmd, tc.tenant, got, err)
-		}
-		enforced = false
-		got, err = db.policyFor(ctx, tc.cmd, tc.tenant)
-		if err != nil || got.PriorityTiers != nil || got.MaxAttempts != tc.attemptsBefore || got.RetentionSeconds != tc.before || got.AbsoluteExpiry != tc.absoluteBefore {
-			t.Errorf("%s of %q, before: %+v err=%v", tc.cmd, tc.tenant, got, err)
+			t.Errorf("%s of %q: %+v err=%v", tc.cmd, tc.tenant, got, err)
 		}
 	}
 }

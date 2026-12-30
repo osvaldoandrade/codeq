@@ -238,7 +238,7 @@ type peer struct {
 func newPeer(t *testing.T, v *raftVoter) peer {
 	t.Helper()
 	p := peer{
-		NetworkTransport: hraft.NewNetworkTransport(v.network.join("voter-n9"), 1, wait.DefaultTimeout, io.Discard),
+		NetworkTransport: hraft.NewNetworkTransport(greeting(v.network.join("voter-n9"), Config{}), 1, wait.DefaultTimeout, io.Discard),
 		header:           hraft.RPCHeader{ProtocolVersion: hraft.ProtocolVersionMax, ID: []byte("n9"), Addr: []byte("voter-n9")},
 		target:           hraft.ServerAddress(v.cfg.BindAddr),
 	}

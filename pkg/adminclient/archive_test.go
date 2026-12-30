@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
@@ -15,9 +15,9 @@ import (
 // first one has a task of this size.
 func realBackup(t *testing.T, size int) []byte {
 	t.Helper()
-	cluster := clusterversion.State{ID: "7d0c", Version: 3}
+	cluster := clusterid.State{ID: "7d0c"}
 	manifest := archive.Manifest{
-		CreatedBy: archive.Build{Version: "0.8.0"}, ClusterID: cluster.ID, ClusterVersion: cluster.Version, DataFormatVersion: 1,
+		CreatedBy: archive.Build{Version: "0.8.0"}, ClusterID: cluster.ID, DataFormatVersion: 1,
 		Shards: []archive.Shard{{CapturedAt: time.Now(), AppliedIndex: 7, Term: 1}, {CapturedAt: time.Now()}},
 	}
 	var out bytes.Buffer

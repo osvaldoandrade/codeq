@@ -4,12 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -58,20 +56,12 @@ func expectOneTaskPerSlot(t *testing.T, url string, first time.Time, atLeast int
 	}
 }
 
-// startScheduleCluster starts three nodes and waits until all of them have what
-// schedules gained in v0.7.0: the leader raises the cluster version once every
-// member has told it what its build supports. It returns the leader too.
+// startScheduleCluster starts three nodes and waits until the cluster has its
+// record. It returns the leader too.
 func startScheduleCluster(t *testing.T) (*fwdCluster, int) {
 	t.Helper()
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	wait.Until(t, wait.DefaultTimeout, "the cluster version of schedules-v2 on every node", func() bool {
-		for _, n := range c.nodes {
-			if n.app.ClusterReport().Current < clusterversion.SchedulesV2.Since() {
-				return false
-			}
-		}
-		return true
-	})
+	c.waitFormed()
 	return c, c.waitLeaderOfAll(wait.DefaultTimeout)
 }
 
@@ -136,95 +126,6 @@ func TestCatchUpAllAcrossARestart(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "slots to pass while the server is down", func() bool { return time.Now().After(missed) })
 	url, _ = startAlone(t, path)
 	expectOneTaskPerSlot(t, url, created.NextRunAt, int(missed.Sub(created.NextRunAt)/time.Second)+1)
-}
-
-// TestSchedulesV2WaitForTheirClusterVersion: a server that is held at the
-// cluster version of v0.6 fires a schedule and keeps no history of it, refuses
-// what v0.6 does not know and says what it waits for. Without the pin the same
-// data directory has all of it.
-func TestSchedulesV2WaitForTheirClusterVersion(t *testing.T) {
-	t.Parallel()
-	path, ctx := t.TempDir()+"/pebble", context.Background()
-	url, stop := startAlone(t, path, pinAt(1))
-	refused := func(part, method, path string, body any) {
-		t.Helper()
-		status, raw := doJSON(t, ctx, method, url+path, "dev-token", body, nil)
-		if status != http.StatusServiceUnavailable || !strings.Contains(raw, `"error":"feature_unavailable"`) ||
-			!strings.Contains(raw, part+" is not available yet: schedules-v2 needs cluster version 2 and the cluster is at 1") {
-			t.Fatalf("%s at cluster version 1: %d %s, want feature_unavailable", part, status, raw)
-		}
-	}
-	everySecond := map[string]any{keyCron: "@every 1s", keyCommand: scheduleCommand}
-	if status, raw := doJSON(t, ctx, http.MethodPut, url+scheduleEndpoint, "dev-token", everySecond, nil); status != http.StatusCreated {
-		t.Fatalf("a schedule of v0.6 at its cluster version: %d %s", status, raw)
-	}
-	refused("catchUp", http.MethodPut, scheduleEndpoint, catchUpAll())
-	refused("a manual run", http.MethodPost, scheduleEndpoint+"/run", nil)
-	var record scheduleRecord
-	wait.Until(t, wait.DefaultTimeout, "the schedule to fire", func() bool {
-		record = readScheduleRecord(t, url)
-		return !record.LastRunAt.IsZero()
-	})
-	if len(record.RecentRuns) != 0 || record.Spec.CatchUp != nil || record.Version != 1 {
-		t.Fatalf("at cluster version 1 the server stored %+v", record)
-	}
-
-	stop()
-	url, _ = startAlone(t, path)
-	if status, raw := doJSON(t, ctx, http.MethodPut, url+scheduleEndpoint, "dev-token", catchUpAll(), &record); status != http.StatusOK || record.Version != 2 {
-		t.Fatalf("catchUp without the pin: %d %s", status, raw)
-	}
-	if status, raw := doJSON(t, ctx, http.MethodPost, url+scheduleEndpoint+"/run", "dev-token", nil, nil); status != http.StatusAccepted {
-		t.Fatalf("a manual run without the pin: %d %s", status, raw)
-	}
-	wait.Until(t, wait.DefaultTimeout, "the history to have the run and a slot", func() bool {
-		outcomes := " " + readScheduleRecord(t, url).outcomes() + " "
-		return strings.Contains(outcomes, " manual ") && strings.Contains(outcomes, " fired ")
-	})
-}
-
-// TestAManualRunWaitsForTheLastUpgradedMember: v0.6 does not have the route.
-// While one of its nodes leads, an upgraded follower says itself what a run waits
-// for: the 404 of that leader would say that there is no such schedule. Once the
-// last member is upgraded, every node takes the run.
-func TestAManualRunWaitsForTheLastUpgradedMember(t *testing.T) {
-	if inOwnProcess(t) {
-		return
-	}
-	c, old, upgraded := startBehindAnOldLeader(t)
-	send := func(n *versionNode, method, path string, body any) (int, string) {
-		t.Helper()
-		return doJSON(t, context.Background(), method, n.server.URL+path, fwdToken, body, nil)
-	}
-	const run = scheduleEndpoint + "/run"
-	if status, raw := send(old, http.MethodPost, run, nil); status != http.StatusNotFound {
-		t.Fatalf("the previous release answers a run with %d %s; the test proves nothing", status, raw)
-	}
-	for _, n := range upgraded {
-		status, raw := send(n, http.MethodPost, run, nil)
-		if status != http.StatusServiceUnavailable || !strings.Contains(raw, `"error":"feature_unavailable"`) ||
-			!strings.Contains(raw, "a manual run is not available yet: schedules-v2 needs cluster version 2 and the cluster is at 0") {
-			t.Fatalf("a run on %s behind a leader of the previous release: %d %s, want 503 and what it waits for", n.id, status, raw)
-		}
-	}
-
-	c.restart(old, current, nil)
-	c.waitVersion(clusterversion.Build().Max)
-	accepted := func(n *versionNode, method, path string, body any) {
-		t.Helper()
-		var status int
-		var raw string
-		if !wait.Poll(wait.DefaultTimeout, func() bool {
-			status, raw = send(n, method, path, body)
-			return status < http.StatusMultipleChoices
-		}) {
-			t.Fatalf("%s %s on %s after the upgrade: %d %s", method, path, n.id, status, raw)
-		}
-	}
-	accepted(old, http.MethodPut, scheduleEndpoint, map[string]any{keyCron: "@yearly", keyCommand: scheduleCommand})
-	for _, n := range c.nodes {
-		accepted(n, http.MethodPost, run, nil)
-	}
 }
 
 // TestLeaderForward_ScheduleRun: a follower sends a run to the leader, which

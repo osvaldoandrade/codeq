@@ -18,7 +18,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/internal/chaos"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
@@ -152,7 +151,7 @@ func (c *formerCluster) makeFormerLead() {
 		_ = c.group(leader).TransferLeadership(ctx, c.nodes[formerNode].id)
 		return false
 	})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 }
 
 // cutOff takes node-1 off the network of the voters and returns the node the
@@ -261,7 +260,7 @@ func (c *formerCluster) prepare() *formerWorld {
 	c.t.Helper()
 	w := &formerWorld{c: c}
 	c.makeFormerLead()
-	c.waitPauses()
+	c.waitFormed()
 	first := formerNode
 
 	waited := counterValue(c.t, "codeq_leadership_waits_total")

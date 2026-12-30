@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,7 +16,6 @@ import (
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
-	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -35,7 +33,6 @@ func newFinishedStore(t *testing.T, shards, doneScan int) *finishedStore {
 	s := &finishedStore{t: t}
 	for range shards {
 		db := openTestDB(t)
-		keepFinished(db)
 		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 		repo.doneScan = doneScan
 		s.shards = append(s.shards, repo)
@@ -282,16 +279,12 @@ func TestFinishedListingRejectsForeignCursors(t *testing.T) {
 	}
 }
 
-// TestFinishedListingSkipsWhatIsNotTheTasksOwn: an entry without a task, one
-// under a time at which its task did not finish, and those of an old command of
-// another tenant that lie below the prefix of the queue.
+// TestFinishedListingSkipsWhatIsNotTheTasksOwn: an entry without a task, and one
+// under a time at which its task did not finish.
 func TestFinishedListingSkipsWhatIsNotTheTasksOwn(t *testing.T) {
 	s := newFinishedStore(t, 1, maxDoneScan)
 	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	task := s.finish("render", listTenant, domain.StatusCompleted, at)
-	for _, name := range []string{"c", string(be8(1))} {
-		s.finish(domain.Command("render/"+listTenant+segDone+name), "other", domain.StatusCompleted, at)
-	}
 	db := s.shards[0].db
 	for _, key := range [][]byte{KeyDone("render", listTenant, unixSeconds(at), "gone"), KeyDone("render", listTenant, unixSeconds(at)+5, task.ID)} {
 		if err := db.Raw().Set(key, []byte(domain.StatusCompleted), pebbledb.NoSync); err != nil {
@@ -308,60 +301,8 @@ func TestFinishedListingSkipsWhatIsNotTheTasksOwn(t *testing.T) {
 	}
 }
 
-// TestAListingTellsNothingOfAnotherQueue: the name of an old command can look
-// like the time at which a task finished. Its tasks, of another tenant here, lie
-// among those of the listed queue then. Neither a page nor a cursor has anything
-// of them, no page ends because of them, and the listing reaches its end.
-func TestAListingTellsNothingOfAnotherQueue(t *testing.T) {
-	const cmd, noTasks = domain.Command("render"), "tenant-c"
-	base := time.Unix(0x6b2e3000, 0) // the bytes of the times below are text
-	inside := func(tenant string, at uint64) domain.Command {
-		return domain.Command(string(cmd) + "/" + tenant + segDone + string(be8(at)))
-	}
-	for _, shards := range []int{1, 3} {
-		s := newFinishedStore(t, shards, 2) // a page looks at two entries
-		want := map[domain.QueueState][]string{domain.QueueStateCancelled: nil}
-		for i := range 6 {
-			state := domain.QueueStateCompleted
-			if i%3 == 2 {
-				state = domain.QueueStateFailed
-			}
-			status, _ := state.FinishedStatus()
-			task := s.finish(cmd, listTenant, status, base.Add(time.Duration(i)*10*time.Second))
-			want[state] = append([]string{task.ID}, want[state]...)
-		}
-		// Before all tasks of the queue, between two of them, and behind them.
-		others := []domain.Command{inside(listTenant, 1), inside(listTenant, unixSeconds(base)+25), inside(listTenant, unixSeconds(base)+1024), inside(noTasks, 1)}
-		for _, other := range others {
-			for i := range 5 {
-				s.finish(other, listOtherTenant, domain.StatusCompleted, base.Add(time.Duration(i)*time.Second))
-			}
-		}
-		for state, ids := range want {
-			for _, size := range []int{1, 2, 100} {
-				got := []string{}
-				for cursor, more := "", true; more; more = cursor != "" {
-					page, err := s.repo.ListTasks(context.Background(), cmd, listTenant, state, nil, size, cursor)
-					if err != nil {
-						t.Fatal(err)
-					}
-					got, cursor = append(got, idsOf(page.Tasks...)...), page.NextCursor
-					key := []byte(cursorKey(cursor))
-					if _, own := s.shards[0].db.entriesOf(cmd, listTenant, queuekey.Finished).find(key); cursor != "" && !own {
-						t.Fatalf("%d shards: a cursor of %s is %q", shards, state, key)
-					}
-				}
-				assertIDs(t, got, ids)
-			}
-		}
-		if ids, pages := s.pages(cmd, noTasks, domain.QueueStateCompleted, 1); len(ids) != 0 || pages != 1 {
-			t.Errorf("%d shards: a queue without tasks lists %q on %d pages", shards, ids, pages)
-		}
-	}
-}
-
 // TestWalksStepOverFinishedTasks: whoever looks through all queues for work
-// finds it between any number of finished tasks, without reading them.
+// finds it between any number of finished tasks.
 func TestWalksStepOverFinishedTasks(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -369,12 +310,9 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keepFinished(db)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	const finished = 500
-	// Releases before v0.6.0 accepted names with a slash. The keys of the last
-	// one lie below the prefix of the finished tasks of the first.
-	commands := []domain.Command{"render", "x/done", "a/done/b", "render/" + listTenant + "/done/c"}
+	commands := []domain.Command{"render", "done", "a"}
 	ready := map[domain.Command]string{}
 	want := map[string]int64{}
 	for _, cmd := range commands {
@@ -400,18 +338,6 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 			if err := b.Set(KeyDone(cmd, listTenant, uint64(i), fmt.Sprintf("done-%d", i)), []byte(domain.StatusCompleted), nil); err != nil {
 				t.Fatal(err)
 			}
-		}
-		// No name begins with zero bytes. These entries lie between the
-		// finished tasks and show a walk that reads those one by one.
-		between := domain.Command(string(cmd) + "/" + listTenant + segDone + string(be8(finished/2)))
-		leased, err := json.Marshal(domain.Task{Command: between, TenantID: "x", WorkerID: "w", LeaseUntil: time.Now().Add(time.Hour).Format(time.RFC3339)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := "between-" + held.ID
-		if err := errors.Join(b.Set(KeyPending(between, "x", 0, 1<<30, id), nil, nil), b.Set(KeyDelayed(between, "x", 1, id), nil, nil),
-			b.Set(KeyInprog(between, "x", id), nil, nil), b.Set(KeyTask(id), leased, nil)); err != nil {
-			t.Fatal(err)
 		}
 		if err := b.Commit(pebbledb.Sync); err != nil {
 			t.Fatal(err)
@@ -441,9 +367,6 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	}
 	if queues := allQueueCounts(t, repo); !maps.Equal(queues, want) {
 		t.Errorf("the queues are %v, want %v", queues, want)
-	}
-	if old, err := db.oldCommands(); err != nil || !slices.Equal(old, slices.Sorted(slices.Values(commands[1:]))) {
-		t.Errorf("the old commands are %q, %v; want %q", old, err, commands[1:])
 	}
 	for _, cmd := range commands {
 		if n, want := db.waiting.of(cmd, listTenant), (WaitingCount{Ready: 1, Delayed: 1}); n != want {

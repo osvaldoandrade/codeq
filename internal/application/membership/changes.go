@@ -80,7 +80,7 @@ func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([
 	if err != nil {
 		return nil, &core.UnreachableError{ID: m.ID, Addr: m.HTTPAddr, Cause: err}
 	}
-	if err := m.CheckVersion(o.cluster, report); err != nil {
+	if err := m.CheckVersion(o.cluster, o.DataFormat, report); err != nil {
 		return nil, err
 	}
 	node, err := o.Nodes.View(ctx, m.HTTPAddr)
@@ -150,7 +150,7 @@ func (o *operation) vouch(ctx context.Context, m core.Member) error {
 	if err != nil {
 		return err
 	}
-	return m.CheckVersion(o.cluster, report)
+	return m.CheckVersion(o.cluster, o.DataFormat, report)
 }
 
 func (o *operation) put(ctx context.Context, m core.Member) error {

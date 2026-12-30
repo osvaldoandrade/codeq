@@ -23,7 +23,7 @@ func TestTheGroupsOfARestoredClusterBeginTogether(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = db.Close() })
 		marker := datadir.Marker{NumShards: 3, ShardIndex: shard, ClusterID: "new"}
-		if err := datadir.MarkRestored(db.Writer(), db.OpenMarks(), marker, datadir.Restored{ClusterID: "old", Index: 90, Term: 4}); err != nil {
+		if err := datadir.MarkRestored(db.Writer(), marker, datadir.Restored{ClusterID: "old", Index: 90, Term: 4}); err != nil {
 			t.Fatal(err)
 		}
 		rt.dbs = append(rt.dbs, db)

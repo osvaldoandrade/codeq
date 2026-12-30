@@ -152,8 +152,7 @@ func WithWorkerValidator(v auth.Validator) Option {
 // which includes a certificate that cannot be read, and when the HTTP listener
 // cannot be opened or fails. It also stops, and waits only for the requests in
 // flight, and returns the reason when the node cannot stay in its Raft cluster: its
-// data belongs to another cluster, or the cluster has been upgraded past what this
-// build supports. Everything Run opened is closed before it returns.
+// data belongs to another cluster. Everything Run opened is closed before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil

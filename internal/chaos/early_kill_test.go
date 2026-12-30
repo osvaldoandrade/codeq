@@ -25,7 +25,7 @@ const (
 	// a start has what the scenario is after: 20 ms on a runner of CI, where the
 	// store is open 16 ms after the start, and more on a slower machine, where it
 	// can take ten times as long to open.
-	storeOpen = `"msg":"cluster version"`
+	storeOpen = `"msg":"data directory"`
 	// latestKill is the longest that a start of a round lives after that line,
 	// and killStep by how much the next one lives longer than the one before.
 	latestKill, killStep = 20 * time.Millisecond, 2 * time.Millisecond
@@ -79,7 +79,7 @@ func (s *scenario) killInItsFirstMilliseconds(node string) bool {
 	// What the node says of the schedules right before it goes: the checker
 	// compares every later answer of the node with it.
 	var known []string
-	for _, command := range s.schedules {
+	for _, command := range scheduleCommands {
 		if s.api.ReadSchedule(node, command).Outcome == Ack {
 			known = append(known, command)
 		}

@@ -35,23 +35,16 @@ type WebhookPolicy interface {
 
 // Publisher publishes messages to topics (ADR 0025).
 type Publisher struct {
-	messages  Messages
-	webhooks  WebhookPolicy
-	limits    limits.Limits
-	available func() error
-	now       func() time.Time
+	messages Messages
+	webhooks WebhookPolicy
+	limits   limits.Limits
+	now      func() time.Time
 }
 
-// NewPublisher builds the service. available returns an error while some node of
-// the cluster may not know what a subscription is. It is asked on every call,
-// because the answer changes while a cluster is upgraded.
-func NewPublisher(messages Messages, webhooks WebhookPolicy, declared limits.Limits, available func() error, now func() time.Time) *Publisher {
-	return &Publisher{messages: messages, webhooks: webhooks, limits: declared, available: available, now: now}
+// NewPublisher builds the service.
+func NewPublisher(messages Messages, webhooks WebhookPolicy, declared limits.Limits, now func() time.Time) *Publisher {
+	return &Publisher{messages: messages, webhooks: webhooks, limits: declared, now: now}
 }
-
-// Available returns nil when the service can be used, and otherwise the error
-// that every publish returns.
-func (p *Publisher) Available() error { return p.available() }
 
 // Publish gives a message to every subscription of its topic that accepts it.
 // runAt and delaySeconds say when the workers can have it, as for a new task.
@@ -84,9 +77,6 @@ func (p *Publisher) Publish(ctx context.Context, m fanout.Message, runAt time.Ti
 // prepare refuses a message that cannot be published to any topic, and completes
 // the others.
 func (p *Publisher) prepare(m *fanout.Message, runAt time.Time, delaySeconds int) error {
-	if err := p.available(); err != nil {
-		return err
-	}
 	if m.Named = m.ID != ""; m.Named && !fanout.ValidID(m.ID) {
 		return fanout.ErrInvalidID
 	}

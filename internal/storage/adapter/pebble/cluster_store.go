@@ -7,7 +7,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
@@ -20,9 +20,8 @@ const clusterKey = statestream.ClusterKey
 // ClusterKey returns the key of the cluster record.
 func ClusterKey() []byte { return []byte(clusterKey) }
 
-// ClusterStore reads and raises the cluster record. A node without Raft is a
-// cluster of its own and keeps the record too: an older build that is started
-// on its directory can then tell that it does not know the data.
+// ClusterStore reads and writes the cluster record. A node without Raft is a
+// cluster of its own and keeps the record too.
 type ClusterStore struct {
 	db        *DB
 	replicate func(value []byte, epoch uint64) error
@@ -39,31 +38,30 @@ func NewClusterStore(db *DB, replicate func(value []byte, epoch uint64) error) *
 // Load returns the record as this node holds it. found is false while the
 // cluster has none. It may run while the DB closes and then fails with
 // ErrClosed.
-func (s *ClusterStore) Load() (state clusterversion.State, found bool, err error) {
+func (s *ClusterStore) Load() (state clusterid.State, found bool, err error) {
 	var value []byte
 	if !s.db.runOpen(func() { value, err = s.db.Get(ClusterKey()) }) {
-		return clusterversion.State{}, false, ErrClosed
+		return clusterid.State{}, false, ErrClosed
 	}
 	if errors.Is(err, ErrNotFound) {
-		return clusterversion.State{}, false, nil
+		return clusterid.State{}, false, nil
 	}
 	if err != nil {
-		return clusterversion.State{}, false, fmt.Errorf("read the cluster record: %w", err)
+		return clusterid.State{}, false, fmt.Errorf("read the cluster record: %w", err)
 	}
-	state, err = clusterversion.DecodeState(value)
+	state, err = clusterid.DecodeState(value)
 	return state, err == nil, err
 }
 
-// Raise writes the record at version to, or at its own when that is higher.
-// A cluster without a record gets one under newID. The read and the write
-// belong to one leadership: the record is read once this node holds what the
-// earlier leaders committed, and the write is refused if another node may
-// have led in between. Otherwise a cluster could get a second ID, and its
-// members would take each other for strangers.
-func (s *ClusterStore) Raise(ctx context.Context, to clusterversion.Version, newID string) error {
+// Write replicates the record. A cluster without a record gets one under
+// newID. The read and the write belong to one leadership: the record is read
+// once this node holds what the earlier leaders committed, and the write is
+// refused if another node may have led in between. Otherwise a cluster could
+// get a second ID, and its members would take each other for strangers.
+func (s *ClusterStore) Write(ctx context.Context, newID string) error {
 	epoch, err := s.db.currentLeadership(ctx)
 	if err != nil {
-		return fmt.Errorf("raise the cluster version: %w", err)
+		return fmt.Errorf("write the cluster record: %w", err)
 	}
 	state, found, err := s.Load()
 	if err != nil {
@@ -72,7 +70,6 @@ func (s *ClusterStore) Raise(ctx context.Context, to clusterversion.Version, new
 	if !found {
 		state.ID = newID
 	}
-	state.Version = max(state.Version, to)
 	if err := s.write(state.Encode(), epoch); err != nil {
 		return fmt.Errorf("write the cluster record: %w", err)
 	}
@@ -80,7 +77,7 @@ func (s *ClusterStore) Raise(ctx context.Context, to clusterversion.Version, new
 }
 
 // write replicates the record. Without Raft it is synced whatever the
-// store's own setting is: it is written once per upgrade.
+// store's own setting is: it is written once.
 func (s *ClusterStore) write(value []byte, epoch uint64) error {
 	if s.replicate != nil {
 		return s.replicate(value, epoch)

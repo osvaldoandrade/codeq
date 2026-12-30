@@ -378,12 +378,6 @@ func TestCheck_I9_APublishThatWasRefused(t *testing.T) {
 	conflict := r.op(KindPublish, 21_600)
 	conflict.Outcome, conflict.Status, conflict.Error = Rejected, 409, "task_id_conflict"
 	wantViolation(t, checkRun(r), i9, "valid-publish-refused")
-
-	// A cluster that does not publish yet refuses in its own way.
-	conflict.Status, conflict.Error = 503, featureUnavailable
-	if rep := checkRun(r); !rep.OK() {
-		t.Fatalf("reported: %v", rep.Violations)
-	}
 }
 
 // The first publish decides who gets a message. What the checker cannot know to be

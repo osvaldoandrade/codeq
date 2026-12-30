@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -58,37 +57,6 @@ func TestPebbleTopicCatalogSurvivesApplicationRestart(t *testing.T) {
 	}
 }
 
-// The pin keeps a single voter, which would raise the version at once, below
-// the one that opens the catalog.
-func TestRaftTopicCatalogStaysClosedBelowItsClusterVersion(t *testing.T) {
-	ports := pickThreeFreePorts(t)
-	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-	held := 0
-	cfg.Raft = config.RaftConfig{
-		Enabled:             true,
-		SelfID:              topicNodeOne,
-		BindAddr:            "127.0.0.1:" + ports[0],
-		Bootstrap:           true,
-		Peers:               map[string]string{topicNodeOne: "127.0.0.1:" + ports[0]},
-		HeartbeatMS:         50,
-		ElectionMS:          50,
-		LeaderLeaseMS:       50,
-		CommitMS:            10,
-		ApplyTimeoutSeconds: 3,
-		MaxClusterVersion:   &held,
-	}
-	app, err := NewApplication(cfg)
-	if err != nil {
-		t.Fatalf("NewApplication: %v", err)
-	}
-	defer func() { _ = app.TracingShutdown(context.Background()) }()
-	_, _, _, err = app.Topics.Upsert(context.Background(), "acme", "events", topicTestPolicy(20))
-	var unavailable *queuetopic.UnavailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("error = %v, want unavailable", err)
-	}
-}
-
 func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
@@ -109,7 +77,6 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 		}
 	})
 
-	raiseVersion(t, nodes) // topics need it
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	created := putTopic(t, leader, topicTestPolicy(20), http.StatusCreated)
 	if created.Version != 1 || created.TopicID != "dev-tenant.events" {

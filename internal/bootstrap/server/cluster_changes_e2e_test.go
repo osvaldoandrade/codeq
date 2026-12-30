@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
@@ -434,7 +433,7 @@ func TestARemovalLeavesAQuorum(t *testing.T) {
 	for _, query := range []string{"", "?force=true"} {
 		refused(one, two.id, query, "node-3 does not answer the leader")
 	}
-	c.start(three, current, c.configured(three, nil))
+	c.start(three, c.configured(three, nil))
 	c.expectMembers(three, one, two, three)
 
 	c.remove(one, three.id)
@@ -575,7 +574,7 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 
 			// It votes in one group of two, and that is enough to serve.
 			waitReadiness(t, four.server.URL, "/readyz", http.StatusOK, bodyReadyRaft)
-			c.start(decides, current, c.configured(decides, nil))
+			c.start(decides, c.configured(decides, nil))
 			path, body = request(tc.then)
 			c.change(asked, tc.then, path, body)
 			close(late.release)
@@ -694,35 +693,6 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 	}
 }
 
-// While one member holds the cluster at the version of the last release, nobody
-// changes the members, whichever node is asked.
-func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
-	parallelCluster(t)
-	version := clusterversion.ClusterMembers.Since()
-	pin, pinned := int(version)-1, true
-	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
-		if pinned && cfg.Raft.SelfID == topicNodeThree {
-			cfg.Raft.MaxClusterVersion = &pin
-		}
-	})
-	member := membership.Member{ID: "node-4", RaftAddr: "127.0.0.1:19999", HTTPAddr: "http://127.0.0.1:1"}
-	for _, n := range c.nodes {
-		for request, body := range map[string]any{
-			"GET " + pathMembers: nil, "POST " + pathMembers: member, "DELETE " + pathMembers + "/node-1": nil, "POST " + pathTransfer: nil,
-		} {
-			method, path, _ := strings.Cut(request, " ")
-			status, answer := c.operate(n, method, path, body, nil)
-			if status != http.StatusServiceUnavailable || !strings.Contains(answer, `"error":"feature_unavailable"`) || !strings.Contains(answer, "needs cluster version 3 and the cluster is at 2") {
-				t.Errorf("%s on %s = %d %s", request, n.id, status, answer)
-			}
-		}
-	}
-	pinned = false
-	c.restart(c.nodes[2], current, c.configured(c.nodes[2], nil))
-	c.waitVersion(clusterversion.Build().Max)
-	c.expectMembers(c.nodes[0], c.nodes...)
-}
-
 // The nodes get other HTTP addresses, as they do when their port changes or when
 // they go over to TLS: one after the other starts again, with settings that name
 // the new ones. The cluster has records by then, with the addresses from before. A
@@ -743,7 +713,7 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 		moved[n.id] = n.server.URL
 	}
 	for _, n := range c.nodes {
-		c.restart(n, current, c.configured(n, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = moved }))
+		c.restart(n, c.configured(n, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = moved }))
 	}
 	c.giveLead(0, one, append(slices.Clone(c.nodes), four)...)
 	creates := func(through *versionNode) bool {
@@ -779,13 +749,13 @@ func TestNodesThatCannotJoin(t *testing.T) {
 	waits := c.newcomer("node-4", nil)
 	oneShard := &memberCluster{versionCluster: c.versionCluster, shards: 1}
 	small := oneShard.newcomer("node-5", nil)
-	earlier := c.newNode("node-6")
-	c.start(earlier, buildOnly, c.joining(earlier, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Join = nil }))
+	alone := c.newNode("node-6")
+	c.start(alone, c.joining(alone, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Enabled = false }))
 
 	foreign := other.newcomer("node-8", nil)
 	other.add(other.nodes[0], foreign)
 	founder := c.newNode("node-9")
-	c.start(founder, current, c.joining(founder, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Join = nil }))
+	c.start(founder, c.joining(founder, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Join = nil }))
 
 	good := memberOf(waits)
 	for name, tc := range map[string]struct {
@@ -793,16 +763,16 @@ func TestNodesThatCannotJoin(t *testing.T) {
 		status int
 		answer string
 	}{
-		"no HTTP address":            {membership.Member{ID: good.ID, RaftAddr: good.RaftAddr}, http.StatusBadRequest, `"field":"httpAddr"`},
-		"no address for each group":  {membership.Member{ID: good.ID, RaftAddr: "0.0.0.0:7000", HTTPAddr: good.HTTPAddr}, http.StatusBadRequest, `"field":"raftAddr"`},
-		"the address of another":     {membership.Member{ID: good.ID, RaftAddr: good.RaftAddr, HTTPAddr: c.nodes[1].server.URL}, http.StatusConflict, "is the node node-2"},
-		"another Raft address":       {membership.Member{ID: good.ID, RaftAddr: "127.0.0.1:19999", HTTPAddr: good.HTTPAddr}, http.StatusConflict, "it announces the Raft address " + good.RaftAddr},
-		"a member of another":        {memberOf(foreign), http.StatusConflict, "its data directory belongs to cluster"},
-		"the ID of a member":         {memberOf(other.nodes[1]), http.StatusConflict, "says that node-2 is at " + c.nodes[1].server.URL},
-		"another number of shards":   {memberOf(small), http.StatusConflict, "it has 1 shard groups and the cluster has 2"},
-		"a node of an older release": {memberOf(earlier), http.StatusConflict, "answers without a node ID"},
-		"a node that does not wait":  {memberOf(founder), http.StatusConflict, "start it with raft.join and an empty data directory"},
-		"nobody":                     {membership.Member{ID: "node-7", RaftAddr: "127.0.0.1:19998", HTTPAddr: "http://127.0.0.1:1"}, http.StatusServiceUnavailable, `"error":"member_not_ready"`},
+		"no HTTP address":           {membership.Member{ID: good.ID, RaftAddr: good.RaftAddr}, http.StatusBadRequest, `"field":"httpAddr"`},
+		"no address for each group": {membership.Member{ID: good.ID, RaftAddr: "0.0.0.0:7000", HTTPAddr: good.HTTPAddr}, http.StatusBadRequest, `"field":"raftAddr"`},
+		"the address of another":    {membership.Member{ID: good.ID, RaftAddr: good.RaftAddr, HTTPAddr: c.nodes[1].server.URL}, http.StatusConflict, "is the node node-2"},
+		"another Raft address":      {membership.Member{ID: good.ID, RaftAddr: "127.0.0.1:19999", HTTPAddr: good.HTTPAddr}, http.StatusConflict, "it announces the Raft address " + good.RaftAddr},
+		"a member of another":       {memberOf(foreign), http.StatusConflict, "its data directory belongs to cluster"},
+		"the ID of a member":        {memberOf(other.nodes[1]), http.StatusConflict, "says that node-2 is at " + c.nodes[1].server.URL},
+		"another number of shards":  {memberOf(small), http.StatusConflict, "it has 1 shard groups and the cluster has 2"},
+		"a server without Raft":     {memberOf(alone), http.StatusConflict, "answers without a node ID"},
+		"a node that does not wait": {memberOf(founder), http.StatusConflict, "start it with raft.join and an empty data directory"},
+		"nobody":                    {membership.Member{ID: "node-7", RaftAddr: "127.0.0.1:19998", HTTPAddr: "http://127.0.0.1:1"}, http.StatusServiceUnavailable, `"error":"member_not_ready"`},
 	} {
 		var status int
 		var answer string

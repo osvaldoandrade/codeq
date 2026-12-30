@@ -20,7 +20,7 @@ func TestNewResultsService(t *testing.T) {
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, logger, now, time.UTC)
 	if svc == nil {
 		t.Fatal("Expected service to be non-nil")
 	}
@@ -31,7 +31,7 @@ func TestResultsServiceGetTaskNotFound(t *testing.T) {
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, logger, now, time.UTC)
 
 	_, _, err := svc.Get(context.Background(), "nonexistent-task")
 	if !errors.Is(err, domain.ErrTaskNotFound) {
@@ -48,7 +48,7 @@ func TestResultsServiceGetResultNotFound(t *testing.T) {
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(repo, nil, logger, now, time.UTC)
+	svc := NewResultsService(repo, logger, now, time.UTC)
 
 	_, got, err := svc.Get(context.Background(), task.ID)
 	if !errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrTaskNotFound) {
@@ -85,7 +85,7 @@ func TestATaskThatEndedWithoutAResultSaysHow(t *testing.T) {
 		{domain.StatusCompleted, "codeq:results", false},
 	} {
 		task := domain.Task{ID: "t", Status: tc.status, Error: "why", FinishedAt: &ended, ResultKey: tc.resultKey}
-		svc := NewResultsService(withoutResult{task: task}, nil, slog.Default(), time.Now, time.UTC)
+		svc := NewResultsService(withoutResult{task: task}, slog.Default(), time.Now, time.UTC)
 		result, got, err := svc.Get(context.Background(), task.ID)
 		if got == nil || got.ID != task.ID {
 			t.Errorf("%s: the task is %v", tc.status, got)
@@ -121,7 +121,7 @@ func TestResultsServiceBatchSubmit(t *testing.T) {
 	logger := slog.Default()
 	now := time.Now
 
-	svc := NewResultsService(resultRepo, nil, logger, now, time.UTC)
+	svc := NewResultsService(resultRepo, logger, now, time.UTC)
 
 	// Prepare batch submit items
 	items := []domain.BatchSubmitItem{
@@ -194,7 +194,7 @@ func TestResultsServiceSubmit(t *testing.T) {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
 
-	svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 
 	if _, err := svc.Submit(ctx, "missing", domain.SubmitResultRequest{Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("missing task: %v", err)
@@ -289,7 +289,7 @@ func TestEveryResultIsCounted(t *testing.T) {
 				}
 				ids = append(ids, task.ID)
 			}
-			svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+			svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 			if err := submit(svc, ids); err != nil {
 				t.Fatal(err)
 			}

@@ -3,60 +3,16 @@ package queuetopic
 import (
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/task"
 )
 
-// This file holds what a policy does to the tasks of its queue, and the rules
-// for a cluster that does not enforce policies yet. Releases before v0.7.0
-// store every field of a topic and apply the ones of absolute expiry only.
-
-// highestStoredTier is the highest priority those releases accepted as a tier.
-const highestStoredTier = 10
-
-// NewUnenforced is New by the rules of the releases before v0.7.0, for a
-// cluster that may still have members of one: a topic must be one that they
-// accept and understand. pending says what the cluster is waiting for.
-func NewUnenforced(tenantID, topicName string, policy Policy, now time.Time, pending error) (Topic, error) {
-	return newTopic(tenantID, topicName, policy, now, func(topicName string, policy Policy) error {
-		if policy.Retry != nil || policy.DLQRetentionSeconds != 0 {
-			return &UnavailableError{Reason: "'retry' and 'dlqRetentionSeconds' cannot be set yet: " + pending.Error()}
-		}
-		if err := validatePriorities(policy.PriorityTiers, highestStoredTier); err != nil {
-			return err
-		}
-		if err := validateAttempts(policy); err != nil {
-			return err
-		}
-		if err := validateDeadLetterName(topicName, policy.DeadLetterTopicRef); err != nil {
-			return err
-		}
-		if err := validateLimits(policy); err != nil {
-			return err
-		}
-		return policy.validateDispatch(len(policy.PriorityTiers))
-	})
-}
-
-// Unenforced returns the part of a stored policy that applies while the cluster
-// does not enforce policies: the rules of absolute expiry, as in the releases
-// before v0.7.0, and the dispatch limits, which are switched on by themselves.
-func (p Policy) Unenforced() Policy {
-	applies := Policy{MaxConsumers: p.MaxConsumers, Dispatch: p.Dispatch}
-	if p.AbsoluteExpiry {
-		applies.AbsoluteExpiry, applies.RetentionSeconds, applies.VisibilityFloor = true, p.RetentionSeconds, p.VisibilityFloor
-	}
-	return applies
-}
+// This file holds what a policy does to the tasks of its queue.
 
 // AllowsPriority reports whether a task of the queue may have the priority. A
-// policy without tiers allows any. A stored tier of 10 stands for 9 as well: a
-// task that asked for 10 always got 9, the highest there is.
+// policy without tiers allows any.
 func (p Policy) AllowsPriority(priority int) bool {
-	return len(p.PriorityTiers) == 0 || slices.ContainsFunc(p.PriorityTiers, func(tier int) bool {
-		return priority == tier || priority == task.NormalizePriority(tier)
-	})
+	return len(p.PriorityTiers) == 0 || slices.Contains(p.PriorityTiers, priority)
 }
 
 // LowestPriority is the priority of a task that the server itself adds to the
@@ -65,7 +21,7 @@ func (p Policy) LowestPriority() int {
 	if p.AllowsPriority(task.MinPriority) {
 		return task.MinPriority
 	}
-	return task.NormalizePriority(slices.Min(p.PriorityTiers))
+	return slices.Min(p.PriorityTiers)
 }
 
 // CheckDeadLetterTopic returns a ValidationError when the topic ref would send

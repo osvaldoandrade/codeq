@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -17,20 +17,18 @@ func TestHowAnEmptyNodeBegins(t *testing.T) {
 	const (
 		silent = iota
 		empty
-		member // holds something of a cluster at version 0
-		raised // is in a cluster every member has been in
-		older  // a release that does not say whether it holds anything
-		loser  // has gone on without lost members, at version 0
-		alone  // runs without Raft, at its own version
+		member // holds something of a cluster that has no record yet
+		formed // is in a cluster every member has been in
+		loser  // has gone on without lost members, in a cluster without a record
+		alone  // runs without Raft, as a cluster of its own
 	)
 	yes, no := true, false
-	answers := map[int]clusterversion.Report{
-		empty:  {Max: 3, NodeID: "asked", Empty: &yes},
-		member: {Max: 3, NodeID: "asked", Empty: &no},
-		raised: {Max: 3, NodeID: "asked", Current: 1, ClusterID: "ours", Empty: &no},
-		older:  {},
-		loser:  {Max: 3, NodeID: "asked", Empty: &no, Losses: []string{"n4"}, Stayed: []string{"n2", "n3"}},
-		alone:  {Max: 3, Current: 3, ClusterID: "its own"},
+	answers := map[int]clusterid.Report{
+		empty:  {NodeID: "asked", Empty: &yes},
+		member: {NodeID: "asked", Empty: &no},
+		formed: {NodeID: "asked", Formed: true, ClusterID: "ours", Empty: &no},
+		loser:  {NodeID: "asked", Empty: &no, Losses: []string{"n4"}, Stayed: []string{"n2", "n3"}},
+		alone:  {Formed: true, ClusterID: "its own"},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -44,22 +42,18 @@ func TestHowAnEmptyNodeBegins(t *testing.T) {
 		{"one is empty and the other may have everything", []int{empty, silent}, Undecided, Undecided, "n3"},
 		{"all are empty", []int{empty, empty}, Undecided, FormsCluster, ""},
 		{"another one has formed the cluster just now", []int{member, empty}, IsFounder, IsFounder, "n2"},
-		{"all others hold something, at version 0", []int{member, member}, IsFounder, IsFounder, "n2 n3"},
+		{"all others hold something, without a record", []int{member, member}, IsFounder, IsFounder, "n2 n3"},
 		{"one that is behind, and one that does not answer", []int{member, silent}, Undecided, Undecided, "n3"},
-		{"one that is behind, and one that knows better", []int{member, raised}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
-		{"the version has risen", []int{raised, raised}, WaitsToBeAdded, WaitsToBeAdded, "n2 n3"},
-		{"the version has risen, and one does not answer", []int{silent, raised}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
-		{"the version has risen, and one has lost its directory too", []int{empty, raised}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
+		{"one that is behind, and one that knows better", []int{member, formed}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
+		{"the cluster has its record", []int{formed, formed}, WaitsToBeAdded, WaitsToBeAdded, "n2 n3"},
+		{"the cluster has its record, and one does not answer", []int{silent, formed}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
+		{"the cluster has its record, and one has lost its directory too", []int{empty, formed}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
 		{"a cluster that has gone on without lost members", []int{loser, silent}, WaitsToBeAdded, WaitsToBeAdded, "n2"},
-		{"older releases", []int{older, older}, IsFounder, FormsCluster, ""},
-		{"an older release that does not answer", []int{older, silent}, Undecided, Undecided, "n3"},
-		{"an older release and an empty node", []int{older, empty}, IsFounder, FormsCluster, ""},
-		{"an older release and a member", []int{older, member}, IsFounder, IsFounder, "n3"},
 		{"a node that nobody has given raft.enabled yet", []int{empty, alone}, Undecided, Undecided, "n3"},
-		{"such a node, and the version has risen", []int{alone, raised}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
+		{"such a node, and the cluster has its record", []int{alone, formed}, WaitsToBeAdded, WaitsToBeAdded, "n3"},
 		{"nobody to ask", nil, IsFounder, FormsCluster, ""},
 	} {
-		s := FirstStart{Answers: map[string]clusterversion.Report{}}
+		s := FirstStart{Answers: map[string]clusterid.Report{}}
 		for i, says := range tc.others {
 			id := []string{"n2", "n3"}[i]
 			s.Others = append(s.Others, id)

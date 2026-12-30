@@ -17,7 +17,6 @@ import (
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -516,40 +515,12 @@ func TestAnOperatorReadsTheTrailOfEveryTenant(t *testing.T) {
 	s.expect(s.call(http.MethodGet, pathAudit+"?allTenants=true", adminA, nil), http.StatusForbidden, "forbidden", "every tenant as an administrator of one")
 }
 
-// TestActionsBelowTheAuditVersion: until every node knows the records an action
-// works as it did, and the trail is empty. It starts with the first action of a
-// server that has the version.
-func TestActionsBelowTheAuditVersion(t *testing.T) {
-	var data json.RawMessage
-	s := newBindingSuiteWith(t, func(cfg *config.Config) {
-		pinAt(int(clusterversion.AuditTrail.Since()) - 1)(cfg)
-		data = cfg.PersistenceConfig
-	})
-	put := func(consumers, status int) {
-		t.Helper()
-		s.expect(s.call(http.MethodPut, pathAdmin+"/topics/billing", staticProducerTok, topicBody(consumers)), status, "", "put the topic")
-	}
-	put(20, http.StatusCreated)
-	id := s.deadLetterE2E()
-	s.expect(s.call(http.MethodPost, pathBulkDLQ, staticProducerTok, nil), http.StatusOK, "", "bulk requeue")
-	s.expectTaskStatus(id, "PENDING")
-	if r := s.call(http.MethodGet, pathAudit, staticProducerTok, nil); r.status != http.StatusOK || r.raw != `{"records":[]}` {
-		t.Fatalf("the trail below its version: %d %s", r.status, r.raw)
-	}
-	s.stop()
-	s = newBindingSuiteWith(t, func(cfg *config.Config) { cfg.PersistenceConfig = data })
-	put(30, http.StatusOK)
-	if got := s.trail(staticProducerTok, ""); len(got) != 1 || got[0].VersionBefore != 1 || got[0].VersionAfter != 2 {
-		t.Fatalf("the trail after the version rose: %+v, want the second change alone", got)
-	}
-}
-
 // TestTheReapersKeepTheTrailAsConfigured, and for the default when nothing is
 // configured. The sweep itself is tested with the store.
 func TestTheReapersKeepTheTrailAsConfigured(t *testing.T) {
 	for seconds, want := range map[int]time.Duration{3600: time.Hour, 0: 90 * 24 * time.Hour} {
 		rt := &pebbleRuntime{cfg: &config.Config{Audit: config.AuditConfig{RetentionSeconds: seconds}}}
-		if got := rt.reaperOptions(nil).AuditRetention; got != want {
+		if got := rt.reaperOptions().AuditRetention; got != want {
 			t.Errorf("audit.retentionSeconds %d keeps a record for %s, want %s", seconds, got, want)
 		}
 	}
@@ -565,7 +536,7 @@ func (brokenStore) Append(audit.Record) error { return errors.New("no space left
 func TestAnActionStandsWithoutItsRecord(t *testing.T) {
 	var log strings.Builder
 	s := newBindingSuiteWith(t, func(*config.Config) {}, func(app *Application) {
-		app.Audit = auditapp.NewTrail(brokenStore{}, func() bool { return true }, time.Now, slog.New(slog.NewJSONHandler(&log, nil)))
+		app.Audit = auditapp.NewTrail(brokenStore{}, time.Now, slog.New(slog.NewJSONHandler(&log, nil)))
 	})
 	before := counterValue(t, "codeq_audit_write_failures_total")
 	id := s.deadLetterE2E()
@@ -606,7 +577,7 @@ func counterValue(t *testing.T, name string) float64 {
 func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max) // for the cancel
+	c.waitFormed() // for the cancel
 	leader := c.waitLeaderOfAll(30 * time.Second)
 	follower := c.others(leader)[0]
 	send := func(node int, method, path string, body any, request string, status int) {

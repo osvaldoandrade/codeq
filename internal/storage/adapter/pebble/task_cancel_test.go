@@ -42,7 +42,7 @@ func (f *changeFixture) cancel(t *testing.T, task *domain.Task, reason string) c
 func (f *changeFixture) heldAndCancelled(t *testing.T, cmd domain.Command) *domain.Task {
 	t.Helper()
 	task := f.claimNew(t, cmd)
-	if cancelled := f.cancel(t, task, cancelReason); cancelled.Ended {
+	if cancelled := f.cancel(t, task, cancelReason); cancelled.Task.Status == domain.StatusCancelled {
 		t.Fatalf("the cancel ended a task that a worker holds: %+v", cancelled.Task)
 	}
 	return f.stored(t, task.ID)
@@ -91,9 +91,6 @@ func (f *changeFixture) expectCancelled(t *testing.T, id, want string) *domain.T
 	if _, leased := f.db.Leases.Get(id); leased {
 		t.Fatal("the lease is left")
 	}
-	if len(retentionEntries(t, f.db, id)) == 0 {
-		t.Fatal("the task is never cleaned up")
-	}
 	for _, state := range finishStates {
 		if ids := f.listed(t, task.Command, state); slices.Contains(ids, id) != (state == domain.QueueStateCancelled) {
 			t.Fatalf("state=%s lists %q", state, ids)
@@ -117,7 +114,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 	ctx := context.Background()
 	for name, delay := range map[string]time.Duration{"ready": 0, "delayed": time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			cmd := domain.Command("cancel-waiting-" + name)
 			create := func() *domain.Task {
 				var visibleAt time.Time
@@ -136,14 +133,14 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 			writes := 0
 			f.db.onWrite = func() { writes++ }
 			cancelled := f.cancel(t, task, cancelReason)
-			if !cancelled.Ended || cancelled.Task.Status != domain.StatusCancelled || cancelled.Task.Error != cancelReason {
+			if cancelled.Task.Status != domain.StatusCancelled || cancelled.Task.Error != cancelReason {
 				t.Fatalf("cancel answered %+v of %+v", cancelled, cancelled.Task)
 			}
 			if writes != 1 {
 				t.Fatalf("%d commits, want one", writes)
 			}
 			// Again: the same task, and nothing is written.
-			if again := f.cancel(t, task, secondReason); again.Ended || again.Task.Status != domain.StatusCancelled || again.Task.Error != cancelReason {
+			if again := f.cancel(t, task, secondReason); again.Task.Status != domain.StatusCancelled || again.Task.Error != cancelReason {
 				t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 			}
 			if writes != 1 {
@@ -175,7 +172,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 // TestCancelLeavesOtherTasksAlone: the task is found among many in its bucket,
 // and only it goes.
 func TestCancelLeavesOtherTasksAlone(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-one-of-many")
 	var tasks []*domain.Task
 	for range 5 {
@@ -196,7 +193,7 @@ func TestCancelLeavesOtherTasksAlone(t *testing.T) {
 // hears of the request with every answer about the lease.
 func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-held")
 	task := f.claimNew(t, cmd)
 	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || got.CancelRequested {
@@ -211,7 +208,7 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	f.skew += time.Second
 	cancelled := f.cancel(t, task, cancelReason)
 	requested := f.stored(t, task.ID)
-	if cancelled.Ended || requested.CancelRequestedAt == nil || !cancelled.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) || requested.CancelReason != cancelReason {
+	if cancelled.Task.Status != domain.StatusInProgress || requested.CancelRequestedAt == nil || !cancelled.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) || requested.CancelReason != cancelReason {
 		t.Fatalf("cancel answered %+v of %+v, stored %+v", cancelled, cancelled.Task, requested)
 	}
 	if !requested.UpdatedAt.Equal(*requested.CancelRequestedAt) {
@@ -223,7 +220,7 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 
 	// The request of the first caller stands.
 	f.skew += time.Second
-	if again := f.cancel(t, task, secondReason); again.Ended || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
+	if again := f.cancel(t, task, secondReason); again.Task.Status != domain.StatusInProgress || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
 		t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 	}
 	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !got.CancelRequested {
@@ -318,17 +315,7 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
-			var told []domain.ResultRecord
-			tell := func(_ context.Context, task domain.Task, rec domain.ResultRecord) {
-				if task.Status != domain.StatusCancelled || rec.TaskID != task.ID {
-					t.Errorf("told of %+v with %+v", task, rec)
-				}
-				told = append(told, rec)
-			}
-			f.repo.SetDeadLetterCallback(tell)
-			f.reaper.dlqCallback = tell
-
+			f := newChangeFixture(t)
 			cmd := domain.Command("cancel-ends-" + strings.ReplaceAll(name, " ", "-"))
 			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
@@ -349,15 +336,6 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 			if f.deadLettered(t, task) {
 				t.Error("the task is in the dead-letter queue")
 			}
-			// Only the end of a lease has no request behind it that could tell
-			// the producer.
-			wantTold := 0
-			if name == "the sweep of the reaper" || name == "the lease repair of a claim" {
-				wantTold = 1
-			}
-			if len(told) != wantTold || wantTold == 1 && (told[0].Status != domain.StatusCancelled || told[0].Error != cancelReason) {
-				t.Errorf("told of %+v, want %d", told, wantTold)
-			}
 		})
 	}
 }
@@ -368,7 +346,7 @@ func TestAWorkerThatIsDoneFinishesACancelledTask(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []domain.TaskStatus{domain.StatusCompleted, domain.StatusFailed} {
 		t.Run(string(status), func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			cmd := domain.Command("cancel-late-" + string(status))
 			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
@@ -397,7 +375,7 @@ func TestAWorkerThatIsDoneFinishesACancelledTask(t *testing.T) {
 // TestRequeueForgetsACancel: an administrator who requeues a dead letter wants
 // it to run, whatever was asked of the run that failed.
 func TestRequeueForgetsACancel(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-requeued")
 	task := f.heldAndCancelled(t, cmd)
 	finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
@@ -418,7 +396,7 @@ func TestRequeueForgetsACancel(t *testing.T) {
 // withdrawn, alone or in a batch.
 func TestCancelledResultNeedsARequest(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-unasked")
 	asked, unasked := f.heldAndCancelled(t, cmd), f.claimNew(t, cmd)
 	if _, err := f.results.Finish(ctx, submissionBy(countWorker, countTenant, unasked.ID, domain.StatusCancelled)); !errors.Is(err, domain.ErrCancelNotRequested) {
@@ -447,7 +425,7 @@ func TestCancelledResultNeedsARequest(t *testing.T) {
 // TestCancelNamesItsTask: a task of another tenant or another command is an
 // unknown task, like one that does not exist, and stays as it is.
 func TestCancelNamesItsTask(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	task := f.enqueue(t, "cancel-named", 3)
 	for name, cancel := range map[string]coretask.Cancel{
 		"no task":         {TaskID: "no-such-task", TenantID: countTenant, Command: task.Command},
@@ -468,7 +446,7 @@ func TestCancelNamesItsTask(t *testing.T) {
 // does not run after all.
 func TestCreateReturnsACancelledTask(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-repeated-create")
 	for name, create := range map[string]func() (*domain.Task, error){
 		"by its ID": func() (*domain.Task, error) {
@@ -506,7 +484,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 	}
 	request := func(t *testing.T, repo *TaskRepository, task *domain.Task) {
 		t.Helper()
-		if cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason)); err != nil || cancelled.Ended || cancelled.Task.CancelRequestedAt == nil {
+		if cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason)); err != nil || cancelled.Task.Status != domain.StatusInProgress || cancelled.Task.CancelRequestedAt == nil {
 			t.Fatalf("cancel of a held task: %+v, %v", cancelled, err)
 		}
 	}
@@ -517,7 +495,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 		"while it is ready": {end: func(t *testing.T, _ *DB, repo *TaskRepository, _ *ResultRepository, task *domain.Task) *domain.Task {
 			t.Helper()
 			cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason))
-			if err != nil || !cancelled.Ended {
+			if err != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("cancel: %+v, %v", cancelled, err)
 			}
 			return cancelled.Task
@@ -525,7 +503,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 		"while it is delayed": {visible: 10 * time.Minute, end: func(t *testing.T, _ *DB, repo *TaskRepository, _ *ResultRepository, task *domain.Task) *domain.Task {
 			t.Helper()
 			cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason))
-			if err != nil || !cancelled.Ended {
+			if err != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("cancel: %+v, %v", cancelled, err)
 			}
 			return cancelled.Task
@@ -643,7 +621,7 @@ func TestCancelFollowsATaskThatMoves(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			task := f.claimNew(t, "cancel-moving")
 			tc.seen(f, task)
 			// The cancel runs while the move is about to commit, so it sees
@@ -653,7 +631,7 @@ func TestCancelFollowsATaskThatMoves(t *testing.T) {
 				cancelled, err = f.repo.CancelTask(ctx, cancelOf(task, cancelReason))
 				return err
 			})
-			if moveErr != nil || cancelErr != nil || !cancelled.Ended {
+			if moveErr != nil || cancelErr != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("move: %v, cancel: %+v, %v; want it to end the task", moveErr, cancelled, cancelErr)
 			}
 			if ended := f.expectCancelled(t, task.ID, cancelReason); len(ended.AttemptLog) != 1 || ended.AttemptLog[0].Outcome == domain.AttemptCancelled {
@@ -699,7 +677,7 @@ func interleaveBeforeStripe(db *DB, id string, first, second func() error) (firs
 // come back to the queue under another entry, which would stay there.
 func TestNoClaimTakesATaskThatIsBeingCancelled(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-against-claim")
 	task := f.enqueue(t, cmd, 5)
 	cancelErr, claimErr := interleaveBeforeStripe(f.db, task.ID, func() error {
@@ -723,7 +701,7 @@ func TestNoClaimTakesATaskThatIsBeingCancelled(t *testing.T) {
 // while another one still waits, and no claim would look for it.
 func TestCancelAndSweepCountATaskOnce(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-against-sweep")
 	due, later := f.claimNew(t, cmd), f.claimNew(t, cmd)
 	f.deferTask(t, due, 5, coretask.Limits{})
@@ -767,7 +745,7 @@ func TestNoSweepBeforeADelayedTaskIsCountedOut(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			replicator := &applyingReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: f.db.Raw()}}
 			f.db.AttachReplicator(replicator)
 			cmd := domain.Command("last-delayed-" + name)
@@ -807,7 +785,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 	for state, delay := range map[domain.QueueState]time.Duration{domain.QueueStateReady: 0, domain.QueueStateDelayed: time.Hour} {
 		for _, purgeFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, purge first: %v", state, purgeFirst), func(t *testing.T) {
-				f := newFinishFixture(t)
+				f := newChangeFixture(t)
 				cmd := domain.Command(fmt.Sprintf("cancel-or-purge-%s-%v", state, purgeFirst))
 				counts := cancelCountsOf(t, f.db, cmd)
 				var visibleAt time.Time
@@ -836,7 +814,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 					requireGone(t, f.repo, task.ID)
 				} else {
 					cancelErr, purgeErr := interleave(f.db, cancel, purge)
-					if cancelErr != nil || !cancelled.Ended || purgeErr != nil || purged.Purged != 0 {
+					if cancelErr != nil || cancelled.Task.Status != domain.StatusCancelled || purgeErr != nil || purged.Purged != 0 {
 						t.Fatalf("cancel: %+v, %v, purge: %+v, %v; want the cancel to have the task and the purge nothing", cancelled, cancelErr, purged, purgeErr)
 					}
 					f.expectCancelled(t, task.ID, cancelReason)
@@ -856,25 +834,19 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 
 // TestACancelledTaskLeavesWithItsRetention: like any finished task it goes when
 // its time is up, with its result and its entry in the finished index, whether it
-// waited or a worker held it. The clock stands still: a task that ends in a later
-// second than it was created in has two entries in the time index, and a cleanup
-// leaves one of them to the reaper (finishedDue).
+// waited or a worker held it.
 func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
-	now := time.Now()
-	f.repo.clock = func() time.Time { return now }
-	f.results.clock = f.repo.clock
-	later := func() time.Time { return now.Add(taskRetention + time.Hour) }
+	f := newChangeFixture(t)
 	for name, clean := range map[string]func() error{
 		"cleanup by the tenant": func() error {
-			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, later())
+			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue())
 			return err
 		},
 		"sweep of the reaper": func() error {
-			f.reaper.now = later
+			f.reaper.now = allDue
 			defer func() { f.reaper.now = f.repo.clock }()
-			_, err := f.reaper.ttlSweep(ctx)
+			_, err := f.reaper.retentionSweep(ctx)
 			return err
 		},
 	} {
@@ -886,7 +858,7 @@ func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, id := range []string{waited.ID, held.ID} {
-			if stored(t, f.db, KeyTask(id)) || stored(t, f.db, KeyResult(id)) || len(retentionEntries(t, f.db, id)) != 0 {
+			if stored(t, f.db, KeyTask(id)) || stored(t, f.db, KeyResult(id)) {
 				t.Errorf("%s left a part of the task %s", name, id)
 			}
 		}

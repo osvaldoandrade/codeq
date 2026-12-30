@@ -90,7 +90,6 @@ func (r *receiver) first(op Op) bool {
 }
 
 // readCallback returns the task that a callback is about and what it says of it.
-// The body of a release before v0.9.0 is not an event, but it names the task too.
 func readCallback(header http.Header, body []byte) (string, *Event, error) {
 	digest := sha256.Sum256(body)
 	event := &Event{ID: header.Get("X-CodeQ-Event-Id"), Digest: hex.EncodeToString(digest[:8])}
@@ -105,23 +104,20 @@ func readCallback(header http.Header, body []byte) (string, *Event, error) {
 		Result struct {
 			Token string `json:"token"`
 		} `json:"result"`
-		Error  string `json:"error"`
-		TaskID string `json:"taskId"`
-		Status string `json:"status"`
+		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &w); err != nil {
 		return "", event, fmt.Errorf("a callback that is no JSON object: %w", err)
 	}
 	event.Type = w.Type
-	event.Result = Result{Status: cmp.Or(w.Task.Status, w.Status), Token: cmp.Or(w.Result.Token, strings.TrimPrefix(w.Error, tokenPrefix)), Error: w.Error}
-	task := cmp.Or(w.Task.ID, w.TaskID)
+	event.Result = Result{Status: w.Task.Status, Token: cmp.Or(w.Result.Token, strings.TrimPrefix(w.Error, tokenPrefix)), Error: w.Error}
 	switch {
-	case task == "":
+	case w.Task.ID == "":
 		return "", event, errors.New("a callback that names no task")
 	case w.ID != event.ID:
-		return task, event, fmt.Errorf("a callback with event %q in its header and event %q in its body", event.ID, w.ID)
+		return w.Task.ID, event, fmt.Errorf("a callback with event %q in its header and event %q in its body", event.ID, w.ID)
 	}
-	return task, event, nil
+	return w.Task.ID, event, nil
 }
 
 func (r *receiver) close() { r.server.Close() }
@@ -181,10 +177,5 @@ func TestReadCallback(t *testing.T) {
 		if event == nil || (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s was read as %+v, %v; want the error %q", body, event, err, want)
 		}
-	}
-	// What a cluster sends that does not keep its callbacks.
-	task, event, err := readCallback(http.Header{}, []byte(`{"taskId":"t2","status":"COMPLETED","result":{"token":"r2"}}`))
-	if err != nil || task != "t2" || event.ID != "" || event.Result != (Result{Status: StatusCompleted, Token: "r2"}) {
-		t.Errorf("the body of an older release was read as task %q, %+v, %v", task, event, err)
 	}
 }

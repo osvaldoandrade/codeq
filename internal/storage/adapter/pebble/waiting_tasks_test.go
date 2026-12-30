@@ -42,7 +42,7 @@ func indexed(t *testing.T, db *DB) (waiting map[queueRef]WaitingCount, inProgres
 	defer it.Close()
 	waiting, inProgress = map[queueRef]WaitingCount{}, map[queueRef]int64{}
 	for valid := it.First(); valid; valid = it.Next() {
-		entry, ok := queuekey.Read(it.Key(), db.Get)
+		entry, ok := queuekey.Read(it.Key())
 		ref := refOf(domain.Command(entry.Command), string(entry.Tenant))
 		n := waiting[ref]
 		switch {
@@ -132,6 +132,9 @@ type worldShard struct {
 	db     *DB
 	repo   *TaskRepository
 	reaper *Reaper
+	// walk is held while the finished index is walked, which a reaper does in
+	// one loop.
+	walk   *sync.Mutex
 	leader *worldLeader // nil in a standalone node
 }
 
@@ -224,14 +227,13 @@ func (w *waitingWorld) open(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shard := worldShard{db: db}
+		shard := worldShard{db: db, walk: &sync.Mutex{}}
 		db.expiryNow = w.now
 		db.CountWaitingIn(w.waiting)
-		enforcePolicies(db)
+		db.SetPolicyDefaults(serverPolicy)
 		db.SetTopicPolicyReader(worldTopics)
 		if w.replicated {
 			shard.leader = newWorldLeader(t, db)
-			keepFinished(db) // the standalone node does not
 		}
 		// A queue of three hints overflows often, and claims have to refill it.
 		shard.repo = newTaskRepository(db, time.UTC, "fixed", 1, 5, 3)
@@ -480,8 +482,15 @@ var worldDeeds = []deed{
 		return some(w.shards[r.IntN(len(w.shards))].reaper.sweepLeases(context.Background()))
 	}},
 	{"retention sweep", func(w *waitingWorld, r *rand.Rand) error {
-		swept, err := w.shards[r.IntN(len(w.shards))].reaper.ttlSweep(context.Background())
-		return some(swept.done, err)
+		shard := w.shards[r.IntN(len(w.shards))]
+		byTime, err := shard.reaper.ttlSweep(context.Background())
+		if err != nil {
+			return err
+		}
+		shard.walk.Lock()
+		defer shard.walk.Unlock()
+		byIndex, err := shard.reaper.retentionSweep(context.Background())
+		return some(byTime.done+byIndex.done, err)
 	}},
 	{"cleanup by a tenant", func(w *waitingWorld, r *rand.Rand) error {
 		q := worldQueues[r.IntN(len(worldQueues))]
@@ -512,7 +521,7 @@ var worldDeeds = []deed{
 			return err
 		}
 		cancelled, err := w.tasks.CancelTask(context.Background(), cancelOf(task, cancelReason))
-		if err == nil && !cancelled.Ended {
+		if err == nil && (task.Status == domain.StatusCancelled || cancelled.Task.Status != domain.StatusCancelled) {
 			err = errNothing // a worker holds it, or it was cancelled before
 		}
 		return err
@@ -526,7 +535,7 @@ var worldDeeds = []deed{
 		}
 		return some(out.Purged, nil)
 	}},
-	{"entry of an older release", func(w *waitingWorld, r *rand.Rand) error {
+	{"entry that leads to no task of its queue", func(w *waitingWorld, r *rand.Rand) error {
 		q, id := worldQueues[r.IntN(len(worldQueues))], w.aTask(r)
 		db := w.shards[w.tasks.shardOf(id)].db
 		if r.IntN(2) == 0 {
@@ -938,8 +947,8 @@ func TestRecountWaitsForACommitOnItsWay(t *testing.T) {
 }
 
 // TestCreateOverAnEntryThatIsThere: the key of a delayed entry is the second and
-// the ID of the task, so an entry that an older release has left behind can be the
-// very one that a create adds. In a batch the entries of the other tasks can be new.
+// the ID of the task, so an entry that is there already can be the very one that a
+// create adds. In a batch the entries of the other tasks can be new.
 func TestCreateOverAnEntryThatIsThere(t *testing.T) {
 	for name, quota := range map[string]int64{"no quota": 0, "a quota": 10} {
 		for way, create := range map[string]func(*TaskRepository, []coretask.Create) []coretask.Created{

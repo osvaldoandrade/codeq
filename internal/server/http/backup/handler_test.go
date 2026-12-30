@@ -16,13 +16,13 @@ import (
 
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-var record = clusterversion.State{ID: "cluster-a", Version: 1}
+var record = clusterid.State{ID: "cluster-a"}
 
 // shard is a shard whose state has the cluster record and results of 1 MiB each,
 // as many as size says.
@@ -35,9 +35,9 @@ func (s shard) Leader() (string, bool) { return s.leader, s.leader == "n1" }
 
 func (s shard) Capture(context.Context) (backupapp.View, error) { return s, nil }
 
-func (shard) Position() (index, term uint64)         { return 0, 0 }
-func (shard) Cluster() (clusterversion.State, error) { return record, nil }
-func (shard) Close() error                           { return nil }
+func (shard) Position() (index, term uint64)    { return 0, 0 }
+func (shard) Cluster() (clusterid.State, error) { return record, nil }
+func (shard) Close() error                      { return nil }
 
 func (s shard) Write(w io.Writer) error {
 	stream, err := statestream.NewWriter(w)

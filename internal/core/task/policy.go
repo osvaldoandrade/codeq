@@ -35,13 +35,9 @@ func EnqueueLocation(delayed bool) domain.TaskLocation {
 
 // AwaitsDelayedMove reports whether t still waits in the delayed set: PENDING
 // and located there. Every writer of a delayed entry (delayed enqueue, nack,
-// lease-expiry requeue) records LocationDelayed; a task without a location
-// predates that field and keeps the original move.
+// lease-expiry requeue) records LocationDelayed.
 func AwaitsDelayedMove(t *domain.Task) bool {
-	if t.Status != domain.StatusPending {
-		return false
-	}
-	return t.LastKnownLocation == "" || t.LastKnownLocation == domain.LocationDelayed
+	return t.Status == domain.StatusPending && t.LastKnownLocation == domain.LocationDelayed
 }
 
 // AbsoluteReplayChanged reports whether a create that replays existing, a

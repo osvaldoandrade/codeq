@@ -29,7 +29,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -95,7 +95,7 @@ type Lead interface {
 // is, without credentials. The others call the method of Service with the same
 // name on that node, with the credentials of the request the context belongs to.
 type Nodes interface {
-	Version(ctx context.Context, addr string) (clusterversion.Report, error)
+	Version(ctx context.Context, addr string) (clusterid.Report, error)
 	View(ctx context.Context, addr string) (core.Node, error)
 	Welcome(ctx context.Context, addr string, w core.Welcome) (core.Node, error)
 	Take(ctx context.Context, addr string, group int, step core.Step) (core.Group, error)
@@ -116,11 +116,12 @@ type Config struct {
 	// AddressIn returns the Raft address of a node in a group, from the one it
 	// has in the first group.
 	AddressIn func(raftAddr string, group int) (string, error)
-	// Cluster returns the ID and the version of the cluster.
-	Cluster func() clusterversion.State
-	// Feature returns an error while a node of the cluster may not know the
-	// member records. The answer changes while a cluster is upgraded.
-	Feature func() error
+	// Cluster returns the record of the cluster, and DataFormat the format of
+	// the data that its builds read and write.
+	Cluster    func() clusterid.State
+	DataFormat int
+	// Formed reports whether the cluster has its record, and with it its ID.
+	Formed func() bool
 	// Turn is shared with everything else that must not run while the members
 	// change.
 	Turn   *Turn
@@ -143,9 +144,18 @@ func NewService(cfg Config) *Service {
 	return &Service{Config: cfg}
 }
 
+// errNoRecord refuses to change or to show the members of a cluster that has no
+// ID yet: its nodes name the cluster by it when they ask something of each other.
+var errNoRecord = domain.ErrFeatureUnavailable.Withf("the cluster has no ID yet; it gets one as soon as its leader has heard from every member, see GET /version")
+
 // Available returns an error while the cluster cannot change its members, or
-// show them, because one of them may run an earlier release.
-func (s *Service) Available() error { return s.Feature() }
+// show them, because it has no ID yet.
+func (s *Service) Available() error {
+	if !s.Formed() {
+		return errNoRecord
+	}
+	return nil
+}
 
 // View returns the part of this node in every group, as it sees them. Another
 // node asks for it when it changes the members.
@@ -187,8 +197,8 @@ func (s *Service) Welcome(ctx context.Context, w core.Welcome) (core.Node, error
 }
 
 // Take does one step in a group that this node leads, for the node that changes
-// the members. That one has decided it, and has asked whether the cluster can
-// have member records.
+// the members. That one has decided it, and has asked whether the cluster has
+// its ID.
 func (s *Service) Take(ctx context.Context, group int, step core.Step) (core.Group, error) {
 	if err := step.Validate(); err != nil {
 		return core.Group{}, err

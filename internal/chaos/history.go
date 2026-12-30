@@ -60,7 +60,7 @@ const (
 	Ack Outcome = "ack"
 	// Rejected is an answer the server derives from its state without
 	// writing anything: not found, not the lease holder, not in progress, not
-	// offered before the whole cluster is upgraded.
+	// offered while the cluster has no ID.
 	Rejected Outcome = "rejected"
 	// NotWritten is a 503 leader_unavailable or a 429 storage_capacity. The
 	// server says that it wrote nothing and never will, so the client may
@@ -87,12 +87,12 @@ const (
 	StatusCancelled  = "CANCELLED"
 )
 
-// codeTaskNotFound is the error code of a 404 about a task, which sets it apart
-// from the 404 of a server that does not have the route.
+// codeTaskNotFound is the error code of a 404 about a task.
 const codeTaskNotFound = "task_not_found"
 
-// featureUnavailable is the error code of a cluster that does not offer a request
-// before all its nodes run a later release.
+// featureUnavailable is the error code of a cluster that does not offer a request:
+// one that has just been formed answers it to a backup and to a change of its
+// members until it has its ID.
 const featureUnavailable = "feature_unavailable"
 
 // FaultFinalHeal is the fault the harness records once every fault is
@@ -122,8 +122,7 @@ type Task struct {
 	// task in the hands of a worker.
 	CancelRequestedAt string `json:"cancelRequestedAt,omitempty"`
 	CancelReason      string `json:"cancelReason,omitempty"`
-	// ConcurrencyKey and ConcurrencyLimit are what the server knows of them. A
-	// release before v0.7.0 ignores those of a create.
+	// ConcurrencyKey and ConcurrencyLimit are what the server knows of them.
 	ConcurrencyKey   string `json:"concurrencyKey,omitempty"`
 	ConcurrencyLimit int    `json:"concurrencyLimit,omitempty"`
 	// Message is the key of the publish that made the task. The workload puts it
@@ -165,8 +164,7 @@ type Result struct {
 
 // Event is what a callback says of the end of its task.
 type Event struct {
-	// ID and Attempt come from the headers. A cluster that does not keep the
-	// callbacks it owes sends neither.
+	// ID and Attempt come from the headers.
 	ID      string `json:"id,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
 	Type    string `json:"type,omitempty"`

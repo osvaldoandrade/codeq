@@ -154,8 +154,8 @@ var (
 	// nobody has asked for that.
 	ErrCancelNotRequested = newCode("cancel_not_requested", "nobody has asked to cancel this task, so its result cannot be CANCELLED")
 	// ErrTaskNotInDLQ: the task is not dead-lettered, so it cannot be
-	// requeued: its status is not FAILED, or a server older than v0.6.0
-	// failed it through a result.
+	// requeued: its status is not FAILED, or the dead-letter queue has no
+	// entry of it.
 	ErrTaskNotInDLQ = newCode("task_not_in_dlq", "this task is not in the dead-letter queue")
 	// ErrIdempotencyConflict: the idempotency key names a task the caller may
 	// not see. The caller gets neither the task nor its ID.
@@ -229,8 +229,7 @@ var (
 	// again under the same ID stores what is missing.
 	ErrPublishIncomplete = newCode("publish_incomplete", "the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The
-	// message names the setting that turns it on, or the cluster version it
-	// needs.
+	// message names the setting that turns it on, or what the cluster waits for.
 	ErrFeatureUnavailable = newCode("feature_unavailable", "this installation does not offer the feature")
 	// ErrNotReady: a readiness probe failed.
 	ErrNotReady = newCode("not_ready", "the node cannot serve its role now")
@@ -296,8 +295,7 @@ func ValidTaskID(id string) bool { return validName(id) }
 
 // ValidCommand reports whether a task may be created under cmd. The rule is
 // the one of task IDs, and '/' is excluded for the same reason: a command is
-// a segment of the storage keys. Tasks stored under another name by a release
-// that did not have the rule can still be read and claimed.
+// a segment of the storage keys.
 func ValidCommand(cmd Command) bool { return validName(string(cmd)) }
 
 func validName(name string) bool {

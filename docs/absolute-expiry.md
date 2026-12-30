@@ -39,12 +39,11 @@ outlive the deadline, and `dlqRetentionSeconds` is refused. `priorityTiers`,
 Deadlines apply to the command that is spelled like the topic. The tasks of the
 same command in other letters, `CF-LOGS`, are ordinary ones without a deadline.
 
-In a Raft cluster topics need [cluster version 1](upgrading.md#the-cluster-version),
-which every cluster of v0.7.0 or later reaches by itself. Without `fsyncOnCommit` the
-write of such a topic gets 422 (`validation_failed`). Policy `visibilityFloor` is an
-optional RFC3339 timestamp: accepted tasks created at or before it are hidden and
-retired. The stored floor only increases. Changing retention preserves the old cutoff;
-increasing retention cannot resurrect existing records.
+Without `fsyncOnCommit` the write of such a topic gets 422 (`validation_failed`).
+Policy `visibilityFloor` is an optional RFC3339 timestamp: accepted tasks created at
+or before it are hidden and retired. The stored floor only increases. Changing
+retention preserves the old cutoff; increasing retention cannot resurrect existing
+records.
 
 ## Task lifecycle
 

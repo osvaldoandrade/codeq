@@ -13,13 +13,6 @@ import (
 // or still asks the others whether it has to be.
 var joiningKey = []byte("local/joining")
 
-// joiningFormatVersion is the format of the first store while it has that mark. The
-// mark is all that is different, and a release that does not know it would let the
-// node take part at once: without what it has confirmed before, or with a part of the
-// state. An unknown format is what every release since v0.7.0 refuses. The first release
-// that knows this mark is also the first that knows a restored store.
-const joiningFormatVersion = RestoredFormatVersion
-
 // Joining reports whether a node still has to get the state of the cluster it joins, or
 // has to find out whether it joins one. first is the first of its stores. While they hold
 // nothing (empty), join decides, and it is remembered: what the node gets later does not
@@ -34,24 +27,11 @@ func Joining(first *pebbledb.DB, empty, join bool) (bool, error) {
 
 // mark writes that a node joins a cluster, or that it does not any more.
 func mark(first *pebbledb.DB, joining bool) error {
-	m, found, err := ReadMarker(first)
-	if err != nil {
-		return err
-	}
-	b := first.NewBatch()
-	defer func() { _ = b.Close() }()
-	set := func(key, value []byte) error { return b.Set(key, value, nil) }
-	m = m.from(m.Restored)
+	var err error
 	if joining {
-		m.FormatVersion, err = joiningFormatVersion, set(joiningKey, []byte("true"))
+		err = first.Set(joiningKey, []byte("true"), pebbledb.Sync)
 	} else {
-		err = b.Delete(joiningKey, nil)
-	}
-	if err == nil && found {
-		err = m.write(set)
-	}
-	if err == nil {
-		err = b.Commit(pebbledb.Sync)
+		err = first.Delete(joiningKey, pebbledb.Sync)
 	}
 	if err != nil {
 		return fmt.Errorf("mark the data directory of a node that joins: %w", err)

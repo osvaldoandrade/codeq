@@ -133,8 +133,6 @@ type DB struct {
 	// state is the replicator when it can replace the state in the store. Raft
 	// runs before it is attached, and NoteApplied reads the store.
 	state atomic.Pointer[replicatedState]
-	// old names the commands that a tenant's queue list has to look for.
-	old oldCommandList
 	// gate keeps a new leader from deciding writes before its store holds
 	// what the previous leaders committed (RequireCurrentLeader).
 	gate leaderGate
@@ -152,10 +150,6 @@ type DB struct {
 	// activity wakes the claims that wait for a queue of this shard. See
 	// NoteQueueActivity.
 	activity queueActivity
-
-	// dispatchLimitsOn, when set, says whether the dispatch limits apply
-	// (SetDispatchLimits).
-	dispatchLimitsOn func() bool
 
 	// stripes keep two changes of one task apart (lockTask), and keyStripes two
 	// creates with one key (lockKey).
@@ -182,9 +176,6 @@ type DB struct {
 
 	// policyDefaults is the policy of a queue without a topic (policyFor).
 	policyDefaults queuetopic.Policy
-	// enforcement answers whether the cluster enforces topic policies. Nil
-	// means no. See SetPolicyEnforcement.
-	enforcement func() bool
 	// owns reports whether a task with the ID is kept in this shard. Nil means
 	// that every task is.
 	owns func(id string) bool
@@ -203,14 +194,6 @@ type DB struct {
 	// the same shard as the topics. It is nil in the others and without Raft.
 	members atomic.Pointer[memberCache]
 
-	// finishedIndex says why the cluster does not keep the finished index and
-	// the attempt logs, or returns nil when it does. Without it the store does
-	// not keep them. See SetFinishedIndex.
-	finishedIndex func() error
-
-	// callbackOutbox says whether the cluster keeps the callbacks it owes in
-	// the outbox. Without it the store does not. See SetCallbackOutbox.
-	callbackOutbox func() bool
 	// onOwed is told of every callback that becomes due (Outbox.OnOwed).
 	onOwed atomic.Pointer[func(lane callback.Lane, dueAt time.Time)]
 
@@ -392,8 +375,7 @@ func Open(opts Options) (*DB, error) {
 		// bounded by the container memory budget (see internal/memlimit).
 		MemTableSize:          opts.MemTableBytes,
 		L0StopWritesThreshold: opts.L0StopWritesThreshold,
-		// Never left to Pebble's default: see datadir.PebbleFormat for when
-		// it may be raised.
+		// Never left to Pebble's default: see datadir.PebbleFormat.
 		FormatMajorVersion: datadir.PebbleFormat,
 		FS:                 opts.FS,
 	}

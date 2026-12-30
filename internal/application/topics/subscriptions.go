@@ -54,30 +54,20 @@ type Queues interface {
 // Subscriptions implements the administration of the subscriptions of topics
 // (ADR 0025).
 type Subscriptions struct {
-	store     SubscriptionStore
-	queues    Queues
-	available func() error
-	logger    *slog.Logger
-	now       func() time.Time
+	store  SubscriptionStore
+	queues Queues
+	logger *slog.Logger
+	now    func() time.Time
 }
 
-// NewSubscriptions builds the service. available returns an error while some node
-// of the cluster may not know what a subscription is. It is asked on every call,
-// because the answer changes while a cluster is upgraded.
-func NewSubscriptions(store SubscriptionStore, queues Queues, available func() error, logger *slog.Logger, now func() time.Time) *Subscriptions {
-	return &Subscriptions{store: store, queues: queues, available: available, logger: logger, now: now}
+// NewSubscriptions builds the service.
+func NewSubscriptions(store SubscriptionStore, queues Queues, logger *slog.Logger, now func() time.Time) *Subscriptions {
+	return &Subscriptions{store: store, queues: queues, logger: logger, now: now}
 }
-
-// Available returns nil when the service can be used, and otherwise the error
-// that every operation returns.
-func (s *Subscriptions) Available() error { return s.available() }
 
 // Upsert creates or reconciles a subscription idempotently and reports whether it
 // is new. It gets the messages that are published from now on.
 func (s *Subscriptions) Upsert(ctx context.Context, tenantID, topicName, name string, policy queuetopic.Policy, filter *queuetopic.Filter) (queuetopic.Subscription, bool, error) {
-	if err := s.available(); err != nil {
-		return queuetopic.Subscription{}, false, err
-	}
 	desired, err := queuetopic.NewSubscription(tenantID, topicName, name, policy, filter, s.now())
 	if err != nil {
 		return queuetopic.Subscription{}, false, err
@@ -87,7 +77,7 @@ func (s *Subscriptions) Upsert(ctx context.Context, tenantID, topicName, name st
 
 // Get returns one subscription.
 func (s *Subscriptions) Get(ctx context.Context, tenantID, topicName, name string) (queuetopic.Subscription, error) {
-	if err := s.check(tenantID, topicName, name); err != nil {
+	if err := queuetopic.ValidateSubscriptionIdentity(tenantID, topicName, name); err != nil {
 		return queuetopic.Subscription{}, err
 	}
 	return s.store.GetSubscription(ctx, tenantID, topicName, name)
@@ -96,9 +86,6 @@ func (s *Subscriptions) Get(ctx context.Context, tenantID, topicName, name strin
 // List returns one page of the subscriptions of a topic, in the order of their names.
 // The limit is 0 for a page of the default size.
 func (s *Subscriptions) List(ctx context.Context, tenantID, topicName string, limit int, cursor string) (queuetopic.SubscriptionPage, error) {
-	if err := s.available(); err != nil {
-		return queuetopic.SubscriptionPage{}, err
-	}
 	if err := queuetopic.ValidateIdentity(tenantID, topicName); err != nil {
 		return queuetopic.SubscriptionPage{}, err
 	}
@@ -120,7 +107,7 @@ func (s *Subscriptions) List(ctx context.Context, tenantID, topicName string, li
 //
 // To delete a subscription that does not exist changes nothing.
 func (s *Subscriptions) Delete(ctx context.Context, tenantID, topicName, name, by string, purge bool) error {
-	if err := s.check(tenantID, topicName, name); err != nil {
+	if err := queuetopic.ValidateSubscriptionIdentity(tenantID, topicName, name); err != nil {
 		return err
 	}
 	d := &deletion{Subscriptions: s, tenantID: tenantID, topicName: topicName, name: name}
@@ -186,13 +173,6 @@ func (d *deletion) vacate(ctx context.Context) error {
 	}
 	d.vacated = true
 	return nil
-}
-
-func (s *Subscriptions) check(tenantID, topicName, name string) error {
-	if err := s.available(); err != nil {
-		return err
-	}
-	return queuetopic.ValidateSubscriptionIdentity(tenantID, topicName, name)
 }
 
 func pause(ctx context.Context, d time.Duration) error {

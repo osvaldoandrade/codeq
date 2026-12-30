@@ -260,7 +260,7 @@ func (c *checker) checkSameAnswer(m *message, fan *fanOut) {
 const ruleAnswerChanged = "publish-answer-changed"
 
 // ruleForgotten names what a server does that looks for the tasks of a message only
-// in the queues of the subscriptions that its topic has now, as v0.9.0 did (#1005).
+// in the queues of the subscriptions that its topic has now (#1005).
 // Such a server does not name the task of a subscription that was deleted since,
 // where no task that it does find tells it of that one. When all subscriptions that
 // got a message are gone, it takes a repeat for a new message: it answers that nobody
@@ -528,7 +528,7 @@ func (c *checker) checkRefusedPublishes() {
 			c.fail(i9, "refused-publish-made-a-task", m.copies[0], "the server refused every publish of message %s and said that it wrote nothing", m.key)
 		}
 		for _, op := range m.publishes {
-			if op.Outcome != Rejected || op.Error == featureUnavailable {
+			if op.Outcome != Rejected {
 				continue
 			}
 			count++

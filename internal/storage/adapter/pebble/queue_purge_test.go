@@ -422,9 +422,8 @@ func mustDecode(t *testing.T, db *DB, id string) *domain.Task {
 	return task
 }
 
-// TestPurgeTakesOnlyItsOwnEntries: the entries of an old command with a slash
-// lie below the prefix of other queues. To purge those leaves them where they
-// are, whatever the commands and the tenants are called.
+// TestPurgeTakesOnlyItsOwnEntries: to purge a queue leaves the entries of the
+// others where they are, whatever the commands and the tenants are called.
 func TestPurgeTakesOnlyItsOwnEntries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -466,7 +465,7 @@ func TestPurgeTakesOnlyItsOwnEntries(t *testing.T) {
 	}
 }
 
-// Releases before v0.6.0 could leave a task with two entries. It is one task.
+// A task with two entries is one task.
 func TestPurgeCountsATaskWithTwoEntriesOnce(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	delayed := enqueueTask(t, repo, 0, inAnHour(), dlqTenant)
@@ -688,7 +687,7 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 				case err != nil:
 					t.Errorf("cancel: %v", err)
 					return
-				case out.Ended:
+				case out.Task.Status == domain.StatusCancelled:
 					cancelled.Add(1)
 				}
 			}

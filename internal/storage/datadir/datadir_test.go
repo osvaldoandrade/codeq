@@ -2,6 +2,8 @@ package datadir
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +13,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
@@ -23,7 +25,7 @@ type content int
 const (
 	none     content = iota // the store does not exist
 	empty                   // created and never written
-	holding                 // written by a release that did not mark its stores
+	unmarked                // holds data and no marker
 	markedAs                // created by this build; the number is in the case
 )
 
@@ -60,7 +62,7 @@ func makeStore(t *testing.T, dir string, what content, numShards, index int) {
 		t.Fatal(err)
 	}
 	if what == markedAs {
-		m := Marker{FormatVersion: FormatVersion, NumShards: numShards, ShardIndex: index, CreatedBy: testBuild, LastOpen: store.Marks().Current}
+		m := Marker{FormatVersion: FormatVersion, NumShards: numShards, ShardIndex: index, CreatedBy: testBuild}
 		if err := writeMarker(db, m); err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +80,7 @@ func start(t *testing.T, path string, numShards int) (*Directory, []Marker, erro
 	markers := make([]Marker, 0, numShards)
 	for i := range numShards {
 		store := openStore(t, ShardPath(path, numShards, i))
-		m, err := d.Claim(i, store.DB(), store.Marks())
+		m, err := d.Claim(i, store.DB())
 		closeStore(t, store)
 		if err != nil {
 			return d, nil, err
@@ -96,56 +98,109 @@ func TestANewDirectoryIsMarkedAndOpensAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d shards: %v", numShards, err)
 		}
-		if d.Adopted() || len(d.Unused()) != 0 || len(d.Reopened()) != 0 {
-			t.Fatalf("%d shards: a new directory counts as adopted (%t), reopened %v or has unused stores %v",
-				numShards, d.Adopted(), d.Reopened(), d.Unused())
+		if len(d.Unused()) != 0 {
+			t.Fatalf("%d shards: a new directory has unused stores %v", numShards, d.Unused())
 		}
 		for i, m := range markers {
-			if m.LastOpen == 0 {
-				t.Errorf("the marker of shard %d carries no mark of this open", i)
-			}
-			m.LastOpen = 0
-			if want := (Marker{FormatVersion: 1, NumShards: numShards, ShardIndex: i, CreatedBy: testBuild}); m != want {
+			if want := (Marker{FormatVersion: FormatVersion, NumShards: numShards, ShardIndex: i, CreatedBy: testBuild}); m != want {
 				t.Errorf("marker of shard %d = %+v, want %+v", i, m, want)
 			}
 		}
-		if again, _, err := start(t, path, numShards); err != nil || again.Adopted() || len(again.Reopened()) != 0 {
+		again, _, err := start(t, path, numShards)
+		if err != nil {
 			t.Fatalf("%d shards, second start: %v, %+v", numShards, err, again)
 		}
 	}
 }
 
-// A directory of an earlier release has no marker. The first start adopts
-// it, and only the first.
-func TestADirectoryWithoutMarkersIsAdoptedOnce(t *testing.T) {
+// A build marks a store before it writes anything else to it. A store with
+// data and without a marker is not of this build, in the store that is opened
+// and in one that is only looked at, and it stays as it is.
+func TestAStoreWithDataAndWithoutAMarkerIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, numShards := range []int{1, 4} {
+	for _, configured := range []int{1, 2} {
 		path := t.TempDir()
-		for i := range numShards {
-			// Shard 2 happens to hold nothing; its neighbors do.
-			what := holding
-			if i == 2 {
-				what = empty
+		makeStore(t, path, unmarked, 0, 0)
+		for range 2 {
+			_, _, err := start(t, path, configured)
+			var refused *UnmarkedStoreError
+			if !errors.As(err, &refused) || refused.Path != path {
+				t.Fatalf("configured %d: error = %v, want an UnmarkedStoreError for %s", configured, err, path)
 			}
-			makeStore(t, ShardPath(path, numShards, i), what, 0, i)
-		}
-		first, markers, err := start(t, path, numShards)
-		if err != nil || !first.Adopted() {
-			t.Fatalf("%d shards: %v, want it adopted", numShards, err)
-		}
-		if len(markers) != numShards || markers[numShards-1].NumShards != numShards {
-			t.Fatalf("markers = %+v", markers)
-		}
-		second, _, err := start(t, path, numShards)
-		if err != nil || second.Adopted() {
-			t.Fatalf("%d shards, second start: %v, want it not adopted again", numShards, err)
+			for _, want := range []string{path, "no marker", "data format " + strconv.Itoa(FormatVersion), "empty data directory"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the message does not mention %q: %s", want, err)
+				}
+			}
 		}
 	}
 }
 
+// filesOf returns the name and the bytes of every file below dir.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A refused directory is left as it was, to the byte: the marker of every store
+// is read before anything is written, also when the stores are exactly the ones
+// that the configuration calls for. The store of each case has its last writes in
+// its log only, as after a stop, which an open for writing would turn into a table.
+func TestARefusedDirectoryStaysAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		shards int
+		marker *Marker // of the last store; nil leaves it without one
+		want   any
+	}{
+		"another data format":                    {1, &Marker{FormatVersion: 1, NumShards: 1, CreatedBy: "0.9.0"}, new(*FormatVersionError)},
+		"another data format in a later store":   {3, &Marker{FormatVersion: FormatVersion + 1, NumShards: 3, ShardIndex: 2, CreatedBy: "9.9.9"}, new(*FormatVersionError)},
+		"data without a marker":                  {1, nil, new(*UnmarkedStoreError)},
+		"data without a marker in a later store": {3, nil, new(*UnmarkedStoreError)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := t.TempDir()
+			for i := range tc.shards - 1 {
+				makeStore(t, ShardPath(path, tc.shards, i), markedAs, tc.shards, i)
+			}
+			last := ShardPath(path, tc.shards, tc.shards-1)
+			makeStore(t, last, unmarked, 0, tc.shards-1)
+			if tc.marker != nil {
+				store := openStore(t, last)
+				if err := writeMarker(store.DB(), *tc.marker); err != nil {
+					t.Fatal(err)
+				}
+				closeStore(t, store)
+			}
+			before := filesOf(t, path)
+			for range 2 {
+				if _, _, err := start(t, path, tc.shards); !errors.As(err, tc.want) {
+					t.Fatalf("start = %v, want a %T", err, tc.want)
+				}
+				if after := filesOf(t, path); !maps.Equal(before, after) {
+					t.Fatalf("the refused start changed the directory: it had the files %q and has %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+				}
+			}
+		})
+	}
+}
+
 // Every way of starting with another number of shards than the directory was
-// created with is refused, whether or not the stores carry markers, and
-// nothing in the directory changes. Stores that hold nothing are no evidence.
+// created with is refused, and nothing in the directory changes. Stores that
+// hold nothing are no evidence.
 func TestOpenRefusesAnotherNumberOfShards(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -155,28 +210,24 @@ func TestOpenRefusesAnotherNumberOfShards(t *testing.T) {
 		configured int
 		created    int // 0: the directory opens
 	}{
-		"one to four, marked":               {root: markedAs, marked: 1, configured: 4, created: 1},
-		"one to four, not marked":           {root: holding, configured: 4, created: 1},
-		"four to one, marked":               {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 1, created: 4},
-		"four to one, not marked":           {shards: []content{holding, holding, holding, holding}, configured: 1, created: 4},
-		"four to eight, marked":             {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 8, created: 4},
-		"four to eight, not marked":         {shards: []content{holding, holding, holding, holding}, configured: 8, created: 4},
-		"four to two, marked":               {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 2, created: 4},
-		"four to two, not marked":           {shards: []content{holding, holding, holding, holding}, configured: 2, created: 4},
-		"four to two, data in the last":     {shards: []content{empty, empty, empty, holding}, configured: 2, created: 4},
+		"one to four":                       {root: markedAs, marked: 1, configured: 4, created: 1},
+		"four to one":                       {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 1, created: 4},
+		"four to eight":                     {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 8, created: 4},
+		"four to two":                       {shards: []content{markedAs, markedAs, markedAs, markedAs}, marked: 4, configured: 2, created: 4},
+		"four to two, data in the last":     {shards: []content{empty, empty, empty, markedAs}, marked: 4, configured: 2, created: 4},
 		"the number is in the marker":       {shards: []content{markedAs, markedAs}, marked: 4, configured: 2, created: 4},
 		"a first start that stopped midway": {shards: []content{markedAs, markedAs}, marked: 4, configured: 4},
 		"empty stores of four, now two":     {shards: []content{empty, empty, empty, empty}, configured: 2},
 		"empty stores of two, now one":      {shards: []content{empty, empty}, configured: 1},
 		"an empty single store, now two":    {root: empty, configured: 2},
-		// An earlier change of numShards left stores behind, and the
-		// configured layout is the one in use.
-		"left over single store": {root: holding, shards: []content{holding, holding}, configured: 2},
-		"left over shard stores": {root: holding, shards: []content{holding, holding}, configured: 1},
+		// Stores of the other layout lie next to the ones in use, and the
+		// configured layout is asked first.
+		"a single store beside the shards in use": {root: markedAs, shards: []content{markedAs, markedAs}, marked: 2, configured: 2},
+		"shard stores beside the store in use":    {root: markedAs, shards: []content{markedAs, markedAs}, marked: 1, configured: 1},
 		// Started once by mistake with another number: that layout exists
 		// and is empty, so it is not the one in use.
-		"empty shards beside the store in use": {root: holding, shards: []content{empty, empty}, configured: 2, created: 1},
-		"empty store beside the shards in use": {root: empty, shards: []content{holding, holding}, configured: 1, created: 2},
+		"empty shards beside the store in use": {root: markedAs, shards: []content{empty, empty}, marked: 1, configured: 2, created: 1},
+		"empty store beside the shards in use": {root: empty, shards: []content{markedAs, markedAs}, marked: 2, configured: 1, created: 2},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -211,36 +262,12 @@ func TestOpenRefusesAnotherNumberOfShards(t *testing.T) {
 	}
 }
 
-// An operator who lowered numShards under an earlier release, and has run with
-// the lower number since, is refused like one who has just changed it: the two
-// directories look the same. docs/upgrading.md gives the way out.
-func TestALowerNumberIsAdoptedOnceTheStoresAboveItAreMovedAway(t *testing.T) {
-	t.Parallel()
-	path, away := t.TempDir(), t.TempDir()
-	for i := range 4 {
-		makeStore(t, ShardPath(path, 4, i), holding, 0, i)
-	}
-	var mismatch *ShardCountError
-	if _, _, err := start(t, path, 2); !errors.As(err, &mismatch) {
-		t.Fatalf("error = %v, want a ShardCountError", err)
-	}
-	for _, shard := range []string{"shard2", "shard3"} {
-		if err := os.Rename(filepath.Join(path, shard), filepath.Join(away, shard)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	d, markers, err := start(t, path, 2)
-	if err != nil || !d.Adopted() || len(d.Unused()) != 0 || markers[1].NumShards != 2 {
-		t.Fatalf("start with the two stores in use: %v, %+v, %+v", err, d, markers)
-	}
-}
-
 func TestUnusedNamesTheStoresLeftBehind(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir()
-	makeStore(t, path, holding, 0, 0)
-	makeStore(t, filepath.Join(path, "shard0"), holding, 0, 0)
-	makeStore(t, filepath.Join(path, "shard1"), holding, 0, 1)
+	makeStore(t, path, markedAs, 1, 0)
+	makeStore(t, filepath.Join(path, "shard0"), empty, 0, 0)
+	makeStore(t, filepath.Join(path, "shard1"), empty, 0, 1)
 	single, _, err := start(t, path, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -248,6 +275,11 @@ func TestUnusedNamesTheStoresLeftBehind(t *testing.T) {
 	if got := single.Unused(); len(got) != 2 || got[0] != filepath.Join(path, "shard0") || got[1] != filepath.Join(path, "shard1") {
 		t.Errorf("unused with one shard = %v", got)
 	}
+
+	path = t.TempDir()
+	makeStore(t, path, empty, 0, 0)
+	makeStore(t, filepath.Join(path, "shard0"), markedAs, 2, 0)
+	makeStore(t, filepath.Join(path, "shard1"), markedAs, 2, 1)
 	sharded, err := Open(path, 2, testBuild)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +293,7 @@ func TestUnusedNamesTheStoresLeftBehind(t *testing.T) {
 func TestOnlyStoresCountAsShards(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir()
-	makeStore(t, path, holding, 0, 0)
+	makeStore(t, path, markedAs, 1, 0)
 	for _, dir := range []string{"shard", "shard01", "shard-1", "xshard1", "shard9", "snapshots"} {
 		if err := os.Mkdir(filepath.Join(path, dir), 0o700); err != nil {
 			t.Fatal(err)
@@ -308,24 +340,28 @@ func TestClaimRefusesAShardInTheWrongPlace(t *testing.T) {
 	}
 }
 
-// A store written in a later format is refused before anything else in its
-// marker is read, in the store that is opened and in one that is only looked at.
-func TestANewerDataFormatIsRefused(t *testing.T) {
+// A store in another data format is refused before anything else in its
+// marker is read, in the store that is opened and in one that is only looked
+// at. The message names both formats and says what this build starts with.
+func TestAnotherDataFormatIsRefused(t *testing.T) {
 	t.Parallel()
-	path := t.TempDir()
-	store := openStore(t, path)
-	if err := writeMarker(store.DB(), Marker{FormatVersion: newestFormat + 1, NumShards: 7, CreatedBy: "0.9.0"}); err != nil {
-		t.Fatal(err)
-	}
-	closeStore(t, store)
-	for _, configured := range []int{1, 2} {
-		_, _, err := start(t, path, configured)
-		var newer *FormatVersionError
-		if !errors.As(err, &newer) || newer.Found != 3 {
-			t.Fatalf("configured %d: error = %v, want a FormatVersionError", configured, err)
+	for _, format := range []int{1, 2, FormatVersion + 1} {
+		path := t.TempDir()
+		store := openStore(t, path)
+		if err := writeMarker(store.DB(), Marker{FormatVersion: format, NumShards: 7, CreatedBy: "0.9.0"}); err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(err.Error(), "data format 3, written by codeQ 0.9.0, and this build knows 2") {
-			t.Errorf("message = %s", err)
+		closeStore(t, store)
+		for _, configured := range []int{1, 2} {
+			_, _, err := start(t, path, configured)
+			var other *FormatVersionError
+			if !errors.As(err, &other) || other.Found != format {
+				t.Fatalf("format %d, configured %d: error = %v, want a FormatVersionError", format, configured, err)
+			}
+			want := fmt.Sprintf("data format %d, written by codeQ 0.9.0, and this build reads and writes data format %d only", format, FormatVersion)
+			if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "empty data directory") {
+				t.Errorf("message = %s", err)
+			}
 		}
 	}
 }
@@ -367,7 +403,7 @@ func TestSetClusterNamesTheClusterOnce(t *testing.T) {
 	if err != nil || !found || m.ClusterID != "cluster-a" || m.NumShards != 1 || m.CreatedBy != testBuild {
 		t.Fatalf("marker = %+v, %t, %v", m, found, err)
 	}
-	var foreign *clusterversion.ForeignClusterError
+	var foreign *clusterid.ForeignClusterError
 	if err := SetCluster(db, "cluster-b"); !errors.As(err, &foreign) || foreign.Own != "cluster-a" || foreign.Other != "cluster-b" {
 		t.Fatalf("another cluster: %v", err)
 	}
@@ -422,178 +458,16 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	}
 }
 
-// A release that does not know the mark of a node that joins must not start on its
-// directory, and refuses a data format that it does not know. This one starts on it,
-// also after that other release has tried.
-func TestANodeThatJoinsHasADataFormatOfItsOwn(t *testing.T) {
+// The Pebble format is a part of the data format, so it is named here once more:
+// whoever changes PebbleFormat changes this test, and FormatVersion with it. A
+// store that this build creates has that format, whatever Pebble would choose by
+// itself.
+func TestAStoreHasThePebbleFormatOfThisBuild(t *testing.T) {
 	t.Parallel()
-	path := t.TempDir()
-	formats := func(first int) {
-		t.Helper()
-		_, markers, err := start(t, path, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, format := range []int{first, FormatVersion} {
-			want := Marker{FormatVersion: format, NumShards: 2, ShardIndex: i, CreatedBy: testBuild, LastOpen: markers[i].LastOpen}
-			if markers[i] != want {
-				t.Fatalf("the marker of store %d is %+v, want %+v", i, markers[i], want)
-			}
-		}
-	}
-	open := func(use func(db *pebbledb.DB) error) {
-		t.Helper()
-		store := openStore(t, ShardPath(path, 2, 0))
-		defer closeStore(t, store)
-		if err := use(store.DB()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	formats(FormatVersion)
-	open(func(db *pebbledb.DB) error { _, err := Joining(db, true, true); return err })
-	formats(joiningFormatVersion)
-	open(func(*pebbledb.DB) error { return nil }) // and nothing says who it was
-	formats(joiningFormatVersion)
-	open(Joined)
-	formats(FormatVersion)
-}
-
-// earlierRelease runs a release that knows no marker on a directory: it takes
-// any number of shards and writes to each of its stores.
-func earlierRelease(t *testing.T, path string, numShards int) {
-	t.Helper()
-	for i := range numShards {
-		dir := ShardPath(path, numShards, i)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		db, err := pebbledb.Open(dir, &pebbledb.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := errors.Join(db.Set([]byte("codeq/tasks/earlier"), []byte("{}"), pebbledb.NoSync), db.Close()); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// An operator can go back to a release that knows no marker and return. What
-// the marker says is then a note about the past, and the layout decides again,
-// as for a directory that has none.
-func TestAMarkerCountsOnlyWhileEveryBuildKeepsIt(t *testing.T) {
-	t.Parallel()
-	cases := map[string]struct {
-		created, between, configured int
-		refused                      int // the number the refusal names; 0: the directory opens
-		reopened                     []int
-	}{
-		"with the same number":                    {created: 3, between: 3, configured: 3, reopened: []int{0, 1, 2}},
-		"with a single shard":                     {created: 1, between: 1, configured: 1, reopened: []int{0}},
-		"with more shards, and this number again": {created: 2, between: 4, configured: 2, refused: 4},
-		"with more shards, which stay":            {created: 2, between: 4, configured: 4, reopened: []int{0, 1}},
-		"with one shard, and several again":       {created: 2, between: 1, configured: 2},
-		"with one shard, which stays":             {created: 2, between: 1, configured: 1},
-		"with several shards, which stay":         {created: 1, between: 2, configured: 2},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			path := t.TempDir()
-			if _, _, err := start(t, path, tc.created); err != nil {
-				t.Fatal(err)
-			}
-			for i := range tc.created {
-				store := openStore(t, ShardPath(path, tc.created, i))
-				// The marker is current and names a cluster.
-				if _, err := (&Directory{path: path, numShards: tc.created}).Claim(i, store.DB(), store.Marks()); err != nil {
-					t.Fatal(err)
-				}
-				if err := SetCluster(store.DB(), "cluster-a"); err != nil {
-					t.Fatal(err)
-				}
-				closeStore(t, store)
-			}
-			earlierRelease(t, path, tc.between)
-			d, markers, err := start(t, path, tc.configured)
-			if tc.refused != 0 {
-				var mismatch *ShardCountError
-				if !errors.As(err, &mismatch) || mismatch.Created != tc.refused {
-					t.Fatalf("error = %v, want one that names %d shards", err, tc.refused)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-			if !slices.Equal(d.Reopened(), tc.reopened) {
-				t.Errorf("reopened = %v, want %v", d.Reopened(), tc.reopened)
-			}
-			for i, m := range markers {
-				again := slices.Contains(tc.reopened, i)
-				if m.NumShards != tc.configured || (again && m.ClusterID != "") {
-					t.Errorf("marker of shard %d = %+v", i, m)
-				}
-			}
-			// The chain is whole again.
-			if d, _, err := start(t, path, tc.configured); err != nil || len(d.Reopened()) != 0 {
-				t.Errorf("the start after that: %v, reopened %v", err, d.Reopened())
-			}
-		})
-	}
-}
-
-// A start that refuses the directory has opened a store too. The marker must
-// still count when the operator has put the number right.
-func TestARefusedStartKeepsTheMarkerCurrent(t *testing.T) {
-	t.Parallel()
-	path := t.TempDir()
-	// Two of four stores: only the marker tells this from a directory of two.
-	for i := range 2 {
-		makeStore(t, filepath.Join(path, "shard"+strconv.Itoa(i)), markedAs, 4, i)
-	}
-	for range 2 {
-		var mismatch *ShardCountError
-		if _, _, err := start(t, path, 2); !errors.As(err, &mismatch) || mismatch.Created != 4 {
-			t.Fatalf("with two shards: %v, want a refusal that names four", err)
-		}
-	}
-	d, _, err := start(t, path, 4)
-	if err != nil || len(d.Reopened()) != 0 {
-		t.Fatalf("with four shards: %v, %+v", err, d)
-	}
-}
-
-// Without a mark there is nothing to compare, and the marker counts.
-func TestAMarkerCountsWhenOpensCannotBeToldApart(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		lastOpen, previous uint64
-		want               bool
-	}{{7, 7, true}, {7, 0, true}, {0, 7, true}, {7, 9, false}} {
-		if got := (Marker{LastOpen: tc.lastOpen}).current(tc.previous); got != tc.want {
-			t.Errorf("a marker of open %d, after open %d: current %t, want %t", tc.lastOpen, tc.previous, got, tc.want)
-		}
-	}
-}
-
-// PebbleFormat is what the stores of every release so far have. A change of
-// this number means that the previous release cannot open the store any more,
-// so it needs a cluster version (see PebbleFormat).
-func TestPebbleFormatIsTheOneStoresHaveToday(t *testing.T) {
-	t.Parallel()
-	path := t.TempDir()
-	// What releases before v0.7.0 did: they left the choice to Pebble.
-	db, err := pebbledb.Open(path, &pebbledb.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := db.FormatMajorVersion()
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store := openStore(t, path)
+	const want = pebbledb.FormatMostCompatible
+	store := openStore(t, t.TempDir())
 	defer closeStore(t, store)
-	if after := store.DB().FormatMajorVersion(); before != PebbleFormat || after != PebbleFormat || uint64(PebbleFormat) != 1 {
-		t.Fatalf("a store had format %d, has %d after opening, and PebbleFormat is %d; want 1 everywhere", before, after, PebbleFormat)
+	if got := store.DB().FormatMajorVersion(); got != want || PebbleFormat != want {
+		t.Fatalf("a new store has Pebble format %d and PebbleFormat is %d, want %d for both", got, PebbleFormat, want)
 	}
 }

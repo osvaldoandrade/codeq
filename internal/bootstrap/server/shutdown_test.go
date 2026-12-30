@@ -15,7 +15,6 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -56,7 +55,7 @@ func newStoppable(t *testing.T, shards int) *pebbleRuntime {
 func newRoutable(t *testing.T) *pebbleRuntime {
 	t.Helper()
 	rt := newStoppable(t, 1)
-	rt.cfg, rt.loc, rt.gate = newTopicPebbleConfig(t, ""), time.UTC, clusterversion.NewGate(clusterversion.ScheduleCatalog)
+	rt.cfg, rt.loc = newTopicPebbleConfig(t, ""), time.UTC
 	if err := rt.routeRepositories(); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +126,6 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	rt := newStoppable(t, 2)
 	shard, topics := rt.dbs[1], &heldTopics{TopicStore: pebblestore.NewTopicStore(rt.dbs[0]), catalog: rt.dbs[0]}
 	shard.SetTopicPolicyReader(topics)
-	shard.SetPolicyEnforcement(func() bool { return true })
 	repo, err := pebblestore.OpenTaskRepository(shard, time.UTC, topicTestBackoffPolicy, 1, 3)
 	if err != nil {
 		t.Fatal(err)
@@ -303,16 +301,7 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			holdWrites(rt, gate)
-			rt.startSchedules(nil)
-		},
-		"sweep of worker subscriptions": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
-			t.Helper()
-			if err := rt.dbs[0].Set([]byte("codeq/sub/s1"), []byte(`{"id":"s1"}`)); err != nil {
-				t.Fatal(err)
-			}
-			rt.gate.Raise(clusterversion.WorkerSubSweep.Since())
-			holdWrites(rt, gate)
-			rt.sweepWorkerSubscriptions()
+			rt.startSchedules()
 		},
 		// The new certificate is in use, and the loop has the other ones to read.
 		"certificates": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
@@ -431,7 +420,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
 				rt.cfg.ProducerStreamAddr = addr
 				messages := topicsapp.NewPublisher(pebblestore.NewPublisher(pebblestore.NewTopicStore(rt.dbs[0]), rt.taskShards...),
-					nil, limits.Limits{}, func() error { return nil }, time.Now)
+					nil, limits.Limits{}, time.Now)
 				srv, err := startProducerStreamServer(rt.cfg, held, heldMessages{messages, held.gate}, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
 				return nil, srv, err
 			},
@@ -452,7 +441,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			}
 			var gate hold.Gate
 			gate.Close()
-			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+			held := heldWork{services.NewSchedulerService(rt.taskRepo, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
 			workers, producers, err := tc.serve(rt, app, held)
 			if err != nil {
 				t.Fatal(err)

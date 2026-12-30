@@ -241,6 +241,7 @@ attribute `event`:
 | `codeq_certificate_expires_soon` | warn | A tenth of its time is left, or 14 days if that is less. Again every six hours |
 | `codeq_certificate_expired` | error | A certificate in use has expired. Again every six hours |
 | `codeq_raft_connection_refused` | warn | Something connected to the Raft port without TLS or without a valid certificate. At most once a minute for each host |
+| `codeq_raft_data_format_refused` | error, and warn on the node that was dialed | A connection between two nodes for Raft was ended, with or without TLS, because the other end names another [data format](../upgrading.md#the-data-format) or none. `dataFormatVersion` is the one of this node and `theirs` the one of the other. Once for each peer, and not with every request that fails for it |
 | `codeq_raft_tls_permissive` | warn | At the start, while `tls.raft.mode` is `permissive` |
 
 And these its metrics. `setting` is the one that names the file, such as

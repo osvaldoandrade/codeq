@@ -155,8 +155,6 @@ Only the node that leads a shard reports the first two. It counts the callbacks 
   before.
 - A `failure` comes at the end of that day. `failed` is the number of callbacks that
   somebody can [have sent again](callbacks.md#callbacks-that-did-not-arrive).
-- Below [cluster version](upgrading.md#the-cluster-version) 4 the callbacks are kept in
-  memory, and only the last of these metrics has them.
 
 ## Recurring schedules
 

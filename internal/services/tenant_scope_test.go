@@ -29,8 +29,8 @@ const (
 func scopeServices(t *testing.T, clock func() time.Time) (SchedulerService, ResultsService) {
 	t.Helper()
 	stores := openPebbleStores(t)
-	scheduler := NewSchedulerService(stores.tasks, nil, time.UTC, clock, 60, 50, 3, "fixed", 1, 900)
-	results := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+	scheduler := NewSchedulerService(stores.tasks, time.UTC, clock, 60, 50, 3, "fixed", 1, 900)
+	results := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 	return scheduler, results
 }
 
@@ -54,8 +54,8 @@ func finishedTask(t *testing.T, scheduler SchedulerService, results ResultsServi
 }
 
 func TestCleanupExpiredRemovesOnlyTheCallersFinishedTasks(t *testing.T) {
-	// Retention entries are written a day ahead of the wall clock, so a
-	// scheduler clock two days ahead finds them due without a future cutoff.
+	// The retention of a task counts from its end, so a scheduler clock two
+	// days ahead finds the tasks due without a future cutoff.
 	scheduler, results := scopeServices(t, func() time.Time { return time.Now().Add(48 * time.Hour) })
 	ctx := context.Background()
 	mine := finishedTask(t, scheduler, results, "cleanup-a", scopeTenantA)
@@ -76,15 +76,14 @@ func TestCleanupExpiredRemovesOnlyTheCallersFinishedTasks(t *testing.T) {
 	}
 }
 
-// leasedServices is a scheduler and a results service over one store that
-// record every result callback, with a task of tenant A leased to scopeWorker
-// and carrying a webhook, so a wrongly accepted call would be visible.
-func leasedServices(t *testing.T) (SchedulerService, ResultsService, *captureCallback, *domain.Task) {
+// leasedServices is a scheduler and a results service over one store, with a
+// task of tenant A leased to scopeWorker and carrying a webhook, so a wrongly
+// accepted call would be visible in the callbacks that the store owes.
+func leasedServices(t *testing.T) (SchedulerService, ResultsService, pebbleStores, *domain.Task) {
 	t.Helper()
 	stores := openPebbleStores(t)
-	cb := &captureCallback{}
-	scheduler := NewSchedulerService(stores.tasks, cb, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
-	results := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
+	scheduler := NewSchedulerService(stores.tasks, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	results := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 	ctx := context.Background()
 	if _, err := scheduler.CreateTask(ctx, "lease-scope", `{"secret":true}`, 0, "https://hook.example/a", 1, "", "", "", time.Time{}, 0, scopeTenantA); err != nil {
 		t.Fatalf("create: %v", err)
@@ -93,7 +92,7 @@ func leasedServices(t *testing.T) (SchedulerService, ResultsService, *captureCal
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	return scheduler, results, cb, task
+	return scheduler, results, stores, task
 }
 
 func taskSnapshot(t *testing.T, scheduler SchedulerService, id string) string {
@@ -127,7 +126,7 @@ func schedulerLeaseCalls(scheduler SchedulerService, taskID, worker, tenant stri
 // under another tenant gets, for every operation, the answer of a task that
 // does not exist, changes nothing and triggers no callback (ADR 0018 rule 2).
 func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
-	scheduler, _, cb, task := leasedServices(t)
+	scheduler, _, stores, task := leasedServices(t)
 	before := taskSnapshot(t, scheduler, task.ID)
 
 	unknown := schedulerLeaseCalls(scheduler, "no-such-task", scopeWorker, scopeTenantB)
@@ -141,19 +140,19 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 	if after := taskSnapshot(t, scheduler, task.ID); after != before {
 		t.Fatalf("task changed:\n before %s\n after  %s", before, after)
 	}
-	if calls := cb.snapshot(); len(calls) != 0 {
-		t.Fatalf("%d callbacks sent for refused calls", len(calls))
+	if calls := stores.events(t); len(calls) != 0 {
+		t.Fatalf("%d callbacks for refused calls", len(calls))
 	}
 
 	// The holder keeps its operations; with one attempt allowed its nack
-	// dead-letters the task and sends the callback.
+	// dead-letters the task, and the producer hears of it.
 	if _, err := scheduler.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantA, 600); err != nil {
 		t.Fatalf("holder heartbeat: %v", err)
 	}
 	if returned, err := scheduler.NackTask(context.Background(), task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {
 		t.Fatalf("holder nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
-	if calls := cb.snapshot(); len(calls) != 1 || calls[0].task.ID != task.ID {
+	if calls := stores.events(t); len(calls) != 1 || calls[0].Task.ID != task.ID {
 		t.Fatalf("callbacks after the holder's nack: %+v", calls)
 	}
 }
@@ -200,7 +199,7 @@ func TestNackTaskLeavesTheDecisionToTheRepository(t *testing.T) {
 		{fmt.Errorf("read: %w", domain.ErrTaskExpired), domain.ErrTaskNotFound},
 		{failed, failed},
 	} {
-		scheduler := NewSchedulerService(&nackingRepo{err: tc.answer}, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+		scheduler := NewSchedulerService(&nackingRepo{err: tc.answer}, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 		if returned, err := scheduler.NackTask(context.Background(), "t", scopeWorker, scopeTenantB, coretask.Nack{Reason: "x"}); !errors.Is(err, tc.want) || returned.Task != nil {
 			t.Errorf("the repository answers %v: %+v, %v; want %v", tc.answer, returned, err, tc.want)
 		}
@@ -210,7 +209,7 @@ func TestNackTaskLeavesTheDecisionToTheRepository(t *testing.T) {
 // TestResultOfAnotherTenantAnswersAsUnknown: a result is accepted only from
 // the lease holder's tenant, in the single and in the batch submission.
 func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
-	scheduler, results, cb, task := leasedServices(t)
+	scheduler, results, stores, task := leasedServices(t)
 	ctx := context.Background()
 	before := taskSnapshot(t, scheduler, task.ID)
 	result := func(tenant string) domain.SubmitResultRequest {
@@ -239,8 +238,8 @@ func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
 	if rec, _, err := results.Get(ctx, task.ID); rec != nil || err == nil {
 		t.Fatalf("a result was stored: %+v, %v", rec, err)
 	}
-	if calls := cb.snapshot(); len(calls) != 0 {
-		t.Fatalf("%d callbacks sent for refused results", len(calls))
+	if calls := stores.events(t); len(calls) != 0 {
+		t.Fatalf("%d callbacks for refused results", len(calls))
 	}
 
 	// The holder's own result is accepted, alone and in a batch.
@@ -248,7 +247,7 @@ func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
 	if err != nil || len(batch) != 1 || batch[0].Err != nil || batch[0].Result == nil {
 		t.Fatalf("holder batch: %+v, %v", batch, err)
 	}
-	if calls := cb.snapshot(); len(calls) != 1 {
+	if calls := stores.events(t); len(calls) != 1 {
 		t.Fatalf("callbacks after the holder's result: %d", len(calls))
 	}
 }

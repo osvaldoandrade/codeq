@@ -139,7 +139,7 @@ type scriptedVoter struct {
 
 func startScriptedVoter(t *testing.T, at hraft.StreamLayer) *scriptedVoter {
 	t.Helper()
-	v := &scriptedVoter{trans: hraft.NewNetworkTransport(at, 1, time.Minute, io.Discard)}
+	v := &scriptedVoter{trans: hraft.NewNetworkTransport(greeting(at, Config{}), 1, time.Minute, io.Discard)}
 	stop := make(chan struct{})
 	t.Cleanup(func() {
 		close(stop)

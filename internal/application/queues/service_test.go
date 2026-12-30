@@ -87,14 +87,13 @@ func (f *fakeStore) requireCalls(t *testing.T, what string, want ...string) {
 
 type fixture struct {
 	*Service
-	store       *fakeStore
-	unavailable error // what the cluster has against the feature
-	log         bytes.Buffer
+	store *fakeStore
+	log   bytes.Buffer
 }
 
 func newFixture() *fixture {
 	f := &fixture{store: &fakeStore{}}
-	f.Service = NewService(f.store, f.store, func() error { return f.unavailable }, slog.New(slog.NewTextHandler(&f.log, nil)), func() time.Time { return testNow })
+	f.Service = NewService(f.store, f.store, slog.New(slog.NewTextHandler(&f.log, nil)), func() time.Time { return testNow })
 	return f
 }
 
@@ -269,31 +268,4 @@ func TestReasonIsBounded(t *testing.T) {
 		}
 	}
 	f.store.requireCalls(t, "refused reasons")
-}
-
-// Nothing is written while a node of the cluster may not know the records.
-func TestNothingHappensBeforeTheClusterIsUpgraded(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture()
-	if err := f.Available(); err != nil {
-		t.Fatalf("available: %v", err)
-	}
-	f.unavailable = domain.ErrFeatureUnavailable.Withf("a node runs an older release")
-	_, pauseErr := f.Pause(ctx, testCmd, testTenant, testUser, "")
-	_, purgeErr := f.Purge(ctx, testCmd, testTenant, testUser, domain.QueueStateReady, 5)
-	for what, err := range map[string]error{
-		"available": f.Available(),
-		"pause":     pauseErr,
-		"resume":    f.Resume(ctx, testCmd, testTenant, testUser, ""),
-		"purge":     purgeErr,
-	} {
-		if !errors.Is(err, f.unavailable) {
-			t.Errorf("%s: %v", what, err)
-		}
-	}
-	f.store.requireCalls(t, "operations of a cluster that is not upgraded")
-	f.unavailable = nil // the answer is not remembered
-	if _, err := f.Pause(ctx, testCmd, testTenant, testUser, ""); err != nil {
-		t.Fatalf("pause after the upgrade: %v", err)
-	}
 }

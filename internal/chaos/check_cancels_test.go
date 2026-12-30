@@ -254,10 +254,6 @@ func TestCheck_I11_ABrokenCancel(t *testing.T) {
 // What a client cannot tell from a broken cancel is no violation.
 func TestCheck_I11_WhatProvesNothing(t *testing.T) {
 	cases := map[string]func(r *run){
-		"a node that does not have the route yet": func(r *run) {
-			unknown := r.op(KindCancel, 14_400)
-			unknown.Status, unknown.Error = 404, "not_found"
-		},
 		"a cancel sent before the create was acknowledged": func(r *run) {
 			early := r.op(KindCancel, 14_400)
 			early.Start, early.Status, early.Error = at(14_010), 404, codeTaskNotFound

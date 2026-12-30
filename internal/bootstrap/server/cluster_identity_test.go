@@ -4,21 +4,25 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
-	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -83,57 +87,105 @@ func editRaw(t *testing.T, dir string, edit func(db *pebbledb.DB) error) {
 	}
 }
 
-// What a release before v0.7.0 left is adopted by the first start, which
-// says so, and only by the first.
-func TestAnExistingDirectoryIsAdoptedOnceWithALogLine(t *testing.T) {
+// A directory that holds data and no marker is in no format that this build knows.
+// The start says so and changes nothing.
+func TestADirectoryWithDataAndWithoutAMarkerIsRefused(t *testing.T) {
 	path := t.TempDir()
 	for _, dir := range []string{"/shard0", "/shard1"} {
 		editRaw(t, path+dir, func(db *pebbledb.DB) error { return db.Set([]byte("codeq/tasks/a"), []byte("{}"), pebbledb.Sync) })
 	}
-	const line = "data directory adopted"
-	first, err := startStores(t, path, 2, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(first, line) != 1 || !strings.Contains(first, "numShards=2") || !strings.Contains(first, path) {
-		t.Fatalf("want one line that says what was adopted:\n%s", first)
-	}
-	second, err := startStores(t, path, 2, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(second, line) {
-		t.Fatalf("the second start adopted the directory again:\n%s", second)
+	for range 2 {
+		_, err := startStores(t, path, 2, nil)
+		var unmarked *datadir.UnmarkedStoreError
+		if !errors.As(err, &unmarked) || unmarked.Path != path+"/shard0" {
+			t.Fatalf("start = %v, want an UnmarkedStoreError for the first store", err)
+		}
 	}
 }
 
-// Going back to an earlier release and returning shows in the log once.
-func TestAReturnFromAnEarlierReleaseIsLogged(t *testing.T) {
+// A directory in another data format is refused, whatever else its marker says.
+func TestADirectoryInAnotherDataFormatIsRefused(t *testing.T) {
 	path := t.TempDir()
 	if _, err := startStores(t, path, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	// An earlier release opens the store and does not touch the marker.
-	editRaw(t, path, func(db *pebbledb.DB) error { return db.Set([]byte("codeq/tasks/a"), []byte("{}"), pebbledb.Sync) })
-	const line = "data directory marked again"
-	first, err := startStores(t, path, 1, nil)
-	if err != nil || strings.Count(first, line) != 1 || strings.Contains(first, "adopted") {
-		t.Fatalf("the return: %v, log:\n%s", err, first)
+	editRaw(t, path, func(db *pebbledb.DB) error {
+		m, _, err := datadir.ReadMarker(db)
+		if err != nil {
+			return err
+		}
+		m.FormatVersion, m.CreatedBy = 1, "0.9.0"
+		value, _ := json.Marshal(m)
+		return db.Set([]byte("local/marker"), value, pebbledb.Sync)
+	})
+	_, err := startStores(t, path, 1, nil)
+	var other *datadir.FormatVersionError
+	if !errors.As(err, &other) || other.Found != 1 || other.CreatedBy != "0.9.0" {
+		t.Fatalf("start = %v, want a FormatVersionError for format 1", err)
 	}
-	if second, err := startStores(t, path, 1, nil); err != nil || strings.Contains(second, line) {
-		t.Fatalf("the start after it: %v, log:\n%s", err, second)
+	want := fmt.Sprintf("data format 1, written by codeQ 0.9.0, and this build reads and writes data format %d only", datadir.FormatVersion)
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "empty data directory") {
+		t.Errorf("message = %s", err)
 	}
 }
 
-func TestStoresLeftOverFromAnEarlierShardCountAreReported(t *testing.T) {
-	path := t.TempDir()
-	if _, err := startStores(t, path, 1, nil); err != nil {
+// filesOf returns the name and the bytes of every file below dir.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	// Until v0.6.0 a node could be started with another number of shards.
-	for _, dir := range []string{"/shard0", "/shard1"} {
-		editRaw(t, path+dir, func(db *pebbledb.DB) error { return db.Set([]byte("codeq/tasks/a"), []byte("{}"), pebbledb.Sync) })
+	return files
+}
+
+// A start that refuses a data directory leaves it as it was, to the byte: no
+// store is opened for writing, no reserve is written and no snapshot is removed
+// before the data format of every store is known. The store has its last writes
+// in its log only, as after a stop.
+func TestARefusedStartLeavesTheDataDirectoryAsItWas(t *testing.T) {
+	path := t.TempDir() + "/pebble"
+	editRaw(t, path, func(db *pebbledb.DB) error {
+		marker := []byte(`{"formatVersion":1,"numShards":1,"shardIndex":0,"createdBy":"1.0.0-rc.1","lastOpen":3}`)
+		return errors.Join(
+			db.Set([]byte("local/marker"), marker, pebbledb.Sync),
+			db.Set([]byte("codeq/tasks/t1"), []byte(`{"id":"t1"}`), pebbledb.Sync),
+		)
+	})
+	before := filesOf(t, path)
+	for _, raft := range []bool{false, true} {
+		cfg := newTopicPebbleConfig(t, path)
+		if raft {
+			cfg.Raft = config.RaftConfig{Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + pickThreeFreePorts(t)[0], Bootstrap: true}
+		}
+		_, err := NewApplication(cfg)
+		var refused *datadir.FormatVersionError
+		if !errors.As(err, &refused) || refused.Found != 1 {
+			t.Fatalf("with Raft %t: the start = %v, want a FormatVersionError for format 1", raft, err)
+		}
+		if after := filesOf(t, path); !maps.Equal(before, after) {
+			t.Fatalf("with Raft %t: the refused start changed the directory: it had the files %q and has %q",
+				raft, slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		}
 	}
+}
+
+// A store of the other layout that holds nothing does not keep the node from
+// starting, and the log names it.
+func TestAStoreThatNumShardsDoesNotUseIsReported(t *testing.T) {
+	path := t.TempDir()
+	if _, err := startStores(t, path, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	editRaw(t, path, func(*pebbledb.DB) error { return nil })
 	log, err := startStores(t, path, 2, nil)
 	if err != nil {
 		t.Fatalf("the layout in use was refused: %v", err)
@@ -154,10 +206,6 @@ func TestStoresOfDifferentClustersAreRefused(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// This edit is an open of the store too; the marker stays current.
-		if m.LastOpen, err = storeopen.Last(path + "/shard1"); err != nil {
-			return err
-		}
 		m.ClusterID = "another"
 		value, _ := json.Marshal(m)
 		return db.Set([]byte("local/marker"), value, pebbledb.Sync)
@@ -169,24 +217,13 @@ func TestStoresOfDifferentClustersAreRefused(t *testing.T) {
 
 func TestAMalformedClusterRecordStopsTheStart(t *testing.T) {
 	path := t.TempDir()
+	if _, err := startStores(t, path, 1, nil); err != nil {
+		t.Fatal(err)
+	}
 	editRaw(t, path, func(db *pebbledb.DB) error { return db.Set(pebblestore.ClusterKey(), []byte("{"), pebbledb.Sync) })
-	var malformed *clusterversion.MalformedStateError
+	var malformed *clusterid.MalformedStateError
 	if _, err := startStores(t, path, 1, nil); !errors.As(err, &malformed) {
 		t.Fatalf("error = %v, want a MalformedStateError", err)
-	}
-}
-
-func TestThePinIsExplainedAtStartup(t *testing.T) {
-	path := t.TempDir()
-	log, err := startStores(t, path, 1, pinAt(0))
-	if err != nil || !strings.Contains(log, "holds the cluster version back") {
-		t.Fatalf("a pin at 0: %v, log:\n%s", err, log)
-	}
-	if log, err = startStores(t, path, 1, nil); err != nil || strings.Contains(log, "raft.maxClusterVersion") {
-		t.Fatalf("no pin: %v, log:\n%s", err, log)
-	}
-	if log, err = startStores(t, path, 1, pinAt(0)); err != nil || !strings.Contains(log, "a cluster version never goes down") {
-		t.Fatalf("a pin that comes too late: %v, log:\n%s", err, log)
 	}
 }
 
@@ -197,7 +234,7 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 	const own, other = "cluster-a", "cluster-b"
 	peer := func(clusterID string) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"maxClusterVersion":1,"clusterId":"` + clusterID + `"}`))
+			_, _ = w.Write([]byte(`{"dataFormatVersion":3,"clusterId":"` + clusterID + `"}`))
 		}))
 		t.Cleanup(srv.Close)
 		return srv.URL
@@ -232,11 +269,11 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(&log, nil))
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return records, nil }, cfg.Raft.PeerHTTPAddrs, logger)
 			rt := &pebbleRuntime{
-				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
-				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
+				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerreport.New(directory.Of, nil),
+				member: newClusterMember(cfg, tc.own, nil, logger),
 			}
 			_, err := rt.checkPeers()
-			var foreign *clusterversion.ForeignClusterError
+			var foreign *clusterid.ForeignClusterError
 			switch {
 			case tc.refused == "" && err != nil:
 				t.Fatalf("refused: %v", err)

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -166,7 +166,7 @@ func TestCheckLost(t *testing.T) {
 		{"n2", "", true},
 		{"n2", "theirs", true},
 	} {
-		err := CheckLost("n2", "http://n2", "ours", clusterversion.Report{NodeID: tc.id, ClusterID: tc.cluster})
+		err := CheckLost("n2", "http://n2", "ours", clusterid.Report{NodeID: tc.id, ClusterID: tc.cluster})
 		if tc.lost != (err == nil) {
 			t.Errorf("%q of the cluster %q answers for n2: %v", tc.id, tc.cluster, err)
 		}

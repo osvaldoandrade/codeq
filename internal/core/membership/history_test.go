@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 func TestTheTermsOfAHistory(t *testing.T) {
@@ -70,9 +70,9 @@ func TestTheFirstTermOfARestoredCluster(t *testing.T) {
 }
 
 // says is what a node of the cluster says about its history: "losses/stayed".
-func says(id, history string) clusterversion.Report {
+func says(id, history string) clusterid.Report {
 	losses, stayed, _ := strings.Cut(history, "/")
-	return clusterversion.Report{NodeID: id, ClusterID: "ours", Losses: strings.Fields(losses), Stayed: strings.Fields(stayed)}
+	return clusterid.Report{NodeID: id, ClusterID: "ours", Losses: strings.Fields(losses), Stayed: strings.Fields(stayed)}
 }
 
 // A node that starts knows its own data, what it was told and what the others say.
@@ -130,7 +130,7 @@ func TestHowANodeGoesOn(t *testing.T) {
 			groups[1] = stalled(groups[1].Last, strings.Fields(tc.voters)...)
 		}
 		h := History{Began: 40, Losses: strings.Fields(tc.losses)}
-		s := Start{Own: says(own, tc.losses), Answers: map[string]clusterversion.Report{}, Now: now, Groups: func() ([]Stalled, error) { return groups, nil }}
+		s := Start{Own: says(own, tc.losses), Answers: map[string]clusterid.Report{}, Now: now, Groups: func() ([]Stalled, error) { return groups, nil }}
 		if tc.told != "" {
 			s.Told = Recovery{Lost: strings.Fields(tc.told), Ends: Ends(groups), At: now}
 			slices.Sort(s.Told.Lost)
@@ -139,7 +139,7 @@ func TestHowANodeGoesOn(t *testing.T) {
 			s.Answers[id] = says(id, history)
 		}
 		// Another cluster can have had losses as well.
-		s.Answers["http://elsewhere"] = clusterversion.Report{NodeID: "n7", ClusterID: "theirs", Losses: []string{"n2", "n8"}, Stayed: []string{"n7"}}
+		s.Answers["http://elsewhere"] = clusterid.Report{NodeID: "n7", ClusterID: "theirs", Losses: []string{"n2", "n8"}, Stayed: []string{"n7"}}
 
 		next, void, err := h.Next(s)
 		want := h
@@ -184,15 +184,15 @@ func TestUnseen(t *testing.T) {
 	elsewhere.ClusterID = "theirs"
 	for _, tc := range []struct {
 		name    string
-		answers map[string]clusterversion.Report
+		answers map[string]clusterid.Report
 		want    string
 	}{
 		{"nobody answers", nil, "n2 n3"},
-		{"one was told less", map[string]clusterversion.Report{"n2": says("n2", "n4 n5/n1 n2 n3"), "n3": says("n3", "n4/n1 n2 n3 n5")}, "n3"},
-		{"one was not told at all", map[string]clusterversion.Report{"n2": says("n2", ""), "n3": says("n3", "n4 n5/n1 n2 n3")}, "n2"},
-		{"one has gone on with others", map[string]clusterversion.Report{"n2": says("n2", "n4 n5/n1 n2 n3"), "n3": says("n3", "n4 n5/n1 n3")}, "n3"},
-		{"another cluster and another node", map[string]clusterversion.Report{"n2": elsewhere, "n3": says("n9", "n4 n5/n1 n2 n3")}, "n2 n3"},
-		{"both have, one at the address of its setting raft.join", map[string]clusterversion.Report{"n3": says("n3", "n4 n5/n1 n2 n3"), "http://n2": says("n2", "n4 n5/n1 n2 n3")}, ""},
+		{"one was told less", map[string]clusterid.Report{"n2": says("n2", "n4 n5/n1 n2 n3"), "n3": says("n3", "n4/n1 n2 n3 n5")}, "n3"},
+		{"one was not told at all", map[string]clusterid.Report{"n2": says("n2", ""), "n3": says("n3", "n4 n5/n1 n2 n3")}, "n2"},
+		{"one has gone on with others", map[string]clusterid.Report{"n2": says("n2", "n4 n5/n1 n2 n3"), "n3": says("n3", "n4 n5/n1 n3")}, "n3"},
+		{"another cluster and another node", map[string]clusterid.Report{"n2": elsewhere, "n3": says("n9", "n4 n5/n1 n2 n3")}, "n2 n3"},
+		{"both have, one at the address of its setting raft.join", map[string]clusterid.Report{"n3": says("n3", "n4 n5/n1 n2 n3"), "http://n2": says("n2", "n4 n5/n1 n2 n3")}, ""},
 	} {
 		if got := strings.Join(Unseen(own, tc.answers), " "); got != tc.want {
 			t.Errorf("%s: unseen are %q, want %q", tc.name, got, tc.want)
@@ -222,7 +222,7 @@ func TestMissed(t *testing.T) {
 		{"a node that was added later has heard of the losses", "", map[string]string{"n8": "n3 n4/"}, "", "n8"},
 		{"another one was lost twice", "n3", map[string]string{"n1": "n3 n3/n1 n2"}, "n3", ""},
 	} {
-		own, answers := says("n2", tc.own), map[string]clusterversion.Report{"n9": {NodeID: "n9", Losses: []string{"n2"}}}
+		own, answers := says("n2", tc.own), map[string]clusterid.Report{"n9": {NodeID: "n9", Losses: []string{"n2"}}}
 		for id, history := range tc.others {
 			answers[id] = says(id, history)
 		}

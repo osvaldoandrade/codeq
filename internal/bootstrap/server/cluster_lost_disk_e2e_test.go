@@ -21,7 +21,7 @@ func (c *memberCluster) loseDisk(n *versionNode, join ...string) {
 	if err := os.RemoveAll(n.dir); err != nil {
 		c.t.Fatal(err)
 	}
-	c.start(n, current, c.configured(n, func(cfg *config.Config) { cfg.Raft.Bootstrap, cfg.Raft.Join = false, join }))
+	c.start(n, c.configured(n, func(cfg *config.Config) { cfg.Raft.Bootstrap, cfg.Raft.Join = false, join }))
 }
 
 // leads reports whether a node leads one of its groups.
@@ -48,14 +48,14 @@ func TestANodeThatLostItsDiskIsDownUntilItIsAdded(t *testing.T) {
 	one.stop()
 
 	c.loseDisk(three, one.server.URL)
-	c.start(two, current, c.configured(two, nil))
+	c.start(two, c.configured(two, nil))
 	leads := func() bool { return two.leads() || three.leads() }
 	if wait.Poll(5*time.Second, leads) { // the timeout for an election is one second
 		t.Fatal("a node without the tasks leads a group")
 	}
 	expectNoMember(t, three, membership.NotAdded, "if it was a member before, it has to be removed first")
 
-	c.start(one, current, c.configured(one, nil))
+	c.start(one, c.configured(one, nil))
 	c.waitHeld([]*versionNode{one, two}, c.nodes)
 	expectTasks := func(on *versionNode) {
 		t.Helper()

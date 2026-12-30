@@ -10,9 +10,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
-	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -24,18 +23,14 @@ const (
 	storeMarkerKey   = "local/marker"
 )
 
-// editStore changes a stopped server's store directly. The marker stays
-// current, as if a build that keeps it had made the change.
+// editStore changes a stopped server's store directly.
 func editStore(t *testing.T, path string, edit func(db *pebbledb.DB) error) {
 	t.Helper()
 	db, err := pebbledb.Open(path, &pebbledb.Options{FormatMajorVersion: datadir.PebbleFormat})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	opened, err := storeopen.Last(path)
-	marker, _, readErr := datadir.ReadMarker(db)
-	marker.LastOpen = opened
-	if err := errors.Join(err, readErr, setMarker(db, marker), edit(db), db.Close()); err != nil {
+	if err := errors.Join(edit(db), db.Close()); err != nil {
 		t.Fatalf("edit store: %v", err)
 	}
 }
@@ -61,10 +56,10 @@ func singleVoter(t *testing.T) *config.Config {
 func TestRunStopsWhenTheNodeCannotStayInItsCluster(t *testing.T) {
 	cfg := singleVoter(t)
 	first := start(t, WithConfig(cfg))
-	var version clusterversion.Report
-	wait.Until(t, runTimeout, "the cluster version to rise", func() bool {
+	var version clusterid.Report
+	wait.Until(t, runTimeout, "the cluster to get its record", func() bool {
 		_, body := first.call(t, http.MethodGet, "/version", "", "")
-		return json.Unmarshal([]byte(body), &version) == nil && version.Current == version.Max && version.ClusterID != ""
+		return json.Unmarshal([]byte(body), &version) == nil && version.Formed && version.ClusterID != ""
 	})
 	if err := first.stop(t); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -80,7 +75,7 @@ func TestRunStopsWhenTheNodeCannotStayInItsCluster(t *testing.T) {
 	})
 	second := start(t, WithConfig(cfg))
 	err := second.wait(t)
-	var foreign *clusterversion.ForeignClusterError
+	var foreign *clusterid.ForeignClusterError
 	if !errors.As(err, &foreign) || foreign.Own != "another-cluster" || foreign.Other != version.ClusterID {
 		t.Fatalf("Run returned %v, want the two clusters", err)
 	}
@@ -111,21 +106,22 @@ func TestRunRefusesADataDirectoryItCannotServe(t *testing.T) {
 		t.Errorf("another number of shards: %v, want a ShardCountError for 1 and 4", err)
 	}
 
-	newer := clusterversion.State{ID: "a-cluster", Version: clusterversion.Build().Max + 1}
+	other := clusterid.State{ID: "a-cluster"}
 	editStore(t, path, func(db *pebbledb.DB) error {
-		return db.Set([]byte(clusterRecordKey), newer.Encode(), pebbledb.Sync)
+		return db.Set([]byte(clusterRecordKey), other.Encode(), pebbledb.Sync)
 	})
-	_, err = tryStart(t, WithConfig(cfg))
-	var unsupported *clusterversion.UnsupportedError
-	if err == nil || errors.As(err, &unsupported) {
+	if _, err = tryStart(t, WithConfig(cfg)); err == nil || !strings.Contains(err.Error(), "a-cluster") {
 		t.Errorf("the record of another cluster than the marker's: %v, want a refusal that names the clusters", err)
 	}
+
 	editStore(t, path, func(db *pebbledb.DB) error {
 		marker, _, err := datadir.ReadMarker(db)
-		newer.ID = marker.ClusterID
-		return errors.Join(err, db.Set([]byte(clusterRecordKey), newer.Encode(), pebbledb.Sync))
+		marker.FormatVersion, marker.CreatedBy = datadir.FormatVersion+1, "9.9.9"
+		return errors.Join(err, setMarker(db, marker))
 	})
-	if _, err = tryStart(t, WithConfig(cfg)); !errors.As(err, &unsupported) || unsupported.Cluster != newer.Version {
-		t.Errorf("a cluster version above the build's: %v, want an UnsupportedError", err)
+	_, err = tryStart(t, WithConfig(cfg))
+	var format *datadir.FormatVersionError
+	if !errors.As(err, &format) || format.Found != datadir.FormatVersion+1 || !strings.Contains(err.Error(), "empty data directory") {
+		t.Errorf("another data format: %v, want a FormatVersionError that says what this build starts with", err)
 	}
 }

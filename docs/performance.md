@@ -96,7 +96,7 @@ apart on every runner.
 ## A node that was away
 
 A node that comes back applies what it has missed while the others go on, and
-[is not ready before that](upgrading.md#when-a-new-node-does-not-catch-up). With
+[is not ready before that](upgrading.md#when-a-node-does-not-catch-up). With
 `fsyncOnCommit: true` it applies up to 64 entries of the Raft log with one sync. Up
 to v0.7.0 each entry took a sync of its own. Three nodes under the load of 64
 clients, one of them killed and started again after 30 s:

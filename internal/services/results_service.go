@@ -36,16 +36,15 @@ type ResultsService interface {
 }
 
 type resultsService struct {
-	repo     repository.ResultRepository
-	callback ResultCallbackService
-	logger   *slog.Logger
-	now      func() time.Time
-	loc      *time.Location
+	repo   repository.ResultRepository
+	logger *slog.Logger
+	now    func() time.Time
+	loc    *time.Location
 }
 
 // NewResultsService returns the service that takes the results of tasks and reads them.
-func NewResultsService(repo repository.ResultRepository, callback ResultCallbackService, logger *slog.Logger, now func() time.Time, loc *time.Location) ResultsService {
-	return &resultsService{repo: repo, callback: callback, logger: logger, now: now, loc: loc}
+func NewResultsService(repo repository.ResultRepository, logger *slog.Logger, now func() time.Time, loc *time.Location) ResultsService {
+	return &resultsService{repo: repo, logger: logger, now: now, loc: loc}
 }
 
 // Submit stores the result of a task and finishes it. Whether it may is
@@ -105,10 +104,6 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	rec = coretask.SettledResult(finished.Task, rec)
 
 	countResult(finished.Task, rec)
-
-	if s.callback != nil && !finished.CallbackStored {
-		s.callback.Send(context.WithoutCancel(taskCtx), *task, rec)
-	}
 
 	return &rec, nil
 }
@@ -251,7 +246,6 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 
 	completed := 0
 	var failure error // of this node, which answers for a batch it stored nothing of
-	callbackCtx := context.WithoutCancel(ctx)
 	for j, finished := range s.repo.FinishMany(ctx, submissions) {
 		if err := expiredIsUnknown(finished.Err); err != nil {
 			responses[positions[j]].Err = err
@@ -266,9 +260,6 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		submissions[j].Result = coretask.SettledResult(finished.Task, submissions[j].Result)
 		responses[positions[j]].Result = &submissions[j].Result
 		countResult(finished.Task, submissions[j].Result)
-		if s.callback != nil && !finished.CallbackStored {
-			s.callback.Send(callbackCtx, *finished.Task, submissions[j].Result)
-		}
 	}
 	if completed > 0 {
 		return responses, nil

@@ -1,28 +1,14 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-// waitPauses waits until every node knows that all members can hold a pause.
-func (c *fwdCluster) waitPauses() {
-	c.t.Helper()
-	wait.Until(c.t, 20*time.Second, "every node to reach the cluster version of a pause", func() bool {
-		return !slices.ContainsFunc(c.nodes, func(n *fwdNode) bool {
-			return n.app.ClusterReport().Current < clusterversion.QueueState.Since()
-		})
-	})
-}
 
 // control pauses or resumes the queue of fwdCommand through a node.
 func (c *fwdCluster) control(node int, action string) fwdResp {
@@ -47,7 +33,7 @@ func (c *fwdCluster) waitPaused(node int, pause map[string]any) {
 // goes on with it. The resume, through a follower too, wakes a claim that waits.
 func TestPauseThroughAFollowerSurvivesALeaderChange(t *testing.T) {
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitPauses()
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(10 * time.Second)
 	id := c.create(leader, fwdToken, fwdCommand)
 
@@ -97,7 +83,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 		}
 	}
 	t.Cleanup(release)
-	c.waitPauses()
+	c.waitFormed()
 	old := c.waitLeaderOfAll(10 * time.Second)
 	id := c.create(old, fwdToken, fwdCommand)
 	for _, f := range c.others(old) {
@@ -146,7 +132,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 4, httpPeers: true, base: staticForwardConfig})
-	c.waitPauses()
+	c.waitFormed()
 	first := c.waitLeaderOfAll(15 * time.Second)
 	waiting := map[string]bool{}
 	for range 16 {
@@ -185,40 +171,4 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 		}
 		return len(waiting) == 0
 	})
-}
-
-// While one member runs the previous release no node pauses a queue: as the
-// leader that member would ignore the record. It does not have the routes
-// either, so the other nodes refuse the request themselves instead of passing
-// its 404 on. Once the last member has the new build, every node takes it.
-func TestQueueControlOpensWithTheLastUpgradedMember(t *testing.T) {
-	if inOwnProcess(t) {
-		return
-	}
-	c, old, upgraded := startBehindAnOldLeader(t)
-	control := func(n *versionNode, action string) (int, string) {
-		return doJSON(t, context.Background(), http.MethodPost, n.server.URL+pathQueue+"/"+action, fwdToken, nil, nil)
-	}
-	if status, body := control(old, pauseAction); status != http.StatusNotFound {
-		t.Fatalf("the previous release answers a pause with %d %s; the test proves nothing", status, body)
-	}
-	for _, n := range upgraded {
-		for _, action := range []string{pauseAction, endOfPause, purgeAction + "?state=ready"} {
-			status, body := control(n, action)
-			if status != http.StatusServiceUnavailable || !strings.Contains(body, `"error":"`+domain.ErrFeatureUnavailable.Code+`"`) {
-				t.Fatalf("%s on %s next to the previous release: %d %s, want 503 %s", action, n.id, status, body, domain.ErrFeatureUnavailable.Code)
-			}
-		}
-	}
-
-	c.restart(old, current, nil)
-	c.waitVersion(clusterversion.Build().Max)
-	c.waitWrites()
-	for _, n := range c.nodes {
-		for _, action := range []string{pauseAction, endOfPause, purgeAction + "?state=ready"} {
-			if status, body := control(n, action); status != http.StatusOK {
-				t.Fatalf("%s on %s after the upgrade: %d %s", action, n.id, status, body)
-			}
-		}
-	}
 }

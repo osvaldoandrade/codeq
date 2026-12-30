@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -15,16 +14,14 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// This file holds the retention of finished tasks where topic policies are
-// enforced (ADR 0020). A task is kept as long as its queue says, counted from
-// the moment it finished, and a failed one as long as the queue keeps its dead
-// letters. The finished index has the tasks of a queue in the order in which
-// they finished, so the ones whose time is over are at its beginning.
+// This file holds the retention of finished tasks (ADR 0020). A task is kept as
+// long as its queue says, counted from the moment it finished, and a failed one
+// as long as the queue keeps its dead letters. The finished index has the tasks
+// of a queue in the order in which they finished, so the ones whose time is
+// over are at its beginning.
 //
-// Two kinds of task go by the rules they always had. One that finished before
-// the cluster kept the index has no entry in it and goes by the time index
-// (dropExpiredBodies). One with an absolute deadline goes at its deadline
-// (ADR 0010) and never earlier, whatever the retention of its queue.
+// A task with an absolute deadline goes at its deadline (ADR 0010) and never
+// earlier, whatever the retention of its queue.
 
 const (
 	// retentionChunk bounds the tasks one commit of retention removes, and so
@@ -36,25 +33,21 @@ const (
 	retentionScan = 10_000
 )
 
-// indexesRetention reports whether finished tasks go by the finished index.
-func (d *DB) indexesRetention() bool { return d.enforcesPolicies() && d.keepsFinished() }
-
-// stageTimeEntry adds to b the entry of t in the time index, as of now. It ends
-// the retention of a task where the finished index does not, and takes a task
-// with an absolute deadline out at that deadline. No other task needs it.
-func (d *DB) stageTimeEntry(b *pebbledb.Batch, t *domain.Task, now time.Time) error {
-	if t.ExpiresAt == nil && d.indexesRetention() {
+// stageTimeEntry adds to b the entry of t in the time index, which takes a task
+// with an absolute deadline out at that deadline. No other task has one.
+func stageTimeEntry(b *pebbledb.Batch, t *domain.Task) error {
+	if t.ExpiresAt == nil {
 		return nil
 	}
-	return b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil)
+	return b.Set(KeyTTLIndex(unixSeconds(wholeSecond(*t.ExpiresAt)), t.ID), nil, nil)
 }
 
 // ---------- the queues ----------
 
 // finishedQueues returns the queues that have finished tasks. It seeks from
 // queue to queue, so what waits in them costs nothing.
-func (d *DB) finishedQueues(ctx context.Context, old []domain.Command) ([]queueEntries, error) {
-	commands, err := d.commands(old)
+func (d *DB) finishedQueues(ctx context.Context) ([]queueEntries, error) {
+	commands, err := d.commands()
 	if err != nil {
 		return nil, err
 	}
@@ -78,16 +71,14 @@ func (d *DB) finishedQueues(ctx context.Context, old []domain.Command) ([]queueE
 	return queues, it.Error()
 }
 
-// commands returns the commands in the queue index. No seek finds one with a
-// slash in its name, so the caller has to know those: old is a list that
-// oldCommands returned.
-func (d *DB) commands(old []domain.Command) ([]domain.Command, error) {
+// commands returns the commands in the queue index.
+func (d *DB) commands() ([]domain.Command, error) {
 	it, err := d.Iter([]byte(pQueue), prefixUpper([]byte(pQueue)))
 	if err != nil {
 		return nil, err
 	}
 	defer it.Close()
-	commands := slices.Clone(old)
+	var commands []domain.Command
 	for _, name := range namesBelow(it, "") {
 		commands = append(commands, domain.Command(name))
 	}
@@ -96,17 +87,12 @@ func (d *DB) commands(old []domain.Command) ([]domain.Command, error) {
 
 // namesBelow returns the names that follow "codeq/q/<path>" in the keys of the
 // index, each up to the next slash: the commands for an empty path, and the
-// tenants of a command for "<command>/". Some of them only begin the name of an
-// old command and are nothing by themselves.
+// tenants of a command for "<command>/".
 func namesBelow(it *pebbledb.Iterator, path string) []string {
 	prefix := []byte(pQueue + path)
 	var names []string
 	for valid := it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); {
-		name, _, more := bytes.Cut(it.Key()[len(prefix):], []byte{'/'})
-		if !more { // the ID of a task
-			valid = it.Next()
-			continue
-		}
+		name, _, _ := bytes.Cut(it.Key()[len(prefix):], []byte{'/'})
 		names = append(names, string(name))
 		valid = it.SeekGE(append(append(bytes.Clone(prefix), name...), '/'+1))
 	}
@@ -292,11 +278,7 @@ func (d *DB) stageDrop(b *pebbledb.Batch, entry []byte) (task *domain.Task, stag
 // cleanupIndexed removes up to limit finished tasks of a tenant that had been
 // kept long enough at the given time.
 func (r *TaskRepository) cleanupIndexed(ctx context.Context, tenantID string, limit int, at time.Time) (int, error) {
-	old, err := r.db.oldCommands()
-	if err != nil {
-		return 0, err
-	}
-	commands, err := r.db.commands(old)
+	commands, err := r.db.commands()
 	if err != nil {
 		return 0, err
 	}

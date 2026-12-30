@@ -16,10 +16,10 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
@@ -57,9 +57,6 @@ type Application struct {
 	ProducerValidator auth.Validator
 	WorkerValidator   auth.Validator
 	RateLimits        *ratelimit.API
-	// WorkerNames reports whether the header X-Worker-Id counts. Without it no
-	// request can name its worker.
-	WorkerNames func() bool
 	// TopicSubscriptions are the receivers of a topic (ADR 0025).
 	TopicSubscriptions *topicsapp.Subscriptions
 	// Messages publishes to the topics (ADR 0025).
@@ -91,7 +88,7 @@ type Application struct {
 	Metrics *prometheus.Registry
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
-	ClusterReport func() clusterversion.Report
+	ClusterReport func() clusterid.Report
 	// CheckMember returns why this node is no full member of its cluster: it has
 	// not been added, or was removed. CheckServing returns why it must not answer
 	// requests about tasks, which is that, or that it waits for other members to go
@@ -99,7 +96,7 @@ type Application struct {
 	CheckMember  func() error
 	CheckServing func() error
 	// Streams is what GET /version says about where this node takes streams.
-	Streams peerversion.Streams
+	Streams peerreport.Streams
 	// Fatal receives an error when the node can no longer run and the
 	// process has to stop: it met the state of another cluster, or its build
 	// cannot apply what the cluster has moved on to.

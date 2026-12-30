@@ -178,7 +178,7 @@ var (
 		return err
 	}}
 	sweepIt = change{"sweep of the reaper", func(f *changeFixture, task changed) error {
-		_, _, err := f.reaper.endExpiredLease(context.Background(), task.id, f.reaper.clock().Unix())
+		_, _, err := f.reaper.endExpiredLease(task.id, f.reaper.clock().Unix())
 		return err
 	}}
 	repairIt = change{"lease repair of a claim", func(f *changeFixture, task changed) error {
@@ -227,14 +227,6 @@ var (
 		_, err := dropExpiredBodies(f.db, hits)
 		return err
 	}}
-	cleanIt = change{"cleanup by the tenant", func(f *changeFixture, task changed) error {
-		var due []dueEntry
-		for _, key := range f.retention(task.id) {
-			due = append(due, dueEntry{key: key, id: task.id})
-		}
-		_, err := f.repo.dropFinished(countTenant, due)
-		return err
-	}}
 	forgetIt = change{"retention of the queue", func(f *changeFixture, task changed) error {
 		found, err := f.repo.Get(context.Background(), task.id)
 		if err != nil || found.FinishedAt == nil {
@@ -263,7 +255,7 @@ func (f *changeFixture) retention(id string) [][]byte {
 	return keys
 }
 
-// put writes the keys of entries that an older release left behind.
+// put writes the keys of entries that no change of a task wrote.
 func (f *changeFixture) put(t *testing.T, keys ...[]byte) {
 	t.Helper()
 	for _, key := range keys {
@@ -325,8 +317,6 @@ var taskStates = []taskState{
 		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
 	},
 	{
-		// Two requeues of one lease, one with a delay, could leave this
-		// behind before v0.6.0.
 		"its delay is over and an old ready entry is queued",
 		func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task {
 			t.Helper()
@@ -359,7 +349,7 @@ var taskStates = []taskState{
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, forgetIt, completeIt, sweepIt, claimIt, cancelIt},
+		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, forgetIt, completeIt, sweepIt, claimIt, cancelIt},
 	},
 	{
 		// Whatever comes first ends it, and nothing brings it back.
@@ -380,7 +370,7 @@ var taskStates = []taskState{
 			f.cancel(t, task, cancelReason)
 			return task
 		},
-		[]change{cancelIt, deleteIt, retainIt, cleanIt, forgetIt, completeIt, requeueIt, sweepIt, claimIt},
+		[]change{cancelIt, deleteIt, forgetIt, completeIt, requeueIt, sweepIt, claimIt},
 	},
 }
 
@@ -481,15 +471,14 @@ func (f *changeFixture) describeTask(t *testing.T, task changed) string {
 // TestTwoChangesOfATaskEndLikeOneAfterTheOther puts every change of a task into
 // the window between the read and the commit of every other one, from every
 // state in which both are possible. Task, index entries, lease and answers must
-// come out as if one had run after the other, in either order. It does so while
-// the store keeps the finished index and the attempt logs, and while it does not
-// yet, and also where every queue has a dead-letter topic and every task a
-// webhook. The end of a task has one callback then, whoever brings it about.
+// come out as if one had run after the other, in either order. It does so with
+// plain queues, and also where every queue has a dead-letter topic and every
+// task a webhook. The end of a task has one callback then, whoever brings it
+// about.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	t.Parallel()
-	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t), taskStates) })
-	t.Run("with the finished index", func(t *testing.T) {
-		f := newFinishFixture(t)
+	t.Run("plain queues", func(t *testing.T) {
+		f := newChangeFixture(t)
 		testTwoChangesOfATask(t, f, taskStates)
 		checkFinishedIndex(t, f.db)
 	})
@@ -497,8 +486,8 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	// past the ones of all tasks before it.
 	for _, state := range append(callbackStates, taskStates...) {
 		t.Run("with dead-letter topics and callbacks, "+state.name, func(t *testing.T) {
-			f := newFinishFixture(t)
-			enforcePolicies(f.db)
+			f := newChangeFixture(t)
+			f.db.SetPolicyDefaults(serverPolicy)
 			f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
 				topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
 				if !strings.HasSuffix(name, string(deadLettersOf(""))) {
@@ -507,7 +496,6 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 				return topic, nil
 			}))
 			f.webhook = endingHook
-			f.db.SetCallbackOutbox(func() bool { return true })
 			testTwoChangesOfATask(t, f, []taskState{state})
 			checkFinishedIndex(t, f.db)
 		})
@@ -715,27 +703,25 @@ func TestSweepFollowsTheLeaseOfTheTask(t *testing.T) {
 // body and its lease.
 func TestRetentionLeavesARequeuedTaskAlone(t *testing.T) {
 	ctx := context.Background()
-	for _, sweep := range []change{retainIt, cleanIt} {
-		f := newChangeFixture(t)
-		const cmd = domain.Command("requeued-in-time")
-		ended := f.claimNew(t, cmd)
-		finishAs(t, f.results, countWorker, countTenant, ended.ID, domain.StatusFailed)
-		due := changed{id: ended.ID, cmd: cmd} // the scan has found it
-		if _, err := f.repo.RequeueDLQTask(ctx, ended.ID); err != nil {
-			t.Fatalf("requeue: %v", err)
-		}
-		if again := f.claim(t, cmd); again == nil || again.ID != ended.ID {
-			t.Fatalf("claim after the requeue: %+v", again)
-		}
-		if err := sweep.run(f, due); err != nil {
-			t.Fatalf("%s: %v", sweep.name, err)
-		}
-		if got := f.stored(t, ended.ID); got.Status != domain.StatusInProgress || got.WorkerID != countWorker {
-			t.Fatalf("after the %s the task is %+v", sweep.name, got)
-		}
-		if _, held := f.db.Leases.Get(ended.ID); !held {
-			t.Fatalf("the %s dropped the lease of a task it left alone", sweep.name)
-		}
+	f := newChangeFixture(t)
+	const cmd = domain.Command("requeued-in-time")
+	ended := f.claimNew(t, cmd)
+	finishAs(t, f.results, countWorker, countTenant, ended.ID, domain.StatusFailed)
+	due := doneKey(f.stored(t, ended.ID)) // the scan has found it
+	if _, err := f.repo.RequeueDLQTask(ctx, ended.ID); err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	if again := f.claim(t, cmd); again == nil || again.ID != ended.ID {
+		t.Fatalf("claim after the requeue: %+v", again)
+	}
+	if _, err := f.db.dropOverdue(f.db.leadershipEpoch(), [][]byte{due}); err != nil {
+		t.Fatalf("retention: %v", err)
+	}
+	if got := f.stored(t, ended.ID); got.Status != domain.StatusInProgress || got.WorkerID != countWorker {
+		t.Fatalf("after the retention the task is %+v", got)
+	}
+	if _, held := f.db.Leases.Get(ended.ID); !held {
+		t.Fatal("the retention dropped the lease of a task it left alone")
 	}
 }
 
@@ -841,7 +827,7 @@ func TestAcknowledgedResultsAreFinal(t *testing.T) {
 	}
 	for _, id := range ids {
 		got := f.stored(t, id)
-		if len(acknowledged[id]) != 1 || got.Status != domain.StatusCompleted || !stored(t, f.db, KeyResult(id)) || len(indexKeys(t, f.db, id)) != 0 {
+		if len(acknowledged[id]) != 1 || got.Status != domain.StatusCompleted || !stored(t, f.db, KeyResult(id)) || !slices.Equal(indexKeys(t, f.db, id), []string{string(doneKey(got))}) {
 			t.Fatalf("task %s was acknowledged to %q and is %+v with entries %q", id, acknowledged[id], got, indexKeys(t, f.db, id))
 		}
 	}

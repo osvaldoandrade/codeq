@@ -50,6 +50,28 @@ In Kubernetes no node is ready before it has reached the others. In manifests of
 set `podManagementPolicy: Parallel` in the StatefulSet and `publishNotReadyAddresses:
 true` in its headless Service. The [Helm chart](../helm/codeq/README.md) has both.
 
+### The ID of the cluster
+
+A cluster that has just been formed serves tasks at once. Its ID comes a moment later:
+the leader of the first shard writes the record of the cluster once every member has
+answered it on `GET /version` and holds something of the cluster. `GET /version` then
+shows `clusterId` and `"formed": true` on every node, and each logs `the cluster has
+its record`. Until then the answer has no `formed`, which means false: that is so for
+about a second after the nodes of a new cluster have started, and for as long as a
+member does not answer. Until then a backup and a change of the members answer `503`
+`feature_unavailable`, because both go by the ID.
+
+While the record has to wait, the leader logs `the cluster cannot get its record yet`,
+when the reason changes and every ten minutes, with one reason for each member:
+
+| Reason | What to do |
+|---|---|
+| `… did not say who it is: raft.peerHTTPAddrs has no address for …` | Add the address on every node |
+| `… did not say who it is: …` | The node is down or cannot be reached over HTTP from the leader. With an `https://` address the leader also has to trust its certificate ([the HTTP listeners of the nodes](security/transport.md#the-http-listeners-of-the-nodes)) |
+| `… the address given for A, was answered by B` | The address leads to another node, such as a load balancer; give each node its own |
+| `… belongs to another cluster, …` | That node runs on the volume of another cluster: attach the right one, or [replace the node](#replace-a-node) |
+| `… holds nothing of the cluster yet` | The node has not received anything of the cluster. This passes within seconds. If it does not, the log of that node says why |
+
 ## Before the first command
 
 - **You need a token with the scope `codeq:operator`**
@@ -59,12 +81,8 @@ true` in its headless Service. The [Helm chart](../helm/codeq/README.md) has bot
 - **Any member takes a command.** `--base-url` says which one you talk to, and a
   follower passes the command on to the leader. Only a cluster that has lost its
   quorum has no leader; there you talk to one node in particular.
-- **Every node has to run v0.8.0 or later.** Below
-  [cluster version](upgrading.md#the-cluster-version) 3 the commands answer
-  `feature_unavailable`. Going on without a lost quorum works at every version.
-  While a later upgrade is half done, two releases may not understand each other
-  about a change. The answer is `feature_unavailable` too, and names the node:
-  finish the upgrade and repeat the command.
+- **The cluster needs its ID.** Until it has [its record](#the-id-of-the-cluster) the
+  commands answer `feature_unavailable`. Going on without a lost quorum works without it.
 - **Every command can be repeated.** The leader can change in the middle of one,
   or a node can die. The cluster goes on serving in every state that this leaves,
   and the same command goes on from there. `codeq` repeats it by itself until
@@ -150,7 +168,7 @@ them too.
 The last 15 seconds belong to the steps after the workers, or the second half of a grace
 period below 30 seconds. The time before that is for the workers on the streams:
 
-- **Workers with the Go client of v0.9.0 or later do not need it, however long their tasks
+- **Workers with the Go client do not need it, however long their tasks
   take,** if their `LeaseSeconds` are at least 60 and at least 30 more than the grace
   period. So the default of 300 fits a grace period of up to 270 seconds. They leave at
   once, their handlers go on, and the next leader gets the results. A single node gets
@@ -174,7 +192,7 @@ The log has a line for every step, with the `event` `codeq_drain`, the name of t
 | `step` | The message begins with | What to do |
 |---|---|---|
 | `streams` | `the time was over before all workers had left` | The leases or the grace period are [too short](#how-long-a-stop-takes) for the tasks. `workersCut` says how many workers it was. |
-| `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut, five seconds after the workers have left. Every create that it got an answer to is stored. |
+| `streams` | `the time was over before all producers had left` | A producer that does not leave when it is told to goes on creating until its stream is cut, five seconds after the workers have left. Every create that it got an answer to is stored. |
 | `handover` | `no other node could take over all shards of this one` | `err` says why. The other nodes elect a leader when this one is gone, and the shards take no writes for a second or two until then. [Look at the members](#see-the-members) before you stop the next node. |
 | `sync` | `this node waits for its disk` | There was a second signal, and the disk is behind. The node waits until the time in `until` at most. A third signal ends it at once and can lose its last writes. |
 
@@ -307,7 +325,7 @@ node-2 leads all 4 shard groups
 
 Without an ID the member that suits best gets the leadership. Clients notice
 nothing but a short wait. You do not need this before you [stop a node](#stop-a-node):
-from v0.8.0 on it does the same by itself.
+it does the same by itself.
 
 ## One leader for every shard
 
@@ -373,7 +391,7 @@ The log of a node that answers `503` on `/readyz` names the check that failed:
 | `this node is not a member of its cluster: it was removed` | Stop it and delete its data directory. To use it again, start it empty and add it. |
 | `no leader known`, on this node only | Look for it in `codeq cluster members` on another node. A node that was down while it was removed does not know that it was. |
 | `no leader known`, on every node | [The quorum is lost](#when-the-quorum-is-lost-for-good), for a moment or for good. |
-| `shard 2: 1240 entries behind` | It was away and catches up. Wait while the number gets smaller, and otherwise [see what you can do](upgrading.md#when-a-new-node-does-not-catch-up). |
+| `shard 2: 1240 entries behind` | It was away and catches up. Wait while the number gets smaller, and otherwise [see what you can do](upgrading.md#when-a-node-does-not-catch-up). |
 | `the leader has not said yet how far the log is` | It has just started. The leader tries a node that was away every ten seconds or more often. If it takes longer, look at the network between the two. |
 | `loading a snapshot` | It was away for so long that the leader does not have the log any more, and gets the whole shard. Until it has all of it, it answers requests about tasks with `leader_unavailable`. Wait. |
 | `applying its log again` | It could not go on from what its store held, for [one of these reasons](storage-safety.md#restart-of-a-raft-voter). Until it has everything again, it answers requests about tasks with `leader_unavailable`. Wait. It needs a leader for that. |
@@ -454,8 +472,6 @@ that you have restarted serves nothing until all of them go on with it.
   without node-3, node-4, node-5 …: this node has to start again to do the same`, and
   ends. Kubernetes or systemd start it again; **if nothing does that, start it
   yourself**.
-- A node that is left and still runs a release before v0.8.0 notices nothing. Start it
-  with v0.8.0.
 - Once all of them have started again, they elect a leader and serve.
 - `codeq cluster members` on the first node says whom it still waits for. If one of
   them does not come back either, stop it for good and give it up like the others:
@@ -472,9 +488,8 @@ Then clean up and grow again:
 A lost node knows nothing of all this. If it starts again, for example because the
 power is back, it asks the others. When one that has gone on answers, it writes
 `node-1 has gone on without node-3 …` and ends. Until it has reached one, it takes
-requests, and enough lost nodes together confirm writes. **Those writes are lost.** A
-node with a release before v0.8.0 does not ask at all. Keep lost nodes switched off, or
-away from your clients.
+requests, and enough lost nodes together confirm writes. **Those writes are lost.**
+Keep lost nodes switched off, or away from your clients.
 
 To use the machine again, empty its data directory first. Then it is
 [a new node](#add-a-node).

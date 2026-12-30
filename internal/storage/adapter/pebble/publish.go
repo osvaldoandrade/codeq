@@ -365,10 +365,8 @@ func (w *publish) look(ctx context.Context, sub queuetopic.Subscription) error {
 // the recipients any more.
 //
 // While a copy is there, the message was published before, and the subscriptions of
-// then are the ones that get it, whether the topic still has them or not. The answer
-// names every copy that is there. One can be missing in the list of the newest copy:
-// a release before v1.0.0 did not find the copy of a subscription that was deleted,
-// and went on without it.
+// then are the ones that get it, whether the topic still has them or not. The newest
+// copy lists them, and every copy that is there is for one of them.
 func (w *publish) plan() (recipients fanout.Recipients, left [][]string) {
 	if last := w.lastCopy(); last != nil {
 		recipients = last.Recipients
@@ -377,17 +375,8 @@ func (w *publish) plan() (recipients fanout.Recipients, left [][]string) {
 	}
 	written := recipients.Written(func(name string) bool { return w.copies[name] != nil })
 	w.out.Repeated = len(w.copies) > 0
-	named := map[string]bool{}
 	for _, group := range recipients[:written] {
 		w.out.Add(group...)
-		for _, name := range group {
-			named[name] = true
-		}
-	}
-	for name := range w.copies {
-		if !named[name] {
-			w.out.Add(name)
-		}
 	}
 	for _, group := range recipients[written:] {
 		group = slices.DeleteFunc(slices.Clone(group), func(name string) bool { return w.subscription(name) == nil })

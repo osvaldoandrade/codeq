@@ -141,14 +141,13 @@ report in full.
 
 1. Everything above is met, and #803 has the links.
 2. Start from the commit of the last candidate, on the branch `release/1.0` when `main`
-   has gone on since. Make the section of 1.0.0 out of those of its candidates, and close
-   the cluster version, as
+   has gone on since. Make the section of 1.0.0 out of those of its candidates, as
    [for every release](../CONTRIBUTING.md#cutting-a-release).
 3. Nothing else may differ from the candidate. This has to print nothing:
 
    ```bash
    git diff --stat v1.0.0-rc.2 HEAD -- . ':!CHANGELOG.md' ':!changelog.d' \
-     ':!helm/codeq/Chart.yaml' ':!internal/core/clusterversion/features_test.go'
+     ':!helm/codeq/Chart.yaml'
    ```
 4. The new commit needs green long tests and a green CI of its own, as every release
    does. Then cut it.

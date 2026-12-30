@@ -111,7 +111,8 @@ data:
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running
-  binary, its [cluster version](docs/upgrading.md#the-cluster-version), and where it
+  binary, the [data format](docs/upgrading.md#the-data-format) it reads and writes,
+  the cluster the node belongs to, and where it
   takes [streams](deploy/config/README.md#streams). The metric
   `codeq_build_info{version,commit,go_version}` reports the same build, and
   `codeq version` prints the build of the CLI.
@@ -472,10 +473,8 @@ under its ID returns it, and
 [`state=cancelled`](#list-the-tasks-of-a-queue-state) lists it.
 
 A token with the scope `codeq:tasks:cancel` cancels every task of its tenant, also
-of the reserved commands it may not create. In a Raft cluster the route turns on
-by itself at [cluster version](docs/upgrading.md#the-cluster-version) 2, when no
-node runs a release before v0.7.0 any more; until then it answers `503`
-`feature_unavailable`. See [ADR 0019](docs/adr/0019-task-cancellation.md).
+of the reserved commands it may not create. See
+[ADR 0019](docs/adr/0019-task-cancellation.md).
 
 ### See how the attempts of a task ended
 
@@ -505,9 +504,7 @@ with its claim:
 gives its number to the next one, and a requeue from the dead-letter queue
 starts again at 1 and keeps the log. An `error` over 1 KiB is cut in the log. A
 task in progress shows since when in `claimedAt`, and a finished one when it
-ended in `finishedAt`. All of this starts at
-[cluster version](docs/upgrading.md#the-cluster-version) 2, when every node runs
-v0.7.0; an attempt that was claimed before has no `claimedAt`.
+ended in `finishedAt`.
 
 ### Hear how a task ended
 
@@ -537,10 +534,7 @@ curl -X POST http://localhost:8080/v1/codeq/admin/callbacks/<event-id>/redeliver
   -H 'Authorization: Bearer <admin-token>'
 ```
 
-In a Raft cluster this turns on by itself at
-[cluster version](docs/upgrading.md#the-cluster-version) 4, when no node runs a
-release before v0.9.0 any more. Until then the callbacks are kept in memory, and
-their body is the one of v0.8. [docs/callbacks.md](docs/callbacks.md) has the
+[docs/callbacks.md](docs/callbacks.md) has the
 headers, how to check the signature, and the settings for the attempts.
 
 ### Errors and limits
@@ -725,12 +719,6 @@ the priority it was stored with. Topics with `absoluteExpiry` have rules of
 their own for retention and dead letters, see
 [docs/absolute-expiry.md](docs/absolute-expiry.md).
 
-All of this needs [cluster version](docs/upgrading.md#the-cluster-version) 2,
-which a cluster reaches when every node runs v0.7.0. Below it a topic only has
-the effects of absolute expiry, `deadLetterTopicRef` is required, and a `PUT`
-with `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`, `maxInFlightPerKey` or
-`ordered` answers `503` `feature_unavailable`.
-
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
 `GET /v1/codeq/admin/topics/{topicName}` reads the stored policy, also for a token
@@ -743,10 +731,7 @@ in-process to the leader, at its address in `RAFT_PEER_HTTP_ADDRS` or the one it
 [added with](docs/cluster-operations.md#the-addresses-of-the-nodes) (never `307`; `503`
 `leader_unavailable` when no such leader is known within two seconds; `504`/`502` without
 `Retry-After` when the outcome of the write is unknown, see
-[docs/errors.md](docs/errors.md)), and snapshots include the catalog. While a
-node of the cluster still runs a release before v0.7.0, topic operations answer
-`503` `feature_unavailable`; they turn on by themselves at
-[cluster version](docs/upgrading.md#the-cluster-version) 1.
+[docs/errors.md](docs/errors.md)), and snapshots include the catalog.
 
 #### List the topics
 
@@ -800,8 +785,7 @@ task for each message. So a consumer that is slow or fails holds up none of the
 others. A publish that is repeated with the same `messageId` stores nothing twice.
 `POST /v1/codeq/tasks` still creates one task in the queue that it names.
 [docs/subscriptions.md](docs/subscriptions.md) describes the filters, what a repeat
-does and what to do when a publish fails. All of this needs
-[cluster version](docs/upgrading.md#the-cluster-version) 4.
+does and what to do when a publish fails.
 
 ### Limit how much of a queue runs at once
 
@@ -835,8 +819,7 @@ With `"ordered": true` in the policy of the topic, the tasks of a key run one at
 time in the order of their creation, and one that failed is tried again before the
 ones behind it.
 [docs/dispatch-limits.md](docs/dispatch-limits.md#tasks-that-share-a-key) has the
-rules. Both need [cluster version](docs/upgrading.md#the-cluster-version) 2; below it
-a create with a `concurrencyKey` answers `503` `feature_unavailable`.
+rules.
 
 ### List the queues
 
@@ -891,10 +874,7 @@ the second. `failed` shows the tasks of `dlq` in that order, because every
 failed task is dead-lettered. They are listed until retention removes them. The
 completed and the cancelled tasks of a topic with absolute expiry are not listed,
 because they leave nothing behind
-([ADR 0012](docs/adr/0012-acknowledged-absolute-tasks-leave-nothing.md)). The
-three states answer `503` `feature_unavailable` below
-[cluster version](docs/upgrading.md#the-cluster-version) 2, and tasks that
-finished before the cluster reached it are not listed.
+([ADR 0012](docs/adr/0012-acknowledged-absolute-tasks-leave-nothing.md)).
 
 The listing costs one more entry in the store for each finished task until
 retention removes it. With the time it finished and the log of a single attempt
@@ -962,10 +942,7 @@ frees their deduplication keys. A task a worker holds is never purged. A purge
 also takes tasks that are created while it runs, and workers go on claiming
 unless the queue is paused.
 
-In a Raft cluster the three routes turn on by themselves at
-[cluster version](docs/upgrading.md#the-cluster-version) 2, when no node runs a
-release before v0.7.0 any more; until then they answer `503`
-`feature_unavailable`. While one node leads every shard, nothing is handed out once
+While one node leads every shard, nothing is handed out once
 the pause is answered. When
 [several nodes lead](docs/cluster-operations.md#one-leader-for-every-shard), each stops
 as soon as the pause has reached it, normally within a tenth of a second. See
@@ -1063,10 +1040,7 @@ Three optional fields say how slots fire:
 - `"overlap": "skip"` skips a slot while the task of the slot before it is
   unfinished.
 
-[docs/schedules.md](docs/schedules.md) has every field and route. In Raft mode
-schedules turn on by themselves at
-[cluster version](docs/upgrading.md#the-cluster-version) 1, and what v0.7.0 added
-to them at version 2, when no node runs a release before v0.7.0 any more. See
+[docs/schedules.md](docs/schedules.md) has every field and route. See
 [ADR 0006](docs/adr/0006-recurring-schedules.md).
 
 ### Audit trail
@@ -1366,9 +1340,9 @@ internal/             unexported packages
   certs/              loads the certificates of the listeners and follows their files
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics, callbacks, the audit trail, the members of a cluster, raising the cluster version)
+  application/        use-cases (schedules, topics, callbacks, the audit trail, the members of a cluster, the record of a cluster)
   leaderforward/      sends a request to the leader, and says who is asking
-  peerversion/        asks the peers of a node for GET /version
+  peerreport/         asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
@@ -1460,10 +1434,8 @@ alert rules for Prometheus and a dashboard for Grafana in
 [deploy/observability](deploy/observability).
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md): read it before an
-upgrade. How to upgrade a cluster without downtime, and until when you can go
-back, is in [docs/upgrading.md](docs/upgrading.md). What a worker does in place
-of the queue-ready subscriptions, which v0.9.0 removed, is in
-[docs/worker-subscriptions.md](docs/worker-subscriptions.md).
+upgrade. How to move to another release, and when that needs empty data
+directories, is in [docs/upgrading.md](docs/upgrading.md).
 
 The web console is in [docs/console.md](docs/console.md): how to turn it on, what it shows
 and what it asks of the server.

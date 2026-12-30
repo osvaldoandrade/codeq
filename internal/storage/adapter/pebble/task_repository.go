@@ -11,7 +11,6 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -31,10 +30,6 @@ type TaskRepository struct {
 	backoffMaxSeconds  int
 
 	reconcile reconcileTracker
-
-	// leaseDeadLetter is told of the tasks a claim ends because it found their
-	// lease expired (SetDeadLetterCallback).
-	leaseDeadLetter DeadLetterCallback
 
 	// queues is the claim fast path: one FIFO of (seq, id) hints per
 	// (cmd, tenant, prio). Producers enqueue to Pebble AND publish the hint;
@@ -207,7 +202,6 @@ type dispatchCounters struct {
 }
 
 const (
-	taskRetention       = queuetopic.DefaultRetentionSeconds * time.Second
 	defaultInspectLimit = 200
 
 	// Claims take back expired leases at most once per defaultReconcileInterval
@@ -338,12 +332,6 @@ func (r *TaskRepository) recoverDispatch() error {
 	return nil
 }
 
-// SetDeadLetterCallback sets what is told of a task that ends because a claim
-// finds its lease expired. Whether a claim or the reaper finds it is a matter of
-// timing, so both get the same callback (ReaperOptions.DLQCallback). It must run
-// before the first claim.
-func (r *TaskRepository) SetDeadLetterCallback(fn DeadLetterCallback) { r.leaseDeadLetter = fn }
-
 // announceCopy makes a task claimable that the routing of dead letters has added.
 func (r *TaskRepository) announceCopy(route deadLetterRoute) {
 	r.announceEnqueue(route.copied, false, route.seq)
@@ -388,8 +376,8 @@ func queueKey(cmd domain.Command, tenantID string, prio int) string {
 }
 
 // inQueue reports whether t is a task of (cmd, tenantID), by the names the index
-// uses. An entry that leads to a task of another queue is stale: before v0.6.0
-// an ID that was used again could leave the entry of an earlier task behind.
+// uses. An entry that leads to a task of another queue is stale: its ID names
+// another task by now.
 func inQueue(t *domain.Task, cmd domain.Command, tenantID string) bool {
 	return cmdSeg(t.Command) == cmdSeg(cmd) && tenantSeg(t.TenantID) == tenantSeg(tenantID)
 }

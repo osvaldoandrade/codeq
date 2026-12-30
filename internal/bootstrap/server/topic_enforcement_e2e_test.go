@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -293,65 +292,4 @@ func TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange(t *testing.T) {
 		t.Errorf("the next leader hands out copies of %q, want %q", worked, want)
 	}
 	c.expectList("render-dlq", "ready")
-}
-
-// TestRaftPoliciesStartWithTheClusterVersion: while a member holds the cluster at the
-// version before, topics are what a release of that version accepts, and what they say
-// changes nothing. Once the pin is gone, the same topics apply by themselves.
-func TestRaftPoliciesStartWithTheClusterVersion(t *testing.T) {
-	if inOwnProcess(t) {
-		return
-	}
-	cluster := newVersionCluster(t)
-	cluster.allowed = []string{"priorityTiers"} // the version before takes a 10
-	last, before := cluster.nodes[2], clusterversion.TopicCatalog.Since()
-	cluster.start(cluster.nodes[1], current, nil)
-	cluster.start(last, current, pinAt(int(before)))
-	cluster.start(cluster.nodes[0], current, nil)
-	cluster.waitVersion(before)
-	c := newFinishedClient(t, "").at(cluster.leader())
-	for policy, want := range map[string]struct {
-		status int
-		says   string
-	}{
-		`{"priorityTiers":[0],"maxAttempts":1}`:                                                        {http.StatusUnprocessableEntity, "deadLetterTopicRef"},
-		`{"priorityTiers":[0],"maxAttempts":1,"deadLetterTopicRef":"later","dlqRetentionSeconds":60}`:  {http.StatusServiceUnavailable, "queue-policy needs cluster version 2 and the cluster is at 1"},
-		`{"priorityTiers":[3,10],"maxAttempts":1,"deadLetterTopicRef":"render-dlq","maxConsumers":10}`: {http.StatusCreated, `"priorityTiers":[3,10]`},
-	} {
-		if raw := c.topic(want.status, "render", policy); !strings.Contains(raw, want.says) {
-			t.Errorf("%s: %s, want %s", policy, raw, want.says)
-		}
-	}
-	// A release of that version stores a circle.
-	c.topic(http.StatusCreated, "render-dlq", `{"priorityTiers":[0],"maxAttempts":1,"deadLetterTopicRef":"render"}`)
-	if _, task := c.post(http.StatusAccepted, `"command":"render","taskId":"as-before","priority":1`); task.MaxAttempts != 5 || task.Priority != 1 {
-		t.Errorf("the task is %+v; want it as if there were no topic", task)
-	}
-	var claimed domain.Task
-	c.call(http.StatusOK, http.MethodPost, "/tasks/claim", `{"commands":["render"]}`, &claimed)
-	c.end("as-before", "result", failedBody)
-	c.expectList("render", "dlq", "as-before")
-	c.expectList("render-dlq", "ready")
-
-	cluster.restart(last, current, nil)
-	cluster.waitVersion(clusterversion.Build().Max)
-	c = c.at(cluster.leader())
-	if raw, _ := c.post(http.StatusBadRequest, `"command":"render","priority":1`); !strings.Contains(raw, "allows 3, 10, not 1") {
-		t.Errorf("a priority that is no tier: %s", raw)
-	}
-	if _, task := c.post(http.StatusAccepted, `"command":"render","taskId":"by-topic","priority":3`); task.MaxAttempts != 1 {
-		t.Errorf("the task has %d attempts, want the one of its topic", task.MaxAttempts)
-	}
-	if n := c.deliveries("by-topic", "render"); n != 1 {
-		t.Errorf("delivered %d times, want once", n)
-	}
-	copied := c.taskOf("render-dlq")
-	if copied.DeadLetter == nil || copied.DeadLetter.TaskID != "by-topic" {
-		t.Errorf("the dead-letter topic got %+v, want the copy of the task that failed since", copied)
-	}
-	c.end(copied.ID, "result", failedBody)
-	c.expectList("render-dlq", "dlq", copied.ID)
-	c.expectList("render-dlq", "ready")
-	c.expectList("render", "ready") // the circle ends where the payload has been
-	c.expectList("render", "dlq", "as-before", "by-topic")
 }

@@ -9,20 +9,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
-
-// RestoredFormatVersion is the layout of a directory whose state comes from a
-// backup and has not entered a Raft log. It differs from FormatVersion in one
-// thing, and that one is easy to miss: a node that forms a cluster with it has
-// to put the state into the log first (internal/raft, restored.go), or the
-// members it gets never hear of it. A release that does not know this has to
-// refuse the directory, and an unknown format is what every release refuses.
-const RestoredFormatVersion = 2
-
-// newestFormat is the newest layout this build can read.
-const newestFormat = RestoredFormatVersion
 
 // Restored says where the state of a store comes from.
 type Restored struct {
@@ -34,22 +22,13 @@ type Restored struct {
 	Term  uint64 `json:"term,omitempty"`
 }
 
-// from returns the marker of a store whose state is from a backup, or of any
-// other store when restored is nil.
-func (m Marker) from(restored *Restored) Marker {
-	m.FormatVersion, m.Restored = FormatVersion, restored
-	if restored != nil {
-		m.FormatVersion = RestoredFormatVersion
-	}
-	return m
-}
-
 // MarkRestored marks the store of w, which a restore has filled. m says which
-// store of which cluster it is, and from says whose state it holds. marks are
-// those of this open of the store.
-func MarkRestored(w *walsync.Writer, marks storeopen.Marks, m Marker, from Restored) error {
-	m.LastOpen = marks.Current
-	return m.from(&from).write(w.Set)
+// store of which cluster it is, and from says whose state it holds. A node
+// that forms a cluster with the store puts the state into the log first
+// (internal/raft, restored.go), or the members it gets never hear of it.
+func MarkRestored(w *walsync.Writer, m Marker, from Restored) error {
+	m.FormatVersion, m.Restored = FormatVersion, &from
+	return m.write(w.Set)
 }
 
 // EndRestored adds to b, a batch of a store with a restored state, that the
@@ -59,7 +38,8 @@ func EndRestored(db *pebbledb.DB, b *pebbledb.Batch) error {
 	if err != nil {
 		return err
 	}
-	return m.from(nil).write(func(key, value []byte) error { return b.Set(key, value, nil) })
+	m.Restored = nil
+	return m.write(func(key, value []byte) error { return b.Set(key, value, nil) })
 }
 
 // UnfinishedRestore is the name of the file that lies in a data directory for

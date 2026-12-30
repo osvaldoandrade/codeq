@@ -64,12 +64,11 @@ func TestTheQueueListAcrossTenants(t *testing.T) {
 }
 
 // TestEveryQueueKeyIsReadBack: a key gives back the command, the tenant, the state
-// and the priority that it was built from. That holds for the commands stored
-// before new ones had to pass domain.ValidCommand, for a tenant called like a
-// queue, and when the bytes of a sequence number or a score read like a
-// separator.
+// and the priority that it was built from. That holds for a command and a tenant
+// called like a queue, and when the bytes of a sequence number or a score read
+// like a separator.
 func TestEveryQueueKeyIsReadBack(t *testing.T) {
-	commands := []domain.Command{"render", "pending", "reports/daily", "reports/daily/eu", "a/tenant-b", "x/pending/y", "x/inprog", "/", "with space"}
+	commands := []domain.Command{"render", "pending", "inprog", "dlq"}
 	tenants := []string{scopeTenantA, "", "pending", "inprog", "delayed", "dlq"}
 	numbers := []uint64{
 		0, 1, 1 << 40, ^uint64(0),
@@ -84,7 +83,7 @@ func TestEveryQueueKeyIsReadBack(t *testing.T) {
 	check := func(key []byte, want place) {
 		t.Helper()
 		var got place
-		if entry, ok := queuekey.Read(key, func([]byte) ([]byte, error) { return nil, ErrNotFound }); ok {
+		if entry, ok := queuekey.Read(key); ok {
 			got = place{string(entry.Command), string(entry.Tenant), entry.State, entry.Priority}
 		}
 		if got != want {
@@ -105,21 +104,5 @@ func TestEveryQueueKeyIsReadBack(t *testing.T) {
 	}
 	for _, key := range [][]byte{nil, KeyTask(id), []byte(pQueue), []byte(pQueue + "render"), []byte(pQueue + "render/acme/other/" + id), []byte(pQueue + "/pending/"), []byte(pQueue + "render/dlq/" + id)} {
 		check(key, place{})
-	}
-}
-
-// TestOldCommandNamesShowAcrossTenants: the queues of a command that new tasks
-// may not use any more are still in the view an operator looks for them in.
-func TestOldCommandNamesShowAcrossTenants(t *testing.T) {
-	ctx := context.Background()
-	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	for _, tenant := range []string{scopeTenantA, "dlq"} {
-		if _, err := repo.Enqueue(ctx, "reports/daily", `{}`, 4, "", 1, "", "", "", time.Time{}, tenant); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := map[string]int64{"reports/daily:tenant-a:ready:4": 1, "reports/daily:dlq:ready:4": 1}
-	if got := allQueueCounts(t, repo); !maps.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
 	}
 }

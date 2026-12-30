@@ -470,7 +470,7 @@ func TestTheServerItself(t *testing.T) {
 	_, c := startServer(t)
 	ctx := t.Context()
 	version := must(c.Version(ctx))(t)
-	if version.Version == "" || version.GoVersion == "" || version.ClusterVersion < version.MinClusterVersion || version.ClusterVersion > version.MaxClusterVersion || version.WorkerStreamAddr == "" {
+	if version.Version == "" || version.GoVersion == "" || version.DataFormatVersion == 0 || !version.Formed || version.ClusterID == "" || version.WorkerStreamAddr == "" {
 		t.Errorf("the version is %+v", version)
 	}
 	if status := must(c.RaftStatus(ctx))(t); status.Enabled || len(status.Shards) != 0 {

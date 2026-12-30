@@ -17,26 +17,21 @@ import (
 func TestWhoAWorkerIs(t *testing.T) {
 	t.Parallel()
 	const name = "renderer-1"
-	on, off := func() bool { return true }, func() bool { return false }
 	names := func(name string) http.Header { return http.Header{HeaderWorkerID: {name}} }
 	for what, tc := range map[string]struct {
-		enabled func() bool
 		header  http.Header
 		binding bool
 		want    string // "" when the request is refused
 	}{
-		"no name":                  {enabled: on, want: testSubject},
-		"a name":                   {enabled: on, header: names(name), want: name},
-		"a name with blanks":       {enabled: on, header: names(" " + name + "\t"), want: name},
-		"an empty name":            {enabled: on, header: names("")},
-		"a blank name":             {enabled: on, header: names(" ")},
-		"a name that is too long":  {enabled: on, header: names(strings.Repeat("w", 256))},
-		"a name that is not ASCII": {enabled: on, header: names("wörker")},
-		"a name while it is off":   {enabled: off, header: names(name), want: testSubject},
-		"an empty name, it is off": {enabled: off, header: names(""), want: testSubject},
-		"a name, never on":         {header: names(name), want: testSubject},
-		"a binding with a name":    {enabled: on, header: names(name), binding: true, want: testSubject},
-		"a binding, empty name":    {enabled: on, header: names(""), binding: true, want: testSubject},
+		"no name":                  {want: testSubject},
+		"a name":                   {header: names(name), want: name},
+		"a name with blanks":       {header: names(" " + name + "\t"), want: name},
+		"an empty name":            {header: names("")},
+		"a blank name":             {header: names(" ")},
+		"a name that is too long":  {header: names(strings.Repeat("w", 256))},
+		"a name that is not ASCII": {header: names("wörker")},
+		"a binding with a name":    {header: names(name), binding: true, want: testSubject},
+		"a binding, empty name":    {header: names(""), binding: true, want: testSubject},
 	} {
 		got := ""
 		_, engine := gin.CreateTestContext(httptest.NewRecorder())
@@ -45,7 +40,7 @@ func TestWhoAWorkerIs(t *testing.T) {
 			if tc.binding {
 				c.Set(bindingScopeContextKey, &authclaims.BindingScope{Subject: testSubject})
 			}
-		}, NameWorker(tc.enabled), func(c *gin.Context) { got, _ = GetWorkerID(c) })
+		}, NameWorker(), func(c *gin.Context) { got, _ = GetWorkerID(c) })
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header = tc.header
 		rec := httptest.NewRecorder()

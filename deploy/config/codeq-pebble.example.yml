@@ -63,14 +63,6 @@ persistenceConfig:
 # the 48-hour no-payload replay window, metrics and drain-before-rollback contract.
 absoluteExpiryMaxIdentitiesPerShard: 1000000
 
-# A new release turns features on once every node of the cluster runs it. To
-# keep the way back to the previous release open, hold the cluster version at the
-# one of that release during the upgrade; docs/upgrading.md has the steps. The
-# environment variable is the better place for it, because the previous release
-# may refuse a key it does not know. Env: RAFT_MAX_CLUSTER_VERSION.
-# raft:
-#   maxClusterVersion: 2
-
 # A node that is to join a Raft cluster that already runs starts with an empty data
 # directory and the HTTP addresses of members here. It waits until an operator adds
 # it; docs/cluster-operations.md has the steps and the other settings of a node. A

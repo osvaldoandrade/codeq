@@ -339,10 +339,6 @@ paths:
 
         To cancel a task again changes nothing, and the answer has the task as it
         is. The body is optional.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: []
       requestBody:
@@ -1113,9 +1109,6 @@ paths:
             - `dlq`: the failed tasks, which are in the dead-letter queue.
             - `completed`, `failed`, `cancelled`: the tasks that finished with
               that status, the last ones first, until retention removes them.
-              These three need
-              [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-              2 and answer `503` below it.
           schema:
             type: string
             enum: [ready, delayed, inProgress, dlq, completed, failed, cancelled]
@@ -1178,10 +1171,6 @@ paths:
 
         When the shards of a cluster have different leaders, a claim on another
         leader can still get a task for a moment after the answer.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']
@@ -1222,10 +1211,6 @@ paths:
         resume a queue that is not paused changes nothing. The body is optional;
         its reason goes to the log of the server. It needs the scope
         `codeq:queues:manage`.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']
@@ -1271,10 +1256,6 @@ paths:
 
         It also takes tasks that arrive while it runs, and workers go on claiming
         unless the queue is paused.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']
@@ -1411,12 +1392,6 @@ paths:
         `payments-events` or `acme.payments-events`. A change applies at once,
         also to the tasks that wait or have finished. Two things stay as they are:
         the `maxAttempts` of a task that exists, and the `priority` of a schedule.
-
-        All of this needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2. Below it only `absoluteExpiry` has an effect, `deadLetterTopicRef` is
-        required, and `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`,
-        `maxInFlightPerKey` and `ordered` are answered with `503`.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -1573,10 +1548,6 @@ paths:
 
         A create is no publish: with the name of the topic as its `command` it puts one
         task in the queue of that name, whatever subscriptions the topic has.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: []
       parameters:
@@ -1644,10 +1615,6 @@ paths:
         behind that of the leader.
 
         A parameter that is not in this list, or that is there twice, is refused.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1674,7 +1641,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/topics/{topicName}/subscriptions/{name}:
     parameters:
@@ -1701,10 +1668,6 @@ paths:
 
         A subscription cannot have `absoluteExpiry`, and neither can a topic with
         subscriptions.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -1762,7 +1725,7 @@ paths:
         '429': {$ref: '#/components/responses/QuotaExceeded'}
         '500': {$ref: '#/components/responses/Internal'}
         '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
-        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
     get:
       operationId: getTopicSubscription
@@ -1772,10 +1735,6 @@ paths:
         Returns the subscription with its policy and its filter. It needs the scope
         `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
         controller.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1792,7 +1751,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
     delete:
       operationId: deleteTopicSubscription
       tags: [messages]
@@ -1809,10 +1768,6 @@ paths:
         gone already. Send it again, and it goes on with the others.
 
         Tasks that a worker holds stay, and the worker can finish them.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -1915,11 +1870,6 @@ paths:
 
         A request that changes nothing except `paused` to `true` always works,
         whatever the topic, the limits or the outbound policy say by now.
-
-        These need
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2, and the answer is `503` below it: `jitterSeconds`, `catchUp`, `overlap`,
-        Sunday as `7`, and a name with more than 63 characters.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']
@@ -2041,10 +1991,6 @@ paths:
         Every request creates a task. If an answer leaves open whether the request
         was applied, look for the task before you send it again: `recentRuns` of the
         schedule has the last runs.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']
@@ -2085,10 +2031,6 @@ paths:
 
         Send the `nextCursor` of a page as `cursor` to get the next one, until a
         page has none.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:dlq:manage']
         - producer: ['codeq:admin']
@@ -2121,7 +2063,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/callbacks/{id}/redeliver:
     parameters:
@@ -2137,10 +2079,6 @@ paths:
         `codeq:dlq:manage`.
 
         A callback that has arrived, or whose task is gone, is answered with `404`.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:dlq:manage']
         - producer: ['codeq:admin']
@@ -2157,7 +2095,7 @@ paths:
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '500': {$ref: '#/components/responses/Internal'}
         '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
-        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
   # ------------------------------------------------------------------- audit
@@ -2185,10 +2123,6 @@ paths:
 
         With `allTenants=true` it lists the records of every tenant. That needs
         the scope `codeq:operator`, which `codeq:admin` does not include.
-
-        Below
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3 the server writes no records and the list is empty.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:admin']
@@ -2316,8 +2250,7 @@ paths:
         `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       responses:
@@ -2353,8 +2286,7 @@ paths:
         include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       parameters:
@@ -2412,8 +2344,8 @@ paths:
         It needs the scope `codeq:operator`, which `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3, except with `force` in a cluster that has lost its quorum.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster),
+        except with `force` in a cluster that has lost its quorum.
       security:
         - producer: ['codeq:operator']
       parameters:
@@ -2471,8 +2403,7 @@ paths:
         It needs the scope `codeq:operator`, which `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       requestBody:
@@ -2526,10 +2457,7 @@ paths:
         checks it; `codeq admin backup --verify <file>` checks one that you have.
 
         In a Raft cluster the node that leads every shard takes the backup. The others
-        pass the request on to it from
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3 on. Below it they answer `leader_unavailable`, and the message names the node
-        to ask.
+        pass the request on to it.
       security:
         - producer: ['codeq:operator']
       responses:
@@ -2645,13 +2573,13 @@ paths:
       summary: Read the version
       description: |
         Returns the build of the server, the
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
-        which says which features every node of the cluster can use, and where
+        [data format](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-data-format)
+        that it reads and writes, the cluster the node belongs to, and where
         the node takes gRPC streams.
       security: []
       responses:
         '200':
-          description: The build, the cluster version and the addresses of the streams.
+          description: The build, the data format, the cluster and the addresses of the streams.
           headers:
             X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
             Cache-Control: {$ref: '#/components/headers/Cache-Control'}
@@ -2674,12 +2602,6 @@ webhooks:
         Check the signature over the body as it arrived, before you parse it.
         [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
         shows how, and says what else a receiver has to do.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4. Below it, the body is
-        [the one from before v0.9.0](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md#receivers-of-the-older-body),
-        and the headers have neither the ID nor the number of the attempt.
       security:
         - {}
         - webhookUser: []
@@ -2866,10 +2788,6 @@ components:
         It is the `worker_id` of the worker stream, a label inside the tenant of the
         token. A token that is bound to one topic works for its subject only, and
         the server ignores the name.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3. Below it the server ignores every name.
       schema: {type: string, maxLength: 255, pattern: '^[!-~]([ -~]*[!-~])?$'}
       example: renderer-7f9c4d5b6-x2x9k
     Traceparent:
@@ -3628,9 +3546,8 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the cluster does not do this now. The message says
-          which setting or which cluster version it needs, or which node runs a
-          release that does not understand the leader. This answer has no
-          `Retry-After`.
+          which setting it needs, or that the cluster has no ID yet. This answer has
+          no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3655,9 +3572,8 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the cluster does not do this now. The message says
-          which setting or which cluster version it needs, or which node runs a
-          release that does not understand the leader. This answer has no
-          `Retry-After`.
+          which setting it needs, or that the cluster has no ID yet. This answer has
+          no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3697,8 +3613,7 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
+          says which setting it needs. This answer has no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -3717,8 +3632,7 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
+          says which setting it needs. This answer has no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -3738,9 +3652,6 @@ components:
           request now. Send the message again under its ID.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
-        - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -3751,7 +3662,7 @@ components:
               - $ref: '#/components/schemas/PublishError'
               - properties:
                   error:
-                    enum: [publish_incomplete, leader_unavailable, auth_unavailable, feature_unavailable]
+                    enum: [publish_incomplete, leader_unavailable, auth_unavailable]
           example:
             error: publish_incomplete
             message: >-
@@ -3767,9 +3678,6 @@ components:
           request now.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
-        - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3781,7 +3689,7 @@ components:
           schema:
             allOf:
               - $ref: '#/components/schemas/Error'
-              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable]}}
     OutcomeUnknown:
       description: |
         The request may or may not have been applied. Send a create again only
@@ -4078,9 +3986,7 @@ components:
             What the task has in common with other tasks of its command, such as the
             customer they work for. Only so many tasks with the same key are
             [in progress at once](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md#tasks-that-share-a-key).
-            The rest of them wait, and hold up no other task. It needs
-            [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-            2, and is answered with `feature_unavailable` below it.
+            The rest of them wait, and hold up no other task.
           type: string
           maxLength: 128
           pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
@@ -5641,16 +5547,14 @@ components:
             - `missed`: nobody fired the slot in time, and `catchUp` gave it up. Or
               its queue was full.
             - `refused`: the server refused the task, for example because the topic
-              of the command has `absoluteExpiry`. Below
-              [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-              3 such a slot is `missed`.
+              of the command has `absoluteExpiry`.
             - `manual`: somebody ran the schedule by hand.
           type: string
           enum: [fired, skipped_overlap, missed, refused, manual]
         error:
           description: |
             Why the server created no task: the queue was full, or the task was
-            refused. It needs cluster version 3.
+            refused.
           type: string
     Schedules:
       type: object
@@ -6352,9 +6256,7 @@ components:
         - commit
         - builtAt
         - goVersion
-        - minClusterVersion
-        - maxClusterVersion
-        - clusterVersion
+        - dataFormatVersion
       properties:
         version:
           description: The release, or `dev` for a build without one.
@@ -6368,22 +6270,21 @@ components:
         goVersion:
           description: The Go release it was built with.
           type: string
-        minClusterVersion:
-          description: The lowest cluster version this build can run at.
+        dataFormatVersion:
+          description: |
+            The format of the data that this build reads and writes. A build opens
+            a data directory with this number only, and the nodes of a cluster have
+            the same.
           type: integer
-          minimum: 0
-        maxClusterVersion:
-          description: The highest cluster version this build can run at.
-          type: integer
-          minimum: 0
-        clusterVersion:
-          description: The cluster version as this node knows it.
-          type: integer
-          minimum: 0
-        pinnedClusterVersion:
-          description: The `raft.maxClusterVersion` of this node, when it is set.
-          type: integer
-          minimum: 0
+          minimum: 1
+        formed:
+          description: |
+            Says that the cluster of this node has its record, which gives it its ID:
+            the leader has heard from every member. Left out while it is false: for
+            about a second after the nodes of a new cluster have started, and for as
+            long as a member does not answer the leader. Until then a backup and a
+            change of the members answer `503` `feature_unavailable`.
+          type: boolean
         clusterId:
           description: The cluster this node belongs to, once it has an ID.
           type: string
@@ -6422,9 +6323,8 @@ components:
           commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
           builtAt: '2026-12-25T12:00:00Z'
           goVersion: go1.26.12
-          minClusterVersion: 0
-          maxClusterVersion: 3
-          clusterVersion: 3
+          dataFormatVersion: 3
+          formed: true
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
           empty: false

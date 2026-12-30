@@ -101,14 +101,6 @@ func WithLimits(l limits.Limits) Option {
 	return func(s *Service) { s.limits = l }
 }
 
-// WithUpgraded tells the service when every node of the cluster knows the
-// fields schedules gained in v0.7.0. While upgraded returns an error, which says
-// what the cluster waits for, Upsert refuses a schedule that uses one and Run
-// does not run. Without it they are always known.
-func WithUpgraded(upgraded func() error) Option {
-	return func(s *Service) { s.upgraded = upgraded }
-}
-
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
 	store    Store
@@ -117,7 +109,6 @@ type Service struct {
 	webhooks WebhookPolicy
 	tasks    TaskCreator
 	limits   limits.Limits
-	upgraded func() error
 	queues   QueuePolicy
 }
 
@@ -126,7 +117,7 @@ func NewService(store Store, parse schedule.Parser, now func() time.Time, opts .
 	if now == nil {
 		now = time.Now
 	}
-	s := &Service{store: store, parse: parse, now: now, upgraded: func() error { return nil }}
+	s := &Service{store: store, parse: parse, now: now}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -139,9 +130,6 @@ func NewService(store Store, parse schedule.Parser, now func() time.Time, opts .
 func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedule.Spec) (schedule.Schedule, bool, error) {
 	desired, err := schedule.New(tenantID, name, spec, s.parse, s.now())
 	if err != nil {
-		return schedule.Schedule{}, false, err
-	}
-	if err := s.requireUpgraded(newerPart(name, desired.Spec)); err != nil {
 		return schedule.Schedule{}, false, err
 	}
 	pauses, err := s.onlyPauses(ctx, desired)
@@ -218,9 +206,6 @@ func closestSlots(rule schedule.Expression) time.Duration {
 // create, so the caller needs a grant for the command of the schedule; without
 // one it fails with a CommandDeniedError. Every call creates a task.
 func (s *Service) Run(ctx context.Context, tenantID, name string, grant schedule.CommandGrant) (*domain.Task, error) {
-	if err := s.RunAvailable(); err != nil {
-		return nil, err
-	}
 	if err := schedule.ValidateIdentity(tenantID, name); err != nil {
 		return nil, err
 	}

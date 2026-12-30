@@ -2,11 +2,11 @@ package pebble
 
 import (
 	"context"
-	"reflect"
-	"sync/atomic"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -110,8 +110,8 @@ func TestEveryFailedTaskIsDeadLettered(t *testing.T) {
 				if dead.Status != domain.StatusFailed || dead.Error != tc.failure || dead.LastKnownLocation != domain.LocationDLQ || dead.WorkerID != "" || dead.LeaseUntil != "" {
 					t.Fatalf("failed task %+v; want it FAILED with the error %q and no worker", dead, tc.failure)
 				}
-				if keys := indexKeys(t, f.db, created.ID); len(keys) != 1 || keys[0] != string(KeyDLQ(cmd, countTenant, created.ID)) {
-					t.Fatalf("index entries %q; want the dead-letter entry only", keys)
+				if keys := indexKeys(t, f.db, created.ID); !slices.Equal(keys, []string{string(KeyDLQ(cmd, countTenant, created.ID)), string(doneKey(dead))}) {
+					t.Fatalf("index entries %q; want the dead-letter entry and the one of the finished index", keys)
 				}
 				page, err := f.repo.ListTasks(ctx, cmd, countTenant, domain.QueueStateDLQ, nil, 10, "")
 				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != created.ID {
@@ -144,13 +144,6 @@ func TestEveryFailedTaskIsDeadLettered(t *testing.T) {
 // leaseFinders are what notices that a lease ran out.
 var leaseFinders = []change{sweepIt, claimIt, claimManyIt}
 
-// onDeadLetter gives the reaper and the claims of f the callback fn, as the
-// server does.
-func (f *changeFixture) onDeadLetter(fn DeadLetterCallback) {
-	f.repo.SetDeadLetterCallback(fn)
-	f.reaper.dlqCallback = fn
-}
-
 // expiredDelivery is a new task of cmd whose first lease has run out.
 func (f *changeFixture) expiredDelivery(t *testing.T, cmd domain.Command, maxAttempts int) changed {
 	t.Helper()
@@ -162,67 +155,52 @@ func (f *changeFixture) expiredDelivery(t *testing.T, cmd domain.Command, maxAtt
 	return changed{id: created.ID, cmd: cmd}
 }
 
-// TestExpiredLastLeaseIsReported: a task whose last lease ran out is reported
-// with the same record whoever finds it, the reaper or a claim. The report
-// comes after the commit and outside the stripe of the task, so the callback may
-// change the task. One that has deliveries left is not reported (#762).
-func TestExpiredLastLeaseIsReported(t *testing.T) {
+// TestExpiredLastLeaseIsTold: the producer of a task whose last lease ran out is
+// owed one callback, whoever finds the lease, the reaper or a claim. One that has
+// deliveries left is owed none (#762).
+func TestExpiredLastLeaseIsTold(t *testing.T) {
 	for _, find := range leaseFinders {
 		t.Run(find.name, func(t *testing.T) {
 			f := newChangeFixture(t)
-			var tasks []domain.Task
-			var records []domain.ResultRecord
-			f.onDeadLetter(func(_ context.Context, task domain.Task, record domain.ResultRecord) {
-				tasks, records = append(tasks, task), append(records, record)
-				if !f.deadLettered(t, &task) {
-					t.Error("the report came before the commit")
-				}
-				// Nothing else runs here, so a taken stripe is the reporter's.
-				stripe := &f.db.stripes.mu[f.db.stripes.of(task.ID)]
-				if !stripe.TryLock() {
-					t.Error("the report came inside the stripe of the task")
-					return
-				}
-				stripe.Unlock()
-			})
+			f.webhook = endingHook
+			outbox := NewOutbox(f.db)
 
 			retried := f.expiredDelivery(t, "deliveries-left", 2)
 			if err := find.run(f, retried); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.stored(t, retried.id); got.Status == domain.StatusFailed || len(records) != 0 {
-				t.Fatalf("a task with deliveries left is %+v and was reported: %+v", got, records)
+			if got, owed := f.stored(t, retried.id), pendingOf(t, outbox); got.Status == domain.StatusFailed || len(owed) != 0 {
+				t.Fatalf("a task with deliveries left is %+v and its producer is owed %+v", got, owed)
 			}
 
 			last := f.expiredDelivery(t, "last-delivery", 1)
 			if err := find.run(f, last); err != nil {
 				t.Fatal(err)
 			}
-			dead := f.stored(t, last.id)
-			if len(records) != 1 || dead.Status != domain.StatusFailed {
-				t.Fatalf("the task is %+v and the reports are %+v; want it FAILED and one report", dead, records)
+			dead, owed := f.stored(t, last.id), pendingOf(t, outbox)
+			if len(owed) != 1 || dead.Status != domain.StatusFailed {
+				t.Fatalf("the task is %+v and the callbacks are %+v; want it FAILED and one callback", dead, owed)
 			}
-			want := domain.ResultRecord{TaskID: dead.ID, Status: domain.StatusFailed, Error: coretask.ReasonLeaseExpired, CompletedAt: tasks[0].UpdatedAt}
-			if tasks[0].ID != dead.ID || tasks[0].Status != dead.Status || tasks[0].Error != dead.Error || !tasks[0].UpdatedAt.Equal(dead.UpdatedAt) || !reflect.DeepEqual(records[0], want) {
-				t.Fatalf("reported %+v of %+v; want %+v of %+v", records[0], tasks[0], want, dead)
+			if told := readEvent(t, owed[0].Body); owed[0].TaskID != dead.ID || owed[0].Type != callback.TaskDeadLettered || told.Error != coretask.ReasonLeaseExpired || !told.OccurredAt.Equal(dead.UpdatedAt) {
+				t.Fatalf("the callback is %+v with %+v; want the dead letter of %+v", owed[0].Delivery, told, dead)
 			}
 		})
 	}
 }
 
-// TestExpiredLastLeaseIsReportedOnce: two that find the same expired lease at
-// the same moment send one report.
-func TestExpiredLastLeaseIsReportedOnce(t *testing.T) {
+// TestExpiredLastLeaseIsToldOnce: two that find the same expired lease at the
+// same moment leave one callback.
+func TestExpiredLastLeaseIsToldOnce(t *testing.T) {
 	f := newChangeFixture(t)
-	var reports atomic.Int32
-	f.onDeadLetter(func(context.Context, domain.Task, domain.ResultRecord) { reports.Add(1) })
+	f.webhook = endingHook
+	outbox := NewOutbox(f.db)
 	for _, first := range leaseFinders {
 		for _, second := range leaseFinders {
+			before := len(pendingOf(t, outbox))
 			task := f.expiredDelivery(t, domain.Command("found-twice"), 1)
-			reports.Store(0)
 			firstErr, secondErr := interleave(f.db, func() error { return first.run(f, task) }, func() error { return second.run(f, task) })
-			if firstErr != nil || secondErr != nil || reports.Load() != 1 {
-				t.Errorf("%s: %v, %s in its window: %v, %d reports; want one", first.name, firstErr, second.name, secondErr, reports.Load())
+			if owed := len(pendingOf(t, outbox)) - before; firstErr != nil || secondErr != nil || owed != 1 {
+				t.Errorf("%s: %v, %s in its window: %v, %d callbacks; want one", first.name, firstErr, second.name, secondErr, owed)
 			}
 		}
 	}
@@ -254,7 +232,7 @@ func TestShardedBatchDeadLettersItsFailedResults(t *testing.T) {
 		}
 		got := mustGet(t, tasks, want.TaskID)
 		entries := indexKeys(t, taskShards[tasks.shardOf(want.TaskID)].db, want.TaskID)
-		if got.Status != want.Status || got.Error != want.Error || (len(entries) == 1) != (want.Status == domain.StatusFailed) {
+		if got.Status != want.Status || got.Error != want.Error || slices.Contains(entries, string(KeyDLQ(cmd, countTenant, want.TaskID))) != (want.Status == domain.StatusFailed) {
 			t.Fatalf("item %d: %+v with entries %q; want %s", i, got, entries, want.Status)
 		}
 	}
@@ -269,7 +247,11 @@ func TestShardedBatchDeadLettersItsFailedResults(t *testing.T) {
 func TestRetentionDropsTheDeadLetterEntry(t *testing.T) {
 	ctx := context.Background()
 	for name, sweep := range map[string]func(f *countFixture) error{
-		"the sweep of the reaper": func(f *countFixture) error { _, err := f.repo.CleanupExpired(ctx, 100, allDue()); return err },
+		"the sweep of the reaper": func(f *countFixture) error {
+			f.reaper.now = allDue
+			_, err := f.reaper.retentionSweep(ctx)
+			return err
+		},
 		"a cleanup by the tenant": func(f *countFixture) error {
 			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, allDue())
 			return err

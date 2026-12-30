@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
@@ -418,7 +417,7 @@ func TestCreateIgnoresSubscriptions(t *testing.T) {
 func TestPublishAcrossALeaderChange(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(wakeupTimeout)
 	c.subscribe(leader, fanBilling, fanAudit)
 	order := map[string]any{keyMessageID: "order-1"}
@@ -458,7 +457,7 @@ func TestPublishWhoseAnswerIsLost(t *testing.T) {
 			gate.Open()
 		}
 	})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(wakeupTimeout)
 	c.subscribe(leader, fanBilling, fanAudit)
 	c.publish(leader, nil, fanBilling, fanAudit) // the leader has applied what came before

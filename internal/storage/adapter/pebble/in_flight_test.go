@@ -485,16 +485,13 @@ func (p cappedPolicies) Get(ctx context.Context, tenant, name string) (queuetopi
 	return topic, err
 }
 
-// While the switch is off, or without a policy, nothing is capped. The tasks
-// count nevertheless, so the caps are right from the moment they apply.
-func TestCapsApplyOnceTheyAreSwitchedOn(t *testing.T) {
+// Without a cap in the policy of the queue nothing is capped. The tasks count
+// nevertheless, so the cap is right from the moment the policy has one.
+func TestCapsApplyOnceThePolicyHasThem(t *testing.T) {
 	t.Parallel()
 	const cmd = domain.Command("capped")
 	f := newChangeFixture(t)
-	f.db.ShareInFlight(NewInFlight(4))
-	book := withPolicy(string(cmd), queuetopic.Policy{MaxConsumers: 2}, f.db)
-	var on atomic.Bool
-	f.db.SetDispatchLimits(on.Load)
+	book := withPolicy(string(cmd), queuetopic.Policy{}, f.db)
 	for range 9 {
 		f.enqueue(t, cmd, 3)
 	}
@@ -502,12 +499,12 @@ func TestCapsApplyOnceTheyAreSwitchedOn(t *testing.T) {
 	for range 5 {
 		task := f.claim(t, cmd)
 		if task == nil {
-			t.Fatal("a cap applied although the switch is off")
+			t.Fatal("a cap applied although the policy has none")
 		}
 		held = append(held, task)
 	}
 	requireInFlight(t, f.repo, cmd, countTenant, domain.DispatchStats{InFlight: 5})
-	on.Store(true)
+	book.set(string(cmd), queuetopic.Policy{MaxConsumers: 2})
 	for i, task := range held {
 		if task := f.claim(t, cmd); task != nil {
 			t.Fatalf("took a task over the cap with %d in flight", len(held)-i)

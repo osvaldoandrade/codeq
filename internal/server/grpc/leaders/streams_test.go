@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
@@ -224,8 +224,8 @@ func onBothSides(t *testing.T, leader string, test func(s side)) {
 // serve runs test while a node serves both streams.
 func (s side) serve(test func(s side)) {
 	quiet := slog.New(slog.DiscardHandler)
-	watch := leaders.NewWatch([]leaders.Group{s.shard}, func(_ context.Context, node string) (peerversion.Streams, error) {
-		return peerversion.Streams{Worker: node + ":9091", Producer: node + ":9092"}, nil
+	watch := leaders.NewWatch([]leaders.Group{s.shard}, func(_ context.Context, node string) (peerreport.Streams, error) {
+		return peerreport.Streams{Worker: node + ":9091", Producer: node + ":9092"}, nil
 	}, quiet)
 	ctx, stop := context.WithCancel(s.t.Context())
 	var running sync.WaitGroup

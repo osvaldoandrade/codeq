@@ -39,7 +39,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 		return coretask.Extended{}, err
 	}
 	// Phase 6 / M2: KeyLease eliminated; lease lives in memory.
-	if err := r.db.stageTimeEntry(b, t, now); err != nil {
+	if err := stageTimeEntry(b, t); err != nil {
 		return coretask.Extended{}, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {

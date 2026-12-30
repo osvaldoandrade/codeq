@@ -31,10 +31,6 @@ const IdempotencyKeySeparator = "\x00"
 // or 5 and 6 (keyed, around the tenant or the binding form). Two keys of
 // different forms differ in that count, and two keys of one form split on NUL
 // into the same components only when the inputs were equal.
-//
-// A key without any NUL is from v0.5.15 or an older release, which stored what the
-// client wrote and nothing else. Nobody finds a task by it, because no form writes
-// it. It goes when its task does.
 
 // ValidIdempotencyKey reports whether a client may use key as an idempotency
 // key. Every transport checks it before it builds a stored key.

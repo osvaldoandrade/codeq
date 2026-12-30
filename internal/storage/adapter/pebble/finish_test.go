@@ -53,8 +53,8 @@ func TestFinishIsOneCommit(t *testing.T) {
 					if _, held := f.db.Leases.Get(s.Result.TaskID); held {
 						t.Fatalf("finished task %s still has a lease", s.Result.TaskID)
 					}
-					if entries := retentionEntries(t, f.db, s.Result.TaskID); len(entries) == 0 {
-						t.Fatalf("finished task %s has no retention", s.Result.TaskID)
+					if !stored(t, f.db, doneKey(f.stored(t, s.Result.TaskID))) {
+						t.Fatalf("finished task %s is not in the finished index", s.Result.TaskID)
 					}
 				}
 			})

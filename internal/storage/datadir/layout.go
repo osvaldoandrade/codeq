@@ -20,15 +20,10 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 )
 
-// PebbleFormat is the format version of every Pebble store of codeQ. It is
-// the version the stores of all releases so far have. It is set explicitly so
-// that installing a new binary, with whatever Pebble it was built with, never
-// rewrites a store in a way the previous release cannot open.
-//
-// It is raised only together with the cluster version: a release that needs a
-// newer format introduces a feature for it (internal/core/clusterversion) and
-// ratchets the open stores (pebble.DB.RatchetFormatMajorVersion) once that
-// feature is enabled, when no member can go back to the previous release.
+// PebbleFormat is the format version of every Pebble store of codeQ. It is set
+// explicitly so that a new binary, with whatever Pebble it was built with,
+// never rewrites a store in another format. It is a part of the data format: a
+// change of it is a change of FormatVersion.
 const PebbleFormat = pebbledb.FormatMostCompatible
 
 // ShardPath is the directory of one Pebble store. A single shard lives in the
@@ -98,8 +93,6 @@ func holdsStore(dir string) (bool, error) {
 	}
 	return desc.Exists, nil
 }
-
-func (l layout) empty() bool { return !l.root && len(l.shards) == 0 }
 
 // count is how many shards the shard<i> directories were created for. A gap
 // does not lower it: shard3 is only ever created next to shard0 to shard2.

@@ -77,7 +77,7 @@ func (s *singleCommits) after(t *testing.T, h history, index uint64) state {
 			t.Fatal(err)
 		}
 	}
-	oldBuild{s.db}.apply(t, h[s.at:index]...)
+	unrecorded{s.db}.apply(t, h[s.at:index]...)
 	s.at = index
 	return dump(t, s.db)
 }
@@ -410,7 +410,8 @@ func (d slowDisk) ReuseForWrite(oldName, name string) (vfs.File, error) {
 	return d.file(f, name, err)
 }
 
-// In a rolling upgrade one node syncs every commit and the others do not yet.
+// While fsyncOnCommit is turned on node by node, one node syncs every commit
+// and the others do not yet.
 // They are a majority without it, so its disk can take longer for a sync than
 // they take to commit. It has to keep up all the same: when it is needed for a
 // majority, the cluster stands still until it has caught up.

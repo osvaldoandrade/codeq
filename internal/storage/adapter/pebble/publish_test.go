@@ -425,37 +425,6 @@ func TestRepeatFindsTheCopiesOfDeletedSubscriptions(t *testing.T) {
 	}
 }
 
-// A leader of v0.9.0 took a repeat for a new message when the subscriptions of the
-// first publish were gone, and stored it for the subscriptions of then. Nothing is
-// stored differently since, so both are there after an upgrade: a repeat names the
-// copies of both, stores nothing, and gives the message to nobody who came later.
-func TestRepeatAfterAnOlderLeaderForgotTheMessage(t *testing.T) {
-	for store, shards := range fannedOn {
-		t.Run(store, func(t *testing.T) {
-			f, m := newFanned(t, shards, "audit"), message("m-1")
-			f.publish(m)
-			f.unsubscribe("audit")
-			f.subscribe("late", nil)
-			again := m.Copy(f.subscribed("late"), fanout.Recipients{{"late"}}, time.Now())
-			body, err := json.Marshal(again)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.shard(again.ID).Set(KeyTask(again.ID), body); err != nil {
-				t.Fatal(err)
-			}
-			f.subscribe("later", nil)
-			before := f.stored()
-			if out := f.publish(m); receivers(out) != "audit late" || out.Stored != 0 || !out.Repeated {
-				t.Errorf("the repeat after the upgrade: %+v", out)
-			}
-			if after := f.stored(); !reflect.DeepEqual(after, before) {
-				t.Errorf("the repeat changed the tasks from %v to %v", before, after)
-			}
-		})
-	}
-}
-
 // A task is a copy of a message by what it says of itself, and not by its ID. A task
 // that somebody created with such an ID, a message that is named after this one, and a
 // message with the same ID in another topic change nothing for a repeat, as long as

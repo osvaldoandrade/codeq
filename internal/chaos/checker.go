@@ -31,10 +31,6 @@ type Options struct {
 	// queue is held to deliver nothing only while one node leads them all
 	// (KindOneLeader). Zero means one.
 	Shards int
-	// CallbacksSince is when every node had said that the cluster keeps the
-	// callbacks it owes. I13 is about the tasks that ended later. With the zero
-	// time it is not checked: the cluster does not keep them.
-	CallbacksSince time.Time
 }
 
 // DefaultOptions are the tolerances the scenarios use.

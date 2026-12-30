@@ -137,18 +137,17 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 	together := make([]int, 0, len(submissions))
 	for i, s := range submissions {
 		task, err := r.submittable(s, taken)
-		stored := false
 		switch {
 		case err != nil:
 		case task.ExpiresAt != nil && s.Result.Status != domain.StatusFailed:
-			stored, err = r.db.retireCompletedAbsolute(ctx, task, s)
+			err = r.db.retireCompletedAbsolute(ctx, task, s)
 		default:
 			together = append(together, i)
 		}
 		if err != nil {
 			task = nil
 		}
-		out[i] = coretask.Finished{Task: task, CallbackStored: stored, Err: err}
+		out[i] = coretask.Finished{Task: task, Err: err}
 	}
 	r.finishTogether(submissions, together, out)
 	for i, s := range submissions {
@@ -233,7 +232,7 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 		return err
 	}
 	for n, i := range positions {
-		out[i].Task, out[i].CallbackStored = &ended[n], added[n].owed != nil
+		out[i].Task = &ended[n]
 	}
 	r.db.announce(added...)
 	return nil
@@ -249,7 +248,7 @@ func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, s coretask.Submi
 		return followUp{}, fmt.Errorf("marshal result: %w", err)
 	}
 	t.ResultKey = storedResult
-	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), d.stageTimeEntry(b, t, now)); err != nil {
+	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), stageTimeEntry(b, t)); err != nil {
 		return followUp{}, err
 	}
 	return d.stageFinish(b, t, end, now)

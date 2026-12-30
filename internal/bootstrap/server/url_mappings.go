@@ -36,7 +36,7 @@ func SetupMappings(app *Application) {
 	unattached := app.Engine.Group("/v1/codeq")
 	v1 := unattached.Group("", requireMember(app.CheckServing))
 	producer := v1.Group("", middleware.AuthMiddleware(app.ProducerValidator, app.Config))
-	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator), middleware.NameWorker(app.WorkerNames))
+	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator), middleware.NameWorker())
 	anyToken := middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config)
 	anyAuth := v1.Group("", anyToken)
 	// The body limit runs after authentication, the binding route allow-list
@@ -63,12 +63,12 @@ func SetupMappings(app *Application) {
 		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
 		// A publish is the create of a topic: the same producers may use it, and
 		// the same limits hold for it.
-		producer.POST("/topics/:topicName/publish", middleware.RequireAvailable(app.Messages.Available), payload, fwd.Publish(), middleware.RateLimit(app.RateLimits, ratelimit.Publish), taskshttp.NewPublishController(app.Messages).Handle)
+		producer.POST("/topics/:topicName/publish", payload, fwd.Publish(), middleware.RateLimit(app.RateLimits, ratelimit.Publish), taskshttp.NewPublishController(app.Messages).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
 		// it knows the command; codeq:tasks:cancel opens the other commands. The
 		// cancel of a token with that scope is in the audit trail, and a producer
 		// who withdraws a task of its own is not.
-		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
 		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewClaimTaskController(app.Scheduler).Handle)
 		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
@@ -111,10 +111,9 @@ func SetupMappings(app *Application) {
 
 		// The subscriptions of a topic (ADR 0025) belong to whoever manages the
 		// topic.
-		subscribable := middleware.RequireAvailable(app.TopicSubscriptions.Available)
 		subscriptionHandler := topicshttp.NewSubscriptionHandler(app.TopicSubscriptions)
-		topics.PUT("/topics/:topicName/subscriptions/:name", subscribable, control, fwd.Single(), subscriptionHandler.Upsert)
-		topics.DELETE("/topics/:topicName/subscriptions/:name", subscribable, middleware.QueueScopeToPurge(), control, fwd.Single(), subscriptionHandler.Delete)
+		topics.PUT("/topics/:topicName/subscriptions/:name", control, fwd.Single(), subscriptionHandler.Upsert)
+		topics.DELETE("/topics/:topicName/subscriptions/:name", middleware.QueueScopeToPurge(), control, fwd.Single(), subscriptionHandler.Delete)
 
 		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
 		scheduleService := app.Schedules
@@ -127,7 +126,7 @@ func SetupMappings(app *Application) {
 		schedules.GET("/schedules", scheduleHandler.List)
 		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
 		// A run creates a task, so it counts as a create.
-		schedules.POST("/schedules/:name/run", control, middleware.RequireAvailable(scheduleService.RunAvailable), fwd.Single(), limitCreate, scheduleHandler.Run)
+		schedules.POST("/schedules/:name/run", control, fwd.Single(), limitCreate, scheduleHandler.Run)
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
@@ -136,8 +135,8 @@ func SetupMappings(app *Application) {
 		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 		topicReads.GET("/topics", topicHandler.List)
 		topicReads.GET("/topics/:topicName", topicHandler.Get)
-		topicReads.GET("/topics/:topicName/subscriptions", subscribable, subscriptionHandler.List)
-		topicReads.GET("/topics/:topicName/subscriptions/:name", subscribable, subscriptionHandler.Get)
+		topicReads.GET("/topics/:topicName/subscriptions", subscriptionHandler.List)
+		topicReads.GET("/topics/:topicName/subscriptions/:name", subscriptionHandler.Get)
 		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
@@ -149,7 +148,6 @@ func SetupMappings(app *Application) {
 		// Pause, resume and purge (ADR 0020). A pause is one record and forwards
 		// like a single write; a purge is gated like the bulk requeue.
 		queueControl := admin(middleware.RequireScope(auth.ScopeQueuesManage))
-		queueControl.Use(middleware.RequireAvailable(app.Queues.Available))
 		queueControl.POST("/queues/:command/pause", control, fwd.Single(), taskshttp.NewPauseQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/resume", control, fwd.Single(), taskshttp.NewResumeQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/purge", control, fwd.Batch(), taskshttp.NewPurgeQueueController(app.Queues).Handle)
@@ -165,17 +163,15 @@ func SetupMappings(app *Application) {
 
 		// The callbacks that have not arrived (ADR 0026).
 		callbacks := admin(middleware.RequireScope(auth.ScopeDLQManage))
-		callbacks.Use(middleware.RequireAvailable(app.Callbacks.Available))
 		callbackHandler := callbackshttp.NewHandler(app.Callbacks)
 		callbacks.GET("/callbacks", callbackHandler.List)
 		callbacks.POST("/callbacks/:id/redeliver", control, fwd.Single(), callbackHandler.Redeliver)
 
 		// A copy of everything the cluster stores, of every tenant, sent by the
-		// node that leads every shard. That one takes it at every cluster version: a
-		// backup from before a raise is the way back from it.
+		// node that leads every shard.
 		backups := admin(middleware.RequireScope(auth.ScopeOperator))
 		backups.Use(middleware.EndWith(app.downloads))
-		backups.POST("/cluster/backup", control, middleware.When(app.Backups.Everywhere, fwd.Stream(download.Idle)), backuphttp.NewHandler(app.Backups, download.Idle).Take)
+		backups.POST("/cluster/backup", control, fwd.Stream(download.Idle), backuphttp.NewHandler(app.Backups, download.Idle).Take)
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)
@@ -186,8 +182,8 @@ func SetupMappings(app *Application) {
 		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
 		// The other two work without a leader, and on a member that waits for
 		// others to go on with it: it says whom it waits for, and an operator can
-		// give that one up. Members that are lost for good can be left behind below
-		// the cluster version of the other routes, which cannot rise then.
+		// give that one up. Members that are lost for good can be left behind before
+		// the cluster has the ID that the other routes need, which it cannot get then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
 		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
 		stalled.GET("", available, fwd.Read(), clusterHandler.Members)

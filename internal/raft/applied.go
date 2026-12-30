@@ -14,8 +14,8 @@ import (
 // hashicorp/raft takes the state machine for volatile: on every start it
 // restores the newest snapshot and applies the log after it again. The state
 // machine of codeQ is the Pebble store, which already holds the result, so
-// that replay took the store back in time, and a voter elected meanwhile
-// served nothing until it ended (#813).
+// that replay would take the store back in time, and a voter elected meanwhile
+// would serve nothing until it ended (#813).
 //
 // The state machine therefore records the last entry the state holds, under
 // appliedKey, and a start resumes after it. The record is local to the node:
@@ -43,20 +43,20 @@ import (
 //     start, entries up to A are skipped, and whatever takes the state back
 //     (Restore, rebuild) deletes the record in the batch that empties the
 //     state.
-//  3. Another build does. Before v0.6.0 a start applied the log over the
-//     state and left the record alone, and it may stop halfway. The record
-//     carries the mark of the open that wrote it and counts only if that is
-//     the open right before this one (storeopen.Marks), so every write since
-//     went through this state machine. The mark of this open is as good: it
-//     comes from a recovery (Recover), which runs before the group opens.
+//  3. A start without Raft does. It writes the state and leaves the record
+//     alone. The record carries the mark of the open that wrote it and counts
+//     only if that is the open right before this one (storeopen.Marks), so
+//     every write since went through this state machine. The mark of this
+//     open is as good: it comes from a recovery (Recover), which runs before
+//     the group opens.
 //  4. The log can change under the record. Without fsyncOnCommit a cluster
 //     that loses power can lose entries it had committed, and its next leader
 //     puts others in their place. The state then holds writes the cluster no
 //     longer has and lacks the ones that replaced them. The term of entry A
 //     in the log shows it at the start, and cutLog when it happens later.
 //
-// A record that fails any of these is dropped, and the start is the one every
-// voter made before: the newest snapshot, then the log.
+// A record that fails any of these is dropped, and the start is the one of a
+// voter without a record: the newest snapshot, then the log.
 //
 // # Reads during a replay
 //
@@ -72,8 +72,8 @@ var appliedKey = []byte("raft/applied")
 
 const (
 	appliedRecordV1 = byte(1)
-	// appliedRecordV2 is the format while the log is applied again. Releases before
-	// v0.9.0 take it for no record. That is right: they apply the log again too.
+	// appliedRecordV2 is the format while the log is applied again. It has the last
+	// write that the state had before.
 	appliedRecordV2 = byte(2)
 	// appliedRecordRoom is what the record adds to a batch: the key, the
 	// value and their lengths. Reserving it keeps Pebble from growing, and so
@@ -122,8 +122,8 @@ func decodeAppliedRecord(value []byte) (appliedRecord, bool) {
 
 // KeepRecord carries the record of a store over to this open of it. The server calls
 // it as soon as a store is open that Raft is going to run on, and opens the group
-// later. A process that is killed in between leaves a record that this build vouches
-// for. Without it, the record would look as if another build had opened the store
+// later. A process that is killed in between leaves a record that still counts.
+// Without it, the record would look as if the store had been opened without Raft
 // (appliedKey, 3), and the next start would apply the whole log again.
 //
 // A record that does not count is left for the start of the group, which drops it.
@@ -157,8 +157,8 @@ type StartPoint struct {
 
 // Why a start does not resume. They go to the operator's log.
 const (
-	replayNoRecord  = "the store has no record of its last applied entry, as after an upgrade from a release before v0.6.0"
-	replayReopened  = "the store was opened by another release or without Raft since its last applied entry was recorded"
+	replayNoRecord  = "the store has no record of its last applied entry"
+	replayReopened  = "the store was opened without Raft since its last applied entry was recorded"
 	replaySnapshot  = "the newest snapshot is ahead of the store"
 	replayLogDiffer = "the log does not hold the entry the store was built up to"
 )
@@ -404,10 +404,10 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 }
 
 // rebuild replaces the state by what the newest snapshot and the log say, up
-// to the last entry Raft has handed over: the start every voter made before
-// the record existed. The entries from index from on are the ones that were
-// lost. It only runs while the state machine resumes, when no snapshot is taken
-// and the log after the newest one is complete. The caller holds f.mu.
+// to the last entry Raft has handed over: the start of a voter without a
+// record. The entries from index from on are the ones that were lost. It only
+// runs while the state machine resumes, when no snapshot is taken and the log
+// after the newest one is complete. The caller holds f.mu.
 //
 // If the snapshot or the log cannot be read the voter stops, as Raft does
 // when its log fails it. The record is gone by then, so the next start does

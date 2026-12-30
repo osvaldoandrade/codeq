@@ -87,6 +87,15 @@ type Config struct {
 	// Security is the TLS of this shard's own listener and of its
 	// connections; nil is plaintext. A StreamLayer brings its own.
 	Security *Security
+	// DataFormat is the data format that the node says on every connection to
+	// another one, and expects of it (greeting.go). Zero selects
+	// datadir.FormatVersion, the one of this build. A test sets another one to
+	// start a node as a build of another data format would.
+	DataFormat uint32
+	// Refused remembers the peers that the log has named for their data format.
+	// The groups of a node share one, so that its log names a peer once and not
+	// once for each group. Nil gives the group one of its own.
+	Refused *RefusedPeers
 	// StoreMarks names this open of the Pebble store and the one before it
 	// (storeopen.Store.Marks). A voter that knows them resumes from what its
 	// store holds instead of applying its log again; see appliedKey. The zero
@@ -713,7 +722,7 @@ func (d *DB) Close() error {
 // store, or built again from the newest snapshot and the log.
 func (d *DB) StartPoint() StartPoint { return d.start }
 
-// Raw exposes the underlying *pebble.DB. Test/migration use only.
+// Raw exposes the underlying *pebble.DB. Test use only.
 func (d *DB) Raw() *pebbledb.DB { return d.pebble }
 
 // LocalAddr returns the bound address of the raft transport (useful in
@@ -830,10 +839,17 @@ func (d *DB) recoverSeq() error {
 		return err
 	}
 	defer iter.Close()
+	d.seq.Store(highestSeq(iter))
+	return iter.Error()
+}
 
+// highestSeq walks the queue index for the highest sequence of a ready task.
+// A store has an entry for every finished task that it still keeps, so the walk
+// steps over the finished tasks of a queue at once.
+func highestSeq(iter *pebbledb.Iterator) uint64 {
 	var maxSeq uint64
 	for valid := iter.First(); valid; {
-		entry, _ := queuekey.Read(iter.Key(), d.Get)
+		entry, _ := queuekey.Read(iter.Key())
 		if entry.State == queuekey.Finished {
 			valid = iter.SeekGE(entry.Behind())
 			continue
@@ -843,8 +859,7 @@ func (d *DB) recoverSeq() error {
 		}
 		valid = iter.Next()
 	}
-	d.seq.Store(maxSeq)
-	return iter.Error()
+	return maxSeq
 }
 
 // Health is a cheap liveness probe.

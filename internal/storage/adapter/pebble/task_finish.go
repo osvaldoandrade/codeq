@@ -21,36 +21,7 @@ import (
 // done/<finished_unix_be8>/<id> with the status as its value (ADR 0020). The
 // batch that finishes the task writes the entry, and the batch that takes the
 // task out of its finished state, or removes it, deletes the entry. FinishedAt
-// in the body says that there is one and names its key. Tasks that finished
-// before the cluster kept the index have neither.
-
-// SetFinishedIndex sets how the store asks whether the cluster keeps the
-// finished index and the attempt logs, which releases before v0.7.0 do not
-// know. Nil means that it does. An error means that it does not yet: tasks are
-// stored as those releases store them, and a listing of finished tasks fails
-// with the error. The question is asked for every change of a task, so it has
-// to be cheap; the answer may turn to nil at any time, and never back. Call it
-// before repositories start.
-func (d *DB) SetFinishedIndex(available func() error) { d.finishedIndex = available }
-
-// finishedIndexAvailable returns why the cluster does not keep the finished
-// index, or nil.
-func (d *DB) finishedIndexAvailable() error {
-	if d.finishedIndex == nil {
-		return domain.ErrFeatureUnavailable
-	}
-	return d.finishedIndex()
-}
-
-func (d *DB) keepsFinished() bool { return d.finishedIndexAvailable() == nil }
-
-// noteClaim records on t, which is claimed at the given time, what the log of
-// the attempt will need when it ends.
-func (d *DB) noteClaim(t *domain.Task, at time.Time) {
-	if d.keepsFinished() {
-		t.ClaimedAt = &at
-	}
-}
+// in the body says that there is one and names its key.
 
 // ending is how a task ends.
 type ending struct {
@@ -107,7 +78,7 @@ func (d *DB) announce(added ...followUp) {
 // A failed task can lead to a new one for the dead-letter topic of its queue, and
 // any task to a callback. The caller passes them to announce once b is committed.
 func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, end ending, now time.Time) (followUp, error) {
-	eventID := d.eventOf(t)
+	eventID := eventOf(t)
 	t.Status, t.LastKnownLocation, t.Error = end.status, domain.LocationNone, end.failure
 	var added followUp
 	var entries error
@@ -118,11 +89,9 @@ func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, end ending, now time
 		}
 		entries = b.Set(KeyDLQ(t.Command, t.TenantID, t.ID), nil, nil)
 	}
-	if d.keepsFinished() {
-		t.FinishedAt = &now
-		entries = errors.Join(entries, b.Set(doneKey(t), []byte(end.status), nil))
-		d.tasksFinished.Add(1)
-	}
+	t.FinishedAt = &now
+	entries = errors.Join(entries, b.Set(doneKey(t), []byte(end.status), nil))
+	d.tasksFinished.Add(1)
 	var err error
 	added.owed, err = d.stageCallback(b, eventID, t, end, now, now)
 	return added, errors.Join(entries, err, d.stageAttemptEnd(b, t, end.attempt, now))
@@ -146,9 +115,7 @@ func (d *DB) stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt time.Time
 // its log, and removes its in-progress entry. The lease itself is in memory:
 // the caller drops it once b is committed, so a failed commit keeps it.
 func (d *DB) stageAttemptEnd(b *pebbledb.Batch, t *domain.Task, ended domain.Attempt, now time.Time) error {
-	if d.keepsFinished() {
-		coretask.LogAttempt(t, ended, now)
-	}
+	coretask.LogAttempt(t, ended, now)
 	t.WorkerID, t.LeaseUntil, t.ClaimedAt, t.UpdatedAt = "", "", nil, now
 	body, err := sonic.Marshal(t)
 	if err != nil {
@@ -175,16 +142,10 @@ func stageUnlist(b *pebbledb.Batch, t *domain.Task) error {
 	return b.Delete(doneKey(t), nil)
 }
 
-// stageRemoval adds to b the removal of the finished task t with everything
-// that belongs to it. Of a callback that stayed nobody would ever get rid.
-func (d *DB) stageRemoval(b *pebbledb.Batch, t *domain.Task) error {
-	return errors.Join(stageRemovalAlone(b, t), d.stageForgetCallbacks(b, t))
-}
-
-// stageRemovalAlone is stageRemoval without the callbacks of t. It reads nothing.
-// A result that stayed would be handed to a later task that takes the ID (ADR
-// 0008). An index entry that stayed would point at nothing, and the dead-letter
-// count would include it for good.
+// stageRemovalAlone adds to b the removal of the finished task t, without its
+// callbacks. It reads nothing. A result that stayed would be handed to a later
+// task that takes the ID (ADR 0008). An index entry that stayed would point at
+// nothing, and the dead-letter count would include it for good.
 func stageRemovalAlone(b *pebbledb.Batch, t *domain.Task) error {
 	return errors.Join(
 		b.Delete(KeyTask(t.ID), nil),

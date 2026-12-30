@@ -100,8 +100,8 @@ func TestTheAgeOfAQueueIsThatOfTheTaskThatWaitsLongest(t *testing.T) {
 	f.expectSampled(t, "by a clock that is behind", cmd, 0)
 }
 
-// An older release could leave entries behind that lead to no task of the queue. A
-// claim drops them. Until one comes they say nothing about the wait.
+// Entries that lead to no task of the queue say nothing about the wait. A claim
+// drops them.
 func TestEntriesWithoutATaskHaveNoAge(t *testing.T) {
 	t.Parallel()
 	const cmd, other = domain.Command("left-behind"), domain.Command("somewhere-else")

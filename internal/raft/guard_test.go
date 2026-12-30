@@ -24,7 +24,7 @@ const (
 	refusedValue  = "refused"
 )
 
-var errRefusedValue = errors.New("this build cannot apply it")
+var errRefusedValue = errors.New("this node cannot apply it")
 
 // recordingGuard refuses one value and remembers what it was told.
 type recordingGuard struct {
@@ -261,7 +261,8 @@ func TestGuardLeavesAMalformedSnapshotToTheStateMachine(t *testing.T) {
 	}
 }
 
-// Releases before the guard apply a guarded entry like any other.
+// A state machine without a guard applies a guarded entry like any other, and
+// a DB without one writes none.
 func TestWithoutAGuardAGuardedEntryIsAnOrdinaryWrite(t *testing.T) {
 	db, inner := openFSMTestDB(t)
 	if response := inner.Apply(guardedEntry(t, db, "one")); response != nil {

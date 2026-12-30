@@ -144,7 +144,6 @@ func TestSubscriptionLifecycle(t *testing.T) {
 func TestPolicyOfASubscription(t *testing.T) {
 	db := openTestDB(t)
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5})
-	db.SetPolicyEnforcement(func() bool { return true })
 	store := NewTopicStore(db)
 	db.SetTopicPolicyReader(store)
 	storeTopic(t, store, mustTopic(t, "acme", 1, testNow))

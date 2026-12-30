@@ -325,10 +325,6 @@ func (s *scenario) loseAndRestore(b *backup, env ...string) string {
 	if !s.inject("restore", node, true, func() error { return s.cluster.Restore(node, b.path, env...) }) || !s.settle("restore "+node) {
 		return ""
 	}
-	if _, refused, err := s.api.CallbacksOwed(node); refused || err != nil {
-		// The backup is from a time when the cluster did not keep its callbacks yet.
-		s.work.callbacks.Store(&outbox{ask: []string{node}})
-	}
 	s.createAgain()
 	s.dwell(1*time.Second, 2*time.Second)
 	return node

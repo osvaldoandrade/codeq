@@ -45,13 +45,17 @@ func TestAbsoluteExpiryHidesAndPurgesPendingBody(t *testing.T) {
 	if err = json.Unmarshal(body, &row); err != nil {
 		t.Fatal(err)
 	}
-	row["expiresAt"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	expiresAt := time.Now().Add(-time.Second).UTC()
+	row["expiresAt"] = expiresAt.Format(time.RFC3339Nano)
 	body, err = json.Marshal(row)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Simulate an already accepted absolute row surviving a restart.
 	if err = db.Set(KeyTask(task.ID), body); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Set(KeyTTLIndex(unixSeconds(wholeSecond(expiresAt)), task.ID), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := repo.Get(context.Background(), task.ID); err == nil || got != nil {
@@ -81,12 +85,11 @@ func (f expiryPolicyReader) Get(ctx context.Context, tenant, name string) (queue
 var prepareAbsolute = func(*DB) {}
 
 // TestAbsoluteExpiryKeepsItsRules runs the tests of tasks with a deadline once
-// more where the cluster enforces topic policies and keeps the finished index.
-// Such tasks begin, move and end by ADR 0010, 0012 and 0013 there as well.
+// more with the policy defaults of a server. Such tasks begin, move and end by
+// ADR 0010, 0012 and 0013 there as well.
 func TestAbsoluteExpiryKeepsItsRules(t *testing.T) {
 	prepareAbsolute = func(db *DB) {
-		keepFinished(db)
-		enforcePolicies(db)
+		db.SetPolicyDefaults(serverPolicy)
 	}
 	defer func() { prepareAbsolute = func(*DB) {} }()
 	for name, test := range map[string]func(*testing.T){

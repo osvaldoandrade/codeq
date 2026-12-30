@@ -15,7 +15,7 @@ const dlqServiceTenant = "tenant-a"
 func newDLQService(t *testing.T) (context.Context, SchedulerService) {
 	t.Helper()
 	now := func() time.Time { return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) }
-	return context.Background(), NewSchedulerService(openPebbleStores(t).tasks, nil, time.UTC, now, 60, 50, 1, "fixed", 1, 900)
+	return context.Background(), NewSchedulerService(openPebbleStores(t).tasks, time.UTC, now, 60, 50, 1, "fixed", 1, 900)
 }
 
 // deadLetterViaService creates a one-attempt task, claims it and nacks it.

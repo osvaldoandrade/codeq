@@ -15,10 +15,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -235,17 +236,18 @@ func muxAdvertiseAddr(cfg *config.Config) string {
 }
 
 // checkJoin decides from what the members of raft.join say whether this build
-// can run in their cluster. A node that is refused here would be refused when
-// it is added; it is told now, before it waits for that.
-func (rt *pebbleRuntime) checkJoin(members map[string]clusterversion.Report) error {
+// can run in their cluster: it has to read and write their data format. A node
+// that is refused here would be refused when it is added; it is told now,
+// before it waits for that.
+func (rt *pebbleRuntime) checkJoin(members map[string]clusterid.Report) error {
 	answered := false
 	for _, member := range slices.Sorted(maps.Keys(members)) {
 		if members[member].ClusterID == "" {
-			continue // a node that waits itself, or an older release
+			continue // a node that waits itself
 		}
 		answered = true
-		if err := rt.member.build.Check(members[member].Current); err != nil {
-			return fmt.Errorf("this node cannot join the cluster of %s: %w", member, err)
+		if theirs := members[member].DataFormat; theirs != datadir.FormatVersion {
+			return fmt.Errorf("this node cannot join the cluster of %s: %w", member, &membership.FormatError{Theirs: theirs, Ours: datadir.FormatVersion})
 		}
 	}
 	if !answered {

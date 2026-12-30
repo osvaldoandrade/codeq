@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/restore"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -50,7 +49,7 @@ func restoreCommand(ctx context.Context, program string, args []string, stdout, 
 	sizes := memlimit.Derive(mem.LimitBytes, 1, memlimit.Overrides{})
 	done, err := restore.Run(ctx, restore.Options{
 		From: *from, DataDir: *dataDir,
-		Build: buildinfo.Get().Version, Versions: clusterversion.Build(),
+		Build:    buildinfo.Get().Version,
 		Sizes:    pebblestore.Options{CacheBytes: sizes.CacheBytesPerShard, MemTableBytes: sizes.MemTableBytesPerShard},
 		Progress: func(step string) { fmt.Fprintln(stdout, step) },
 	})
@@ -64,10 +63,9 @@ func restoreCommand(ctx context.Context, program string, args []string, stdout, 
 func describeRestore(out io.Writer, dataDir string, done restore.Result) {
 	fmt.Fprintf(out, `restored the backup of %s into %s
   cluster           %s, a new one; the backup is of cluster %s
-  cluster version   %d
   shards            %d, and persistenceConfig.numShards has to say the same
 Start one node with this directory. To form a cluster, set raft.bootstrap to true
 on this node and on no other. Start the others with empty directories and raft.join,
 and add them with codeq cluster add.
-`, done.Backup.CapturedAt().Format(time.RFC3339), dataDir, done.ClusterID, done.Backup.ClusterID, done.Backup.ClusterVersion, done.Backup.NumShards)
+`, done.Backup.CapturedAt().Format(time.RFC3339), dataDir, done.ClusterID, done.Backup.ClusterID, done.Backup.NumShards)
 }

@@ -53,7 +53,7 @@ func TestMuxWildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
 		if got := sl.Addr().String(); got != advertise {
 			t.Fatalf("group %d StreamLayer.Addr() = %q, want %q", group, got, advertise)
 		}
-		trans := hraft.NewNetworkTransport(sl, 1, time.Second, io.Discard)
+		trans := hraft.NewNetworkTransport(greeting(sl, Config{}), 1, time.Second, io.Discard)
 		if got := string(trans.LocalAddr()); got != advertise {
 			t.Fatalf("group %d transport advertises %q, want %q", group, got, advertise)
 		}

@@ -22,7 +22,7 @@ export const cluster = () => screen({
 });
 
 // membersOf asks for the members, or says why there is nothing to ask for: the server
-// runs by itself, or its cluster version is below the one that this takes.
+// runs by itself, or its cluster has no ID yet.
 async function membersOf(signal) {
   try {
     return { overview: await call('GET', ['admin', 'cluster', 'members'], { signal }) };
@@ -112,14 +112,9 @@ const about = (title, answered, others) => section(
     ['Commit', [named(answered.commit), copyButton(answered.commit, 'the commit')]],
     ['Built', Number.isNaN(Date.parse(answered.builtAt)) ? answered.builtAt : when(answered.builtAt)],
     ['Go', answered.goVersion && named(answered.goVersion)],
-    ['Cluster version', clusterVersion(answered)],
+    ['Data format', number(answered.dataFormatVersion)],
     ['Cluster ID', answered.clusterId && [named(answered.clusterId), copyButton(answered.clusterId, 'the ID of the cluster')]],
     ['Went on without', answered.losses?.map((id, i) => [i > 0 && ', ', named(id)])],
   ]),
   others && h('p', { class: 'hint' }, 'A node knows only its own build. Open the console of another node to see the one there.'),
 );
-
-function clusterVersion({ clusterVersion: now, maxClusterVersion: most, pinnedClusterVersion: pinned }) {
-  if (pinned !== undefined) return `${number(now)}, and raft.maxClusterVersion keeps it from passing ${number(pinned)}`;
-  return most > now ? `${number(now)}, and this build can run at ${number(most)}` : number(now);
-}

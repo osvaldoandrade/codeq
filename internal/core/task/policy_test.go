@@ -36,7 +36,6 @@ func TestAwaitsDelayedMove(t *testing.T) {
 		want     bool
 	}{
 		{"pending in the delayed set", domain.StatusPending, domain.LocationDelayed, true},
-		{"pending task written before locations existed", domain.StatusPending, "", true},
 		{"pending but already moved to the queue", domain.StatusPending, domain.LocationPending, false},
 		{"claimed while its delayed key was stale", domain.StatusInProgress, domain.LocationDelayed, false},
 		{"dead-lettered", domain.StatusPending, domain.LocationDLQ, false},

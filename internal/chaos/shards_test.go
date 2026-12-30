@@ -21,7 +21,7 @@ import (
 // leads most shards at that moment, or one that leads none.
 func TestChaos_Shards(t *testing.T) {
 	const shards = 3
-	runPlan(t, plan{cluster: clusterSpec{shards: shards}, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: func(s *scenario) {
+	runPlan(t, plan{cluster: clusterSpec{shards: shards}, nemesis: func(s *scenario) {
 		if !s.pauseUnderOneLeader() {
 			return
 		}

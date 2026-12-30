@@ -153,6 +153,10 @@ func (l waitingLayer) Accept() (net.Conn, error) {
 		if err != nil || l.admitted() {
 			return conn, err
 		}
+		if greeted, ok := conn.(*greetedConn); ok {
+			go greeted.hangUp()
+			continue
+		}
 		_ = conn.Close()
 	}
 }

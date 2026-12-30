@@ -59,11 +59,6 @@ type Cancelled struct {
 	// Task is the task as it is now: CANCELLED, or in progress with a cancel
 	// request.
 	Task *domain.Task
-	// Ended reports that this Cancel ended the task. It is false for a task
-	// that a worker holds, and for one that was cancelled before.
-	Ended bool
-	// CallbackStored is as in Returned.
-	CallbackStored bool
 }
 
 // errDeadLettered refuses to cancel a task that has failed. The task waits for

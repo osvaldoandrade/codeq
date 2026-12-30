@@ -11,12 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -115,33 +116,34 @@ func TestPeersThatAreNotTheMembers(t *testing.T) {
 	}
 }
 
-// A node that is to join asks the members first, so a release that cannot run
-// in their cluster says so when it starts and not when somebody adds it.
+// A node that is to join asks the members first, so a build with another data
+// format than their cluster says so when it starts and not when somebody adds it.
 func TestAJoiningNodeAsksTheMembersWhetherItCanRun(t *testing.T) {
 	const ours, theirs = "a5f2c1f0-0000-4000-8000-000000000001", "b7e3d2a1-0000-4000-8000-000000000002"
-	member := func(cluster string, version clusterversion.Version) string {
+	member := func(cluster string, format int) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, `{"nodeId":"n1","clusterId":%q,"clusterVersion":%d,"maxClusterVersion":%d}`, cluster, version, version)
+			_, _ = fmt.Fprintf(w, `{"nodeId":"n1","clusterId":%q,"dataFormatVersion":%d}`, cluster, format)
 		}))
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
-	latest := clusterversion.Build().Max
+	const same = datadir.FormatVersion
 	for name, tc := range map[string]struct {
 		own     string
 		join    []string
 		refused any // the type of the error, or nil
 		warned  bool
 	}{
-		"a cluster of its release":    {join: []string{down.URL, member(theirs, latest)}},
-		"a newer cluster":             {join: []string{member(theirs, latest), member(theirs, latest+1)}, refused: new(*clusterversion.UnsupportedError)},
-		"nobody answers":              {join: []string{down.URL}, warned: true},
-		"a node that waits itself":    {join: []string{member("", 0)}, warned: true},
-		"it was in another cluster":   {own: ours, join: []string{member(theirs, latest)}, refused: new(*clusterversion.ForeignClusterError)},
-		"a member that starts again":  {own: ours, join: []string{member(ours, latest)}},
-		"a member that knows no join": {own: ours},
+		"a cluster of its data format":     {join: []string{down.URL, member(theirs, same)}},
+		"a cluster of a later data format": {join: []string{member(theirs, same), member(theirs, same+1)}, refused: new(*membership.FormatError)},
+		"a cluster of an earlier one":      {join: []string{member(theirs, same-1)}, refused: new(*membership.FormatError)},
+		"nobody answers":                   {join: []string{down.URL}, warned: true},
+		"a node that waits itself":         {join: []string{member("", same)}, warned: true},
+		"it was in another cluster":        {own: ours, join: []string{member(theirs, same)}, refused: new(*clusterid.ForeignClusterError)},
+		"a member that starts again":       {own: ours, join: []string{member(ours, same)}},
+		"a member that knows no join":      {own: ours},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -149,8 +151,8 @@ func TestAJoiningNodeAsksTheMembersWhetherItCanRun(t *testing.T) {
 			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "n4", Join: tc.join}}
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return nil, nil }, nil, logger)
 			rt := &pebbleRuntime{
-				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
-				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
+				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerreport.New(directory.Of, nil),
+				member: newClusterMember(cfg, tc.own, nil, logger),
 			}
 			_, err := rt.checkPeers()
 			if (err != nil) != (tc.refused != nil) || err != nil && !errors.As(err, tc.refused) {

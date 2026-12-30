@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -26,7 +26,7 @@ const (
 type operation struct {
 	*Service
 	lead    Lead
-	cluster clusterversion.State
+	cluster clusterid.State
 	// changed has the groups in which the operation has changed something.
 	changed map[int]bool
 }

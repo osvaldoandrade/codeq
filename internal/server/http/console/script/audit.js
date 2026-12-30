@@ -70,7 +70,6 @@ function nothing({ more, later, filtered }) {
   if (filtered) return empty(h('p', {}, 'No record fits. The actor and the target have to be written in full, and the actor exactly as in its records.'));
   return empty(
     h('p', {}, 'There is no record. One appears here when an administrator changes a topic, a schedule, a queue or a task, and stays for 90 days unless the server says otherwise.'),
-    h('p', {}, 'A cluster keeps none below cluster version 3.'),
   );
 }
 

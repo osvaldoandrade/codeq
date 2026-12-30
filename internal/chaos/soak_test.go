@@ -50,7 +50,7 @@ func TestChaos_Soak(t *testing.T) {
 			again += " -chaos.volumes=..."
 		}
 		if !t.Run(fmt.Sprintf("round-%d", round), func(t *testing.T) {
-			runPlan(t, plan{cluster: spec, seed: seed, again: again, schedules: scheduleCommands, ordered: true, fanout: true, nemesis: anyFault})
+			runPlan(t, plan{cluster: spec, seed: seed, again: again, nemesis: anyFault})
 		}) {
 			failed++
 		}

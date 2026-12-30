@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,20 +56,6 @@ type plan struct {
 	// cluster is what the nodes run. The zero value runs the server under
 	// test on every node.
 	cluster clusterSpec
-	// schedules are the commands of the schedules that exist from the start.
-	// The nemesis creates the others, for a cluster that cannot have them when
-	// it starts.
-	schedules []string
-	// ordered says that the ordered queue exists from the start. Like a schedule,
-	// it is created by the nemesis if not.
-	ordered bool
-	// fanout says that the topics with subscriptions exist from the start, and
-	// that clients publish to them. A cluster that begins with a release before
-	// v0.9.0 cannot have them.
-	fanout bool
-	// tags are the build tags of the scenario, for the line that says how to
-	// run it again: chaos when empty.
-	tags string
 	// seed is the seed of the run when it is not the one of -chaos.seed, and
 	// again how to run it again when the usual line does not.
 	seed  uint64
@@ -95,15 +80,9 @@ type scenario struct {
 	// shards is how many shards the cluster has. Zero means one.
 	shards int
 
-	// schedules are the commands of the schedules that were created, and ordered
-	// says that the queue of commandOrdered is an ordered one.
-	schedules []string
-	ordered   bool
-	// fanout says that clients publish to topics with subscriptions. again are the
-	// messages of the nemesis that it has yet to send once more, and passed the
-	// subscriptions that it has yet to delete. apart is how many of its messages
-	// arrived while the shards had their leaders on different nodes.
-	fanout bool
+	// again are the messages of the nemesis that it has yet to send once more, and
+	// passed the subscriptions that it has yet to delete. apart is how many of its
+	// messages arrived while the shards had their leaders on different nodes.
 	again  []publishSpec
 	passed []*subscribed
 	apart  int
@@ -170,7 +149,7 @@ const (
 // runScenario runs the nemesis against a cluster of the server under test.
 func runScenario(t *testing.T, nemesis func(s *scenario)) {
 	t.Helper()
-	runPlan(t, plan{schedules: scheduleCommands, ordered: true, fanout: true, nemesis: nemesis})
+	runPlan(t, plan{nemesis: nemesis})
 }
 
 // runPlan runs a scenario and reports its verdict. An attempt during
@@ -182,7 +161,6 @@ func runPlan(t *testing.T, p plan) {
 	if p.cluster.binary == "" {
 		p.cluster.binary = serverBinary(t)
 	}
-	p.tags = cmp.Or(p.tags, "chaos")
 	const advice = "The scenario had no fair run; this says nothing about the server. " +
 		"Closed connections hold their local port for up to a minute: let the machine rest and run it again."
 	for attempt := 1; ; attempt++ {
@@ -214,8 +192,8 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	defer s.receiver.close()
 	t.Logf("seed %d, faults for %s, links delayed by %s, at most %d requests per second, working files in %s",
 		seed, *flagDuration, *flagLatency, *flagRate, s.dir)
-	t.Logf("to run this scenario again: %s", cmp.Or(p.again, fmt.Sprintf("go test -tags %s -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
-		p.tags, t.Name(), seed, *flagDuration)))
+	t.Logf("to run this scenario again: %s", cmp.Or(p.again, fmt.Sprintf("go test -tags chaos -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
+		t.Name(), seed, *flagDuration)))
 
 	cluster, err := startCluster(p.cluster, s.dir, s.env, *flagLatency, t.Logf)
 	if err != nil {
@@ -228,8 +206,8 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	defer cluster.Close()
 	s.api = newAPI(cluster, s.history, s.receiver, s.env)
 	defer s.api.close()
-	for _, command := range p.schedules {
-		if err := s.createSchedule(command); err != nil {
+	for _, command := range scheduleCommands {
+		if err := s.api.CreateSchedule(command, startTimeout); err != nil {
 			if s.outOfPorts() {
 				return s.discard()
 			}
@@ -237,7 +215,7 @@ func attemptScenario(t *testing.T, p plan) verdict {
 		}
 	}
 	s.work = startWorkload(s.api, seed, cluster.ids)
-	if err := s.warmUp(p); err != nil {
+	if err := s.warmUp(); err != nil {
 		s.work.StopProducing()
 		s.work.StopWorking()
 		if s.outOfPorts() {
@@ -253,20 +231,15 @@ func attemptScenario(t *testing.T, p plan) verdict {
 }
 
 // warmUp waits for the first acknowledged write, before any fault, and creates the
-// ordered queue and the topics with subscriptions if the scenario starts with them.
-func (s *scenario) warmUp(p plan) error {
+// ordered queue and the topics with subscriptions.
+func (s *scenario) warmUp() error {
 	if took, ok := s.work.Probe("warmup", *flagRecovery); !ok {
 		return fmt.Errorf("the cluster acknowledged no write within %s of starting, before any fault", took.Round(time.Millisecond))
 	}
-	if p.ordered {
-		if err := s.orderQueue(); err != nil {
-			return err
-		}
+	if err := s.orderQueue(); err != nil {
+		return err
 	}
-	if p.fanout {
-		return s.fanOut()
-	}
-	return nil
+	return s.fanOut()
 }
 
 // orderQueue makes the queue of commandOrdered an ordered one and starts the
@@ -280,7 +253,6 @@ func (s *scenario) orderQueue() error {
 	if err := s.api.CreateOrderedTopic(startTimeout); err != nil {
 		return err
 	}
-	s.ordered = true
 	s.work.startSequencers()
 	return nil
 }
@@ -325,17 +297,6 @@ func (s *scenario) logLoad() {
 	if fields := strings.Fields(string(data)); len(fields) >= 3 {
 		s.t.Logf("load of the machine over the last 1, 5 and 15 minutes: %s, with %d CPUs", strings.Join(fields[:3], " "), runtime.NumCPU())
 	}
-}
-
-// createSchedule creates the schedule of a command. From then on the scenario
-// waits for a slot of it after the last fault, removes it before the drain and
-// checks what it did.
-func (s *scenario) createSchedule(command string) error {
-	if err := s.api.CreateSchedule(command, startTimeout); err != nil {
-		return err
-	}
-	s.schedules = append(s.schedules, command)
-	return nil
 }
 
 // running reports whether the nemesis should inject another fault.
@@ -469,17 +430,17 @@ func (s *scenario) finale() FinalState {
 	healedAt := time.Now()
 	if healed {
 		s.settle(FaultFinalHeal)
-		for _, command := range s.schedules {
+		for _, command := range scheduleCommands {
 			s.awaitScheduleAfter(command, healedAt)
 		}
 	}
 	s.work.StopProducing()
-	if healed && s.fanout {
+	if healed {
 		s.completeMessages()
 	}
 	// The delete is a write: it waits as long as the drain may, for a
 	// leader that is still applying its log.
-	for _, command := range s.schedules {
+	for _, command := range scheduleCommands {
 		if err := s.api.RemoveSchedule(command, drainTimeout); err != nil {
 			s.problem("%v", err)
 		}
@@ -594,11 +555,8 @@ func (s *scenario) nothingListed() bool {
 // awaitCallbacks waits until no node owes a callback. The checker decides whether
 // all of them arrived; this only gives them the time to.
 func (s *scenario) awaitCallbacks() {
-	if s.work.callbacks.Load().since.IsZero() {
-		return
-	}
 	owes := func(node string) bool {
-		owed, _, err := s.api.CallbacksOwed(node)
+		owed, err := s.api.CallbacksOwed(node)
 		return owed || err != nil
 	}
 	for started := time.Now(); slices.ContainsFunc(s.cluster.ids, owes); time.Sleep(250 * time.Millisecond) {
@@ -647,10 +605,8 @@ func (s *scenario) conclude(final FinalState) verdict {
 		s.checkCrowdedKeyIsDetected(ops, final, opt)
 		s.checkBrokenOrderIsDetected(ops, final, opt)
 		s.checkLostCallbackIsDetected(ops, final, opt)
-		if s.fanout {
-			s.checkLostCopyIsDetected(ops, final, opt)
-			s.checkLateCopyIsDetected(ops, final, opt)
-		}
+		s.checkLostCopyIsDetected(ops, final, opt)
+		s.checkLateCopyIsDetected(ops, final, opt)
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)
@@ -699,17 +655,7 @@ func (s *scenario) unfairRun() string {
 func (s *scenario) options() Options {
 	opt := DefaultOptions()
 	opt.Recovery, opt.Shards = *flagRecovery, s.shards
-	opt.CallbacksSince = s.work.callbacks.Load().since
-	for _, command := range s.schedules {
-		if command == commandCatchUp {
-			opt.CatchUpCommand = command
-		} else {
-			opt.ScheduleCommand = command
-		}
-	}
-	if s.ordered {
-		opt.OrderedCommand = commandOrdered
-	}
+	opt.ScheduleCommand, opt.CatchUpCommand, opt.OrderedCommand = commandTick, commandCatchUp, commandOrdered
 	return opt
 }
 
@@ -911,16 +857,11 @@ func firstRecordedTask(ops []Op, command string) string {
 
 // checkForgedDeliveryIsDetected does the same with the history: it moves a
 // delivery into a pause of the run, and requires the checker to notice. A run
-// without a pause has not tested I10 at all, which only a cluster that refuses
-// pauses to the end may cause.
+// without a pause has not tested I10 at all.
 func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt Options) {
 	held := newChecker(ops, final, opt).pauses()
 	if len(held) == 0 {
-		if refuses(ops, KindPauseQueue) {
-			s.t.Logf("the cluster offers no pause of a queue; the run says nothing about I10")
-		} else {
-			s.t.Errorf("no pause of a queue was confirmed, or with several shards none while one node led them all; the run says nothing about I10")
-		}
+		s.t.Errorf("no pause of a queue was confirmed, or with several shards none while one node led them all; the run says nothing about I10")
 		return
 	}
 	for i := range ops {
@@ -939,8 +880,7 @@ func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt
 
 // checkForgedClaimIsDetected lets a worker claim a task after its cancel was
 // answered CANCELLED, and requires the checker to notice. A run without such a
-// cancel has not tested I11, which only a cluster that refuses cancels to the end
-// may cause.
+// cancel has not tested I11.
 func (s *scenario) checkForgedClaimIsDetected(ops []Op, final FinalState, opt Options) {
 	var cancel *Op
 	claim := -1
@@ -954,11 +894,7 @@ func (s *scenario) checkForgedClaimIsDetected(ops []Op, final FinalState, opt Op
 		}
 	}
 	if cancel == nil || claim < 0 {
-		if refuses(ops, KindCancel) {
-			s.t.Logf("the cluster cancels no task; the run says nothing about I11")
-		} else {
-			s.t.Errorf("no task was cancelled while it waited; the withdrawers did nothing")
-		}
+		s.t.Errorf("no task was cancelled while it waited; the withdrawers did nothing")
 		return
 	}
 	forged := append([]Op(nil), ops...)
@@ -1020,20 +956,12 @@ func (s *scenario) checkBrokenOrderIsDetected(ops []Op, final FinalState, opt Op
 
 // checkLostCallbackIsDetected takes the callbacks that were accepted for one task
 // out of the history, and requires the checker to notice. A run without one has not
-// tested I13, which only a cluster that keeps no callbacks to the end may cause.
+// tested I13.
 func (s *scenario) checkLostCallbackIsDetected(ops []Op, final FinalState, opt Options) {
-	if opt.CallbacksSince.IsZero() {
-		if s.work.callbacks.Load().refused {
-			s.t.Logf("the cluster does not keep the callbacks it owes; the run says nothing about I13")
-		} else {
-			s.t.Errorf("the nodes never said which callbacks they owe")
-		}
-		return
-	}
 	accepted := func(op Op) bool { return op.Kind == KindCallback && op.Outcome == Ack }
 	told := slices.IndexFunc(ops, func(op Op) bool {
 		t, ok := final.view(op.TaskID)
-		return accepted(op) && ok && owesCallback(t, opt)
+		return accepted(op) && ok && owesCallback(t)
 	})
 	if told < 0 {
 		s.t.Errorf("no receiver was told of the end of a task; the server sent nothing")
@@ -1044,19 +972,6 @@ func (s *scenario) checkLostCallbackIsDetected(ops []Op, final FinalState, opt O
 	if !hasRule(Check(lost, final, opt), "callback-lost", victim) {
 		s.t.Errorf("the checker did not notice that no callback was accepted for task %s", victim)
 	}
-}
-
-// refuses reports whether the server refused the last request of a kind because
-// the cluster does not do what it asks for: not before a later cluster version,
-// or, with a release that has no such route, not at all.
-func refuses(ops []Op, kind Kind) bool {
-	refused := false
-	for i := range ops {
-		if op := &ops[i]; op.Kind == kind {
-			refused = op.Error == featureUnavailable || op.Status == http.StatusNotFound && op.Error != codeTaskNotFound
-		}
-	}
-	return refused
 }
 
 func hasRule(report Report, rule, task string) bool {

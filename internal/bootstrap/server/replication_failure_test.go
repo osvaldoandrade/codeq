@@ -23,7 +23,7 @@ import (
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -163,8 +163,8 @@ func (l failingLead) Delete(ctx context.Context, id string) error        { retur
 // nodeToAdd is node-4, which waits to be added.
 type nodeToAdd struct{ membersapp.Nodes }
 
-func (nodeToAdd) Version(context.Context, string) (clusterversion.Report, error) {
-	return clusterversion.Report{NodeID: "node-4"}, nil
+func (nodeToAdd) Version(context.Context, string) (clusterid.Report, error) {
+	return clusterid.Report{NodeID: "node-4"}, nil
 }
 
 func (nodeToAdd) View(context.Context, string) (membership.Node, error) {
@@ -178,8 +178,8 @@ func newFailingMembers(db *pebblestore.DB, raft *failingRaft, logger *slog.Logge
 		Groups: failingGroup{store: store, raft: raft}, Nodes: nodeToAdd{}, Records: store.All,
 		Address: func(string) string { return "" }, Configured: func(string) string { return "" },
 		AddressIn: func(raftAddr string, _ int) (string, error) { return raftAddr, nil },
-		Cluster:   func() clusterversion.State { return clusterversion.State{ID: failingCluster} },
-		Feature:   func() error { return nil },
+		Cluster:   func() clusterid.State { return clusterid.State{ID: failingCluster} },
+		Formed:    func() bool { return true },
 		Turn:      membersapp.NewTurn(), Logger: logger, Poll: time.Millisecond,
 	})
 }
@@ -213,27 +213,25 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	must(err)
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
-	db.SetCallbackOutbox(func() bool { return true })
 	topics, outbox := pebblestore.NewTopicStore(db), pebblestore.NewOutbox(db)
-	discard, broken, always := slog.New(slog.DiscardHandler), &failingRaft{}, func() error { return nil }
-	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
-		services.WithCancellation(always))
+	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
+	scheduler := services.NewSchedulerService(tasks, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
-		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, discard, time.Now, time.UTC),
-		Queues:        queuesapp.NewService(queueStates, tasks, always, discard, time.Now),
+		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), discard, time.Now, time.UTC),
+		Queues:        queuesapp.NewService(queueStates, tasks, discard, time.Now),
 		Topics:        topicsapp.NewService(topics, time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
-		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
+		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), time.Now, discard),
 		Members:       newFailingMembers(db, broken, discard),
-		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, always),
+		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}),
 		Logger:        discard,
 		LeaderForward: forwarder,
 
-		TopicSubscriptions: topicsapp.NewSubscriptions(topics, tasks, always, discard, time.Now),
-		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, tasks), nil, limits.Limits{}, always, time.Now),
+		TopicSubscriptions: topicsapp.NewSubscriptions(topics, tasks, discard, time.Now),
+		Messages:           topicsapp.NewPublisher(pebblestore.NewPublisher(topics, tasks), nil, limits.Limits{}, time.Now),
 		ProducerValidator: claimsByToken{
 			"admin":    {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant}},
 			"operator": {Subject: "operator", Scopes: []string{"codeq:operator"}, Raw: map[string]any{"tenantId": tenant}},
@@ -271,7 +269,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	finished := claim(create())
 	_, err = app.Results.Submit(ctx, finished, domain.SubmitResultRequest{WorkerID: worker, TenantID: tenant, Status: domain.StatusCompleted, Result: map[string]any{}})
 	must(err)
-	must(db.Set(pebblestore.KeyTTLIndex(1, finished), nil)) // its retention is over
+	moveEndBack(t, db, finished) // its retention is over
 	held := claim(create())
 	waiting := create().ID
 	_, err = app.Queues.Pause(ctx, halted, tenant, "admin", "")

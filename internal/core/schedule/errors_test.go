@@ -31,8 +31,8 @@ func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 			code: domain.ErrNotFound,
 		},
 		{
-			err:  &UnavailableError{Reason: "the cluster is at version 0"},
-			want: "schedules unavailable: the cluster is at version 0",
+			err:  &UnavailableError{Reason: "schedule service not configured"},
+			want: "schedules unavailable: schedule service not configured",
 			is:   func(err error) bool { var target *UnavailableError; return errors.As(err, &target) },
 			code: domain.ErrFeatureUnavailable,
 		},

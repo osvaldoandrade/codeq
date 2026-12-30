@@ -428,11 +428,10 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 			t.Errorf("%s: helm says %q, want it to say %q", c.set, refusal, c.says)
 		}
 	}
-	// The rest of raft is the operator's, and works without a cluster too: a
-	// single node can be kept from taking a new format before its upgrade.
+	// The rest of raft is the operator's, and is taken over without a cluster too.
 	for _, replicas := range []string{"1", "3"} {
-		raft := at(validated(t, chart(t, "--set", "replicaCount="+replicas, "--set", "config.raft.maxClusterVersion=2,config.raft.allowInsecure=true")), "raft")
-		expect(t, raft.(map[string]any), map[string]any{"enabled": replicas != "1", "maxClusterVersion": 2, "allowInsecure": true})
+		raft := at(validated(t, chart(t, "--set", "replicaCount="+replicas, "--set", "config.raft.snapshotRetain=2,config.raft.allowInsecure=true")), "raft")
+		expect(t, raft.(map[string]any), map[string]any{"enabled": replicas != "1", "snapshotRetain": 2, "allowInsecure": true})
 	}
 }
 

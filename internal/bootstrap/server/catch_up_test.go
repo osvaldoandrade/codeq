@@ -272,7 +272,7 @@ func TestNobodyReadsAStateThatTheNodeHadLeftBehind(t *testing.T) {
 		return back
 	}
 	s.apply[node.id].Close()
-	node = again(func() { editRaw(t, dir, func(*pebbledb.DB) error { return nil }) }) // as another release would
+	node = again(func() { editRaw(t, dir, func(*pebbledb.DB) error { return nil }) }) // as a start without Raft would
 	if at := node.group().StartPoint(); at.Replay == "" || at.Snapshot == 0 {
 		t.Fatalf("started at %+v, want a snapshot and the log after it", at)
 	}
