@@ -85,7 +85,7 @@ The server refuses the same configurations when it starts:
   setting takes. A boolean is `true`, `1`, `yes`, `false`, `0` or `no`;
 - a `CODEQ_CONFIG_PATH` that names no readable file;
 - a setting that a release removed, unless it asks for what the server does
-  anyway; [UPGRADING.md](../../UPGRADING.md) says what replaces it;
+  anyway;
 - a value it cannot run with, such as `logLevel: verbose`, or a `timezone` or a
   `backoffPolicy` that does not exist.
 

@@ -13,7 +13,6 @@ import (
 // What a repository holds before its first release.
 const (
 	changelogIntro = "# Changelog\n\nWhat changed in each release.\n"
-	upgradingIntro = "# Upgrading\n\nOne section per release.\n"
 	readmeText     = "# Changelog fragments\n\nThe convention, in free text.\n"
 )
 
@@ -45,7 +44,7 @@ appVersion: "0.1.0"
 kubeVersion: ">=1.23.0-0"
 `
 
-// newRepo returns a directory with the two documents, the metadata of the chart,
+// newRepo returns a directory with the changelog, the metadata of the chart,
 // the README of changelog.d and the given fragments, keyed by file name.
 func newRepo(t *testing.T, fragments map[string]string) string {
 	t.Helper()
@@ -56,7 +55,6 @@ func newRepo(t *testing.T, fragments map[string]string) string {
 		}
 	}
 	writeFile(t, dir, changelogFile, changelogIntro)
-	writeFile(t, dir, upgradingFile, upgradingIntro)
 	writeFile(t, dir, chartFile, chartText)
 	writeFile(t, dir, fragmentsDir+"/"+fragmentsReadme, readmeText)
 	addFragments(t, dir, fragments)
@@ -107,9 +105,6 @@ func requireUnchanged(t *testing.T, dir string, fragments map[string]string) {
 	if got := readFile(t, dir, changelogFile); got != changelogIntro {
 		t.Errorf("%s changed:\n%s", changelogFile, got)
 	}
-	if got := readFile(t, dir, upgradingFile); got != upgradingIntro {
-		t.Errorf("%s changed:\n%s", upgradingFile, got)
-	}
 	if got := readFile(t, dir, chartFile); got != chartText {
 		t.Errorf("%s changed:\n%s", chartFile, got)
 	}
@@ -127,10 +122,6 @@ func TestRunRejectsAWrongCommandLine(t *testing.T) {
 		"unknown command":          {"publish"},
 		"check with an argument":   {commandCheck, "0.5.16"},
 		"check with a date":        {commandCheck, "--date", "2026-12-26"},
-		"check with a report":      {commandCheck, "--report", "report.json"},
-		"api without version":      {commandAPI, "--report", "report.json"},
-		"api without a report":     {commandAPI, "0.5.16"},
-		"api with an empty report": {commandAPI, "0.5.16", "--report="},
 		"release without version":  {commandRelease},
 		"release with two":         {commandRelease, "0.5.16", "0.5.17"},
 		"release of a short one":   {commandRelease, "0.5"},

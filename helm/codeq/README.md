@@ -386,7 +386,7 @@ many entries it is behind. Under load that can take minutes, or not come to an e
 [what to do then](../../docs/upgrading.md#when-a-new-node-does-not-catch-up). With
 `helm upgrade --wait`, choose a `--timeout` that is long enough.
 
-- Read [UPGRADING.md](../../UPGRADING.md) first, and
+- Read [CHANGELOG.md](../../CHANGELOG.md) first, and
   [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
   until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back
   open, goes into `extraEnv`. The way back is `helm rollback`.

@@ -6,7 +6,7 @@ import (
 )
 
 // upgradingDoc is where each removal is explained to operators.
-const upgradingDoc = "UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)"
+const upgradingDoc = "UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)"
 
 // RemovedKeyError reports a setting that a release removed and that the
 // configuration still carries. Loading fails on it instead of ignoring it:

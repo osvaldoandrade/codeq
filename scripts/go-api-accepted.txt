@@ -1,5 +1,0 @@
-# What scripts/go-api-check.sh lets pass although it breaks a program that builds with
-# the last release. Each entry is a line as the check prints it, with the reason and the
-# issue in a comment above it. docs/compatibility.md knows two reasons: the fix for a
-# security hole, and a part of the generated packages under pkg/api that belongs to the
-# generators. An entry goes away with the release that has it.

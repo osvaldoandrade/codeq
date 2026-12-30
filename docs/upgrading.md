@@ -3,7 +3,7 @@
 How to move a codeQ installation from one release to the next, what the
 cluster version is, and until when you can go back. The design is
 [ADR 0024](adr/0024-upgrade-contract.md). What changes in each release is in
-[UPGRADING.md](../UPGRADING.md); read its sections first.
+[CHANGELOG.md](../CHANGELOG.md); read its sections first.
 
 ## The contract
 
@@ -23,9 +23,7 @@ The contract holds between releases. A build of the main branch in between
 carries no such promise, and neither does a release candidate of a version before
 v1.0.0: start it on an empty data directory, and do not take that directory to the
 release. From v1.0.0 on the contract holds for candidates as well: from the previous
-minor release to a candidate, from there to the next one, and to the release. What else
-a release keeps, such as the API and the settings, is in
-[Compatibility](compatibility.md).
+minor release to a candidate, from there to the next one, and to the release.
 
 CI holds each change to this: the job `upgrade` runs a three-node cluster
 under load through an upgrade from the latest release, and through a rollback
@@ -93,7 +91,7 @@ version never goes down.
 
 ## Rolling upgrade of a Raft cluster
 
-1. Read [UPGRADING.md](../UPGRADING.md) from the release after yours up to the
+1. Read [CHANGELOG.md](../CHANGELOG.md) from the release after yours up to the
    one you install, and check the configuration of each node with the new
    release: `codeq-server --validate` ([README](../README.md#configuration)). A
    setting that is gone would stop the node in step 4. So would, from v0.9.0 on,

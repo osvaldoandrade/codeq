@@ -32,8 +32,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-        with:
-          fetch-depth: 0  # the API documents of the last release come from its tag
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version-file: .go-version
@@ -44,14 +42,8 @@ jobs:
       - run: go build ./...
       - name: Generated gRPC stubs match the .proto files
         run: make proto-check
-      - name: The .proto files keep the clients of the last release working
-        run: make proto-breaking
       - name: The fragments of the changelog are valid
         run: make changelog-check
-      - name: The changelog announces what breaks clients of the HTTP API
-        run: make api-check
-      - name: The Go packages keep the programs of the last release building
-        run: make go-api-check
 
   # The tests of "make test" and of "make test-integration" in one run: without
   # -short, which leaves out what takes a minute. The time limit is for each package:

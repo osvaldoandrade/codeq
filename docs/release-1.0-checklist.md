@@ -6,12 +6,12 @@ them does, how it stands, and what is missing. The links to the runs, and what o
 have to confirm, go into
 [#803](https://github.com/osvaldoandrade/codeq/issues/803).
 
-This is the state of v1.0.0-rc.1, on 29 December 2026. Go through the page with every
-release candidate of 1.0.0 and bring it up to date.
+This is the state of `main` after v1.0.0-rc.1, on 30 December 2026. Go through the page
+with every release candidate of 1.0.0 and bring it up to date.
 
 | | Criterion | State |
 |---|---|---|
-| [1](#1-the-contract) | The contract is written and frozen | Met for the HTTP API, the streams and the Go packages. No job compares the settings, the values of the chart, the metrics and the commands with the last release |
+| [1](#1-the-contract) | The contract is written and frozen | Written for the HTTP API and the streams. Not frozen: [a release stands alone](adr/0029-a-release-stands-alone.md) |
 | [2](#2-the-policy-of-a-topic) | Every policy field is enforced or refused | Met |
 | [3](#3-tenants) | No route reads or changes the data of another tenant | Met |
 | [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met |
@@ -35,26 +35,12 @@ end-to-end tests get is compared with it. The Go client and the command line are
 it as well, by `TestEveryCall` and `TestTheTranscriptFitsTheAPI`.
 
 The streams have the packages `codeq.worker.v1` and `codeq.producer.v1`
-([streams](streams.md)).
+([streams](streams.md)). In the job `build`, `make proto-check` holds the generated code
+to the two `.proto` files. `TestEveryMetricIsDocumented` holds the metrics to their page.
 
-[Compatibility](compatibility.md) is the policy: what every release of 1.x keeps, what a
-minor release may add, and how something goes away. What v0.9.0 announced for v1.0.0 is
-gone ([#799](https://github.com/osvaldoandrade/codeq/issues/799)), and
-[UPGRADING.md](../UPGRADING.md) says what to do about each removal.
-
-The job `build` compares with the last release. `make api-check` fails when something in
-the document breaks a client and no entry of the changelog names it, `make proto-breaking`
-when a message, a field or a name of the `.proto` files is gone or is another one, and
-`make go-api-check` when a program that builds with the Go packages under `pkg/` would no
-longer build. The last one has nothing to compare before v1.0.0 has its tag. In the job
-`test`, `TestWhatIsDeprecatedIsAnnounced` fails for a name under `pkg/`, or a part of the
-document, that is deprecated without a release and an entry of the changelog. So it fails
-for whatever v1.0.0 itself would deprecate.
-
-Missing: a job that compares the settings, the values of the Helm chart, the metrics and
-the commands of `codeq` with the last release. `TestEveryMetricIsDocumented` holds the
-metrics to their page, and `TestScriptsForV080GoOn` the commands to those of v0.8.0. For
-the rest a reviewer has to see a name go.
+Nothing of this is frozen, and there is no compatibility policy: a release stands alone
+([ADR 0029](adr/0029-a-release-stands-alone.md)). No job compares the tree with a
+release, and the [changelog](../CHANGELOG.md) of a release says what it changed.
 
 ## 2. The policy of a topic
 
@@ -196,7 +182,7 @@ difference: a comment is no change, and a new field is one.
 3. Nothing else may differ from the candidate. This has to print nothing:
 
    ```bash
-   git diff --stat v1.0.0-rc.2 HEAD -- . ':!CHANGELOG.md' ':!UPGRADING.md' ':!changelog.d' \
+   git diff --stat v1.0.0-rc.2 HEAD -- . ':!CHANGELOG.md' ':!changelog.d' \
      ':!helm/codeq/Chart.yaml' ':!internal/core/clusterversion/features_test.go'
    ```
 4. The new commit needs green long tests and a green CI of its own, as every release

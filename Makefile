@@ -32,9 +32,6 @@ ACTIONLINT_VERSION       := v1.7.12
 BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
-OASDIFF_VERSION          := v1.46.0
-# golang.org/x/exp has no releases: this is the commit of its apidiff.
-APIDIFF_VERSION          := v0.0.0-20261221221335-b60be12c2001
 KIND_VERSION             := v0.33.0
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
@@ -159,15 +156,12 @@ bench: ## Run benchmarks.
 
 ##@ Protobuf
 
-.PHONY: proto proto-check proto-breaking
+.PHONY: proto proto-check
 proto: tools-proto ## Regenerate the gRPC stubs from the .proto files.
 	@buf generate
 
 proto-check: proto ## Fail when the checked-in stubs differ from the .proto files.
 	@git diff --exit-code -- '*.pb.go'
-
-proto-breaking: $(TOOL_BIN)/buf ## Fail when the .proto files break a client of the last release (needs the release tags).
-	@scripts/proto-breaking.sh
 
 ##@ Security
 
@@ -187,29 +181,19 @@ gosec: $(TOOL_BIN)/gosec ## Reject unsuppressed medium/high gosec findings.
 changelog-check: ## Validate the fragments in changelog.d.
 	@$(GO) run ./internal/tools/changelog check
 
-changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md, and set the chart's version (VERSION=x.y.z).
+changelog-release: ## Move the fragments into CHANGELOG.md, and set the chart's version (VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make changelog-release VERSION=x.y.z" >&2; exit 2; }
 	@$(GO) run ./internal/tools/changelog release "$(VERSION)"
-
-# The tests come first: they show that the tool still finds what breaks a client.
-.PHONY: api-check
-api-check: $(TOOL_BIN)/oasdiff ## Check that the changelog announces what breaks clients of the HTTP API (needs the release tags).
-	@$(GO) test -count=1 ./internal/tools/changelog -oasdiff=$(TOOL_BIN)/oasdiff
-	@scripts/api-check.sh
-
-.PHONY: go-api-check
-go-api-check: $(TOOL_BIN)/apidiff ## Fail when a program that builds with the last release would not build with pkg/ now (needs the release tags).
-	@scripts/go-api-check.sh
 
 ##@ CI
 
 .PHONY: ci
-ci: tidy-check changelog-check api-check go-api-check vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check changelog-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint $(TOOL_BIN)/oasdiff $(TOOL_BIN)/apidiff ## Install all dev tools.
+tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
@@ -257,14 +241,6 @@ $(TOOL_BIN)/protoc-gen-go-grpc:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
-
-$(TOOL_BIN)/oasdiff:
-	@mkdir -p $(TOOL_BIN)
-	$(TOOL_GO) install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
-
-$(TOOL_BIN)/apidiff:
-	@mkdir -p $(TOOL_BIN)
-	$(TOOL_GO) install golang.org/x/exp/cmd/apidiff@$(APIDIFF_VERSION)
 
 $(TOOL_BIN)/kind:
 	@mkdir -p $(TOOL_BIN)
