@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       # Other work needs runners too.
-      max-parallel: 10
+      max-parallel: 12
       matrix:
         part: [k6, ids, node, cluster, procs]
         # The runners differ in their processors and their disks, so three of them

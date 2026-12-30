@@ -384,6 +384,8 @@ backlog() { # <figure> <round> <build>
   TIMEOUT=20m
   SHOW='(in order|random) +[0-9]+ tasks/s \([^)]*\) +[0-9.]+ reads a task'
   run ids "$1" "$3" "$2" pebble '^TestBacklogBench$'
+  # The store says what it flushes and compacts, which nobody reads here.
+  sed -i -E '/\[JOB [0-9]+\]/d' "$OUT/logs/ids/$1/$3-r$2.log"
 }
 
 ids() {
