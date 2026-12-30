@@ -112,7 +112,6 @@ func TestATaskThatChangesBeforeItGoes(t *testing.T) {
 			f := newPolicyFixture(t)
 			f.stopTime()
 			f.webhook = endingHook
-			f.db.SetCallbackOutbox(func() bool { return true })
 			f.db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
 			if err := errors.Join(create(f), fail(f)); err != nil {
 				t.Fatal(err)
@@ -399,7 +398,7 @@ func TestTheRetentionReadsBeforeItLocks(t *testing.T) {
 	for i := range 2 * (tasks + 2) {
 		task := &domain.Task{ID: fmt.Sprintf("task-%03d", i), Command: "silent", TenantID: countTenant, Payload: filler, Status: domain.StatusInProgress, Attempts: 1}
 		if i%2 == 1 {
-			task.Command, task.Webhook = "hooked", endingHook
+			task.Command = "hooked"
 			failed := callback.Delivery{ID: callback.EventID(task), TaskID: task.ID, TenantID: countTenant, Webhook: filler}
 			body, err := json.Marshal(failed)
 			if err := errors.Join(err, given.Set(keyOutboxFailed(&failed), body, nil)); err != nil {
@@ -408,6 +407,14 @@ func TestTheRetentionReadsBeforeItLocks(t *testing.T) {
 		}
 		if _, err := db.stageFinish(ended, task, ending{status: domain.StatusCompleted, attempt: coretask.EndAttempt(task, domain.AttemptCompleted, "")}, start); err != nil {
 			t.Fatal(err)
+		}
+		if i%2 == 1 {
+			// The callback of this task was given up, so the store owes none for it.
+			task.Webhook = endingHook
+			body, err := json.Marshal(task)
+			if err := errors.Join(err, ended.Set(KeyTask(task.ID), body, nil)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	for _, b := range []*pebbledb.Batch{ended, given} {
@@ -487,7 +494,7 @@ func TestTheRetentionReadsBeforeItLocks(t *testing.T) {
 // callbacks stay. The next time all of them go.
 func TestAReadThatFailsRemovesNoTask(t *testing.T) {
 	for n, failed := int64(1), true; failed; n++ {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		task := inHand(endingCmd)(t, f)
 		failTwice := []change{failIt, giveUpIt, requeueIt, {"claim", func(f *changeFixture, task changed) error {
 			f.claim(t, task.cmd)

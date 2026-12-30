@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -30,7 +29,6 @@ type eventReceiver struct {
 	url    string
 	status atomic.Int32
 	event  *openapi.Operation
-	before atomic.Bool // the server sends what it did before there were events
 	mu     sync.Mutex
 	got    map[string][]arrival // by task ID
 }
@@ -58,15 +56,12 @@ func (r *eventReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return // the server is gone, or the test has cut the connection
 	}
-	if err := r.event.CheckDelivery(req.Header, raw); err != nil && !r.before.Load() {
+	if err := r.event.CheckDelivery(req.Header, raw); err != nil {
 		r.t.Errorf("a callback does not fit api/openapi/codeq.v1.yaml: %v\n%v\n%s", err, req.Header, raw)
 	}
 	call := arrival{header: req.Header, raw: string(raw), answer: int(r.status.Load())}
 	_ = json.Unmarshal(raw, &call.body)
 	id, _ := taskTold(call.body)[keyID].(string)
-	if id == "" {
-		id, _ = call.body[fwdTaskID].(string) // below the version of the events
-	}
 	r.mu.Lock()
 	r.got[id] = append(r.got[id], call)
 	r.mu.Unlock()
@@ -333,56 +328,6 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 		t.Fatalf("redeliver: status %d, %s", r.status, r.raw)
 	}
 	wait.Until(t, wakeupTimeout, "the callback to arrive", func() bool { return len(accepted(hook.of(id))) == 1 })
-}
-
-// TestCallbacksBelowTheClusterVersionE2E: a cluster that may still have members of
-// the previous release, or that is pinned to be able to go back to it, calls its
-// receivers as that release does. It writes nothing into the outbox. Without the
-// pin the callbacks are events.
-func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
-	const command = "event-below-the-version"
-	dir := t.TempDir()
-	hook := newEventReceiver(t, http.StatusNoContent)
-	complete := func(s *wakeupServer) arrival {
-		t.Helper()
-		id := s.create(t, map[string]any{keyCommand: command, keyWebhook: hook.url})
-		s.take(t, command)
-		s.complete(t, id)
-		return hook.wait(t, id, 1)[0]
-	}
-
-	previous := int(clusterversion.CallbackOutbox.Since()) - 1
-	hook.before.Store(true)
-	s := startWakeupServerAt(t, dir, 1, tellsReceivers(3), pinAt(previous))
-	before := complete(s)
-	before.expectSigned(t)
-	for _, r := range []apiResult{
-		s.call(t, http.MethodGet, pathCallbacks+"?state=failed", nil),
-		s.call(t, http.MethodPost, pathCallbacks+"/none/redeliver", nil),
-	} {
-		if r.status != http.StatusServiceUnavailable || r.body[keyError] != domain.ErrFeatureUnavailable.Code {
-			t.Errorf("below the version an administrator gets %d, %s", r.status, r.raw)
-		}
-	}
-	fields := slices.Sorted(maps.Keys(before.body))
-	if want := []string{"artifacts", "completedAt", keyError, "eventType", keyResult, keyStatus, fwdTaskID}; !slices.Equal(fields, want) || before.eventID() != "" {
-		t.Errorf("below the version the callback %q has the fields %v, want %v and no ID", before.eventID(), fields, want)
-	}
-	s.stop()
-
-	hook.before.Store(false)
-	s = startWakeupServerAt(t, dir, 1, tellsReceivers(3))
-	after := complete(s)
-	if after.eventID() == "" || after.body[keyID] != after.eventID() {
-		t.Errorf("at the version the callback %q is\n%s", after.eventID(), after.raw)
-	}
-	// These stay where they were. What the older body says besides is in the task.
-	kept := []string{"artifacts", keyError, keyResult}
-	for _, field := range fields {
-		if _, has := after.body[field]; has != slices.Contains(kept, field) {
-			t.Errorf("the event has %s: %v; of the older body it has %v: %s", field, has, kept, after.raw)
-		}
-	}
 }
 
 // startDeadlineServer starts a server that gives the tasks of a command an absolute

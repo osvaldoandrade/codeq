@@ -77,7 +77,7 @@ func TestTheTaskToCancelComesFromItsLeader(t *testing.T) {
 		"another node": {elsewhere, 0},
 	} {
 		repo := &gatedTasks{gate: tc.leader}
-		svc := NewSchedulerService(repo, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+		svc := NewSchedulerService(repo, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 		task, err := svc.TaskToCancel(context.Background(), "t-1")
 		if !errors.Is(err, tc.leader) || (err == nil) != (task != nil) || repo.reads != tc.reads {
 			t.Errorf("%s: %+v, %v after %d reads; want %v after %d", name, task, err, repo.reads, tc.leader, tc.reads)
@@ -118,9 +118,9 @@ func TestCancelRefusesALongReason(t *testing.T) {
 // CANCELLED, with the reason of the cancel.
 func (f *deliveryFixture) expectOneCallback(t *testing.T, id string) {
 	t.Helper()
-	got := f.callbacks.snapshot()
-	if len(got) != 1 || got[0].task.ID != id || got[0].rec.TaskID != id || got[0].rec.Status != domain.StatusCancelled ||
-		got[0].rec.Error != withdrawn || got[0].rec.CompletedAt.IsZero() {
+	got := f.stores.events(t)
+	if len(got) != 1 || got[0].Task.ID != id || got[0].Task.Status != domain.StatusCancelled ||
+		got[0].Error != withdrawn || got[0].OccurredAt.IsZero() {
 		t.Fatalf("callbacks %+v; want one CANCELLED of task %s with the reason", got, id)
 	}
 }
@@ -180,8 +180,8 @@ func TestCancelOfAHeldTaskTellsItsWorker(t *testing.T) {
 			if told, err := f.ReportProgress(ctx, task.ID, deliveryWorker, deliveryTenant, []byte(`{"pct":1}`)); err != nil || !told {
 				t.Fatalf("progress: cancelRequested=%v, %v", told, err)
 			}
-			if got := f.callbacks.snapshot(); len(got) != 0 {
-				t.Fatalf("a callback was sent while the worker had the task: %+v", got)
+			if got := f.stores.events(t); len(got) != 0 {
+				t.Fatalf("a callback is owed while the worker has the task: %+v", got)
 			}
 			if returned, err := giveBack(f, task.ID); err != nil || !returned.Cancelled || returned.DeadLettered || returned.Deferred {
 				t.Fatalf("%s: %+v, %v; want the task cancelled", name, returned, err)
@@ -235,8 +235,7 @@ func TestACancelledResultNeedsARequest(t *testing.T) {
 	for _, way := range bothWaysToSubmit() {
 		t.Run(way.name, func(t *testing.T) {
 			stores, items := claimedBatch(t, 1)
-			cb := &captureCallback{}
-			svc := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
+			svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 			id := items[0].TaskID
 			stopped := domain.SubmitResultRequest{WorkerID: scopeWorker, TenantID: scopeTenantA, Status: domain.StatusCancelled}
 			if got, err := way.run(svc, id, stopped); got != nil || !errors.Is(err, domain.ErrCancelNotRequested) {
@@ -245,8 +244,8 @@ func TestACancelledResultNeedsARequest(t *testing.T) {
 			if task, err := stores.tasks.Get(ctx, id); err != nil || task.Status != domain.StatusInProgress || task.WorkerID != scopeWorker {
 				t.Fatalf("the refused result changed the task: %+v, %v", task, err)
 			}
-			if sent := len(cb.snapshot()); sent != 0 {
-				t.Fatalf("the refused result sent %d callbacks", sent)
+			if owed := len(stores.events(t)); owed != 0 {
+				t.Fatalf("the refused result left %d callbacks", owed)
 			}
 
 			if _, err := stores.tasks.CancelTask(ctx, coretask.Cancel{TaskID: id, TenantID: scopeTenantA, Command: "render", Reason: withdrawn}); err != nil {
@@ -256,7 +255,7 @@ func TestACancelledResultNeedsARequest(t *testing.T) {
 			if err != nil || got.Status != domain.StatusCancelled || got.Error != withdrawn {
 				t.Fatalf("after a request: %+v, %v; want CANCELLED with the reason of the cancel", got, err)
 			}
-			if calls := cb.snapshot(); len(calls) != 1 || calls[0].rec.Status != domain.StatusCancelled || calls[0].rec.Error != withdrawn {
+			if calls := stores.events(t); len(calls) != 1 || calls[0].Task.Status != domain.StatusCancelled || calls[0].Error != withdrawn {
 				t.Fatalf("callbacks %+v; want one CANCELLED with the reason", calls)
 			}
 		})
@@ -278,8 +277,7 @@ func TestAWorkerSettlesACancelledTaskAsItLikes(t *testing.T) {
 			{domain.SubmitResultRequest{Status: domain.StatusCancelled, Error: "stopped after step 3"}, "stopped after step 3"},
 		} {
 			stores, items := claimedBatch(t, 1)
-			cb := &captureCallback{}
-			svc := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
+			svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 			id := items[0].TaskID
 			if _, err := stores.tasks.CancelTask(ctx, coretask.Cancel{TaskID: id, TenantID: scopeTenantA, Command: "render", Reason: withdrawn}); err != nil {
 				t.Fatal(err)
@@ -294,7 +292,7 @@ func TestAWorkerSettlesACancelledTaskAsItLikes(t *testing.T) {
 			if err != nil || task.Status != tc.req.Status || task.Error != tc.wantError || task.CancelRequestedAt == nil || task.CancelReason != withdrawn {
 				t.Errorf("%s %s: the task is %+v, %v", tc.req.Status, way.name, task, err)
 			}
-			if calls := cb.snapshot(); len(calls) != 1 || calls[0].rec.Status != tc.req.Status || calls[0].rec.Error != tc.wantError {
+			if calls := stores.events(t); len(calls) != 1 || calls[0].Task.Status != tc.req.Status || calls[0].Error != tc.wantError {
 				t.Errorf("%s %s: callbacks %+v", tc.req.Status, way.name, calls)
 			}
 		}

@@ -71,7 +71,7 @@ func TestABatchGivesEveryCreateWhatCreateTaskGivesIt(t *testing.T) {
 	}
 	newWorld := func() world {
 		w := world{store: &batchStore{TaskRepository: openPebbleStores(t).tasks}}
-		w.SchedulerService = NewSchedulerService(w.store, nil, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900,
+		w.SchedulerService = NewSchedulerService(w.store, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900,
 			WithLimits(limits.Limits{MaxDelaySeconds: 3600}), WithWebhookPolicy(denyPrivate(t)))
 		return w
 	}

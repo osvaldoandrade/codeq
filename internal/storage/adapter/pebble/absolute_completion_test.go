@@ -103,7 +103,7 @@ func TestAbsoluteCompletionRefusesStaleAcknowledgements(t *testing.T) {
 	clock.Add(int64(time.Millisecond))
 	again := enqueueAbsolute(t, repo, clock, first.ID, "", time.Time{}, 100)
 	stale := submissionBy(absoluteTestWorker, "tenant-a", first.ID, domain.StatusCompleted)
-	if _, err := db.retireCompletedAbsolute(ctx, first, stale); !errors.Is(err, domain.ErrTaskNotInProgress) {
+	if err := db.retireCompletedAbsolute(ctx, first, stale); !errors.Is(err, domain.ErrTaskNotInProgress) {
 		t.Fatalf("stale acknowledgement against the re-published ID = %v", err)
 	}
 	if got, err := repo.Get(ctx, again.ID); err != nil || got == nil || !got.CreatedAt.Equal(again.CreatedAt) {
@@ -122,7 +122,7 @@ func TestAbsoluteCompletionAfterDeadlineIsRefused(t *testing.T) {
 		t.Fatalf("claim=%+v,%v,%v", claimed, ok, err)
 	}
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
-	if _, err = db.retireCompletedAbsolute(ctx, claimed, submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted)); err == nil {
+	if err = db.retireCompletedAbsolute(ctx, claimed, submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted)); err == nil {
 		t.Fatal("acknowledgement after the deadline retired the task")
 	}
 	if identity, e := db.readAbsoluteIdentity(task.ID); e != nil || identity == nil {

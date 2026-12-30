@@ -17,7 +17,7 @@ var limitsNow = time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 func limitedScheduler(t *testing.T) SchedulerService {
 	t.Helper()
 	declared := limits.Limits{MaxDelaySeconds: 3600, MaxLeaseSeconds: 600}
-	return NewSchedulerService(openPebbleStores(t).tasks, nil, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900, WithLimits(declared))
+	return NewSchedulerService(openPebbleStores(t).tasks, time.UTC, func() time.Time { return limitsNow }, 60, 50, 3, "fixed", 1, 900, WithLimits(declared))
 }
 
 // TestCreateHoldsDelaysToTheLimit: a task at the limit is stored with the time

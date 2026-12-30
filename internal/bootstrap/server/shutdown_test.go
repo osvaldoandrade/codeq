@@ -302,7 +302,7 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			holdWrites(rt, gate)
-			rt.startSchedules(nil)
+			rt.startSchedules()
 		},
 		"sweep of worker subscriptions": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
 			t.Helper()
@@ -451,7 +451,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 			}
 			var gate hold.Gate
 			gate.Close()
-			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+			held := heldWork{services.NewSchedulerService(rt.taskRepo, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
 			workers, producers, err := tc.serve(rt, app, held)
 			if err != nil {
 				t.Fatal(err)

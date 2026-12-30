@@ -480,7 +480,6 @@ func callbackCases() []gateCase {
 		return owed
 	}
 	ended := func(r *gateRun) {
-		r.before.db.SetCallbackOutbox(func() bool { return true })
 		_, err := r.before.tasks.Enqueue(ctx, gateCommand, `{}`, 0, outboxHook, 1, "", "", "t1", time.Time{}, gateTenant)
 		r.must(err)
 		r.before.claim(r.t, gateWorker)

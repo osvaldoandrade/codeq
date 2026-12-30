@@ -49,7 +49,7 @@ func TestRunnerOneTaskPerSlotWithRealStorage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open task repository: %v", err)
 	}
-	scheduler := services.NewSchedulerService(repo, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
+	scheduler := services.NewSchedulerService(repo, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
 	store := &flakyAdvance{ScheduleStore: pebblestore.NewScheduleStore(db)}
 
 	clk := &clock{t: runnerStart}
@@ -101,7 +101,7 @@ func openStorage(t *testing.T, dir string, now func() time.Time, prepare ...func
 	if err != nil {
 		t.Fatalf("open task repository: %v", err)
 	}
-	return db, pebblestore.NewScheduleStore(db), repo, services.NewSchedulerService(repo, nil, time.UTC, now, 60, 50, 5, "fixed", 1, 5)
+	return db, pebblestore.NewScheduleStore(db), repo, services.NewSchedulerService(repo, time.UTC, now, 60, 50, 5, "fixed", 1, 5)
 }
 
 func putSchedule(t *testing.T, store *pebblestore.ScheduleStore, name string, spec schedule.Spec, now time.Time) schedule.Schedule {

@@ -19,8 +19,8 @@ func TestArtifactsReachTheResult(t *testing.T) {
 	for _, way := range bothWaysToSubmit() {
 		t.Run(way.name, func(t *testing.T) {
 			stores, items := claimedBatch(t, 1)
-			id, req, callbacks := items[0].TaskID, items[0].SubmitResultRequest, &captureCallback{}
-			svc := NewResultsService(stores.results, callbacks, slog.Default(), time.Now, time.UTC)
+			id, req := items[0].TaskID, items[0].SubmitResultRequest
+			svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 			req.Artifacts = []domain.ArtifactIn{{Name: "the report", URL: files + "report"}, {Name: "nothing"}, {Name: "a log", URL: files + "log"}}
 			want := []domain.ArtifactOut{{Name: "the report", URL: files + "report"}, {Name: "a log", URL: files + "log"}}
 
@@ -29,11 +29,11 @@ func TestArtifactsReachTheResult(t *testing.T) {
 				t.Fatalf("submit: %v", err)
 			}
 			stored, _, err := svc.Get(context.Background(), id)
-			sent := callbacks.snapshot()
+			sent := stores.events(t)
 			if err != nil || len(sent) != 1 {
 				t.Fatalf("the stored result is %+v (%v), with %d callbacks", stored, err, len(sent))
 			}
-			for place, got := range map[string][]domain.ArtifactOut{"answer": answer.Artifacts, "stored result": stored.Artifacts, "callback": sent[0].rec.Artifacts} {
+			for place, got := range map[string][]domain.ArtifactOut{"answer": answer.Artifacts, "stored result": stored.Artifacts, "callback": sent[0].Artifacts} {
 				if !slices.Equal(got, want) {
 					t.Errorf("the %s has the artifacts %+v, want %+v", place, got, want)
 				}
@@ -47,7 +47,7 @@ func TestArtifactsReachTheResult(t *testing.T) {
 func TestTheNameOfAnArtifactIsFree(t *testing.T) {
 	stores, items := claimedBatch(t, 1)
 	req := items[0].SubmitResultRequest
-	svc := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+	svc := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 	var want []domain.ArtifactOut
 	for _, name := range []string{"https://example.com/log.txt", "The log: 1/2", "../log.txt", "/", "", strings.Repeat("a", 5000), "logs", "logs/out.txt"} {
 		req.Artifacts = append(req.Artifacts, domain.ArtifactIn{Name: name, URL: "https://example.com/log.txt"})

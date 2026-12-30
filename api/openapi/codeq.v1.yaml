@@ -2031,10 +2031,6 @@ paths:
 
         Send the `nextCursor` of a page as `cursor` to get the next one, until a
         page has none.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:dlq:manage']
         - producer: ['codeq:admin']
@@ -2067,7 +2063,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/callbacks/{id}/redeliver:
     parameters:
@@ -2083,10 +2079,6 @@ paths:
         `codeq:dlq:manage`.
 
         A callback that has arrived, or whose task is gone, is answered with `404`.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4.
       security:
         - producer: ['codeq:dlq:manage']
         - producer: ['codeq:admin']
@@ -2103,7 +2095,7 @@ paths:
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '500': {$ref: '#/components/responses/Internal'}
         '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
-        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
   # ------------------------------------------------------------------- audit
@@ -2616,12 +2608,6 @@ webhooks:
         Check the signature over the body as it arrived, before you parse it.
         [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
         shows how, and says what else a receiver has to do.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        4. Below it, the body is
-        [the one from before v0.9.0](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md#receivers-of-the-older-body),
-        and the headers have neither the ID nor the number of the attempt.
       security:
         - {}
         - webhookUser: []

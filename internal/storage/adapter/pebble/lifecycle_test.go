@@ -88,11 +88,11 @@ func TestHealthReportsAClosedStoreInsteadOfPanicking(t *testing.T) {
 // returns, and none begins after the loops were told to stop.
 func TestTheReaperIsWaitedFor(t *testing.T) {
 	f := newChangeFixture(t)
-	last := f.expiredDelivery(t, "last-delivery", 1)
+	retried := f.expiredDelivery(t, "deliveries-left", 2)
 	entered, release := make(chan struct{}), make(chan struct{})
 	reaper := NewReaper(f.db, time.UTC, nil, ReaperOptions{
 		LeaseInterval: time.Millisecond,
-		DLQCallback: func(context.Context, domain.Task, domain.ResultRecord) {
+		OnDelayed: func(domain.Command, string) {
 			close(entered)
 			<-release
 		},
@@ -111,7 +111,7 @@ func TestTheReaperIsWaitedFor(t *testing.T) {
 	}
 	close(release)
 	<-ended
-	if got := f.stored(t, last.id); got.Status != domain.StatusFailed {
+	if got := f.stored(t, retried.id); got.Status != domain.StatusPending {
 		t.Fatalf("the task of the tick is %+v", got)
 	}
 }

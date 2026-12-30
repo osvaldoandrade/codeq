@@ -316,16 +316,6 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
 			f := newChangeFixture(t)
-			var told []domain.ResultRecord
-			tell := func(_ context.Context, task domain.Task, rec domain.ResultRecord) {
-				if task.Status != domain.StatusCancelled || rec.TaskID != task.ID {
-					t.Errorf("told of %+v with %+v", task, rec)
-				}
-				told = append(told, rec)
-			}
-			f.repo.SetDeadLetterCallback(tell)
-			f.reaper.dlqCallback = tell
-
 			cmd := domain.Command("cancel-ends-" + strings.ReplaceAll(name, " ", "-"))
 			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
@@ -345,15 +335,6 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 			}
 			if f.deadLettered(t, task) {
 				t.Error("the task is in the dead-letter queue")
-			}
-			// Only the end of a lease has no request behind it that could tell
-			// the producer.
-			wantTold := 0
-			if name == "the sweep of the reaper" || name == "the lease repair of a claim" {
-				wantTold = 1
-			}
-			if len(told) != wantTold || wantTold == 1 && (told[0].Status != domain.StatusCancelled || told[0].Error != cancelReason) {
-				t.Errorf("told of %+v, want %d", told, wantTold)
 			}
 		})
 	}

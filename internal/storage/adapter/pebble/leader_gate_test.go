@@ -238,8 +238,8 @@ func serveVoter(db *DB) *voter {
 		schedules: NewScheduleStore(db),
 		topics:    NewTopicStore(db),
 	}
-	v.scheduler = services.NewSchedulerService(v.tasks, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
-	v.submit = services.NewResultsService(v.results, nil, slog.New(slog.DiscardHandler), time.Now, time.UTC)
+	v.scheduler = services.NewSchedulerService(v.tasks, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
+	v.submit = services.NewResultsService(v.results, slog.New(slog.DiscardHandler), time.Now, time.UTC)
 	return v
 }
 

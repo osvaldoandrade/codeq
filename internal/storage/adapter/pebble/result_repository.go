@@ -137,18 +137,17 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 	together := make([]int, 0, len(submissions))
 	for i, s := range submissions {
 		task, err := r.submittable(s, taken)
-		stored := false
 		switch {
 		case err != nil:
 		case task.ExpiresAt != nil && s.Result.Status != domain.StatusFailed:
-			stored, err = r.db.retireCompletedAbsolute(ctx, task, s)
+			err = r.db.retireCompletedAbsolute(ctx, task, s)
 		default:
 			together = append(together, i)
 		}
 		if err != nil {
 			task = nil
 		}
-		out[i] = coretask.Finished{Task: task, CallbackStored: stored, Err: err}
+		out[i] = coretask.Finished{Task: task, Err: err}
 	}
 	r.finishTogether(submissions, together, out)
 	for i, s := range submissions {
@@ -233,7 +232,7 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 		return err
 	}
 	for n, i := range positions {
-		out[i].Task, out[i].CallbackStored = &ended[n], added[n].owed != nil
+		out[i].Task = &ended[n]
 	}
 	r.db.announce(added...)
 	return nil

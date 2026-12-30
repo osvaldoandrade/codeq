@@ -178,7 +178,7 @@ var (
 		return err
 	}}
 	sweepIt = change{"sweep of the reaper", func(f *changeFixture, task changed) error {
-		_, _, err := f.reaper.endExpiredLease(context.Background(), task.id, f.reaper.clock().Unix())
+		_, _, err := f.reaper.endExpiredLease(task.id, f.reaper.clock().Unix())
 		return err
 	}}
 	repairIt = change{"lease repair of a claim", func(f *changeFixture, task changed) error {
@@ -496,7 +496,6 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 				return topic, nil
 			}))
 			f.webhook = endingHook
-			f.db.SetCallbackOutbox(func() bool { return true })
 			testTwoChangesOfATask(t, f, []taskState{state})
 			checkFinishedIndex(t, f.db)
 		})

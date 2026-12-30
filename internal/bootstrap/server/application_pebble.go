@@ -615,7 +615,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.ShareInFlight(inFlight)
-		db.SetCallbackOutbox(func() bool { return rt.gate.Enabled(clusterversion.CallbackOutbox) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -664,11 +663,10 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.workers = worker.NewSessions()
 	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
-	callback := rt.newResultCallback()
-	rt.startReapers(callback)
+	rt.startReapers()
 	rt.sweepWorkerSubscriptions()
 	scheduler := services.NewSchedulerService(
-		rt.taskRepo, callback, rt.loc, time.Now,
+		rt.taskRepo, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
@@ -677,11 +675,11 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithCancelNotice(rt.workers.CancelTask),
 		services.WithClaimsUntil(rt.claims),
 	)
-	results := services.NewResultsService(rt.resultRepo, callback, rt.logger, time.Now, rt.loc)
+	results := services.NewResultsService(rt.resultRepo, rt.logger, time.Now, rt.loc)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
 		declaredLimits(rt.cfg), time.Now)
-	app.Schedules = rt.startSchedules(callback)
+	app.Schedules = rt.startSchedules()
 	app.Callbacks = rt.startCallbacks()
 	app.Queues = queuesapp.NewService(rt.queueStates, rt.taskRepo, rt.logger, time.Now)
 	app.downloads, app.endDownloads = context.WithCancel(rt.bgCtx)
@@ -727,14 +725,6 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 	rt.stopTracing = nil
 }
 
-func (rt *pebbleRuntime) newResultCallback() services.ResultCallbackService {
-	return services.NewResultCallbackService(
-		rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.ResultWebhookMaxAttempts,
-		rt.cfg.ResultWebhookBaseBackoffSeconds, rt.cfg.ResultWebhookMaxBackoffSeconds,
-		rt.limiter, ratelimit.Bucket(rt.cfg.RateLimit.Webhook), rt.webhook,
-	)
-}
-
 // sweepWorkerSubscriptions removes what the worker subscriptions of earlier
 // releases have stored. It waits for the cluster version of v0.9.0, because a
 // node of v0.8.0 still works with those records.
@@ -744,28 +734,22 @@ func (rt *pebbleRuntime) sweepWorkerSubscriptions() {
 }
 
 // reaperOptions returns what the reapers of all shards have in common.
-func (rt *pebbleRuntime) reaperOptions(callback services.ResultCallbackService) pebblestore.ReaperOptions {
+func (rt *pebbleRuntime) reaperOptions() pebblestore.ReaperOptions {
 	return pebblestore.ReaperOptions{
 		BackoffPolicy:      rt.cfg.BackoffPolicy,
 		BackoffBaseSeconds: rt.cfg.BackoffBaseSeconds,
 		BackoffMaxSeconds:  rt.cfg.BackoffMaxSeconds,
 		MaxAttemptsDefault: rt.cfg.MaxAttemptsDefault,
 		AuditRetention:     time.Duration(rt.cfg.Audit.OrDefaults().RetentionSeconds) * time.Second,
-		DLQCallback: func(ctx context.Context, task domain.Task, rec domain.ResultRecord) {
-			if callback != nil {
-				callback.Send(ctx, task, rec)
-			}
-		},
 	}
 }
 
-func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
-	opts := rt.reaperOptions(callback)
+func (rt *pebbleRuntime) startReapers() {
+	opts := rt.reaperOptions()
 	for i, shardDB := range rt.dbs {
 		shardOpts := opts
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
-		repo.SetDeadLetterCallback(opts.DLQCallback)
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader
@@ -781,7 +765,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 // and starts the runner gated on that shard's leadership (ADR 0006).
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
-func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService) *schedulesapp.Service {
+func (rt *pebbleRuntime) startSchedules() *schedulesapp.Service {
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
 	store.SetLimits(declaredLimits(rt.cfg))
 	var tasks repository.TaskRepository = rt.taskShards[0]
@@ -795,7 +779,7 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 	// create would give up every slot. It takes no declared limits for the same
 	// reason: a jitter may be longer than the delay a client can ask for.
 	creator := services.NewSchedulerService(
-		tasks, callback, rt.loc, time.Now,
+		tasks, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)

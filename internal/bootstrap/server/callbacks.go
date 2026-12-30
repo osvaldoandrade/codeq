@@ -6,15 +6,13 @@ import (
 
 	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 )
 
 // startCallbacks starts what delivers the callbacks in the outboxes, and what
-// reports how many there are. On each shard the node that leads it does both. It
-// does so whatever the cluster version is: the version decides who writes an entry,
-// and one that is there is owed. The service it returns is for the administrators.
+// reports how many there are. On each shard the node that leads it does both. The
+// service it returns is for the administrators.
 func (rt *pebbleRuntime) startCallbacks() *callbacksapp.Service {
 	opts := callbacksapp.Options{
 		Policy: callback.Policy{
@@ -44,5 +42,5 @@ func (rt *pebbleRuntime) startCallbacks() *callbacksapp.Service {
 	rt.background(func(ctx context.Context) (wait func()) {
 		return callbacksapp.ReportBacklog(ctx, counted, rt.logger)
 	})
-	return callbacksapp.NewService(outboxes, func() error { return rt.gate.Require(clusterversion.CallbackOutbox) })
+	return callbacksapp.NewService(outboxes)
 }

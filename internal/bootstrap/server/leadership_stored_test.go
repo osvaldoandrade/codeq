@@ -162,7 +162,6 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		db.AttachReplicator(g)
 		tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
 		must(err)
-		db.SetCallbackOutbox(func() bool { return true })
 		n.outboxes = append(n.outboxes, pebblestore.NewOutbox(db))
 		n.groups = append(n.groups, g)
 		leadership = append(leadership, db)
@@ -172,7 +171,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	}
 	queueStates, err := pebblestore.OpenQueueStateStore(dbs[0])
 	must(err)
-	topics, always := pebblestore.NewTopicStore(dbs[0], dbs[1:]...), func() error { return nil }
+	topics := pebblestore.NewTopicStore(dbs[0], dbs[1:]...)
 	n.tasks, err = pebblestore.NewShardedTaskRepository(taskShards)
 	must(err)
 	results, err := pebblestore.NewShardedResultRepository(resultShards)
@@ -181,17 +180,17 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	must(err)
 	n.producer, n.worker = "127.0.0.1:"+strconv.Itoa(free[0]), "127.0.0.1:"+strconv.Itoa(free[1])
 	cfg := &config.Config{ProducerStreamAddr: n.producer, WorkerStreamAddr: n.worker, DefaultLeaseSeconds: 60}
-	scheduler := services.NewSchedulerService(n.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+	scheduler := services.NewSchedulerService(n.tasks, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 	app := &Application{
 		Config:    cfg,
 		Engine:    (&pebbleRuntime{cfg: cfg, logger: discard}).httpEngine(),
 		Scheduler: scheduler,
-		Results:   services.NewResultsService(results, nil, discard, time.Now, time.UTC),
+		Results:   services.NewResultsService(results, discard, time.Now, time.UTC),
 		Queues:    queuesapp.NewService(queueStates, taskShards[0], discard, time.Now),
 		Topics:    topicsapp.NewService(topics, time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), time.Now, discard),
-		Callbacks: callbacksapp.NewService(n.outboxes, func() error { return nil }),
+		Callbacks: callbacksapp.NewService(n.outboxes),
 		Logger:    discard,
 		ProducerValidator: claimsByToken{"producer": {
 			Subject: "producer", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": unsureTenant},

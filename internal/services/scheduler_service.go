@@ -164,7 +164,6 @@ func WithClaimsUntil(end context.Context) SchedulerOption {
 
 type schedulerService struct {
 	repo                repository.TaskRepository
-	callback            ResultCallbackService
 	webhooks            WebhookPolicy
 	limits              limits.Limits
 	tz                  *time.Location
@@ -181,7 +180,7 @@ type schedulerService struct {
 }
 
 // NewSchedulerService builds the scheduler over the task repository.
-func NewSchedulerService(repo repository.TaskRepository, callback ResultCallbackService, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int, opts ...SchedulerOption) SchedulerService {
+func NewSchedulerService(repo repository.TaskRepository, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int, opts ...SchedulerOption) SchedulerService {
 	if maxAttemptsDefault <= 0 {
 		maxAttemptsDefault = 5
 	}
@@ -190,7 +189,6 @@ func NewSchedulerService(repo repository.TaskRepository, callback ResultCallback
 	}
 	s := &schedulerService{
 		repo:                repo,
-		callback:            callback,
 		tz:                  tz,
 		now:                 now,
 		defaultLease:        defaultLease,
@@ -383,7 +381,7 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 	if err == nil {
 		countRun(returned.Task, returned.Task.UpdatedAt)
 	}
-	return s.finishReturn(ctx, returned, err)
+	return finishReturn(returned, err)
 }
 
 // DeferTask gives back a task workerID of tenantID holds and did not run.
@@ -405,7 +403,7 @@ func (s *schedulerService) giveBack(ctx context.Context, taskID, workerID, tenan
 		slog.DebugContext(ctx, "task given back unused", "task", taskID, "tenant", tenantID, "worker", workerID,
 			"outcome", deferral.Outcome(), "reason", deferral.Reason, "delaySeconds", returned.DelaySeconds, "deferrals", returned.Deferrals())
 	}
-	return s.finishReturn(ctx, returned, err)
+	return finishReturn(returned, err)
 }
 
 // releaseTimeout bounds one ReleaseClaims. Nobody waits for it, but it keeps a
@@ -417,9 +415,8 @@ func (s *schedulerService) ReleaseClaims(ctx context.Context, claimed []*domain.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 	defer cancel()
 	for _, task := range claimed {
-		returned, err := s.repo.Release(ctx, task, s.deliveryLimits())
-		_, err = s.finishReturn(ctx, returned, err)
-		if err != nil && !deliveryEnded(err) {
+		_, err := s.repo.Release(ctx, task, s.deliveryLimits())
+		if err = expiredIsUnknown(err); err != nil && !deliveryEnded(err) {
 			slog.WarnContext(ctx, "codeq: a claim nobody received was not given back; the task returns when its lease ends",
 				"event", "codeq_claim_release_failed", "task", task.ID, "command", string(task.Command), "tenant", task.TenantID, "error", err)
 		}
@@ -444,25 +441,12 @@ func (s *schedulerService) deliveryLimits() coretask.Limits {
 	return coretask.Limits{MaxAttempts: s.maxAttemptsDefault, MaxDeferrals: s.maxDeferralsDefault}
 }
 
-// finishReturn ends an operation that gave a task back. The producer of a task
-// that ended with it gets the result callback, unless the outbox has it.
-func (s *schedulerService) finishReturn(ctx context.Context, returned coretask.Returned, err error) (coretask.Returned, error) {
+// finishReturn ends an operation that gave a task back.
+func finishReturn(returned coretask.Returned, err error) (coretask.Returned, error) {
 	if err != nil {
 		return coretask.Returned{}, expiredIsUnknown(err)
 	}
-	if (returned.DeadLettered || returned.Cancelled) && !returned.CallbackStored {
-		s.sendEndCallback(ctx, returned.Task)
-	}
 	return returned, nil
-}
-
-// sendEndCallback sends the result callback of t, which ended without a result
-// of its worker: dead-lettered or cancelled.
-func (s *schedulerService) sendEndCallback(ctx context.Context, t *domain.Task) {
-	if s.callback == nil {
-		return
-	}
-	s.callback.Send(context.WithoutCancel(ctx), *t, coretask.EndRecord(t))
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

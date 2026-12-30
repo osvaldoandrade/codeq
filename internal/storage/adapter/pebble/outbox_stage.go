@@ -17,18 +17,10 @@ import (
 // of a task from the batch that ends it, and the removal of the callbacks that
 // were given up from the batch that removes the task.
 
-// SetCallbackOutbox sets how the store asks whether the cluster keeps the
-// callbacks it owes in the outbox, which releases before v0.9.0 do not know. Nil
-// means that it does not: a task then ends without an entry, and whoever ended it
-// has to send the callback. The question is asked for every task with a webhook
-// that ends; the answer may turn to true at any time, and never back. Call it
-// before repositories start.
-func (d *DB) SetCallbackOutbox(kept func() bool) { d.callbackOutbox = kept }
-
 // eventOf returns the ID of the event with which t is about to end, or "" for a
 // task whose end nobody asked to hear of. Call it before anything about t changes.
-func (d *DB) eventOf(t *domain.Task) string {
-	if t.Webhook == "" || d.callbackOutbox == nil || !d.callbackOutbox() {
+func eventOf(t *domain.Task) string {
+	if t.Webhook == "" {
 		return ""
 	}
 	return callback.EventID(t)
@@ -95,7 +87,7 @@ func stageForgetEvent(b *pebbledb.Batch, c *callback.Delivery) error {
 // stageRetiredCallback adds to b the callback of a task with an absolute deadline
 // that ends with the result s and then leaves nothing else behind (ADR 0012).
 func (d *DB) stageRetiredCallback(b *pebbledb.Batch, t *domain.Task, s coretask.Submission) (*callback.Delivery, error) {
-	eventID := d.eventOf(t)
+	eventID := eventOf(t)
 	if eventID == "" {
 		return nil, nil
 	}
@@ -119,7 +111,7 @@ func (d *DB) stageExpiry(b *pebbledb.Batch, row *domain.Task, now time.Time) (*c
 	if row.ExpiresAt != nil && row.ExpiresAt.Before(now) {
 		occurredAt = *row.ExpiresAt
 	}
-	return d.stageCallback(b, d.eventOf(row), &gone, ending{status: gone.Status}, occurredAt, now)
+	return d.stageCallback(b, eventOf(row), &gone, ending{status: gone.Status}, occurredAt, now)
 }
 
 // stageForgetCallbacks adds to b the removal of the callbacks of t that were

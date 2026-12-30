@@ -521,7 +521,7 @@ func TestAnOperatorReadsTheTrailOfEveryTenant(t *testing.T) {
 func TestTheReapersKeepTheTrailAsConfigured(t *testing.T) {
 	for seconds, want := range map[int]time.Duration{3600: time.Hour, 0: 90 * 24 * time.Hour} {
 		rt := &pebbleRuntime{cfg: &config.Config{Audit: config.AuditConfig{RetentionSeconds: seconds}}}
-		if got := rt.reaperOptions(nil).AuditRetention; got != want {
+		if got := rt.reaperOptions().AuditRetention; got != want {
 			t.Errorf("audit.retentionSeconds %d keeps a record for %s, want %s", seconds, got, want)
 		}
 	}

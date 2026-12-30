@@ -163,7 +163,6 @@ func SetupMappings(app *Application) {
 
 		// The callbacks that have not arrived (ADR 0026).
 		callbacks := admin(middleware.RequireScope(auth.ScopeDLQManage))
-		callbacks.Use(middleware.RequireAvailable(app.Callbacks.Available))
 		callbackHandler := callbackshttp.NewHandler(app.Callbacks)
 		callbacks.GET("/callbacks", callbackHandler.List)
 		callbacks.POST("/callbacks/:id/redeliver", control, fwd.Single(), callbackHandler.Redeliver)

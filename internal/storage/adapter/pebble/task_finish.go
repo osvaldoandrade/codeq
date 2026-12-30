@@ -78,7 +78,7 @@ func (d *DB) announce(added ...followUp) {
 // A failed task can lead to a new one for the dead-letter topic of its queue, and
 // any task to a callback. The caller passes them to announce once b is committed.
 func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, end ending, now time.Time) (followUp, error) {
-	eventID := d.eventOf(t)
+	eventID := eventOf(t)
 	t.Status, t.LastKnownLocation, t.Error = end.status, domain.LocationNone, end.failure
 	var added followUp
 	var entries error

@@ -75,31 +75,6 @@ The [OpenAPI document](api.md) describes the event as the webhook `taskEnded`, w
 its headers and the schema `TaskEvent`. Tools that know OpenAPI 3.1 make the types of
 a receiver from it.
 
-### Receivers of the older body
-
-Before v0.9.0 the body was not an event. It had `taskId`, `eventType`, `status`,
-`result`, `error`, `artifacts`, which could be `null`, and `completedAt`. v0.9.0 sent
-all of them, next to the fields of the event, and v1.0.0 has dropped four:
-
-| Gone since v1.0.0 | Read instead |
-|---|---|
-| `taskId` | `task.id` |
-| `eventType` | `task.command` |
-| `status` | `task.status` |
-| `completedAt` | `occurredAt` |
-
-A `status` of `FAILED` can be a `task.failed` or a `task.dead_lettered`, and
-`EXPIRED` is new. Before v0.9.0 a task that expired sent nothing.
-
-The event is made when the task ends, and every attempt sends it as it was made. So
-one that v0.9.0 has stored still has the four fields, also when a later release sends
-it or an administrator has it sent again. During the upgrade to v1.0.0 a receiver gets
-events with them and without them, depending on which node led the shard of the task
-when it ended.
-
-A cluster below [version 4](#in-a-cluster) sends no events. Its callbacks have the
-older body in every release.
-
 ## Headers
 
 | Header | Value |
@@ -157,11 +132,6 @@ With the defaults a receiver that is down all day gets each callback about 70 ti
 Once it is back, it hears of the tasks that end from then on at once, and of the ones
 before within half an hour. A shorter longest pause brings those sooner and costs
 attempts: with 60 seconds there are about 1,900 in a day.
-
-Before v0.9.0 the defaults were five attempts and a longest pause of 60 seconds, so a
-receiver that was down for more than half a minute missed its callbacks. A value that
-you have set still counts. `resultWebhookMaxAttempts: 5` came with the example
-configuration of v0.8 and earlier: delete it to have the day.
 
 The window also runs while a callback cannot go out: when no node leads, or when
 there are more callbacks than the receiver takes. A callback whose turn comes after
@@ -271,22 +241,6 @@ the leadership of a shard [on purpose](cluster-operations.md#one-leader-for-ever
 A server that [stops](cluster-operations.md#stop-a-node) starts no more deliveries and
 gives the ones in progress three seconds. An answer that comes in that time counts.
 What is left waits in the store for the next leader, or for the next start.
-
-All of this is the feature `callback-outbox`, which waits for
-[cluster version](upgrading.md#the-cluster-version) 4. A cluster reaches it by
-itself once every node runs v0.9.0. Until then callbacks work as in v0.8:
-
-- they are kept in memory, and a node that restarts loses the ones it has not
-  delivered, also when it restarts for the upgrade;
-- they get five attempts, or as many as you have set. From the seventh one on the
-  pauses are longer than in v0.8, unless you have set the longest pause;
-- the body is the older one;
-- the two routes above answer `503 feature_unavailable`.
-
-A node can go back to v0.8 until the cluster version is 4, because nothing is
-stored before that. v0.8 refuses a configuration file with
-`resultWebhookWindowSeconds`: set it once every node runs v0.9.0, and delete it
-before a node goes back.
 
 A [backup](recovery.md) has the callbacks that were pending. A cluster that is restored
 from it delivers them, also the ones that have arrived since, with the same `id`. A task

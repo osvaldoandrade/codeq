@@ -42,16 +42,13 @@ type endingFixture struct {
 	outbox *Outbox
 	// key is the concurrency key of the tasks that the fixture creates.
 	key string
-	// asked counts how often the store has asked whether there is an outbox, and
-	// callers holds who was on the way to that question.
-	asked   int
-	callers map[string]bool
+	// noted are the callbacks that the store has said it owes, and callers holds
+	// who was at work when it said so.
 	noted   []callback.LaneDue
-	// reported are the ends that the store leaves to somebody else.
-	reported []domain.ResultRecord
+	callers map[string]bool
 }
 
-func newEndingFixture(t *testing.T, outbox bool) *endingFixture {
+func newEndingFixture(t *testing.T) *endingFixture {
 	t.Helper()
 	// A task with an absolute deadline needs a store that syncs. This one syncs to the
 	// memory, because the tests of the endings open hundreds.
@@ -71,17 +68,10 @@ func newEndingFixture(t *testing.T, outbox bool) *endingFixture {
 		return queuetopic.Topic{TenantID: tenant, TopicName: name, UpdatedAt: time.Now(), Policy: queuetopic.Policy{AbsoluteExpiry: true, RetentionSeconds: 7200}}, nil
 	}))
 	db.SetPolicyDefaults(serverPolicy)
-	db.SetCallbackOutbox(func() bool {
-		f.asked++
-		f.noteCallers()
-		return outbox
-	})
 	f.outbox.OnOwed(func(lane callback.Lane, dueAt time.Time) {
 		f.noted = append(f.noted, callback.LaneDue{Lane: lane, DueAt: dueAt})
+		f.noteCallers()
 	})
-	report := func(_ context.Context, _ domain.Task, rec domain.ResultRecord) { f.reported = append(f.reported, rec) }
-	f.repo.SetDeadLetterCallback(report)
-	f.reaper.dlqCallback = report
 	return f
 }
 
@@ -474,7 +464,7 @@ func TestEveryEndingHasItsEvent(t *testing.T) {
 		for _, ending := range endings {
 			t.Run(ending.name, func(t *testing.T) {
 				t.Parallel()
-				f := newEndingFixture(t, true)
+				f := newEndingFixture(t)
 				task := ending.from(t, f)
 				before := f.stored(t, task.ID)
 				if n := outboxKeys(t, f.db); n != 0 {
@@ -486,9 +476,6 @@ func TestEveryEndingHasItsEvent(t *testing.T) {
 				mu.Lock()
 				maps.Copy(covered, f.callers)
 				mu.Unlock()
-				if len(f.reported) != 0 {
-					t.Errorf("the store has left %+v to somebody else", f.reported)
-				}
 				if ending.want != "" {
 					f.expectEvent(t, before, ending.want, ending.failure, ending.result)
 				} else if len(f.noted) != 0 || outboxKeys(t, f.db) != 0 {
@@ -544,8 +531,10 @@ func (f *endingFixture) expectEvent(t *testing.T, before *domain.Task, want call
 }
 
 // checkEndingsCovered looks in the source for every function that ends a task, or
-// calls one that does. Each of them must have been at work in the test above, so a
-// new way to end a task fails here until it has a row in endings, and an event.
+// calls one that does. Each of them must have been at work in the test above when
+// the store said that it owes a callback, so a new way to end a task fails here
+// until it has a row in endings, and an event. A function that only stages the end
+// has returned by then, and the one that commits its batch stands for it.
 func checkEndingsCovered(t *testing.T, covered map[string]bool) {
 	t.Helper()
 	calls := packageCalls(t)
@@ -560,7 +549,7 @@ func checkEndingsCovered(t *testing.T, covered map[string]bool) {
 			}
 			ends[name], grown = true, true
 			// MoveDueDelayed is the move of the tasks without a tenant.
-			if !covered[function] && name != "MoveDueDelayed" {
+			if !covered[function] && name != "MoveDueDelayed" && !strings.HasPrefix(name, "stage") {
 				missing = append(missing, function)
 			}
 		}
@@ -602,8 +591,11 @@ func packageCalls(t *testing.T) map[string][]string {
 			name := fmt.Sprintf("(*%s).%s", receiver.X, function.Name.Name)
 			ast.Inspect(function, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
-					if callee, ok := call.Fun.(*ast.SelectorExpr); ok {
+					switch callee := call.Fun.(type) {
+					case *ast.SelectorExpr:
 						calls[name] = append(calls[name], callee.Sel.Name)
+					case *ast.Ident:
+						calls[name] = append(calls[name], callee.Name)
 					}
 				}
 				return true
@@ -613,15 +605,15 @@ func packageCalls(t *testing.T) map[string][]string {
 	return calls
 }
 
-// TestATaskWithoutAWebhookCostsNothing: the store writes the same keys in as many
-// commits as without an outbox, and does not even ask whether there is one.
+// TestATaskWithoutAWebhookCostsNothing: the store writes nothing for a callback
+// that nobody asked for, and a webhook adds keys to the commit that ends the task.
 func TestATaskWithoutAWebhookCostsNothing(t *testing.T) {
 	t.Parallel()
 	for _, ending := range endings {
 		t.Run(ending.name, func(t *testing.T) {
 			t.Parallel()
-			run := func(outbox bool, webhook string) (commits int64, keys int, f *endingFixture) {
-				f = newEndingFixture(t, outbox)
+			run := func(webhook string) (commits int64, keys int, f *endingFixture) {
+				f = newEndingFixture(t)
 				f.webhook = webhook
 				task := ending.from(t, f)
 				n := countWrites(f.db)
@@ -637,12 +629,12 @@ func TestATaskWithoutAWebhookCostsNothing(t *testing.T) {
 				}
 				return n.Load(), keys, f
 			}
-			commits, keys, _ := run(false, "")
-			if n, k, f := run(true, ""); n != commits || k != keys || f.asked != 0 || outboxKeys(t, f.db) != 0 || len(f.noted) != 0 {
-				t.Errorf("%d commits, %d keys, asked %d times; without an outbox %d and %d", n, k, f.asked, commits, keys)
+			commits, keys, f := run("")
+			if outboxKeys(t, f.db) != 0 || len(f.noted) != 0 {
+				t.Errorf("without a webhook the outbox has %d keys, and the store noted %+v", outboxKeys(t, f.db), f.noted)
 			}
 			// A webhook adds the keys of its callback, and no commit.
-			n, k, f := run(true, endingHook)
+			n, k, f := run(endingHook)
 			extra := outboxKeys(t, f.db)
 			if n != commits || k != keys+extra || (extra > 0) != (ending.want != "") {
 				t.Errorf("with a webhook %d commits and %d keys, %d of them in the outbox; without it %d and %d", n, k, extra, commits, keys)
@@ -651,66 +643,12 @@ func TestATaskWithoutAWebhookCostsNothing(t *testing.T) {
 	}
 }
 
-// TestWithoutTheOutboxTheCallerIsTold: as long as the cluster keeps no outbox,
-// nothing is stored, and whoever ended the task knows that the callback is his.
-func TestWithoutTheOutboxTheCallerIsTold(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, outbox := range []bool{false, true} {
-		f := newEndingFixture(t, outbox)
-		held := func() *domain.Task { return inHand(endingCmd)(t, f) }
-		deadline := func() *domain.Task { return inHand(absoluteTestTopic)(t, f) }
-		submit := func(task *domain.Task, status domain.TaskStatus) (bool, error) {
-			finished, err := f.results.Finish(ctx, submissionBy(countWorker, countTenant, task.ID, status))
-			return finished.CallbackStored, err
-		}
-		nack := func(task *domain.Task) (bool, error) {
-			returned, err := f.repo.Nack(ctx, task.ID, countWorker, countTenant, coretask.Nack{}, oneOfEach)
-			return returned.CallbackStored, err
-		}
-		cancel := func(task *domain.Task) (bool, error) {
-			cancelled, err := f.repo.CancelTask(ctx, cancelOf(task, cancelReason))
-			return cancelled.CallbackStored, err
-		}
-		for name, end := range map[string]func() (bool, error){
-			"result":                     func() (bool, error) { return submit(held(), domain.StatusCompleted) },
-			"result before the deadline": func() (bool, error) { return submit(deadline(), domain.StatusCompleted) },
-			"failed result":              func() (bool, error) { return submit(held(), domain.StatusFailed) },
-			"nack":                       func() (bool, error) { return nack(held()) },
-			"nack of a cancelled task":   func() (bool, error) { return nack(withdrawn(inHand(endingCmd))(t, f)) },
-			"cancel":                     func() (bool, error) { return cancel(unclaimed(endingCmd, 0)(t, f)) },
-			"cancel before the deadline": func() (bool, error) { return cancel(unclaimed(absoluteTestTopic, 0)(t, f)) },
-		} {
-			if stored, err := end(); stored != outbox || err != nil {
-				t.Errorf("%s with an outbox %v: the callback is stored %v, %v", name, outbox, stored, err)
-			}
-		}
-		if n := len(pendingOf(t, f.outbox)); (n == 7) != outbox || (n == 0) == outbox {
-			t.Errorf("%d callbacks are stored with an outbox %v", n, outbox)
-		}
-		// No request ends a task whose lease runs out, so the store itself passes
-		// the callback on.
-		for _, find := range []func(*changeFixture, changed) error{sweepIt.run, repairIt.run} {
-			for _, state := range []endingState{inHand(endingCmd), withdrawn(inHand(endingCmd))} {
-				f.reported = nil
-				task := state(t, f)
-				if err := later(find)(f.changeFixture, changed{id: task.ID, cmd: task.Command}); err != nil {
-					t.Fatal(err)
-				}
-				if (len(f.reported) == 0) != outbox || !f.stored(t, task.ID).Status.Finished() {
-					t.Errorf("with an outbox %v the store passes on %+v", outbox, f.reported)
-				}
-			}
-		}
-	}
-}
-
 // TestEventsOfOneTask: one that is requeued from the dead-letter queue has another
 // event when it ends again, and one that ended before its deadline has none when
 // that passes.
 func TestEventsOfOneTask(t *testing.T) {
 	t.Parallel()
-	f := newEndingFixture(t, true)
+	f := newEndingFixture(t)
 	task := inHand(endingCmd)(t, f)
 	for range 3 {
 		if err := errors.Join(failIt.run(f.changeFixture, changed{task.ID, task.Command}), requeueIt.run(f.changeFixture, changed{task.ID, task.Command})); err != nil {
@@ -731,7 +669,7 @@ func TestEventsOfOneTask(t *testing.T) {
 		t.Fatalf("four ends of a task have the events %v", types)
 	}
 
-	f = newEndingFixture(t, true)
+	f = newEndingFixture(t)
 	task = inHand(absoluteTestTopic)(t, f)
 	if err := errors.Join(failIt.run(f.changeFixture, changed{task.ID, task.Command}), pastDeadline(sweepDeadlines)(f.changeFixture, changed{})); err != nil {
 		t.Fatal(err)
@@ -750,7 +688,6 @@ func TestACopyOfADeadLetterHasNoCallback(t *testing.T) {
 	t.Parallel()
 	f := newPolicyFixture(t)
 	f.webhook = endingHook
-	f.db.SetCallbackOutbox(func() bool { return true })
 	f.topic(t, "bills-dlq", queuetopic.Policy{})
 	f.topic(t, "bills", queuetopic.Policy{DeadLetterTopicRef: "bills-dlq"})
 	outbox, task := NewOutbox(f.db), f.claimNew(t, "bills")
@@ -768,7 +705,7 @@ func TestACopyOfADeadLetterHasNoCallback(t *testing.T) {
 // TestADeadlineIsToldOnce: two sweeps that met the same row do not both tell of it.
 func TestADeadlineIsToldOnce(t *testing.T) {
 	t.Parallel()
-	f := newEndingFixture(t, true)
+	f := newEndingFixture(t)
 	task := unclaimed(absoluteTestTopic, 0)(t, f)
 	f.skew += 2 * time.Hour
 	for range 2 {
@@ -797,7 +734,7 @@ func TestAPendingCallbackOutlivesItsTask(t *testing.T) {
 		"retired":              {completeIt, []change{forgetIt}},
 		"cleaned up":           {failIt, []change{{"cleanup", tenantCleanUp}}},
 	} {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		task := inHand(endingCmd)(t, f)
 		if err := tc.end.run(f.changeFixture, changed{task.ID, task.Command}); err != nil {
 			t.Fatal(err)
@@ -836,7 +773,7 @@ func TestACallbackThatWasGivenUpGoesWithItsTask(t *testing.T) {
 		{absoluteTestTopic, change{"deadline found by the retention sweep", pastDeadline(retainIt.run)}, 0},
 		{endingCmd, requeueIt, 1},
 	} {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		// The callbacks of a neighbor stay, whatever happens to the task alone.
 		other := inHand("other")(t, f)
 		task := inHand(tc.cmd)(t, f)
@@ -865,7 +802,7 @@ func TestACallbackThatWasGivenUpGoesWithItsTask(t *testing.T) {
 func TestOneEndingCommittedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newEndingFixture(t, true)
+	f := newEndingFixture(t)
 	task := f.stored(t, inHand(endingCmd)(t, f).ID)
 	for i := range 2 {
 		b := f.db.Batch()
@@ -899,7 +836,7 @@ func TestAReadThatFailsHidesNoEnd(t *testing.T) {
 		t.Run(ending.name, func(t *testing.T) {
 			t.Parallel()
 			for n, failed := int64(1), true; failed && !t.Failed(); n++ {
-				f := newEndingFixture(t, true)
+				f := newEndingFixture(t)
 				task := ending.from(t, f)
 				before, ended := f.stored(t, task.ID), changed{id: task.ID, cmd: task.Command}
 				heal := failLook(n, f.db)
@@ -921,9 +858,6 @@ func TestAReadThatFailsHidesNoEnd(t *testing.T) {
 					f.expectEvent(t, before, ending.want, ending.failure, ending.result)
 				} else if outboxKeys(t, f.db) != 0 {
 					t.Errorf("after read %d has failed the producer hears of %+v", n, pendingOf(t, f.outbox))
-				}
-				if len(f.reported) != 0 {
-					t.Errorf("after read %d has failed the store leaves %+v to somebody else", n, f.reported)
 				}
 				if t.Failed() {
 					t.Logf("read %d has failed", n)
@@ -972,7 +906,7 @@ func TestAReadThatFailsLosesNoCallback(t *testing.T) {
 			t.Parallel()
 			var want []string // what is left when no read fails, which is the first run
 			for n, failed := int64(0), true; failed || n == 1; n++ {
-				f := newEndingFixture(t, true)
+				f := newEndingFixture(t)
 				task := inHand(absoluteTestTopic)(t, f)
 				if err := failIt.run(f.changeFixture, changed{task.ID, task.Command}); err != nil {
 					t.Fatal(err)
@@ -1015,7 +949,7 @@ func TestACallbackContinuesTheTraceOfItsTask(t *testing.T) {
 		stranger  = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 	)
 	for from, want := range map[string]string{submitted: submitted, stranger: created, "": created} {
-		f := newEndingFixture(t, true)
+		f := newEndingFixture(t)
 		task := f.stored(t, inHand(endingCmd)(t, f).ID)
 		task.TraceParent = created
 		if err := f.db.rewriteTask(context.Background(), task); err != nil {

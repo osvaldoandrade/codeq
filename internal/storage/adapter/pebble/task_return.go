@@ -115,9 +115,6 @@ func (r *TaskRepository) repairLease(ctx context.Context, id string, entry []byt
 		return false, err
 	}
 	returned, err := r.endLeaseBehind(id, entry, limits)
-	if (returned.DeadLettered || returned.Cancelled) && !returned.CallbackStored {
-		r.leaseDeadLetter.report(ctx, returned.Task)
-	}
 	return returned.Task != nil, err
 }
 
@@ -163,11 +160,10 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 // somebody had asked to cancel it. why is the reason it came back, for the
 // attempt log.
 func (r *TaskRepository) cancelReturned(t *domain.Task, why string) (coretask.Returned, error) {
-	stored, err := r.db.endRequested(t, why, r.now())
-	if err != nil {
+	if err := r.db.endRequested(t, why, r.now()); err != nil {
 		return coretask.Returned{}, err
 	}
-	return coretask.Returned{Task: t, Cancelled: true, CallbackStored: stored}, nil
+	return coretask.Returned{Task: t, Cancelled: true}, nil
 }
 
 // backoffDelay is how many seconds t waits for its next delivery when the
@@ -196,7 +192,7 @@ func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string, ended
 	if d := now.Sub(t.CreatedAt).Seconds(); d >= 0 {
 		metrics.TaskProcessingLatencySeconds.WithLabelValues(metrics.Command(t.Command), string(t.Status)).Observe(d)
 	}
-	return coretask.Returned{Task: t, DeadLettered: true, CallbackStored: added.owed != nil}, nil
+	return coretask.Returned{Task: t, DeadLettered: true}, nil
 }
 
 // requeue puts the task t, which is in progress, back in line. Without a

@@ -17,7 +17,7 @@ func setupSchedulerTest(t *testing.T, opts ...SchedulerOption) (context.Context,
 	repo := openPebbleStores(t).tasks
 
 	now := func() time.Time { return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) }
-	svc := NewSchedulerService(repo, nil, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900, opts...)
+	svc := NewSchedulerService(repo, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900, opts...)
 
 	return context.Background(), svc
 }
@@ -466,7 +466,7 @@ func TestNewSchedulerServiceDefaults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Now
-			svc := NewSchedulerService(repo, nil, time.UTC, now, 60, 50, tt.maxAttemptsInput, tt.backoffPolicyInput, tt.backoffBaseInput, tt.backoffMaxInput)
+			svc := NewSchedulerService(repo, time.UTC, now, 60, 50, tt.maxAttemptsInput, tt.backoffPolicyInput, tt.backoffBaseInput, tt.backoffMaxInput)
 			if svc == nil {
 				t.Fatal("Expected service to be non-nil")
 			}

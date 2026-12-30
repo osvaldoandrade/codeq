@@ -14,7 +14,7 @@ import (
 // not say which worker acts, for a task that is held and for one that is not,
 // and changes nothing.
 func TestLeaseHolderOperationsNameTheirWorker(t *testing.T) {
-	scheduler, results, cb, held := leasedServices(t)
+	scheduler, results, stores, held := leasedServices(t)
 	ctx := context.Background()
 	waiting, err := scheduler.CreateTask(ctx, "waiting", `{}`, 0, "", 1, "", "", "", time.Time{}, 0, scopeTenantA)
 	if err != nil {
@@ -46,8 +46,8 @@ func TestLeaseHolderOperationsNameTheirWorker(t *testing.T) {
 			t.Errorf("task changed:\n before %s\n after  %s", before, after)
 		}
 	}
-	if calls := cb.snapshot(); len(calls) != 0 {
-		t.Errorf("%d callbacks sent for refused calls", len(calls))
+	if calls := stores.events(t); len(calls) != 0 {
+		t.Errorf("%d callbacks for refused calls", len(calls))
 	}
 	// A batch keeps the item of the worker that has a name.
 	batch, err := results.BatchSubmit(ctx, []domain.BatchSubmitItem{

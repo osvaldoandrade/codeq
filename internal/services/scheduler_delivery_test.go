@@ -24,18 +24,18 @@ const (
 	deliveryMaxWait = 900
 )
 
-// deliveryFixture is a scheduler on a real store that records its callbacks.
+// deliveryFixture is a scheduler on a real store, which owes the callbacks.
 type deliveryFixture struct {
 	SchedulerService
-	callbacks *captureCallback
+	stores pebbleStores
 }
 
 func newDeliveryFixture(t *testing.T, opts ...SchedulerOption) *deliveryFixture {
 	t.Helper()
-	cb := &captureCallback{}
+	stores := openPebbleStores(t)
 	return &deliveryFixture{
-		SchedulerService: NewSchedulerService(openPebbleStores(t).tasks, cb, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait, opts...),
-		callbacks:        cb,
+		SchedulerService: NewSchedulerService(stores.tasks, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait, opts...),
+		stores:           stores,
 	}
 }
 
@@ -66,8 +66,8 @@ func TestDeferTaskAppliesTheDelayRuleOfNack(t *testing.T) {
 		if err != nil || !returned.Deferred || returned.DelaySeconds != tc.applied || returned.Deferrals() != 1 {
 			t.Errorf("a delay of %ds: %+v, %v; want a deferral after %ds", tc.asked, returned, err, tc.applied)
 		}
-		if got := f.callbacks.snapshot(); len(got) != 0 {
-			t.Errorf("a deferral sent %d callbacks", len(got))
+		if got := f.stores.events(t); len(got) != 0 {
+			t.Errorf("a deferral left %d callbacks", len(got))
 		}
 	}
 }
@@ -106,8 +106,8 @@ func TestDeferPastTheBoundSendsTheCallback(t *testing.T) {
 	if err != nil || returned.Deferred || !returned.DeadLettered {
 		t.Fatalf("abandon past the bound: %+v, %v; want a dead letter", returned, err)
 	}
-	got := f.callbacks.snapshot()
-	if len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Status != domain.StatusFailed || got[0].rec.Error != "MAX_DEFERRALS" {
+	got := f.stores.events(t)
+	if len(got) != 1 || got[0].Task.ID != task.ID || got[0].Task.Status != domain.StatusFailed || got[0].Error != "MAX_DEFERRALS" {
 		t.Fatalf("callbacks %+v; want one FAILED with MAX_DEFERRALS", got)
 	}
 }
@@ -184,14 +184,14 @@ func TestEveryDeadLetterSendsItsCallbackOnce(t *testing.T) {
 			t.Errorf("%s: %+v, %v", tc.name, returned, err)
 			continue
 		}
-		got := f.callbacks.snapshot()
+		got := f.stores.events(t)
 		if tc.want == "" {
 			if len(got) != 0 {
 				t.Errorf("%s: %d callbacks for a task that waits for a retry", tc.name, len(got))
 			}
 			continue
 		}
-		if len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Status != domain.StatusFailed || got[0].rec.Error != tc.want {
+		if len(got) != 1 || got[0].Task.ID != task.ID || got[0].Task.Status != domain.StatusFailed || got[0].Error != tc.want {
 			t.Errorf("%s: callbacks %+v; want one FAILED with %q", tc.name, got, tc.want)
 		}
 	}
@@ -202,17 +202,16 @@ func TestEveryDeadLetterSendsItsCallbackOnce(t *testing.T) {
 func TestFailedResultCanBeRequeued(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	cb := &captureCallback{}
-	scheduler := NewSchedulerService(stores.tasks, cb, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
-	results := NewResultsService(stores.results, cb, slog.Default(), time.Now, time.UTC)
-	f := &deliveryFixture{SchedulerService: scheduler, callbacks: cb}
+	scheduler := NewSchedulerService(stores.tasks, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
+	results := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
+	f := &deliveryFixture{SchedulerService: scheduler, stores: stores}
 	task := f.held(ctx, t, 5)
 
 	failed := domain.SubmitResultRequest{Status: domain.StatusFailed, Error: "no such order", WorkerID: deliveryWorker, TenantID: deliveryTenant}
 	if _, err := results.Submit(ctx, task.ID, failed); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if got := cb.snapshot(); len(got) != 1 || got[0].rec.Error != "no such order" {
+	if got := stores.events(t); len(got) != 1 || got[0].Error != "no such order" {
 		t.Fatalf("callbacks %+v; want the one of the result", got)
 	}
 	requeued, err := f.RequeueDLQTask(ctx, task.ID)
@@ -231,7 +230,7 @@ func TestFailedResultCanBeRequeued(t *testing.T) {
 func TestNackLeavesTheDelayToOneSide(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStoresWith(t, "exponential")
-	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 1, deliveryMaxWait)}
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, time.UTC, time.Now, 60, 50, 5, "exponential", 1, deliveryMaxWait)}
 	task := f.held(ctx, t, 5)
 	for _, delay := range []int{1, -1, deliveryMaxWait * 2} {
 		_, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{Backoff: true, DelaySeconds: delay})
@@ -287,11 +286,11 @@ func TestReleaseClaimsPastTheBoundSendsTheCallback(t *testing.T) {
 	f := newDeliveryFixture(t, WithMaxDeferralsDefault(1))
 	task := f.held(ctx, t, 1)
 	f.ReleaseClaims(ctx, []*domain.Task{task})
-	if got := f.callbacks.snapshot(); len(got) != 0 {
-		t.Fatalf("the first release sent %d callbacks", len(got))
+	if got := f.stores.events(t); len(got) != 0 {
+		t.Fatalf("the first release left %d callbacks", len(got))
 	}
 	f.ReleaseClaims(ctx, []*domain.Task{f.claimNext(t)})
-	if got := f.callbacks.snapshot(); len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Error != coretask.ReasonMaxDeferrals {
+	if got := f.stores.events(t); len(got) != 1 || got[0].Task.ID != task.ID || got[0].Error != coretask.ReasonMaxDeferrals {
 		t.Fatalf("callbacks %+v; want one with MAX_DEFERRALS", got)
 	}
 }
@@ -301,8 +300,8 @@ func TestReleaseClaimsPastTheBoundSendsTheCallback(t *testing.T) {
 func TestARunEndsWithTheResultOrTheNack(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
-	results := NewResultsService(stores.results, nil, slog.Default(), time.Now, time.UTC)
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
+	results := NewResultsService(stores.results, slog.Default(), time.Now, time.UTC)
 	done := domain.SubmitResultRequest{WorkerID: deliveryWorker, TenantID: deliveryTenant, Status: domain.StatusCompleted}
 	runs := func() float64 {
 		return metric.Process(t).Total("codeq_task_run_seconds_count", map[string]string{"command": string(deliveryCommand)})

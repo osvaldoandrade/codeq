@@ -213,21 +213,20 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	must(err)
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
-	db.SetCallbackOutbox(func() bool { return true })
 	topics, outbox := pebblestore.NewTopicStore(db), pebblestore.NewOutbox(db)
-	discard, broken, always := slog.New(slog.DiscardHandler), &failingRaft{}, func() error { return nil }
-	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
+	scheduler := services.NewSchedulerService(tasks, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
-		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, discard, time.Now, time.UTC),
+		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), discard, time.Now, time.UTC),
 		Queues:        queuesapp.NewService(queueStates, tasks, discard, time.Now),
 		Topics:        topicsapp.NewService(topics, time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), time.Now, discard),
 		Members:       newFailingMembers(db, broken, discard),
-		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}, always),
+		Callbacks:     callbacksapp.NewService(pebblestore.Outboxes{outbox}),
 		Logger:        discard,
 		LeaderForward: forwarder,
 

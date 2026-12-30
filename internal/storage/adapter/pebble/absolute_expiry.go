@@ -848,32 +848,32 @@ func stageAbsoluteIdentityKeysRemoval(b *pebbledb.Batch, identity *absoluteIdent
 // in the same batch.
 //
 // s is the result the task ends with. Only its callback keeps it, for as long as
-// it takes to deliver that. The answer says whether there is one.
-func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task, s coretask.Submission) (bool, error) {
+// it takes to deliver that.
+func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task, s coretask.Submission) error {
 	d.absoluteMu.Lock()
 	defer d.absoluteMu.Unlock()
 	task, err := d.acknowledgedAbsoluteRow(seen)
 	if err != nil {
-		return false, err
+		return err
 	}
 	b, keys := d.Batch(), d.freeKeys()
 	defer b.Close()
 	defer keys.Unlock()
 	owed, err := d.stageRetiredCallback(b, task, s)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = d.stageCompletedRetirement(b, keys, task); err != nil {
-		return false, err
+		return err
 	}
 	if err = commitAuditedWith(ctx, b, d.commitBatchRaw); err != nil {
-		return false, fmt.Errorf("retire completed absolute task: %w", err)
+		return fmt.Errorf("retire completed absolute task: %w", err)
 	}
 	d.Leases.Delete(task.ID)
 	d.noteOwed(owed)
 	d.observeAbsoluteCount()
 	metrics.AbsoluteCompletedPurged.Inc()
-	return owed != nil, nil
+	return nil
 }
 
 // acknowledgedAbsoluteRow re-reads the row under the absolute lock and
