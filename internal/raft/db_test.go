@@ -9,6 +9,8 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 )
 
 // openSingleNodeDB brings up a 1-node raft cluster on an ephemeral
@@ -299,7 +301,8 @@ func TestDB_SeqRecoveryOnReopen(t *testing.T) {
 }
 
 // A store has an entry for every finished task it still keeps. The scan for the
-// highest seq steps over them and finds the pending entries behind them.
+// highest seq steps over them and finds the pending entries behind them: it reads
+// one entry of the finished tasks of a queue, and not the hundred that are there.
 func TestRecoverSeqStepsOverFinishedTasks(t *testing.T) {
 	db, _ := openFSMTestDB(t)
 	batch := db.NewBatch()
@@ -328,6 +331,21 @@ func TestRecoverSeqStepsOverFinishedTasks(t *testing.T) {
 	}
 	if next := d.NextSeq(); next != 78 {
 		t.Errorf("the next seq is %d, want 78", next)
+	}
+
+	// Three queues with a hundred finished tasks each, two ready tasks and a
+	// leased one: a walk that steps reads a handful of entries.
+	iter, err := db.NewIter(&pebbledb.IterOptions{LowerBound: []byte(queuekey.Prefix), UpperBound: []byte("codeq/q0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iter.Close()
+	if highest := highestSeq(iter); highest != 77 {
+		t.Errorf("the highest seq is %d, want 77", highest)
+	}
+	stats := iter.Stats()
+	if steps, seeks := stats.ForwardStepCount[pebbledb.InterfaceCall], stats.ForwardSeekCount[pebbledb.InterfaceCall]; steps > 10 || seeks != 4 {
+		t.Errorf("the walk made %d steps and %d seeks over 303 entries, want the 3 seeks behind the finished tasks of a queue and a few steps", steps, seeks)
 	}
 }
 

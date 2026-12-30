@@ -839,7 +839,14 @@ func (d *DB) recoverSeq() error {
 		return err
 	}
 	defer iter.Close()
+	d.seq.Store(highestSeq(iter))
+	return iter.Error()
+}
 
+// highestSeq walks the queue index for the highest sequence of a ready task.
+// A store has an entry for every finished task that it still keeps, so the walk
+// steps over the finished tasks of a queue at once.
+func highestSeq(iter *pebbledb.Iterator) uint64 {
 	var maxSeq uint64
 	for valid := iter.First(); valid; {
 		entry, _ := queuekey.Read(iter.Key())
@@ -852,8 +859,7 @@ func (d *DB) recoverSeq() error {
 		}
 		valid = iter.Next()
 	}
-	d.seq.Store(maxSeq)
-	return iter.Error()
+	return maxSeq
 }
 
 // Health is a cheap liveness probe.
