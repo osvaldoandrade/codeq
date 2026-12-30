@@ -94,8 +94,6 @@ func holdsStore(dir string) (bool, error) {
 	return desc.Exists, nil
 }
 
-func (l layout) empty() bool { return !l.root && len(l.shards) == 0 }
-
 // count is how many shards the shard<i> directories were created for. A gap
 // does not lower it: shard3 is only ever created next to shard0 to shard2.
 func (l layout) count() int {

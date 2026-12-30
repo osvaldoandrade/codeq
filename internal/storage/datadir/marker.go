@@ -108,11 +108,12 @@ type Directory struct {
 }
 
 // Open looks at the data directory path, which exists, before any of its
-// stores is opened. It returns a ShardCountError when the directory was
-// created with another number of shards, as far as the stores in it tell, and an
-// UnfinishedRestoreError when a restore into it has not come to its end. A
-// store it has to look into is refused as Claim refuses it. createdBy is the
-// version of the running build.
+// stores is opened for writing. It reads the marker of every store that is
+// there, without changing the store: a FormatVersionError or an
+// UnmarkedStoreError leaves the directory as it was, to the byte. It returns a
+// ShardCountError when the directory was created with another number of shards,
+// as far as the markers tell, and an UnfinishedRestoreError when a restore into
+// it has not come to its end. createdBy is the version of the running build.
 func Open(path string, numShards int, createdBy string) (*Directory, error) {
 	if err := checkRestore(path); err != nil {
 		return nil, err
@@ -122,54 +123,55 @@ func Open(path string, numShards int, createdBy string) (*Directory, error) {
 		return nil, err
 	}
 	d := &Directory{path: path, numShards: numShards, createdBy: createdBy, found: found}
-	if found.empty() || (found.complete(numShards) && len(d.Unused()) == 0) {
-		// A new directory, or exactly the stores the configuration calls
-		// for. Claim reads the marker of each once it is open.
-		return d, nil
-	}
-	created, err := d.createdWith()
+	markers, err := found.markers(path)
 	if err != nil {
 		return nil, err
 	}
-	if created != 0 && created != numShards {
+	if found.complete(numShards) && len(d.Unused()) == 0 {
+		// Exactly the stores the configuration calls for. Claim compares the
+		// marker of each with the place it is in.
+		return d, nil
+	}
+	if created := d.createdWith(markers); created != 0 && created != numShards {
 		return nil, d.shardCountError(created)
 	}
 	return d, nil
 }
 
+// markers reads the marker of every store of the layout, by the directory of
+// the store. A store that has none yet is left out.
+func (l layout) markers(path string) (map[string]Marker, error) {
+	markers := map[string]Marker{}
+	for _, dir := range l.stores(path) {
+		m, marked, err := look(dir)
+		if err != nil {
+			return nil, err
+		}
+		if marked {
+			markers[dir] = m
+		}
+	}
+	return markers, nil
+}
+
 // createdWith returns the number of shards a directory was created with whose
 // stores are not exactly the ones the configuration calls for, or 0 when none
-// of them holds anything. The kind of layout the configuration names is asked
+// of them has a marker. The kind of layout the configuration names is asked
 // first: a complete one that holds data is in use, and stores of the other
 // kind next to it are left over from an earlier change.
-func (d *Directory) createdWith() (int, error) {
+func (d *Directory) createdWith(markers map[string]Marker) int {
 	kinds := []layout{{shards: d.found.shards}, {root: d.found.root}}
 	if d.numShards == 1 {
 		kinds[0], kinds[1] = kinds[1], kinds[0]
 	}
 	for _, kind := range kinds {
-		created, err := kind.createdWith(d.path)
-		if err != nil || created != 0 {
-			return created, err
+		for _, dir := range kind.stores(d.path) {
+			if m, marked := markers[dir]; marked {
+				return m.NumShards
+			}
 		}
 	}
-	return 0, nil
-}
-
-// createdWith is the number of shards the stores of one kind of layout were
-// created for, as the marker of one of them says. It is 0 when they are absent
-// or have none yet.
-func (l layout) createdWith(path string) (int, error) {
-	for _, dir := range l.stores(path) {
-		m, marked, err := look(dir)
-		if err != nil {
-			return 0, err
-		}
-		if marked {
-			return m.NumShards, nil
-		}
-	}
-	return 0, nil
+	return 0
 }
 
 // look reads the marker of a store without changing the store. It refuses

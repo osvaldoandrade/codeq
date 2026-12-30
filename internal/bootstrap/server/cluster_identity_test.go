@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +126,55 @@ func TestADirectoryInAnotherDataFormatIsRefused(t *testing.T) {
 	want := fmt.Sprintf("data format 1, written by codeQ 0.9.0, and this build reads and writes data format %d only", datadir.FormatVersion)
 	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "empty data directory") {
 		t.Errorf("message = %s", err)
+	}
+}
+
+// filesOf returns the name and the bytes of every file below dir.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A start that refuses a data directory leaves it as it was, to the byte: no
+// store is opened for writing, no reserve is written and no snapshot is removed
+// before the data format of every store is known. The store has its last writes
+// in its log only, as after a stop.
+func TestARefusedStartLeavesTheDataDirectoryAsItWas(t *testing.T) {
+	path := t.TempDir() + "/pebble"
+	editRaw(t, path, func(db *pebbledb.DB) error {
+		marker := []byte(`{"formatVersion":1,"numShards":1,"shardIndex":0,"createdBy":"1.0.0-rc.1","lastOpen":3}`)
+		return errors.Join(
+			db.Set([]byte("local/marker"), marker, pebbledb.Sync),
+			db.Set([]byte("codeq/tasks/t1"), []byte(`{"id":"t1"}`), pebbledb.Sync),
+		)
+	})
+	before := filesOf(t, path)
+	for _, raft := range []bool{false, true} {
+		cfg := newTopicPebbleConfig(t, path)
+		if raft {
+			cfg.Raft = config.RaftConfig{Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + pickThreeFreePorts(t)[0], Bootstrap: true}
+		}
+		_, err := NewApplication(cfg)
+		var refused *datadir.FormatVersionError
+		if !errors.As(err, &refused) || refused.Found != 1 {
+			t.Fatalf("with Raft %t: the start = %v, want a FormatVersionError for format 1", raft, err)
+		}
+		if after := filesOf(t, path); !maps.Equal(before, after) {
+			t.Fatalf("with Raft %t: the refused start changed the directory: it had the files %q and has %q",
+				raft, slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		}
 	}
 }
 

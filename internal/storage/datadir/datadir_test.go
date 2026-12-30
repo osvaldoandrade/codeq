@@ -3,8 +3,10 @@ package datadir
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -131,6 +133,68 @@ func TestAStoreWithDataAndWithoutAMarkerIsRefused(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// filesOf returns the name and the bytes of every file below dir.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A refused directory is left as it was, to the byte: the marker of every store
+// is read before anything is written, also when the stores are exactly the ones
+// that the configuration calls for. The store of each case has its last writes in
+// its log only, as after a stop, which an open for writing would turn into a table.
+func TestARefusedDirectoryStaysAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		shards int
+		marker *Marker // of the last store; nil leaves it without one
+		want   any
+	}{
+		"another data format":                    {1, &Marker{FormatVersion: 1, NumShards: 1, CreatedBy: "0.9.0"}, new(*FormatVersionError)},
+		"another data format in a later store":   {3, &Marker{FormatVersion: FormatVersion + 1, NumShards: 3, ShardIndex: 2, CreatedBy: "9.9.9"}, new(*FormatVersionError)},
+		"data without a marker":                  {1, nil, new(*UnmarkedStoreError)},
+		"data without a marker in a later store": {3, nil, new(*UnmarkedStoreError)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := t.TempDir()
+			for i := range tc.shards - 1 {
+				makeStore(t, ShardPath(path, tc.shards, i), markedAs, tc.shards, i)
+			}
+			last := ShardPath(path, tc.shards, tc.shards-1)
+			makeStore(t, last, unmarked, 0, tc.shards-1)
+			if tc.marker != nil {
+				store := openStore(t, last)
+				if err := writeMarker(store.DB(), *tc.marker); err != nil {
+					t.Fatal(err)
+				}
+				closeStore(t, store)
+			}
+			before := filesOf(t, path)
+			for range 2 {
+				if _, _, err := start(t, path, tc.shards); !errors.As(err, tc.want) {
+					t.Fatalf("start = %v, want a %T", err, tc.want)
+				}
+				if after := filesOf(t, path); !maps.Equal(before, after) {
+					t.Fatalf("the refused start changed the directory: it had the files %q and has %q", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+				}
+			}
+		})
 	}
 }
 
