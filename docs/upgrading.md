@@ -17,6 +17,10 @@ The changelog of a release says whether it has changed the number.
 | `codeq admin backup` | `data format`: the format of the data in the backup |
 | The marker of a store | `formatVersion`: the format of that store |
 
+`GET /version` also has `formed`, which is true once the cluster of the node has
+[its ID](cluster-operations.md#the-id-of-the-cluster). The answer leaves it out while
+it is false: in a new cluster, until the leader has heard from every member.
+
 Every Pebble store of a data directory has a marker. It belongs to the node and is
 never replicated: neither taking nor installing a Raft snapshot changes it.
 

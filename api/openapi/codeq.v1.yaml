@@ -6280,7 +6280,10 @@ components:
         formed:
           description: |
             Says that the cluster of this node has its record, which gives it its ID:
-            the leader has heard from every member. Left out before that.
+            the leader has heard from every member. Left out while it is false: for
+            about a second after the nodes of a new cluster have started, and for as
+            long as a member does not answer the leader. Until then a backup and a
+            change of the members answer `503` `feature_unavailable`.
           type: boolean
         clusterId:
           description: The cluster this node belongs to, once it has an ID.

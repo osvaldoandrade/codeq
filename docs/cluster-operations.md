@@ -55,8 +55,10 @@ true` in its headless Service. The [Helm chart](../helm/codeq/README.md) has bot
 A cluster that has just been formed serves tasks at once. Its ID comes a moment later:
 the leader of the first shard writes the record of the cluster once every member has
 answered it on `GET /version` and holds something of the cluster. `GET /version` then
-shows `clusterId` and `formed` on every node, and each logs `the cluster has its
-record`. Until then a backup and a change of the members answer `503`
+shows `clusterId` and `"formed": true` on every node, and each logs `the cluster has
+its record`. Until then the answer has no `formed`, which means false: that is so for
+about a second after the nodes of a new cluster have started, and for as long as a
+member does not answer. Until then a backup and a change of the members answer `503`
 `feature_unavailable`, because both go by the ID.
 
 While the record has to wait, the leader logs `the cluster cannot get its record yet`,
