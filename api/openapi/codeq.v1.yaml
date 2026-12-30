@@ -2714,9 +2714,14 @@ components:
       scheme: bearer
       description: |
         A token that carries a subject, which names the worker unless the header
-        `X-Worker-Id` does, the list `eventTypes` of the commands it may claim, and
-        a scope for each operation it uses. The server accepts it from workers, or
-        from producers that also work.
+        `X-Worker-Id` does, and a scope for each operation it uses. The server
+        accepts it from workers, or from producers that also work.
+
+        The claim `eventTypes` restricts the commands that the token may claim to
+        the ones in its list, where `*` stands for every command that is not
+        reserved. A token without the claim claims every command that is not
+        reserved. One whose `eventTypes` name nothing, such as an empty list, claims
+        none and is refused with `forbidden`.
     webhookUser:
       type: http
       scheme: basic
@@ -2926,8 +2931,9 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it is a worker token without `eventTypes` or a token of the
-          topic controller, or it does not name exactly one tenant.
+        - `forbidden`: it is a worker token whose `eventTypes` name no command or
+          that names no worker scope, or a token of the topic controller, or it does
+          not name exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -4556,7 +4562,8 @@ components:
           description: |
             The commands to claim a task of, in the order to try them. Without any
             the claim is for the commands that `eventTypes` of the token lists. `*`
-            there lists none, so a worker with that alone has to name them here.
+            there lists none, and neither does a token without `eventTypes`, so a
+            worker with either has to name them here.
           type: array
           items: {type: string}
         leaseSeconds:
@@ -5909,7 +5916,7 @@ components:
 
     Identity:
       type: object
-      required: [tenantId, scopes, eventTypes]
+      required: [tenantId, scopes]
       properties:
         subject:
           description: The claim `sub`. Left out if the token has none.
@@ -5930,7 +5937,12 @@ components:
           type: array
           items: {type: string}
         eventTypes:
-          description: The commands that a worker may claim with the token. `*` is every command.
+          description: |
+            The claim `eventTypes`: the commands that a worker may claim with the
+            token, and no other. `*` is every command that is not reserved. An empty
+            list is a token that claims nothing. Left out if the token has no such
+            claim: with a worker scope it then claims every command that is not
+            reserved.
           type: array
           items: {type: string}
         expiresAt:
@@ -5942,7 +5954,6 @@ components:
           email: ops@acme.example
           tenantId: acme
           scopes: ['codeq:queues:read', 'codeq:dlq:manage']
-          eventTypes: []
           expiresAt: '2026-12-25T11:00:00Z'
 
     # --------------------------------------------------------------- cluster

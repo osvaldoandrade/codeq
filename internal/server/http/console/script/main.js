@@ -109,7 +109,8 @@ function begin() {
   const { subject, email, tenantId, role, scopes, eventTypes, expiresAt } = who();
   for (const entry of entries) entry.link.hidden = !known.includes(entry) || !opens(entry);
   menu.hidden = false;
-  const lines = (texts) => texts.length > 0 && texts.map((text) => h('div', {}, named(text)));
+  // A token without the claim eventTypes has no such list.
+  const lines = (texts) => texts?.length > 0 && texts.map((text) => h('div', {}, named(text)));
   const ends = h('span', { class: 'ends', hidden: true }, 'Token ends ', when(expiresAt));
   person.replaceChildren(
     ends,

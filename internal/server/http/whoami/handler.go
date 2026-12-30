@@ -21,9 +21,13 @@ type answer struct {
 	Email    string `json:"email,omitempty"`
 	TenantID string `json:"tenantId"`
 	Role     string `json:"role,omitempty"`
-	// Scopes and EventTypes are lists even when they are empty.
-	Scopes     []string   `json:"scopes"`
-	EventTypes []string   `json:"eventTypes"`
+	// Scopes is a list even when it is empty.
+	Scopes []string `json:"scopes"`
+	// EventTypes is left out for a token without the claim eventTypes, and is a
+	// list, also an empty one, for a token that has it. The two are different
+	// tokens: an empty list restricts a token to no command, and a token
+	// without the claim is not restricted to a list.
+	EventTypes []string   `json:"eventTypes,omitzero"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 }
 
@@ -46,7 +50,7 @@ func describe(identity middleware.Identity) answer {
 		TenantID:   identity.TenantID,
 		Role:       identity.Role,
 		Scopes:     list(claims.Scopes),
-		EventTypes: list(claims.EventTypes),
+		EventTypes: claims.EventTypes,
 		ExpiresAt:  expiry(claims),
 	}
 }
