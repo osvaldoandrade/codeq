@@ -33,7 +33,6 @@ func newFinishedStore(t *testing.T, shards, doneScan int) *finishedStore {
 	s := &finishedStore{t: t}
 	for range shards {
 		db := openTestDB(t)
-		keepFinished(db)
 		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 		repo.doneScan = doneScan
 		s.shards = append(s.shards, repo)
@@ -311,7 +310,6 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keepFinished(db)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	const finished = 500
 	commands := []domain.Command{"render", "done", "a"}

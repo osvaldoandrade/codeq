@@ -3,6 +3,7 @@ package pebble
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,8 +111,8 @@ func TestEveryFailedTaskIsDeadLettered(t *testing.T) {
 				if dead.Status != domain.StatusFailed || dead.Error != tc.failure || dead.LastKnownLocation != domain.LocationDLQ || dead.WorkerID != "" || dead.LeaseUntil != "" {
 					t.Fatalf("failed task %+v; want it FAILED with the error %q and no worker", dead, tc.failure)
 				}
-				if keys := indexKeys(t, f.db, created.ID); len(keys) != 1 || keys[0] != string(KeyDLQ(cmd, countTenant, created.ID)) {
-					t.Fatalf("index entries %q; want the dead-letter entry only", keys)
+				if keys := indexKeys(t, f.db, created.ID); !slices.Equal(keys, []string{string(KeyDLQ(cmd, countTenant, created.ID)), string(doneKey(dead))}) {
+					t.Fatalf("index entries %q; want the dead-letter entry and the one of the finished index", keys)
 				}
 				page, err := f.repo.ListTasks(ctx, cmd, countTenant, domain.QueueStateDLQ, nil, 10, "")
 				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != created.ID {
@@ -254,7 +255,7 @@ func TestShardedBatchDeadLettersItsFailedResults(t *testing.T) {
 		}
 		got := mustGet(t, tasks, want.TaskID)
 		entries := indexKeys(t, taskShards[tasks.shardOf(want.TaskID)].db, want.TaskID)
-		if got.Status != want.Status || got.Error != want.Error || (len(entries) == 1) != (want.Status == domain.StatusFailed) {
+		if got.Status != want.Status || got.Error != want.Error || slices.Contains(entries, string(KeyDLQ(cmd, countTenant, want.TaskID))) != (want.Status == domain.StatusFailed) {
 			t.Fatalf("item %d: %+v with entries %q; want %s", i, got, entries, want.Status)
 		}
 	}

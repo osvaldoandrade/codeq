@@ -117,7 +117,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 	ctx := context.Background()
 	for name, delay := range map[string]time.Duration{"ready": 0, "delayed": time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			cmd := domain.Command("cancel-waiting-" + name)
 			create := func() *domain.Task {
 				var visibleAt time.Time
@@ -175,7 +175,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 // TestCancelLeavesOtherTasksAlone: the task is found among many in its bucket,
 // and only it goes.
 func TestCancelLeavesOtherTasksAlone(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-one-of-many")
 	var tasks []*domain.Task
 	for range 5 {
@@ -196,7 +196,7 @@ func TestCancelLeavesOtherTasksAlone(t *testing.T) {
 // hears of the request with every answer about the lease.
 func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-held")
 	task := f.claimNew(t, cmd)
 	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || got.CancelRequested {
@@ -318,7 +318,7 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			var told []domain.ResultRecord
 			tell := func(_ context.Context, task domain.Task, rec domain.ResultRecord) {
 				if task.Status != domain.StatusCancelled || rec.TaskID != task.ID {
@@ -368,7 +368,7 @@ func TestAWorkerThatIsDoneFinishesACancelledTask(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []domain.TaskStatus{domain.StatusCompleted, domain.StatusFailed} {
 		t.Run(string(status), func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			cmd := domain.Command("cancel-late-" + string(status))
 			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
@@ -397,7 +397,7 @@ func TestAWorkerThatIsDoneFinishesACancelledTask(t *testing.T) {
 // TestRequeueForgetsACancel: an administrator who requeues a dead letter wants
 // it to run, whatever was asked of the run that failed.
 func TestRequeueForgetsACancel(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-requeued")
 	task := f.heldAndCancelled(t, cmd)
 	finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
@@ -418,7 +418,7 @@ func TestRequeueForgetsACancel(t *testing.T) {
 // withdrawn, alone or in a batch.
 func TestCancelledResultNeedsARequest(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-unasked")
 	asked, unasked := f.heldAndCancelled(t, cmd), f.claimNew(t, cmd)
 	if _, err := f.results.Finish(ctx, submissionBy(countWorker, countTenant, unasked.ID, domain.StatusCancelled)); !errors.Is(err, domain.ErrCancelNotRequested) {
@@ -447,7 +447,7 @@ func TestCancelledResultNeedsARequest(t *testing.T) {
 // TestCancelNamesItsTask: a task of another tenant or another command is an
 // unknown task, like one that does not exist, and stays as it is.
 func TestCancelNamesItsTask(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	task := f.enqueue(t, "cancel-named", 3)
 	for name, cancel := range map[string]coretask.Cancel{
 		"no task":         {TaskID: "no-such-task", TenantID: countTenant, Command: task.Command},
@@ -468,7 +468,7 @@ func TestCancelNamesItsTask(t *testing.T) {
 // does not run after all.
 func TestCreateReturnsACancelledTask(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-repeated-create")
 	for name, create := range map[string]func() (*domain.Task, error){
 		"by its ID": func() (*domain.Task, error) {
@@ -643,7 +643,7 @@ func TestCancelFollowsATaskThatMoves(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			task := f.claimNew(t, "cancel-moving")
 			tc.seen(f, task)
 			// The cancel runs while the move is about to commit, so it sees
@@ -699,7 +699,7 @@ func interleaveBeforeStripe(db *DB, id string, first, second func() error) (firs
 // come back to the queue under another entry, which would stay there.
 func TestNoClaimTakesATaskThatIsBeingCancelled(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-against-claim")
 	task := f.enqueue(t, cmd, 5)
 	cancelErr, claimErr := interleaveBeforeStripe(f.db, task.ID, func() error {
@@ -723,7 +723,7 @@ func TestNoClaimTakesATaskThatIsBeingCancelled(t *testing.T) {
 // while another one still waits, and no claim would look for it.
 func TestCancelAndSweepCountATaskOnce(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("cancel-against-sweep")
 	due, later := f.claimNew(t, cmd), f.claimNew(t, cmd)
 	f.deferTask(t, due, 5, coretask.Limits{})
@@ -767,7 +767,7 @@ func TestNoSweepBeforeADelayedTaskIsCountedOut(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			replicator := &applyingReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: f.db.Raw()}}
 			f.db.AttachReplicator(replicator)
 			cmd := domain.Command("last-delayed-" + name)
@@ -807,7 +807,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 	for state, delay := range map[domain.QueueState]time.Duration{domain.QueueStateReady: 0, domain.QueueStateDelayed: time.Hour} {
 		for _, purgeFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, purge first: %v", state, purgeFirst), func(t *testing.T) {
-				f := newFinishFixture(t)
+				f := newChangeFixture(t)
 				cmd := domain.Command(fmt.Sprintf("cancel-or-purge-%s-%v", state, purgeFirst))
 				counts := cancelCountsOf(t, f.db, cmd)
 				var visibleAt time.Time
@@ -861,7 +861,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 // leaves one of them to the reaper (finishedDue).
 func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	now := time.Now()
 	f.repo.clock = func() time.Time { return now }
 	f.results.clock = f.repo.clock

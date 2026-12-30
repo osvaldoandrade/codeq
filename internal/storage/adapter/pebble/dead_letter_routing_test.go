@@ -377,7 +377,6 @@ func TestCopiesStayOnTheShardOfTheirDeadLetter(t *testing.T) {
 	var catalog *TopicStore
 	for i := range taskShards {
 		db := openTestDB(t)
-		keepFinished(db)
 		enforcePolicies(db)
 		if i == 0 {
 			catalog = NewTopicStore(db)

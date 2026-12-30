@@ -189,59 +189,6 @@ func TestRetentionLeavesUnfinishedTasksAlone(t *testing.T) {
 	}
 }
 
-// TestTasksFromBeforeTheIndexKeepTheirRetention: a task that finished while the
-// cluster had members of the release before goes a day after its last change,
-// and not by the finished index, which does not have it. The reaper and the
-// cleanup of a tenant agree about that.
-func TestTasksFromBeforeTheIndexKeepTheirRetention(t *testing.T) {
-	t.Run("reaper", func(t *testing.T) {
-		f := newPolicyFixture(t)
-		testTasksFromBeforeTheIndex(t, f, func() { f.sweepAll(t) })
-	})
-	t.Run("cleanup of the tenant", func(t *testing.T) {
-		f := newPolicyFixture(t)
-		testTasksFromBeforeTheIndex(t, f, func() {
-			if _, err := f.repo.CleanupFinished(context.Background(), countTenant, 100, f.repo.now()); err != nil {
-				t.Fatal(err)
-			}
-		})
-	})
-}
-
-func testTasksFromBeforeTheIndex(t *testing.T, f *policyFixture, removeOld func()) {
-	t.Helper()
-	open, pending := false, error(domain.ErrFeatureUnavailable)
-	f.db.SetFinishedIndex(func() error { return pending })
-	f.db.SetPolicyEnforcement(func() bool { return open })
-	old := f.finishNew(t, "plain", domain.StatusCompleted, 0)
-	oldFailed := f.finishNew(t, "plain", domain.StatusFailed, 0)
-	half, err := f.create("plain", 0, 1) // created before, finished after
-	if err != nil {
-		t.Fatal(err)
-	}
-	open, pending = true, nil // the cluster version rises
-	f.skew += 23 * time.Hour
-	removeOld()
-	if f.gone(t, &domain.Task{ID: oldFailed.ID}) || !stored(t, f.db, KeyTask(old.ID)) {
-		t.Fatal("a task from before went early")
-	}
-	f.claim(t, "plain")
-	finishAs(t, f.results, countWorker, countTenant, half.ID, domain.StatusCompleted)
-	f.skew += 2 * time.Hour
-	removeOld()
-	if stored(t, f.db, KeyTask(old.ID)) || !f.gone(t, oldFailed) {
-		t.Error("a task from before is still there after a day")
-	}
-	if f.gone(t, half) {
-		t.Error("the entry of its create took a task along two hours after its end")
-	}
-	f.skew += 23 * time.Hour
-	removeOld()
-	if !f.gone(t, half) {
-		t.Error("a task that finished under the index is still there after a day")
-	}
-}
-
 // TestTheReaperWalksTheFinishedIndex once it is started, in a loop of its own.
 func TestTheReaperWalksTheFinishedIndex(t *testing.T) {
 	f := newPolicyFixture(t)
@@ -266,7 +213,6 @@ func TestOnlyTasksWithADeadlineHaveATimeEntry(t *testing.T) {
 		t.Errorf("an ordinary task has %d entries in the time index", len(entries))
 	}
 	db, repo, _, clock := absoluteFixture(t)
-	keepFinished(db)
 	enforcePolicies(db)
 	absolute := enqueueAbsolute(t, repo, clock, "logs-1", "", time.Time{}, 3)
 	if entries := retentionEntries(t, db, absolute.ID); len(entries) == 0 {
@@ -280,7 +226,6 @@ func TestOnlyTasksWithADeadlineHaveATimeEntry(t *testing.T) {
 func TestRetentionLeavesDeadlinesAlone(t *testing.T) {
 	ctx := context.Background()
 	db, repo, results, clock := absoluteFixture(t)
-	keepFinished(db)
 	enforcePolicies(db)
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
 	task := enqueueAbsolute(t, repo, clock, "logs-failed", "", time.Time{}, 1)

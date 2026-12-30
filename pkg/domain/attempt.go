@@ -35,8 +35,7 @@ type Attempt struct {
 	// dead-letter queue starts again at 1.
 	N        int    `json:"n"`
 	WorkerID string `json:"workerId,omitempty"`
-	// ClaimedAt is absent when the task was claimed before the cluster kept
-	// attempt logs.
+	// ClaimedAt is when the worker got the task.
 	ClaimedAt *time.Time     `json:"claimedAt,omitempty"`
 	EndedAt   time.Time      `json:"endedAt"`
 	Outcome   AttemptOutcome `json:"outcome"`

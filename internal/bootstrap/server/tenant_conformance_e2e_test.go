@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -218,10 +219,10 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 }
 
 // seedTaskFinishedLongAgo writes, into the data directory the server is about
-// to open, a task of tenant as a release before v0.7.0 left it, finished with
-// status, and with the retention entry of a task that was touched more than a
-// day ago: one that is due. Retention is a day and no test can wait for it, so
-// the entry is written here. It returns the task ID.
+// to open, a task of tenant that finished with status a year ago, which is
+// longer than a queue keeps a task by default. No test can wait for a
+// retention, so the end of the task is moved back here, in its body and in the
+// finished index. It returns the task ID.
 func seedTaskFinishedLongAgo(t *testing.T, cfg *config.Config, command, tenant string, status domain.TaskStatus) string {
 	t.Helper()
 	const worker = "a-worker-of-long-ago"
@@ -240,9 +241,26 @@ func seedTaskFinishedLongAgo(t *testing.T, cfg *config.Config, command, tenant s
 		}); err != nil {
 			t.Fatalf("finish the seeded task: %v", err)
 		}
-		due := time.Now().Add(-time.Hour).Unix()
-		if err := db.Set(pebblestore.KeyTTLIndex(uint64(due), task.ID), nil); err != nil {
-			t.Fatalf("seed the retention entry: %v", err)
+		body, err := db.Get(pebblestore.KeyTask(task.ID))
+		if err != nil {
+			t.Fatalf("read the seeded task: %v", err)
+		}
+		var finished domain.Task
+		if err := json.Unmarshal(body, &finished); err != nil || finished.FinishedAt == nil {
+			t.Fatalf("the seeded task is %s: %v", body, err)
+		}
+		entry := pebblestore.KeyDone(finished.Command, tenant, uint64(finished.FinishedAt.Unix()), task.ID)
+		longAgo := finished.FinishedAt.AddDate(-1, 0, 0)
+		finished.FinishedAt = &longAgo
+		if body, err = json.Marshal(finished); err != nil {
+			t.Fatalf("encode the seeded task: %v", err)
+		}
+		if err := errors.Join(
+			db.Delete(entry),
+			db.Set(pebblestore.KeyDone(finished.Command, tenant, uint64(longAgo.Unix()), task.ID), []byte(status)),
+			db.Set(pebblestore.KeyTask(task.ID), body),
+		); err != nil {
+			t.Fatalf("move the end of the seeded task back: %v", err)
 		}
 		id = task.ID
 	})

@@ -69,7 +69,6 @@ func (s *backlogStore) open(t *testing.T, do func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keepFinished(db)
 	enforcePolicies(db)
 	s.benchClients = newBenchClients(db, keyTenant, false)
 	do()

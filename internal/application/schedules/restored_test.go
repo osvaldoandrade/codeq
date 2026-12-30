@@ -75,7 +75,6 @@ func backUp(t *testing.T, db *pebblestore.DB) string {
 func keepForASecond(db *pebblestore.DB) {
 	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: 1, DLQRetentionSeconds: 1})
 	db.SetPolicyEnforcement(func() bool { return true })
-	db.SetFinishedIndex(func() error { return nil })
 }
 
 // A slot can fire while a backup is taken, so the archive can hold the schedule

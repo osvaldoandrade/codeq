@@ -1109,9 +1109,6 @@ paths:
             - `dlq`: the failed tasks, which are in the dead-letter queue.
             - `completed`, `failed`, `cancelled`: the tasks that finished with
               that status, the last ones first, until retention removes them.
-              These three need
-              [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-              2 and answer `503` below it.
           schema:
             type: string
             enum: [ready, delayed, inProgress, dlq, completed, failed, cancelled]

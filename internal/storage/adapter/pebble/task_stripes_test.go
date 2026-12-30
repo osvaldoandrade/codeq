@@ -479,15 +479,14 @@ func (f *changeFixture) describeTask(t *testing.T, task changed) string {
 // TestTwoChangesOfATaskEndLikeOneAfterTheOther puts every change of a task into
 // the window between the read and the commit of every other one, from every
 // state in which both are possible. Task, index entries, lease and answers must
-// come out as if one had run after the other, in either order. It does so while
-// the store keeps the finished index and the attempt logs, and while it does not
-// yet, and also where every queue has a dead-letter topic and every task a
-// webhook. The end of a task has one callback then, whoever brings it about.
+// come out as if one had run after the other, in either order. It does so with
+// plain queues, and also where every queue has a dead-letter topic and every
+// task a webhook. The end of a task has one callback then, whoever brings it
+// about.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	t.Parallel()
-	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t), taskStates) })
-	t.Run("with the finished index", func(t *testing.T) {
-		f := newFinishFixture(t)
+	t.Run("plain queues", func(t *testing.T) {
+		f := newChangeFixture(t)
 		testTwoChangesOfATask(t, f, taskStates)
 		checkFinishedIndex(t, f.db)
 	})
@@ -495,7 +494,7 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	// past the ones of all tasks before it.
 	for _, state := range append(callbackStates, taskStates...) {
 		t.Run("with dead-letter topics and callbacks, "+state.name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			enforcePolicies(f.db)
 			f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
 				topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
@@ -839,7 +838,7 @@ func TestAcknowledgedResultsAreFinal(t *testing.T) {
 	}
 	for _, id := range ids {
 		got := f.stored(t, id)
-		if len(acknowledged[id]) != 1 || got.Status != domain.StatusCompleted || !stored(t, f.db, KeyResult(id)) || len(indexKeys(t, f.db, id)) != 0 {
+		if len(acknowledged[id]) != 1 || got.Status != domain.StatusCompleted || !stored(t, f.db, KeyResult(id)) || !slices.Equal(indexKeys(t, f.db, id), []string{string(doneKey(got))}) {
 			t.Fatalf("task %s was acknowledged to %q and is %+v with entries %q", id, acknowledged[id], got, indexKeys(t, f.db, id))
 		}
 	}

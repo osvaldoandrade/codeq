@@ -614,7 +614,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.CountWaitingIn(waiting)
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
-		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
 		db.ShareInFlight(inFlight)
 		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })

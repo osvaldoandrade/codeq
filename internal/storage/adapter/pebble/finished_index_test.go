@@ -17,17 +17,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// keepFinished opens the gate of the finished index on a store.
-func keepFinished(db *DB) { db.SetFinishedIndex(func() error { return nil }) }
-
-// newFinishFixture is a change fixture whose store keeps the finished index.
-func newFinishFixture(t *testing.T) *changeFixture {
-	t.Helper()
-	f := newChangeFixture(t)
-	keepFinished(f.db)
-	return f
-}
-
 // finishedEntries returns the finished index of a store: status by key.
 func finishedEntries(t *testing.T, db *DB) map[string]string {
 	t.Helper()
@@ -137,7 +126,7 @@ func (f *changeFixture) expireNow(id string) { expireLeaseOf(f.t, f.db, id) }
 func TestEveryEndOfATaskIsListedAndLogged(t *testing.T) {
 	for _, way := range finishWays {
 		t.Run(way.name, func(t *testing.T) {
-			f := newFinishFixture(t)
+			f := newChangeFixture(t)
 			const cmd = domain.Command("ends")
 			created := f.enqueue(t, cmd, 1)
 			claimed := f.claim(t, cmd)
@@ -178,83 +167,11 @@ func TestEveryEndOfATaskIsListedAndLogged(t *testing.T) {
 	}
 }
 
-// TestTheGateOfTheFinishedIndex: while the cluster may have members of the
-// release before, nothing is stored that they do not know, and finished tasks
-// cannot be listed. Once the gate opens, tasks from before go on as they are.
-func TestTheGateOfTheFinishedIndex(t *testing.T) {
-	ctx := context.Background()
-	f := newChangeFixture(t)
-	missing := domain.ErrFeatureUnavailable.Withf("a node is missing")
-	available := error(missing)
-	f.db.SetFinishedIndex(func() error { return available })
-	const cmd = domain.Command("gate")
-	old := map[string]string{}
-	for _, way := range finishWays {
-		task := changed{id: f.enqueue(t, cmd, 1).ID, cmd: cmd}
-		if claimed := f.claim(t, cmd); claimed == nil || claimed.ID != task.id {
-			t.Fatalf("claim: %+v", claimed)
-		}
-		if err := way.end(f, task); err != nil {
-			t.Fatalf("%s: %v", way.name, err)
-		}
-		old[task.id] = string(way.status)
-	}
-	retried := f.claimNew(t, cmd)
-	if _, err := f.repo.Nack(ctx, retried.ID, countWorker, countTenant, coretask.Nack{}, coretask.Limits{}); err != nil {
-		t.Fatal(err)
-	}
-	if again := f.claimMany(t, cmd); again == nil || again.ID != retried.ID {
-		t.Fatalf("claim of the retry: %+v", again)
-	}
-	for key, value := range storeContents(t, f.db) {
-		for _, field := range []string{"claimedAt", "finishedAt", "attemptLog"} {
-			if strings.Contains(value, field) {
-				t.Errorf("%s has the field %s: %s", key, field, value)
-			}
-		}
-	}
-	if entries := finishedEntries(t, f.db); len(entries) != 0 {
-		t.Errorf("the finished index has entries: %q", entries)
-	}
-	for _, state := range finishStates {
-		if _, err := f.repo.ListTasks(ctx, cmd, countTenant, state, nil, 10, ""); err == nil || err.Error() != missing.Error() {
-			t.Errorf("state=%s: %v, want %v", state, err, missing)
-		}
-	}
-
-	available = nil
-	// The task that is in progress was claimed before the log was kept.
-	if err := completeIt.run(f, changed{id: retried.ID, cmd: cmd}); err != nil {
-		t.Fatal(err)
-	}
-	got := f.stored(t, retried.ID)
-	if len(got.AttemptLog) != 1 || ends(got.AttemptLog)[0] != (attemptEnd{2, domain.AttemptCompleted, ""}) || got.AttemptLog[0].ClaimedAt != nil {
-		t.Errorf("the log of a task from before is %+v", got.AttemptLog)
-	}
-	if ids := f.listed(t, cmd, domain.QueueStateCompleted); !slices.Equal(ids, []string{retried.ID}) {
-		t.Errorf("listed %q; want only the task that finished since", ids)
-	}
-	checkFinishedIndex(t, f.db)
-	// What finished before is not listed and can still be requeued, deleted
-	// and retained.
-	for id, status := range old {
-		if status == string(domain.StatusFailed) {
-			if _, err := f.repo.RequeueDLQTask(ctx, id); err != nil {
-				t.Fatalf("requeue: %v", err)
-			}
-		}
-		if err := f.repo.DeleteTask(ctx, id); err != nil {
-			t.Fatalf("delete: %v", err)
-		}
-	}
-	checkFinishedIndex(t, f.db)
-}
-
 // TestAttemptLogTellsHowEachAttemptEnded takes one task through every way a
 // delivery ends without ending the task.
 func TestAttemptLogTellsHowEachAttemptEnded(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("history")
 	limits := coretask.Limits{}
 	id := f.enqueue(t, cmd, 9).ID
@@ -325,7 +242,7 @@ func TestAttemptLogTellsHowEachAttemptEnded(t *testing.T) {
 // which starts to count again.
 func TestAttemptLogKeepsTheLastTen(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("long-history")
 	id := f.enqueue(t, cmd, 7).ID
 	for run := range 2 {
@@ -363,7 +280,7 @@ func TestAttemptLogKeepsTheLastTen(t *testing.T) {
 // log still says what the worker did.
 func TestDeferralWithoutDeferralsLeftIsLogged(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd = domain.Command("no-deferrals-left")
 	limits := coretask.Limits{MaxDeferrals: 1}
 	id := f.enqueue(t, cmd, 1).ID
@@ -386,7 +303,7 @@ func TestDeferralWithoutDeferralsLeftIsLogged(t *testing.T) {
 // when there is none.
 func TestACancelledTaskIsListedAndNotDeadLettered(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd, reason = domain.Command("withdrawn"), "nobody needs it"
 	logs := map[string][]attemptEnd{
 		f.claimNew(t, cmd).ID:   {{1, domain.AttemptCancelled, reason}},
@@ -430,7 +347,7 @@ func TestACancelledTaskIsListedAndNotDeadLettered(t *testing.T) {
 // TestPurgedDeadLettersAreNotListed: a purge that takes several commits removes
 // the entries of its tasks and no other.
 func TestPurgedDeadLettersAreNotListed(t *testing.T) {
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	const cmd, dead = domain.Command("purged"), purgeChunk + 6
 	for range dead {
 		finishAs(t, f.results, countWorker, countTenant, f.claimNew(t, cmd).ID, domain.StatusFailed)
@@ -455,7 +372,7 @@ func TestPurgedDeadLettersAreNotListed(t *testing.T) {
 // retention.
 func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 	ctx := context.Background()
-	f := newFinishFixture(t)
+	f := newChangeFixture(t)
 	later := func() time.Time { return time.Now().Add(taskRetention + time.Hour) }
 	removals := []struct {
 		name   string
@@ -510,7 +427,6 @@ func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 func TestAbsoluteExpiryTakesTheFinishedEntryAlong(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		db, repo, results, clock := absoluteFixture(t)
-		keepFinished(db)
 		task := enqueueAbsolute(t, repo, clock, "logs-failed", "", time.Time{}, 1)
 		exerciseAbsoluteState(t, repo, results, task, absoluteFailedScenario)
 		page, err := repo.ListTasks(context.Background(), absoluteTestTopic, "tenant-a", domain.QueueStateFailed, nil, 10, "")
@@ -543,7 +459,6 @@ func TestAbsoluteExpiryTakesTheFinishedEntryAlong(t *testing.T) {
 // That one starts from the tasks as they were read.
 func TestARefusedCompletionIsLoggedOnce(t *testing.T) {
 	db, repo, results, clock := absoluteFixture(t)
-	keepFinished(db)
 	ctx := context.Background()
 	expiring := enqueueAbsolute(t, repo, clock, "logs-expiring", "", time.Time{}, 100)
 	if claimed, ok, err := repo.Claim(ctx, absoluteTestWorker, []domain.Command{absoluteTestTopic}, 60, 50, 3, "tenant-a"); err != nil || !ok || claimed.ID != expiring.ID {

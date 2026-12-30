@@ -389,7 +389,6 @@ func TestTheRetentionReadsBeforeItLocks(t *testing.T) {
 	const tasks = 20
 	fs := &readsOfTables{FS: vfs.NewMem()}
 	db, _ := testRawDurableDB(t, fs, "store")
-	keepFinished(db)
 	enforcePolicies(db)
 	// A task and a callback fill a block each, so that each is a read of its own. The two
 	// kinds are in two tables.

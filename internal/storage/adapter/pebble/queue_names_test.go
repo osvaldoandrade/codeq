@@ -151,7 +151,6 @@ func (q queueFixture) expectFound(t *testing.T, repo *TaskRepository, when strin
 func awkwardStore(t *testing.T) (*DB, *TaskRepository, []queueFixture) {
 	t.Helper()
 	db := openTestDB(t)
-	keepFinished(db)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	var queues []queueFixture
 	for _, cmd := range awkwardCommands() {

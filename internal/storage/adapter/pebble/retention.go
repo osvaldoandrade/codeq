@@ -36,7 +36,7 @@ const (
 )
 
 // indexesRetention reports whether finished tasks go by the finished index.
-func (d *DB) indexesRetention() bool { return d.enforcesPolicies() && d.keepsFinished() }
+func (d *DB) indexesRetention() bool { return d.enforcesPolicies() }
 
 // stageTimeEntry adds to b the entry of t in the time index, as of now. It ends
 // the retention of a task where the finished index does not, and takes a task

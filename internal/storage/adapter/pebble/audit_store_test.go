@@ -583,15 +583,11 @@ func TestADeletionThatPurgesIsMoreThanItsLastCommit(t *testing.T) {
 	}
 }
 
-// TestACleanupCountsBothItsIndexes: a task that finished before policies were
-// enforced goes by the time index, and a later one by the finished index. Each
-// index has commits of its own, and the record counts them together.
-func TestACleanupCountsBothItsIndexes(t *testing.T) {
+// TestACleanupCountsItsCommits: a cleanup removes the finished tasks of a tenant
+// in several commits, and the record counts them together.
+func TestACleanupCountsItsCommits(t *testing.T) {
 	f := newPolicyFixture(t)
-	f.db.SetFinishedIndex(func() error { return domain.ErrFeatureUnavailable })
-	f.finishNew(t, "before", domain.StatusCompleted, 0)
-	f.db.SetFinishedIndex(func() error { return nil })
-	plantFinished(t, f.db, "after", countTenant, time.Now(), 3*retentionChunk)
+	plantFinished(t, f.db, "finished", countTenant, time.Now(), 3*retentionChunk)
 	allOver := time.Now().Add(2 * queuetopic.DefaultDLQRetentionSeconds * time.Second)
 
 	repl := &lastingReplicator{writes: 2, err: domain.ErrLeaderUnavailable}
@@ -603,8 +599,8 @@ func TestACleanupCountsBothItsIndexes(t *testing.T) {
 		outcome audit.Outcome
 		deleted int
 	}{
-		{domain.ErrLeaderUnavailable, audit.Answer{Code: domain.ErrLeaderUnavailable.Code}, audit.Partial, 1 + retentionChunk},
-		{nil, audit.Answer{}, audit.Succeeded, 2 * retentionChunk},
+		{domain.ErrLeaderUnavailable, audit.Answer{Code: domain.ErrLeaderUnavailable.Code}, audit.Partial, 2 * retentionChunk},
+		{nil, audit.Answer{}, audit.Succeeded, retentionChunk},
 	} {
 		ctx, entry := actAs(t, countTenant, audit.TaskCleanup)
 		if _, err := f.repo.CleanupFinished(ctx, countTenant, 10*retentionChunk, allOver); !errors.Is(err, tc.err) {

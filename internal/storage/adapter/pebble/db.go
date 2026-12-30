@@ -201,11 +201,6 @@ type DB struct {
 	// the same shard as the topics. It is nil in the others and without Raft.
 	members atomic.Pointer[memberCache]
 
-	// finishedIndex says why the cluster does not keep the finished index and
-	// the attempt logs, or returns nil when it does. Without it the store does
-	// not keep them. See SetFinishedIndex.
-	finishedIndex func() error
-
 	// callbackOutbox says whether the cluster keeps the callbacks it owes in
 	// the outbox. Without it the store does not. See SetCallbackOutbox.
 	callbackOutbox func() bool

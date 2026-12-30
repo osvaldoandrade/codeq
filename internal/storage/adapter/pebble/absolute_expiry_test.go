@@ -81,11 +81,10 @@ func (f expiryPolicyReader) Get(ctx context.Context, tenant, name string) (queue
 var prepareAbsolute = func(*DB) {}
 
 // TestAbsoluteExpiryKeepsItsRules runs the tests of tasks with a deadline once
-// more where the cluster enforces topic policies and keeps the finished index.
+// more where the cluster enforces topic policies.
 // Such tasks begin, move and end by ADR 0010, 0012 and 0013 there as well.
 func TestAbsoluteExpiryKeepsItsRules(t *testing.T) {
 	prepareAbsolute = func(db *DB) {
-		keepFinished(db)
 		enforcePolicies(db)
 	}
 	defer func() { prepareAbsolute = func(*DB) {} }()

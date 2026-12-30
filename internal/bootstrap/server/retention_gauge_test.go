@@ -57,7 +57,6 @@ func TestTheRetentionGaugeTellsWhichShardIsBehind(t *testing.T) {
 		db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
 		must(err)
 		t.Cleanup(func() { _ = db.Close() })
-		db.SetFinishedIndex(func() error { return nil })
 		db.SetPolicyEnforcement(func() bool { return true })
 		// Kept until an hour before it ended.
 		db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 1, RetentionSeconds: -3600, DLQRetentionSeconds: -3600})

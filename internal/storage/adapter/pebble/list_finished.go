@@ -23,9 +23,6 @@ const maxDoneScan = 10_000
 // is the last entry the page before looked at. A page with a filter also ends
 // when it has used up its reads.
 func (r *TaskRepository) listFinished(cmd domain.Command, tenantID string, status domain.TaskStatus, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
-	if err := r.db.finishedIndexAvailable(); err != nil {
-		return nil, err
-	}
 	l := &listing{page: &domain.TaskPage{Tasks: []*domain.Task{}}, limit: limit, entries: r.db.entriesOf(cmd, tenantID, queuekey.Finished), metadata: metadata, reads: reads}
 	lower, upper := l.entries.bounds()
 	_, before, err := resumePoint([]keyRange{{lower, upper}}, cursor)

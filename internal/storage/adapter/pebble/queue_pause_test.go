@@ -225,14 +225,12 @@ func TestPauseIsOfOneTenant(t *testing.T) {
 	}
 }
 
-// storeWithPauses returns a store of so many shards that keeps the finished index, and
-// the paused queues in it.
+// storeWithPauses returns a store of so many shards, and the paused queues in it.
 func storeWithPauses(t *testing.T, shards int) (repository.TaskRepository, *QueueStateStore) {
 	t.Helper()
 	dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
 	for i := range dbs {
 		dbs[i] = openTestDB(t)
-		keepFinished(dbs[i])
 		repos[i] = NewTaskRepository(dbs[i], time.UTC, "fixed", 1, 5)
 	}
 	states := openStates(t, dbs[0], dbs[1:]...)

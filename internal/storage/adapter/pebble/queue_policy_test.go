@@ -25,7 +25,7 @@ var serverPolicy = queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: queuetopi
 
 func newPolicyFixture(t *testing.T) *policyFixture {
 	t.Helper()
-	f := &policyFixture{changeFixture: newFinishFixture(t)}
+	f := &policyFixture{changeFixture: newChangeFixture(t)}
 	enforcePolicies(f.db)
 	f.topics = NewTopicStore(f.db)
 	f.db.SetTopicPolicyReader(f.topics)

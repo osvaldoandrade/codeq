@@ -70,7 +70,6 @@ func newEndingFixture(t *testing.T, outbox bool) *endingFixture {
 		}
 		return queuetopic.Topic{TenantID: tenant, TopicName: name, UpdatedAt: time.Now(), Policy: queuetopic.Policy{AbsoluteExpiry: true, RetentionSeconds: 7200}}, nil
 	}))
-	keepFinished(db)
 	enforcePolicies(db)
 	db.SetCallbackOutbox(func() bool {
 		f.asked++

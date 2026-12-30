@@ -277,7 +277,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID, tenantID s
 	t.LeaseUntil = taskLeaseText(&t, leaseUntil)
 	t.Attempts++
 	t.UpdatedAt = now
-	r.db.noteClaim(&t, now)
+	t.ClaimedAt = &now
 
 	b := r.db.Batch()
 	defer b.Close()
@@ -663,7 +663,8 @@ func (r *TaskRepository) commitClaimMany(workerID string, leaseSeconds int, drop
 		t.LeaseUntil = taskLeaseText(&t, taskLease)
 		t.Attempts++
 		t.UpdatedAt = now
-		r.db.noteClaim(&t, now)
+		claimedAt := now
+		t.ClaimedAt = &claimedAt
 		// Phase 6 / M2: lease lives in-memory, recovered from task body
 		// on restart; the caller sets it only after the durable commit.
 		if err := r.stageClaim(b, c.pendingKey, c.seq, &t, now); err != nil {
