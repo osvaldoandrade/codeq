@@ -677,7 +677,6 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
-		services.WithCancellation(func() error { return rt.gate.Require(clusterversion.Cancellation) }),
 		services.WithCancelNotice(rt.workers.CancelTask),
 		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		services.WithClaimsUntil(rt.claims),

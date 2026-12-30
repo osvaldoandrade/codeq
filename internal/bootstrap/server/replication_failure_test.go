@@ -216,8 +216,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	db.SetCallbackOutbox(func() bool { return true })
 	topics, outbox := pebblestore.NewTopicStore(db), pebblestore.NewOutbox(db)
 	discard, broken, always := slog.New(slog.DiscardHandler), &failingRaft{}, func() error { return nil }
-	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
-		services.WithCancellation(always))
+	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),

@@ -339,10 +339,6 @@ paths:
 
         To cancel a task again changes nothing, and the answer has the task as it
         is. The body is optional.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: []
       requestBody:

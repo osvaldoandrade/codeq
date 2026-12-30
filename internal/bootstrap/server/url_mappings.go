@@ -68,7 +68,7 @@ func SetupMappings(app *Application) {
 		// it knows the command; codeq:tasks:cancel opens the other commands. The
 		// cancel of a token with that scope is in the audit trail, and a producer
 		// who withdraws a task of its own is not.
-		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
 		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewClaimTaskController(app.Scheduler).Handle)
 		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)

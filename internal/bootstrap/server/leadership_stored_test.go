@@ -181,8 +181,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	must(err)
 	n.producer, n.worker = "127.0.0.1:"+strconv.Itoa(free[0]), "127.0.0.1:"+strconv.Itoa(free[1])
 	cfg := &config.Config{ProducerStreamAddr: n.producer, WorkerStreamAddr: n.worker, DefaultLeaseSeconds: 60}
-	scheduler := services.NewSchedulerService(n.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900,
-		services.WithCancellation(always))
+	scheduler := services.NewSchedulerService(n.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 	app := &Application{
 		Config:    cfg,
 		Engine:    (&pebbleRuntime{cfg: cfg, logger: discard}).httpEngine(),

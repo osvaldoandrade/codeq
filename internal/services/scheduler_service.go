@@ -75,9 +75,6 @@ type SchedulerService interface {
 	// returns when its lease ends.
 	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
-	// CancellationAvailable returns nil while tasks can be cancelled, and
-	// otherwise the error of every CancelTask (WithCancellation).
-	CancellationAvailable() error
 	// TaskToCancel is GetTask for a caller that has to see a task to know
 	// whether it may cancel it. On a node that does not lead the task it names
 	// the leader.
@@ -85,8 +82,8 @@ type SchedulerService interface {
 	// CancelTask cancels the task that cancel names, for a caller that may, and
 	// returns the task as it is then: CANCELLED when it waited, and in progress
 	// with a cancel request when a worker holds it. Repeating a cancel returns
-	// the task and changes nothing. It fails with domain.ErrTaskNotFound,
-	// domain.ErrTaskAlreadyFinished, or what WithCancellation refuses it with.
+	// the task and changes nothing. It fails with domain.ErrTaskNotFound or
+	// domain.ErrTaskAlreadyFinished.
 	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	// ListQueues returns one page of the queues that have a task or are paused.
@@ -186,8 +183,6 @@ type schedulerService struct {
 	maxAttemptsDefault  int
 	maxDeferralsDefault int
 	backoffMaxSeconds   int
-	// cancellation says why tasks cannot be cancelled now; nil means never.
-	cancellation func() error
 	// concurrencyKeys says why no task can get a concurrency key now; nil means
 	// that every task can.
 	concurrencyKeys func() error

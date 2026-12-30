@@ -46,8 +46,6 @@ type Scheduler interface {
 	// CreateTasks creates the tasks of a batch together. Each create has its own
 	// outcome.
 	CreateTasks(creates []coretask.Create) []coretask.Created
-	// CancellationAvailable returns why no task can be cancelled now, or nil.
-	CancellationAvailable() error
 	TaskToCancel(ctx context.Context, id string) (*domain.Task, error)
 	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
 }

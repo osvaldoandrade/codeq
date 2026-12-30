@@ -15,43 +15,6 @@ import (
 
 // ADR 0019 in a three-node Raft cluster.
 
-// TestCancellationOpensWithTheLastUpgradedMember: a member that runs the previous
-// release would, as the leader, drop a cancel request and hand the task out again.
-// While there is one the other nodes refuse a cancel themselves, also when that
-// member leads: it has no such route, and its 404 would say that there is no such
-// task. The task goes its way. Once the last member is upgraded, every node takes
-// the same cancel.
-func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
-	if inOwnProcess(t) {
-		return
-	}
-	c, old, upgraded := startBehindAnOldLeader(t)
-	on := newFinishedClient(t, "").at
-	const id, command, cancel = "unwanted", "UPGRADE_CANCEL", "/tasks/unwanted/cancel"
-	on(old).create(id, command, 5)
-	on(old).call(http.StatusNotFound, http.MethodPost, cancel, "", nil) // otherwise the test proves nothing
-	for _, n := range upgraded {
-		raw := on(n).call(http.StatusServiceUnavailable, http.MethodPost, cancel, "", nil)
-		if !strings.Contains(raw, `"error":"`+domain.ErrFeatureUnavailable.Code+`"`) ||
-			!strings.Contains(raw, "cancellation needs cluster version 2 and the cluster is at 0") {
-			t.Fatalf("cancel on %s next to the previous release: %s, want what it waits for", n.id, raw)
-		}
-	}
-	raw := on(old).call(http.StatusOK, http.MethodPost, "/tasks/claim", fmt.Sprintf(`{"commands":[%q],"leaseSeconds":300}`, command), nil)
-	if !strings.Contains(raw, id) || strings.Contains(raw, keyCancelRequestedAt) {
-		t.Fatalf("claim of the task that nobody could cancel: %s", raw)
-	}
-
-	c.restart(old, current, nil)
-	c.waitVersion(clusterversion.Build().Max)
-	c.waitWrites()
-	for _, n := range c.nodes {
-		if raw := on(n).call(http.StatusOK, http.MethodPost, cancel, "", nil); !strings.Contains(raw, keyCancelRequestedAt) {
-			t.Fatalf("cancel on %s after the upgrade: %s", n.id, raw)
-		}
-	}
-}
-
 // TestACancelThroughAnyNode: with several Raft groups each node leads some tasks
 // and lags behind on the others. A producer that cancels a task it has just
 // created, on whatever node, reaches the leader of that task, and so does the

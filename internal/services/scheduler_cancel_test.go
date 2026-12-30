@@ -21,12 +21,6 @@ import (
 
 const withdrawn = "order 4711 was withdrawn"
 
-// always is the answer of a cluster whose nodes all know what a cancel is, and
-// errNotYet the one of a cluster with an older node.
-func always() error { return nil }
-
-var errNotYet = domain.ErrFeatureUnavailable.Withf("cancellation needs a newer cluster")
-
 // cancelOf asks to cancel task, as somebody who may.
 func cancelOf(task *domain.Task) coretask.Cancel {
 	return coretask.Cancel{TaskID: task.ID, TenantID: task.TenantID, Command: task.Command, Reason: withdrawn}
@@ -42,7 +36,7 @@ type withdrawFixture struct {
 func newWithdrawFixture(t *testing.T) *withdrawFixture {
 	t.Helper()
 	f := &withdrawFixture{}
-	f.deliveryFixture = newDeliveryFixture(t, WithCancellation(always), WithCancelNotice(func(task *domain.Task) { f.told = append(f.told, task) }))
+	f.deliveryFixture = newDeliveryFixture(t, WithCancelNotice(func(task *domain.Task) { f.told = append(f.told, task) }))
 	return f
 }
 
@@ -53,38 +47,6 @@ func (f *withdrawFixture) cancel(t *testing.T, task *domain.Task) *domain.Task {
 		t.Fatalf("cancel: %v", err)
 	}
 	return cancelled
-}
-
-// TestCancelWaitsForTheWholeCluster: until every node knows what a cancelled task
-// is, a cancel is refused with the answer of the cluster and changes nothing. The
-// cluster is asked each time, so the feature opens without a restart.
-func TestCancelWaitsForTheWholeCluster(t *testing.T) {
-	ctx := context.Background()
-	var answer error = errNotYet
-	for name, opts := range map[string][]SchedulerOption{
-		"nobody to ask": nil,
-		"not yet":       {WithCancellation(func() error { return answer })},
-	} {
-		f := newDeliveryFixture(t, opts...)
-		task := f.held(ctx, t, 1)
-		want := domain.ErrFeatureUnavailable
-		if opts != nil {
-			want = errNotYet
-		}
-		if got, err := f.CancelTask(ctx, cancelOf(task)); got != nil || !errors.Is(err, want) || !errors.Is(f.CancellationAvailable(), want) {
-			t.Errorf("%s: %+v, %v, available: %v; want %v", name, got, err, f.CancellationAvailable(), want)
-		}
-		if got, err := f.GetTask(ctx, task.ID); err != nil || got.CancelRequestedAt != nil {
-			t.Errorf("%s: the refused request is stored: %+v, %v", name, got, err)
-		}
-		if opts == nil {
-			continue
-		}
-		answer = nil
-		if got, err := f.CancelTask(ctx, cancelOf(task)); err != nil || got.CancelRequestedAt == nil || f.CancellationAvailable() != nil {
-			t.Errorf("after the upgrade: %+v, %v, available: %v; want the request on the task", got, err, f.CancellationAvailable())
-		}
-	}
 }
 
 // gatedTasks answers for the leadership of a shard and knows one task. It counts
@@ -115,7 +77,7 @@ func TestTheTaskToCancelComesFromItsLeader(t *testing.T) {
 		"another node": {elsewhere, 0},
 	} {
 		repo := &gatedTasks{gate: tc.leader}
-		svc := NewSchedulerService(repo, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
+		svc := NewSchedulerService(repo, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 		task, err := svc.TaskToCancel(context.Background(), "t-1")
 		if !errors.Is(err, tc.leader) || (err == nil) != (task != nil) || repo.reads != tc.reads {
 			t.Errorf("%s: %+v, %v after %d reads; want %v after %d", name, task, err, repo.reads, tc.leader, tc.reads)

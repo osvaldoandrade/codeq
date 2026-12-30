@@ -30,13 +30,11 @@ const (
 type withdrawer struct {
 	Scheduler
 	task *domain.Task
-	// unavailable is why it cancels nothing, and failure why a cancel fails.
-	unavailable, failure error
-	asked                []coretask.Cancel
-	entries              []*audit.Entry // the audit entry of each cancel, or nil
+	// failure is why a cancel fails.
+	failure error
+	asked   []coretask.Cancel
+	entries []*audit.Entry // the audit entry of each cancel, or nil
 }
-
-func (w *withdrawer) CancellationAvailable() error { return w.unavailable }
 
 func (w *withdrawer) TaskToCancel(_ context.Context, id string) (*domain.Task, error) {
 	if w.task == nil || w.task.ID != id {
@@ -185,8 +183,7 @@ func TestACancelAckSaysHowTheTaskIsThen(t *testing.T) {
 	}
 }
 
-// TestACancelIsRefusedWithTheCodeOfTheRESTAPI, and with its wait. What the cluster
-// cannot store yet is refused before anybody looks for the task.
+// TestACancelIsRefusedWithTheCodeOfTheRESTAPI, and with its wait.
 func TestACancelIsRefusedWithTheCodeOfTheRESTAPI(t *testing.T) {
 	limiter := ratelimit.NewInMemoryLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
@@ -200,10 +197,6 @@ func TestACancelIsRefusedWithTheCodeOfTheRESTAPI(t *testing.T) {
 		rates *ratelimit.API
 		want  *producerv1.Refusal
 	}{
-		"below the cluster version": {
-			tasks: &withdrawer{unavailable: domain.ErrFeatureUnavailable},
-			want:  &producerv1.Refusal{Code: domain.ErrFeatureUnavailable.Code, Message: domain.ErrFeatureUnavailable.Message},
-		},
 		"over the rate": {
 			tasks: &withdrawer{},
 			rates: oneCancel,
