@@ -8,9 +8,6 @@
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A producer therefore ignores an event and a field it does not know.
-//
-// The reserved numbers are those of fields of producerpb, which was the name of
-// this package before v0.9.0.
 syntax = "proto3";
 
 package codeq.producer.v1;
@@ -238,7 +235,6 @@ message HelloAck {
 // CreateAck answers the CreateTask with the same seq. ok=false comes with the
 // refusal that says why, as in every ack.
 message CreateAck {
-  reserved 4, 5;
   uint64 seq = 1;
   bool ok = 2;
   // task_id is the ID of the task, also of one that existed already.
@@ -313,7 +309,6 @@ message Drain {
 //     Another node takes the tasks. What the producer has sent and got no answer to
 //     was not done.
 message ServerError {
-  reserved 1, 2;
   // leader_addr comes with "not_leader" when this node knows it: the address,
   // host:port, at which the leader takes the streams of producers. The producer need
   // not wait before it goes there. It is a hint: a producer that gets none, or that

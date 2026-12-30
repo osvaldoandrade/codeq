@@ -7,9 +7,6 @@
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A worker therefore ignores an event and a field it does not know.
-//
-// The reserved numbers are those of fields of workerpb, which was the name of this
-// package before v0.9.0.
 syntax = "proto3";
 
 package codeq.worker.v1;
@@ -87,7 +84,6 @@ message ServerEvent {
 
 // Task is a task as the worker gets it, claimed and with a lease.
 message Task {
-  reserved 9;
   string id = 1;
   string command = 2;
   // payload is the JSON value the producer gave the task.
@@ -341,7 +337,6 @@ message ReadyRefused {
 // unknown task has task_not_found, and one that the token lacks the scope for has
 // forbidden.
 message ResultAck {
-  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
   Refusal refusal = 15;
@@ -355,7 +350,6 @@ message ResultAckBatch {
 
 // HeartbeatAck answers one Heartbeat.
 message HeartbeatAck {
-  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
   // cancel_requested reports that somebody has asked to cancel the task, as
@@ -379,7 +373,6 @@ message ProgressAck {
 
 // NackAck answers one Nack.
 message NackAck {
-  reserved 3, 5, 6;
   string task_id = 1;
   bool ok = 2;
   // applied_delay_seconds is how long the task waits before it can be claimed
@@ -394,7 +387,6 @@ message NackAck {
 
 // DeferAck answers one Defer.
 message DeferAck {
-  reserved 3, 4, 7;
   string task_id = 1;
   bool ok = 2;
   // deferrals is the count of the task after this Defer. It does not grow
@@ -409,7 +401,6 @@ message DeferAck {
 
 // AbandonAck answers one Abandon.
 message AbandonAck {
-  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
   string status = 5;    // see NackAck
@@ -462,7 +453,6 @@ message Drain {
 //     UNAVAILABLE. Another node has the tasks. What the worker has sent and got no
 //     answer to was not done.
 message ServerError {
-  reserved 1, 2;
   // leader_addr comes with "not_leader" when this node knows it: the address,
   // host:port, at which the leader takes the streams of workers. The worker need not
   // wait before it goes there. It is a hint: a worker that gets none, or that cannot

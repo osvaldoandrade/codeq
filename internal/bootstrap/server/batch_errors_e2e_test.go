@@ -70,7 +70,6 @@ func (s *bindingSuite) expectOwnAnswers(path, list string, refused []refusal, ta
 func TestARefusedItemOfABatchIsAnsweredForItself(t *testing.T) {
 	t.Run("results", func(t *testing.T) {
 		s := newBindingSuite(t)
-		s.checked.Allow("contentBase64")
 		tasks := s.contractTasks()
 		const command = "batched"
 		done := s.createTask(staticProducerTok, command)
@@ -99,8 +98,6 @@ func TestARefusedItemOfABatchIsAnsweredForItself(t *testing.T) {
 			of("failure without an error", result(tasks.held, statusFailed), domain.ErrInvalidRequest),
 			of("unknown status", result(tasks.held, "DONE"), domain.ErrInvalidRequest),
 			of("number no client can read", result(tasks.held, statusCompleted, keyResult, `{"n":1e999}`), domain.ErrInvalidRequest),
-			of("artifact with a content", result(tasks.held, statusCompleted, "artifacts", `[{"name":"a","contentBase64":"eA=="}]`), domain.ErrInvalidRequest),
-			of("artifact with a content, for an unknown task", result("no-such-task", statusCompleted, "artifacts", `[{"name":"a","contentBase64":"eA=="}]`), domain.ErrInvalidRequest),
 		}, result(done, statusCompleted))
 		s.expectTaskStatus(done, statusCompleted)
 		s.expectTaskStatus(tasks.held, statusInProgress)

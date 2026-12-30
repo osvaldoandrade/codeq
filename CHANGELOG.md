@@ -114,7 +114,7 @@ contract.
   - A client that was generated from `workerpb.proto` or `producerpb.proto`. Generate it
     from the files in
     [`api/proto`](https://github.com/osvaldoandrade/codeq/tree/main/api/proto), and change
-    [what is different](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090).
+    [what is different](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090).
 
   The Go packages `pkg/api/workerpb` and `pkg/api/producerpb` are gone as well. Import
   `pkg/api/codeq/worker/v1` and `pkg/api/codeq/producer/v1`.
@@ -282,7 +282,7 @@ contract.
   runs v0.9.0, because an older server does not know the new names. Three things are
   different there: how a refusal looks, the end of a lease, which is a time and not a
   text, and a node that leads no shard, which ends the stream
-  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  ([the whole list](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - The CLI has no identity service built in. `codeq auth login` asks for the address when
   neither `--iam-base-url`, `CODEQ_IAM_BASE_URL` nor the profile has one, and fails when
@@ -882,7 +882,7 @@ contract.
   deprecated. A server of v0.9.0 says which clients are left: it logs the warning
   `codeq_deprecated_stream` once per start for each tenant with a client that uses an old
   name
-  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md#from-the-names-before-v090),
+  ([how to change a client](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/streams.md#from-the-names-before-v090),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - v1.0.0 does not start with `raft.topicCatalogProtocol` or
   `raft.scheduleCatalogProtocol`, as a key or as a variable. Since v0.7.0 the cluster

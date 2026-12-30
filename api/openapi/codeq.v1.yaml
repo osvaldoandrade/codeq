@@ -4520,9 +4520,7 @@ components:
     ArtifactUpload:
       description: |
         A file that the worker has stored somewhere. The server keeps the name and
-        the `url` of it, and drops an entry without a `url`. It takes no files: an
-        entry with `contentBase64`, which was a field before v1.0.0, refuses the
-        result with `invalid_request`, in a batch that item only.
+        the `url` of it, and drops an entry without a `url`. It takes no files.
       type: object
       required: [name]
       properties:
