@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -382,7 +381,7 @@ func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
-	c.waitClusterVersion(clusterversion.ConcurrencyKeys.Since())
+	c.waitFormed()
 	c.limitQueue(old, limitedQueue, map[string]any{keyOrdered: true})
 	follower := c.others(old)[0]
 	a, b := c.createKeyed(old, limitedQueue, "a", 3), c.createKeyed(follower, limitedQueue, "b", 2)

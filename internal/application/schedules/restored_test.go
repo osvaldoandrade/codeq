@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -59,7 +59,7 @@ func backUp(t *testing.T, db *pebblestore.DB) string {
 	t.Helper()
 	view := db.Raw().NewSnapshot()
 	defer func() { _ = view.Close() }()
-	m := archive.Manifest{ClusterID: "old", ClusterVersion: 1, DataFormatVersion: datadir.FormatVersion, Shards: []archive.Shard{{CapturedAt: time.Now()}}}
+	m := archive.Manifest{ClusterID: "old", DataFormatVersion: datadir.FormatVersion, Shards: []archive.Shard{{CapturedAt: time.Now()}}}
 	var backup bytes.Buffer
 	if _, err := archive.Write(&backup, m, func(_ int, w io.Writer) error { return statecopy.Write(w, view) }); err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestASlotAroundTheCaptureHasOneTask(t *testing.T) {
 	ctx := context.Background()
 	db, store, repo, scheduler := openStorage(t, t.TempDir(), time.Now)
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Raw().Set(pebblestore.ClusterKey(), clusterversion.State{ID: "old", Version: 1}.Encode(), nil); err != nil {
+	if err := db.Raw().Set(pebblestore.ClusterKey(), clusterid.State{ID: "old"}.Encode(), nil); err != nil {
 		t.Fatal(err)
 	}
 	putSchedule(t, store, "sync", schedule.Spec{Cron: "* * * * *", Command: string(command)}, runnerStart)

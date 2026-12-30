@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -45,7 +44,7 @@ func TestAWorkerHearsThatItLostItsLease(t *testing.T) {
 	parallelCluster(t)
 	const first, second = "renderer-1", "renderer-2"
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.WorkerNames.Since())
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(wait.DefaultTimeout)
 	follower := c.others(leader)[0]
 

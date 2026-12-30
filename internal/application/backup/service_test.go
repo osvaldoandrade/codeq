@@ -18,7 +18,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -31,14 +31,14 @@ const (
 )
 
 var (
-	record   = clusterversion.State{ID: "cluster-a", Version: 2}
+	record   = clusterid.State{ID: "cluster-a"}
 	captured = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 )
 
 // fakeShard is a shard with a store in memory.
 type fakeShard struct {
 	db      *pebbledb.DB
-	record  clusterversion.State
+	record  clusterid.State
 	leader  string
 	failure error
 	// unreadable is why the state ends in the middle, if there is a reason.
@@ -62,8 +62,8 @@ type fakeView struct {
 	state *pebbledb.Snapshot
 }
 
-func (v *fakeView) Position() (index, term uint64)         { return 40 + uint64(len(v.shard.name)), 3 }
-func (v *fakeView) Cluster() (clusterversion.State, error) { return v.shard.record, nil }
+func (v *fakeView) Position() (index, term uint64)    { return 40 + uint64(len(v.shard.name)), 3 }
+func (v *fakeView) Cluster() (clusterid.State, error) { return v.shard.record, nil }
 func (v *fakeView) Write(w io.Writer) error {
 	*v.shard.events = append(*v.shard.events, "send "+v.shard.name)
 	if v.shard.unreadable != nil {
@@ -206,7 +206,7 @@ func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 	if len(keys[0]) != 101 || len(keys[1]) != 100 || !slices.Contains(keys[0], statestream.Prefix+"tasks/7") {
 		t.Fatalf("the shards have %d and %d entries", len(keys[0]), len(keys[1]))
 	}
-	if m.ClusterID != record.ID || m.ClusterVersion != record.Version || m.DataFormatVersion != 1 || m.CreatedBy.Version != "v0.8.0" || m.NumShards != 2 {
+	if m.ClusterID != record.ID || m.DataFormatVersion != 1 || m.CreatedBy.Version != "v0.8.0" || m.NumShards != 2 {
 		t.Fatalf("manifest %+v", m)
 	}
 	for i, s := range m.Shards {
@@ -266,7 +266,7 @@ func TestABackupThatCannotBeginLeavesNothingBehind(t *testing.T) {
 	f.shards[1].failure = lost
 	f.refused(t, lost)
 	f.shards[1].failure = nil
-	f.shards[0].record = clusterversion.State{}
+	f.shards[0].record = clusterid.State{}
 	f.refused(t, domain.ErrFeatureUnavailable)
 	f.shards[0].record = record
 	f.full = true

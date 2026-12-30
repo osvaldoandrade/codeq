@@ -8,14 +8,16 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 // FormatVersion is the format of the data that this build reads and writes:
 // the records and keys of the stores, the replicated commands that write them,
-// and the layout of the directory. A build opens a directory with this number
-// and refuses any other, and it converts nothing. A change of any of them
-// that a build with the number before would get wrong raises it.
+// the layout of the directory, and what the nodes of a cluster say to each
+// other. A build opens a directory with this number and refuses any other, and
+// it converts nothing. The nodes of a cluster run builds with the same number.
+// A change of any of these that a build with the number before would get wrong
+// raises it.
 const FormatVersion = 3
 
 // markerKey holds the marker of a store. Keys under local/ belong to this
@@ -81,7 +83,7 @@ func (m Marker) write(set func(key, value []byte) error) error {
 
 // SetCluster records the cluster a claimed store belongs to. It is a no-op
 // when the marker names that cluster already and returns a
-// clusterversion.ForeignClusterError when it names another.
+// clusterid.ForeignClusterError when it names another.
 func SetCluster(db *pebbledb.DB, id string) error {
 	m, _, err := ReadMarker(db)
 	switch {
@@ -90,7 +92,7 @@ func SetCluster(db *pebbledb.DB, id string) error {
 	case m.ClusterID == id:
 		return nil
 	case m.ClusterID != "":
-		return &clusterversion.ForeignClusterError{Own: m.ClusterID, Other: id}
+		return &clusterid.ForeignClusterError{Own: m.ClusterID, Other: id}
 	}
 	m.ClusterID = id
 	return writeMarker(db, m)

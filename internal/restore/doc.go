@@ -22,7 +22,7 @@
 //  2. The file codeq-restore.incomplete is created in the directory and synced.
 //  3. For each shard, a store is created and filled with the entries of the
 //     archive, without those that describe the old cluster. The first shard gets
-//     the cluster record with the new ID and the version of the archive. The
+//     the cluster record with the new ID. The
 //     marker of the store says that its state is from a backup
 //     (datadir.Restored). Then the store is synced and closed.
 //  4. The file codeq-restore.incomplete is removed.

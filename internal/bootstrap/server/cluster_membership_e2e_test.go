@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
@@ -51,22 +50,16 @@ type memberCluster struct {
 // be changed.
 func newMemberCluster(t *testing.T, shards int, every func(*config.Config)) *memberCluster {
 	t.Helper()
-	return newMemberClusterAt(t, clusterversion.Build().Max, shards, every)
-}
-
-// newMemberClusterAt waits until the cluster is at another version instead.
-func newMemberClusterAt(t *testing.T, version clusterversion.Version, shards int, every func(*config.Config)) *memberCluster {
-	t.Helper()
 	c := &memberCluster{versionCluster: newVersionCluster(t), shards: shards, every: every}
 	for _, n := range c.nodes {
 		c.raftPeers[n.id] = c.freeRaftAddr()
 	}
 	// The node that forms the cluster starts last, so its peers listen already.
 	for _, n := range []*versionNode{c.nodes[1], c.nodes[2], c.nodes[0]} {
-		c.start(n, current, c.configured(n, nil))
+		c.start(n, c.configured(n, nil))
 	}
 	c.waitWrites()
-	c.waitVersion(version)
+	c.waitFormed()
 	return c
 }
 
@@ -103,7 +96,7 @@ func (c *memberCluster) configured(n *versionNode, change func(*config.Config)) 
 func (c *memberCluster) newcomer(id string, change func(*config.Config)) *versionNode {
 	c.t.Helper()
 	n := c.newNode(id)
-	c.start(n, current, c.joining(n, c.freeRaftAddr(), change))
+	c.start(n, c.joining(n, c.freeRaftAddr(), change))
 	return n
 }
 
@@ -401,13 +394,13 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	expectAnswer(membership.Removed)
 	expectNoMember(t, n, membership.Removed, "it was removed")
 	// It knows it after a restart too.
-	c.restart(n, current, c.joining(n, raftAddr, withStreams))
+	c.restart(n, c.joining(n, raftAddr, withStreams))
 	expectNoMember(t, n, membership.Removed, "it was removed")
 
 	// With an empty directory it waits again.
 	n.stop()
 	n.dir = t.TempDir() + "/pebble"
-	c.start(n, current, c.joining(n, raftAddr, withStreams))
+	c.start(n, c.joining(n, raftAddr, withStreams))
 	expectNoMember(t, n, membership.NotAdded, "waits to be added")
 	c.add(c.nodes[0], n)
 	serves()

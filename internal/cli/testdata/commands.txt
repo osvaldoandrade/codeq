@@ -1568,13 +1568,13 @@ $ codeq cluster transfer node-2
 $ codeq admin backup -o codeq.tar
 > POST /v1/codeq/admin/cluster/backup
 + backup
-1 backup           codeq.tar
-1 taken            2026-12-25T18:30:00Z
-1 cluster          3f0c1a52-cluster
-1 cluster version  1
-1 written by       codeq 0.8.0 (abc1234)
-1 shards           2
-1 state            2.0 MiB
+1 backup       codeq.tar
+1 taken        2026-12-25T18:30:00Z
+1 cluster      3f0c1a52-cluster
+1 data format  1
+1 written by   codeq 0.8.0 (abc1234)
+1 shards       2
+1 state        2.0 MiB
 1 The backup is whole. It holds payloads, results and webhook URLs, and it is not encrypted: protect it like the data directory.
 = 0
 
@@ -1618,7 +1618,7 @@ $ codeq auth whoami --worker --worker-token a-token-of-a-worker
 
 $ codeq version --server
 > GET /version
-+ 200 {"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-25T12:00:00Z","goVersion":"go1.26.12","nodeId":"node-1","producerStreamAddr":":9092","workerStreamAddr":":9091","clusterVersion":3,"minClusterVersion":0,"maxClusterVersion":3,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","empty":false}
++ 200 {"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-25T12:00:00Z","goVersion":"go1.26.12","nodeId":"node-1","producerStreamAddr":":9092","workerStreamAddr":":9091","dataFormatVersion":3,"formed":true,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","empty":false}
 1 FIELD               VALUE
 1 version             0.9.0
 1 commit              3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
@@ -1627,9 +1627,8 @@ $ codeq version --server
 1 nodeId              node-1
 1 producerStreamAddr  :9092
 1 workerStreamAddr    :9091
-1 clusterVersion      3
-1 minClusterVersion   0
-1 maxClusterVersion   3
+1 dataFormatVersion   3
+1 formed              true
 1 clusterId           5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
 1 empty               false
 = 0

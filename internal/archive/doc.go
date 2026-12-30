@@ -77,7 +77,7 @@
 // The manifest comes last. An archive that was cut off, by the client, by the
 // network or because the node stopped, has none, and Verify says that it is
 // incomplete. The manifest has the length and the SHA-256 of every stream, the
-// ID and the version of the cluster, and the number of shards. Verify compares
+// ID of the cluster, the format of the data, and the number of shards. Verify compares
 // all of that with what it has read, and it reads the streams entry by entry as
 // a restore does. A restore verifies the whole archive before it writes
 // anything.

@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 )
@@ -28,10 +28,10 @@ import (
 // aBackup returns a backup of a cluster with two shards.
 func aBackup(t *testing.T) []byte {
 	t.Helper()
-	cluster := clusterversion.State{ID: "3f0c1a52-cluster", Version: 1}
+	cluster := clusterid.State{ID: "3f0c1a52-cluster"}
 	m := archive.Manifest{
 		CreatedBy: archive.Build{Version: "0.8.0", Commit: "abc1234"},
-		ClusterID: cluster.ID, ClusterVersion: cluster.Version, DataFormatVersion: 1,
+		ClusterID: cluster.ID, DataFormatVersion: 1,
 		Shards: []archive.Shard{{CapturedAt: time.Date(2026, 12, 25, 18, 30, 0, 0, time.UTC)}, {}},
 	}
 	var backup bytes.Buffer

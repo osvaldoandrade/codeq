@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -244,12 +243,12 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	const shards, tasks, command, paused = 2, 8, "Led", "Halted"
 	cluster := newVersionCluster(t)
 	start := func(n *versionNode) {
-		cluster.start(n, current, func(cfg *config.Config) { withShards(t, shards)(cfg); everySecond(cfg) })
+		cluster.start(n, func(cfg *config.Config) { withShards(t, shards)(cfg); everySecond(cfg) })
 	}
 	for _, n := range slices.Backward(cluster.nodes) { // the node that bootstraps goes last
 		start(n)
 	}
-	cluster.waitVersion(clusterversion.Build().Max)
+	cluster.waitFormed()
 	old := cluster.leader()
 	c := newFinishedClient(t, "").at(old)
 	running := func() []finishedClient {

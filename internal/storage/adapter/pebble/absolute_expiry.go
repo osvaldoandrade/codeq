@@ -1063,8 +1063,8 @@ func (r *absoluteRetirement) stage(id string, expired bool, mark *bool, fn func(
 	return nil
 }
 
-// stageExpiredRow stages what the v0.5.12 per-row purge committed for one row
-// and sets *retired once that commits. A row that is not expired is skipped.
+// stageExpiredRow stages the purge of one row and sets *retired once that
+// commits. A row that is not expired is skipped.
 func (r *absoluteRetirement) stageExpiredRow(task *domain.Task, retired *bool) error {
 	d := r.d
 	if err := d.checkTaskExpiry(task); !errors.Is(err, domain.ErrTaskExpired) {

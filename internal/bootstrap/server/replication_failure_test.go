@@ -23,7 +23,7 @@ import (
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -163,8 +163,8 @@ func (l failingLead) Delete(ctx context.Context, id string) error        { retur
 // nodeToAdd is node-4, which waits to be added.
 type nodeToAdd struct{ membersapp.Nodes }
 
-func (nodeToAdd) Version(context.Context, string) (clusterversion.Report, error) {
-	return clusterversion.Report{NodeID: "node-4"}, nil
+func (nodeToAdd) Version(context.Context, string) (clusterid.Report, error) {
+	return clusterid.Report{NodeID: "node-4"}, nil
 }
 
 func (nodeToAdd) View(context.Context, string) (membership.Node, error) {
@@ -178,8 +178,8 @@ func newFailingMembers(db *pebblestore.DB, raft *failingRaft, logger *slog.Logge
 		Groups: failingGroup{store: store, raft: raft}, Nodes: nodeToAdd{}, Records: store.All,
 		Address: func(string) string { return "" }, Configured: func(string) string { return "" },
 		AddressIn: func(raftAddr string, _ int) (string, error) { return raftAddr, nil },
-		Cluster:   func() clusterversion.State { return clusterversion.State{ID: failingCluster} },
-		Feature:   func() error { return nil },
+		Cluster:   func() clusterid.State { return clusterid.State{ID: failingCluster} },
+		Formed:    func() bool { return true },
 		Turn:      membersapp.NewTurn(), Logger: logger, Poll: time.Millisecond,
 	})
 }

@@ -107,10 +107,9 @@ function filter(view, params) {
 
 // --------------------------------------------------------------------- screen
 
-// taskList makes the screen. source are the states of the API to ask for, the next
-// one when the server cannot list the one before. extra adds columns, and actions
-// makes the buttons.
-export function taskList({ view, title, trail, params, queue, state, source = [state], extra = () => [], actions = () => [] }) {
+// taskList makes the screen. source is the state of the API to ask for. extra adds
+// columns, and actions makes the buttons.
+export function taskList({ view, title, trail, params, queue, state, source = state, extra = () => [], actions = () => [] }) {
   const filters = filtersOf(params);
   const path = ['admin', 'queues', queue];
   return screen({
@@ -118,10 +117,10 @@ export function taskList({ view, title, trail, params, queue, state, source = [s
     trail,
     tools: filter(view, params),
     async load({ signal }) {
-      const page = (from) => call('GET', [...path, 'tasks'], {
-        signal, query: { state: from, limit: pageSize, cursor: params.cursor, ...Object.fromEntries(filters) },
+      const page = call('GET', [...path, 'tasks'], {
+        signal, query: { state: source, limit: pageSize, cursor: params.cursor, ...Object.fromEntries(filters) },
       });
-      const [stats, listed] = await Promise.all([call('GET', path, { signal }), firstOf(source, page)]);
+      const [stats, listed] = await Promise.all([call('GET', path, { signal }), page]);
       return { stats, ...listed };
     },
     render({ stats, tasks, nextCursor }, self) {
@@ -140,15 +139,6 @@ export function taskList({ view, title, trail, params, queue, state, source = [s
       };
     },
   });
-}
-
-async function firstOf([state, ...others], page) {
-  try {
-    return await page(state);
-  } catch (error) {
-    if (error.code === 'feature_unavailable' && others.length > 0) return firstOf(others, page);
-    throw error;
-  }
 }
 
 function nothing({ queue, state, filtered, more, later }) {

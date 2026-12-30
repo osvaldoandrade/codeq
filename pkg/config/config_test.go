@@ -303,7 +303,6 @@ func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {
 func TestValidate_RaftSettings(t *testing.T) {
 	// Its port has no TLS, which is another matter (TestPlaintextRaftOffLoopbackStopsTheStart).
 	valid := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "10.0.0.1:7000", AllowInsecure: true, Peers: map[string]string{"a": "10.0.0.1:7000"}}
-	zero, below := 0, -1
 	for name, c := range map[string]struct {
 		change func(*RaftConfig)
 		want   []string
@@ -312,10 +311,6 @@ func TestValidate_RaftSettings(t *testing.T) {
 		"off":                 {func(r *RaftConfig) { *r = RaftConfig{BindAddr: "nowhere"} }, nil},
 		"nothing but on":      {func(r *RaftConfig) { *r = RaftConfig{Enabled: true} }, []string{"raft.selfId", "raft.bindAddr"}},
 		"not among the peers": {func(r *RaftConfig) { r.SelfID = "b" }, []string{"raft.selfId"}},
-		"pinned at zero":      {func(r *RaftConfig) { r.MaxClusterVersion = &zero }, nil},
-		"pinned below zero":   {func(r *RaftConfig) { r.MaxClusterVersion = &below }, []string{"raft.maxClusterVersion"}},
-		// The pin holds back a node without Raft too.
-		"off, pinned below zero": {func(r *RaftConfig) { *r = RaftConfig{MaxClusterVersion: &below} }, []string{"raft.maxClusterVersion"}},
 	} {
 		cfg := &Config{Env: "dev", WorkerAudience: "w", Raft: valid}
 		c.change(&cfg.Raft)

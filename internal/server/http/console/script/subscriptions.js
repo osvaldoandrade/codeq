@@ -32,15 +32,9 @@ const conditionOf = (queue) => {
 
 // --------------------------------------------------------------- on the topic
 
-// subscriptionsOf returns undefined while a node of the cluster runs a release that
-// has no subscriptions.
-export async function subscriptionsOf(topic, signal) {
-  try {
-    return await listAll(['admin', 'topics', topic, 'subscriptions'], 'subscriptions', signal);
-  } catch (error) {
-    if (error.code === 'feature_unavailable') return undefined;
-    throw error;
-  }
+// subscriptionsOf returns the subscriptions of a topic.
+export function subscriptionsOf(topic, signal) {
+  return listAll(['admin', 'topics', topic, 'subscriptions'], 'subscriptions', signal);
 }
 
 const amount = (key) => ({ command }, queues) => queues.has(command) && number(queues.get(command)[key]);

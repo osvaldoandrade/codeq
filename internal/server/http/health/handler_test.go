@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 )
@@ -28,7 +28,7 @@ func (p *fixedProber) Probe(context.Context) readiness.Report {
 
 var testVersion = Version{
 	Info:    buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"},
-	Report:  clusterversion.Report{Min: 1, Max: 4, Current: 3, ClusterID: "c-1", NodeID: "node-2"},
+	Report:  clusterid.Report{DataFormat: 3, Formed: true, ClusterID: "c-1", NodeID: "node-2"},
 	Streams: peerreport.Streams{Worker: ":9091", Producer: "producers.example.com:443"},
 }
 
@@ -112,7 +112,7 @@ func TestLiveAnswersOKWithoutProbingTheNode(t *testing.T) {
 	}
 }
 
-func TestVersionAnswersTheBuildTheClusterVersionsTheStreamsAndNothingElse(t *testing.T) {
+func TestVersionAnswersTheBuildTheClusterTheStreamsAndNothingElse(t *testing.T) {
 	prober := &fixedProber{report: readiness.Report{Status: readiness.StatusUnavailable}}
 
 	response := get(t, prober, "/version")
@@ -126,7 +126,7 @@ func TestVersionAnswersTheBuildTheClusterVersionsTheStreamsAndNothingElse(t *tes
 	}
 	want := map[string]any{
 		"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": "go1.26.12",
-		"minClusterVersion": 1.0, "maxClusterVersion": 4.0, "clusterVersion": 3.0, "clusterId": "c-1", "nodeId": "node-2",
+		"dataFormatVersion": 3.0, "formed": true, "clusterId": "c-1", "nodeId": "node-2",
 		"workerStreamAddr": ":9091", "producerStreamAddr": "producers.example.com:443",
 	}
 	if len(body) != len(want) {

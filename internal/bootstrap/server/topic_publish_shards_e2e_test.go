@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/raft"
@@ -43,7 +42,7 @@ func TestPublishWithSeveralLeaders(t *testing.T) {
 	c := startForwardCluster(t, fwdOptions{shards: 2, httpPeers: true, base: staticForwardConfig, raft: func(cfg *config.RaftConfig) {
 		cfg.KeepLeadersTogether = &together
 	}})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	first := c.waitLeaderOfAll(wakeupTimeout)
 	c.subscribe(first, fanBilling, fanSearch)
 	order := map[string]any{keyMessageID: "order-1"}

@@ -2250,8 +2250,7 @@ paths:
         `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       responses:
@@ -2287,8 +2286,7 @@ paths:
         include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       parameters:
@@ -2346,8 +2344,8 @@ paths:
         It needs the scope `codeq:operator`, which `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3, except with `force` in a cluster that has lost its quorum.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster),
+        except with `force` in a cluster that has lost its quorum.
       security:
         - producer: ['codeq:operator']
       parameters:
@@ -2405,8 +2403,7 @@ paths:
         It needs the scope `codeq:operator`, which `codeq:admin` does not include.
 
         This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3.
+        [the ID of the cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#the-id-of-the-cluster).
       security:
         - producer: ['codeq:operator']
       requestBody:
@@ -2576,13 +2573,13 @@ paths:
       summary: Read the version
       description: |
         Returns the build of the server, the
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
-        which says which features every node of the cluster can use, and where
+        [data format](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-data-format)
+        that it reads and writes, the cluster the node belongs to, and where
         the node takes gRPC streams.
       security: []
       responses:
         '200':
-          description: The build, the cluster version and the addresses of the streams.
+          description: The build, the data format, the cluster and the addresses of the streams.
           headers:
             X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
             Cache-Control: {$ref: '#/components/headers/Cache-Control'}
@@ -3549,9 +3546,8 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the cluster does not do this now. The message says
-          which setting or which cluster version it needs, or which node runs a
-          release that does not understand the leader. This answer has no
-          `Retry-After`.
+          which setting it needs, or that the cluster has no ID yet. This answer has
+          no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3576,9 +3572,8 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the cluster does not do this now. The message says
-          which setting or which cluster version it needs, or which node runs a
-          release that does not understand the leader. This answer has no
-          `Retry-After`.
+          which setting it needs, or that the cluster has no ID yet. This answer has
+          no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After:
@@ -3618,8 +3613,7 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
+          says which setting it needs. This answer has no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -3638,8 +3632,7 @@ components:
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
-          says which setting or which cluster version it needs. This answer has no
-          `Retry-After`.
+          says which setting it needs. This answer has no `Retry-After`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         Retry-After: {$ref: '#/components/headers/Retry-After'}
@@ -6263,9 +6256,7 @@ components:
         - commit
         - builtAt
         - goVersion
-        - minClusterVersion
-        - maxClusterVersion
-        - clusterVersion
+        - dataFormatVersion
       properties:
         version:
           description: The release, or `dev` for a build without one.
@@ -6279,22 +6270,18 @@ components:
         goVersion:
           description: The Go release it was built with.
           type: string
-        minClusterVersion:
-          description: The lowest cluster version this build can run at.
+        dataFormatVersion:
+          description: |
+            The format of the data that this build reads and writes. A build opens
+            a data directory with this number only, and the nodes of a cluster have
+            the same.
           type: integer
-          minimum: 0
-        maxClusterVersion:
-          description: The highest cluster version this build can run at.
-          type: integer
-          minimum: 0
-        clusterVersion:
-          description: The cluster version as this node knows it.
-          type: integer
-          minimum: 0
-        pinnedClusterVersion:
-          description: The `raft.maxClusterVersion` of this node, when it is set.
-          type: integer
-          minimum: 0
+          minimum: 1
+        formed:
+          description: |
+            Says that the cluster of this node has its record, which gives it its ID:
+            the leader has heard from every member. Left out before that.
+          type: boolean
         clusterId:
           description: The cluster this node belongs to, once it has an ID.
           type: string
@@ -6333,9 +6320,8 @@ components:
           commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
           builtAt: '2026-12-25T12:00:00Z'
           goVersion: go1.26.12
-          minClusterVersion: 0
-          maxClusterVersion: 3
-          clusterVersion: 3
+          dataFormatVersion: 3
+          formed: true
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
           empty: false

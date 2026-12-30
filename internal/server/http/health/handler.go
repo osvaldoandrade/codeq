@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -23,14 +23,14 @@ type Prober interface {
 	Probe(ctx context.Context) readiness.Report
 }
 
-// Version is the body of GET /version: the build of the running binary, the
-// cluster versions it supports, the one its cluster is at, and where the node takes
-// streams. The leader of a Raft cluster reads the same body from every member before
-// it raises the version, and the other nodes read it from the leader to name it to
-// their clients (internal/peerreport).
+// Version is the body of GET /version: the build of the running binary, the data
+// format it reads and writes, the cluster the node belongs to, and where the node
+// takes streams. The leader of a Raft cluster reads the same body from every member
+// before it writes the record of the cluster, and the other nodes read it from the
+// leader to name it to their clients (internal/peerreport).
 type Version struct {
 	buildinfo.Info
-	clusterversion.Report
+	clusterid.Report
 	peerreport.Streams
 }
 

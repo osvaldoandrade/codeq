@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
@@ -142,7 +142,7 @@ func (w writer) shard(index int, entries statestream.Entries) (err error) {
 		return err
 	}
 	if index == 0 {
-		record := clusterversion.State{ID: w.clusterID, Version: w.backup.ClusterVersion}
+		record := clusterid.State{ID: w.clusterID}
 		if err := db.Writer().Set(pebblestore.ClusterKey(), record.Encode()); err != nil {
 			return fmt.Errorf("write the cluster record: %w", err)
 		}

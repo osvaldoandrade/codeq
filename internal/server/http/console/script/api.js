@@ -93,14 +93,14 @@ export async function listAll(path, of, signal) {
   return entries;
 }
 
-// build asks which build answers, and for its cluster version. That address is not
+// build asks which build answers, and for the cluster it belongs to. That address is not
 // below the one of the API, so a proxy may lead to another place there: it gets no
 // token, and what is no answer of codeQ is none.
 export async function build(signal) {
   try {
     const response = await fetch(new URL('../version', base), { cache: 'no-store', redirect: 'error', signal });
     const answer = await response.json();
-    return answer.clusterVersion === undefined ? undefined : answer;
+    return answer.dataFormatVersion === undefined ? undefined : answer;
   } catch {
     signal.throwIfAborted();
     return undefined;

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/peerreport"
@@ -68,7 +67,7 @@ func TestAPlannedRecoveryIsCheckedAgain(t *testing.T) {
 			rt := &pebbleRuntime{
 				cfg: cfg, pc: pebbleConfig{Path: t.TempDir(), NumShards: 1}, logger: logger, bgCtx: t.Context(), directory: directory,
 				peers: peerreport.New(directory.Of, nil), dbs: []*pebblestore.DB{db},
-				member: newClusterMember(cfg, "c", clusterversion.NewGate(), nil, logger),
+				member: newClusterMember(cfg, "c", nil, logger),
 			}
 			peers, err := rt.checkPeers()
 			if err != nil {

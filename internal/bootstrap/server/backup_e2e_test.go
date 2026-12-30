@@ -14,7 +14,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
@@ -181,7 +180,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 	parallelCluster(t)
 	const shards = 2
 	c, _, _ := newLedCluster(t, shards)
-	id := c.waitVersion(clusterversion.Build().Max)
+	id := c.waitFormed()
 	l := startProducers(t, c.nodes...)
 	for _, n := range c.nodes {
 		start := time.Now()
@@ -195,7 +194,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 			t.Fatalf("a backup through %s: %d %.500s", n.id, resp.status, body)
 		}
 		got := readArchive(t, resp.body)
-		if got.ClusterID != id || got.ClusterVersion != clusterversion.Build().Max || got.DataFormatVersion != datadir.FormatVersion ||
+		if got.ClusterID != id || got.DataFormatVersion != datadir.FormatVersion ||
 			got.NumShards != shards || len(got.keys) != shards || got.CreatedBy.Version == "" {
 			t.Fatalf("manifest %+v with %d streams", got.Manifest, len(got.keys))
 		}
@@ -217,7 +216,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 func TestBackupOfANodeWithoutRaft(t *testing.T) {
 	c := newVersionCluster(t)
 	n := c.nodes[0]
-	c.start(n, current, func(cfg *config.Config) {
+	c.start(n, func(cfg *config.Config) {
 		operated(3)(cfg)
 		cfg.Raft = config.RaftConfig{}
 	})

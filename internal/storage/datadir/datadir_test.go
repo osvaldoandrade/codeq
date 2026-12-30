@@ -11,7 +11,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
@@ -339,7 +339,7 @@ func TestSetClusterNamesTheClusterOnce(t *testing.T) {
 	if err != nil || !found || m.ClusterID != "cluster-a" || m.NumShards != 1 || m.CreatedBy != testBuild {
 		t.Fatalf("marker = %+v, %t, %v", m, found, err)
 	}
-	var foreign *clusterversion.ForeignClusterError
+	var foreign *clusterid.ForeignClusterError
 	if err := SetCluster(db, "cluster-b"); !errors.As(err, &foreign) || foreign.Own != "cluster-a" || foreign.Other != "cluster-b" {
 		t.Fatalf("another cluster: %v", err)
 	}
@@ -394,24 +394,13 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	}
 }
 
-// PebbleFormat is what the stores of every release so far have. A change of
-// this number means that the previous release cannot open the store any more,
-// so it needs a cluster version (see PebbleFormat).
-func TestPebbleFormatIsTheOneStoresHaveToday(t *testing.T) {
+// A store that this build creates has PebbleFormat, whatever Pebble would choose
+// by itself.
+func TestAStoreHasThePebbleFormatOfThisBuild(t *testing.T) {
 	t.Parallel()
-	path := t.TempDir()
-	// What releases before v0.7.0 did: they left the choice to Pebble.
-	db, err := pebbledb.Open(path, &pebbledb.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := db.FormatMajorVersion()
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store := openStore(t, path)
+	store := openStore(t, t.TempDir())
 	defer closeStore(t, store)
-	if after := store.DB().FormatMajorVersion(); before != PebbleFormat || after != PebbleFormat || uint64(PebbleFormat) != 1 {
-		t.Fatalf("a store had format %d, has %d after opening, and PebbleFormat is %d; want 1 everywhere", before, after, PebbleFormat)
+	if got := store.DB().FormatMajorVersion(); got != PebbleFormat {
+		t.Fatalf("a new store has Pebble format %d, want %d", got, PebbleFormat)
 	}
 }

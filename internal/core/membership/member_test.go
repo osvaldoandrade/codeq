@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -116,18 +116,16 @@ func TestCheckSetting(t *testing.T) {
 
 func TestCheckVersion(t *testing.T) {
 	t.Parallel()
-	cluster := clusterversion.State{ID: "ours", Version: 3}
-	fits := clusterversion.Report{NodeID: "n4", Min: 2, Max: 3}
-	pinned := clusterversion.Version(2)
-	for name, change := range map[string]func(*clusterversion.Report){
-		"a new node":                    func(*clusterversion.Report) {},
-		"a node that was a member":      func(r *clusterversion.Report) { r.ClusterID = "ours"; r.Current = 3 },
-		"a node that is ahead":          func(r *clusterversion.Report) { r.Max = 4 },
-		"a node that holds the upgrade": func(r *clusterversion.Report) { r.Pin = &pinned },
+	const format = 3
+	cluster := clusterid.State{ID: "ours"}
+	fits := clusterid.Report{NodeID: "n4", DataFormat: format}
+	for name, change := range map[string]func(*clusterid.Report){
+		"a new node":               func(*clusterid.Report) {},
+		"a node that was a member": func(r *clusterid.Report) { r.ClusterID = "ours"; r.Formed = true },
 	} {
 		r := fits
 		change(&r)
-		if err := fourth.CheckVersion(cluster, r); err != nil {
+		if err := fourth.CheckVersion(cluster, format, r); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -135,23 +133,24 @@ func TestCheckVersion(t *testing.T) {
 	var (
 		node  *OtherNodeError
 		other *OtherClusterError
-		build *BuildError
+		data  *FormatError
 	)
 	for _, tc := range []struct {
 		name   string
-		change func(*clusterversion.Report)
+		change func(*clusterid.Report)
 		as     any
 		text   string
 	}{
-		{"another node", func(r *clusterversion.Report) { r.NodeID = "n3" }, &node, "http://host-4:8080 is the node n3"},
-		{"no Raft node", func(r *clusterversion.Report) { r.NodeID = "" }, &node, "without a node ID"},
-		{"another cluster", func(r *clusterversion.Report) { r.ClusterID = "theirs" }, &other, "belongs to cluster theirs and this is cluster ours"},
-		{"an old build", func(r *clusterversion.Report) { r.Min, r.Max = 1, 2 }, &build, "version 1 to 2 and this one is at 3"},
-		{"a build that skips a release", func(r *clusterversion.Report) { r.Min, r.Max = 4, 5 }, &build, "version 4 to 5 and this one is at 3"},
+		{"another node", func(r *clusterid.Report) { r.NodeID = "n3" }, &node, "http://host-4:8080 is the node n3"},
+		{"no Raft node", func(r *clusterid.Report) { r.NodeID = "" }, &node, "without a node ID"},
+		{"another cluster", func(r *clusterid.Report) { r.ClusterID = "theirs" }, &other, "belongs to cluster theirs and this is cluster ours"},
+		{"an earlier data format", func(r *clusterid.Report) { r.DataFormat = 2 }, &data, "data format 2 and this one 3"},
+		{"a later data format", func(r *clusterid.Report) { r.DataFormat = 4 }, &data, "data format 4 and this one 3"},
+		{"an answer without a data format", func(r *clusterid.Report) { r.DataFormat = 0 }, &data, "data format 0 and this one 3"},
 	} {
 		r := fits
 		tc.change(&r)
-		err := fourth.CheckVersion(cluster, r)
+		err := fourth.CheckVersion(cluster, format, r)
 		if !errors.As(err, tc.as) || !errors.Is(err, domain.ErrMemberRefused) || !strings.HasPrefix(err.Error(), "n4 cannot join: ") || !strings.Contains(err.Error(), tc.text) {
 			t.Errorf("%s: %v, want %T that says %q", tc.name, err, tc.as, tc.text)
 		}

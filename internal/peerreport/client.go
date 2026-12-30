@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 const (
@@ -85,12 +85,12 @@ func (s Streams) at(httpAddr string) Streams {
 
 // answer is what this package reads of GET /version.
 type answer struct {
-	clusterversion.Report
+	clusterid.Report
 	Streams
 }
 
 // Report asks one member.
-func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report, error) {
+func (c *Client) Report(ctx context.Context, node string) (clusterid.Report, error) {
 	got, err := c.ask(ctx, node)
 	return got.Report, err
 }
@@ -103,7 +103,7 @@ func (c *Client) Streams(ctx context.Context, node string) (Streams, error) {
 }
 
 // At asks whichever node answers at an HTTP base URL.
-func (c *Client) At(ctx context.Context, addr string) (clusterversion.Report, error) {
+func (c *Client) At(ctx context.Context, addr string) (clusterid.Report, error) {
 	got, err := c.get(ctx, versionURL(addr))
 	return got.Report, err
 }

@@ -20,8 +20,8 @@ var (
 
 // MemberStore keeps a record of every member of a Raft cluster in its first
 // shard (ADR 0023). Raft itself knows the ID and the Raft address of a member;
-// the record adds what the nodes need to find each other over HTTP. A cluster
-// that was formed by an earlier release has members without one.
+// the record adds what the nodes need to find each other over HTTP. The members
+// that a cluster was formed with have none: the settings name their addresses.
 type MemberStore struct {
 	db    *DB
 	cache *memberCache

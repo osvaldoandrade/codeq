@@ -182,8 +182,8 @@ func SetupMappings(app *Application) {
 		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
 		// The other two work without a leader, and on a member that waits for
 		// others to go on with it: it says whom it waits for, and an operator can
-		// give that one up. Members that are lost for good can be left behind below
-		// the cluster version of the other routes, which cannot rise then.
+		// give that one up. Members that are lost for good can be left behind before
+		// the cluster has the ID that the other routes need, which it cannot get then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
 		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
 		stalled.GET("", available, fwd.Read(), clusterHandler.Members)

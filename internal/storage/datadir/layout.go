@@ -20,15 +20,9 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 )
 
-// PebbleFormat is the format version of every Pebble store of codeQ. It is
-// the version the stores of all releases so far have. It is set explicitly so
-// that installing a new binary, with whatever Pebble it was built with, never
-// rewrites a store in a way the previous release cannot open.
-//
-// It is raised only together with the cluster version: a release that needs a
-// newer format introduces a feature for it (internal/core/clusterversion) and
-// ratchets the open stores (pebble.DB.RatchetFormatMajorVersion) once that
-// feature is enabled, when no member can go back to the previous release.
+// PebbleFormat is the format version of every Pebble store of codeQ. It is set
+// explicitly so that a new binary, with whatever Pebble it was built with,
+// never rewrites a store in another format.
 const PebbleFormat = pebbledb.FormatMostCompatible
 
 // ShardPath is the directory of one Pebble store. A single shard lives in the

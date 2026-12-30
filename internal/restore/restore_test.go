@@ -18,7 +18,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
@@ -29,11 +29,11 @@ const testBuild = "0.8.0"
 
 type state map[string]string
 
-// backupOf is a backup of a cluster at version 2 with the ID "old", one state
+// backupOf is a backup of a cluster with the ID "old", one state
 // for each shard.
 func backupOf(states ...state) archive.Manifest {
 	m := archive.Manifest{
-		CreatedBy: archive.Build{Version: testBuild}, ClusterID: "old", ClusterVersion: 2, DataFormatVersion: datadir.FormatVersion,
+		CreatedBy: archive.Build{Version: testBuild}, ClusterID: "old", DataFormatVersion: datadir.FormatVersion,
 	}
 	for i := range states {
 		m.Shards = append(m.Shards, archive.Shard{CapturedAt: time.Date(2026, 12, 25, 18, 0, i, 0, time.UTC), AppliedIndex: uint64(100 + i), Term: 3})
@@ -52,7 +52,7 @@ func save(t *testing.T, m archive.Manifest, states ...state) string {
 		}
 		entries := maps.Clone(states[shard])
 		if shard == 0 {
-			entries[statestream.ClusterKey] = string(clusterversion.State{ID: m.ClusterID, Version: m.ClusterVersion}.Encode())
+			entries[statestream.ClusterKey] = string(clusterid.State{ID: m.ClusterID}.Encode())
 		}
 		for _, key := range slices.Sorted(maps.Keys(entries)) {
 			if err := stream.Add([]byte(key), []byte(entries[key])); err != nil {
@@ -130,8 +130,8 @@ func requireRestored(t *testing.T, path, clusterID string, states ...state) {
 	for i, want := range states {
 		got, marker := contentOf(t, datadir.ShardPath(path, len(states), i))
 		if i == 0 {
-			record, err := clusterversion.DecodeState([]byte(got[statestream.ClusterKey]))
-			if err != nil || record != (clusterversion.State{ID: clusterID, Version: 2}) {
+			record, err := clusterid.DecodeState([]byte(got[statestream.ClusterKey]))
+			if err != nil || record != (clusterid.State{ID: clusterID}) {
 				t.Errorf("the cluster record is %+v, %v", record, err)
 			}
 			delete(got, statestream.ClusterKey)

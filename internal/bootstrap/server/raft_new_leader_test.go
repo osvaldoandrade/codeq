@@ -149,7 +149,6 @@ func (s *newLeaderSuite) leader(t *testing.T) (*raftTestNode, []*raftTestNode) {
 // yet (#814).
 func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 	s := startNewLeaderSuite(t)
-	raiseVersion(t, s.nodes)
 	old, followers := s.leader(t)
 	const held, broken = `{"command":"HELD","payload":{},"taskId":"held"}`, `{"command":"BROKEN","payload":{},"taskId":"broken","maxAttempts":1}`
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"WARMUP","payload":{},"taskId":"warm-up"}`)

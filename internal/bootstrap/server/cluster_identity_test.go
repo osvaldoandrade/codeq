@@ -13,7 +13,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/peerreport"
@@ -168,23 +168,9 @@ func TestAMalformedClusterRecordStopsTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	editRaw(t, path, func(db *pebbledb.DB) error { return db.Set(pebblestore.ClusterKey(), []byte("{"), pebbledb.Sync) })
-	var malformed *clusterversion.MalformedStateError
+	var malformed *clusterid.MalformedStateError
 	if _, err := startStores(t, path, 1, nil); !errors.As(err, &malformed) {
 		t.Fatalf("error = %v, want a MalformedStateError", err)
-	}
-}
-
-func TestThePinIsExplainedAtStartup(t *testing.T) {
-	path := t.TempDir()
-	log, err := startStores(t, path, 1, pinAt(0))
-	if err != nil || !strings.Contains(log, "holds the cluster version back") {
-		t.Fatalf("a pin at 0: %v, log:\n%s", err, log)
-	}
-	if log, err = startStores(t, path, 1, nil); err != nil || strings.Contains(log, "raft.maxClusterVersion") {
-		t.Fatalf("no pin: %v, log:\n%s", err, log)
-	}
-	if log, err = startStores(t, path, 1, pinAt(0)); err != nil || !strings.Contains(log, "a cluster version never goes down") {
-		t.Fatalf("a pin that comes too late: %v, log:\n%s", err, log)
 	}
 }
 
@@ -195,7 +181,7 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 	const own, other = "cluster-a", "cluster-b"
 	peer := func(clusterID string) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"maxClusterVersion":1,"clusterId":"` + clusterID + `"}`))
+			_, _ = w.Write([]byte(`{"dataFormatVersion":3,"clusterId":"` + clusterID + `"}`))
 		}))
 		t.Cleanup(srv.Close)
 		return srv.URL
@@ -231,10 +217,10 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return records, nil }, cfg.Raft.PeerHTTPAddrs, logger)
 			rt := &pebbleRuntime{
 				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerreport.New(directory.Of, nil),
-				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
+				member: newClusterMember(cfg, tc.own, nil, logger),
 			}
 			_, err := rt.checkPeers()
-			var foreign *clusterversion.ForeignClusterError
+			var foreign *clusterid.ForeignClusterError
 			switch {
 			case tc.refused == "" && err != nil:
 				t.Fatalf("refused: %v", err)

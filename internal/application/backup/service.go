@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -43,7 +43,7 @@ type View interface {
 	Position() (index, term uint64)
 	// Cluster returns the record that the cluster keeps about itself in the
 	// first shard. It is empty while there is none.
-	Cluster() (clusterversion.State, error)
+	Cluster() (clusterid.State, error)
 	// Write writes the state in the form of package statestream.
 	Write(w io.Writer) error
 	Close() error

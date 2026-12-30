@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -77,7 +76,7 @@ func TestKeyOfAMessageNeedsASingleShard(t *testing.T) {
 func TestOrderOfMessagesAcrossALeaderChange(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(wakeupTimeout)
 	c.expect(c.call(leader, http.MethodPut, topicPath(fanTopic), fwdToken, limitedPolicy(fanTiers), nil), http.StatusCreated, "", "topic")
 	c.expect(c.call(leader, http.MethodPut, subscriptionPath(fanTopic, fanAudit), fwdToken, limitedPolicy(orderedAudit), nil), http.StatusCreated, "", "subscription")

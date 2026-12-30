@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -57,20 +56,12 @@ func expectOneTaskPerSlot(t *testing.T, url string, first time.Time, atLeast int
 	}
 }
 
-// startScheduleCluster starts three nodes and waits until all of them have what
-// schedules gained in v0.7.0: the leader raises the cluster version once every
-// member has told it what its build supports. It returns the leader too.
+// startScheduleCluster starts three nodes and waits until the cluster has its
+// record. It returns the leader too.
 func startScheduleCluster(t *testing.T) (*fwdCluster, int) {
 	t.Helper()
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	wait.Until(t, wait.DefaultTimeout, "the cluster version of schedules-v2 on every node", func() bool {
-		for _, n := range c.nodes {
-			if n.app.ClusterReport().Current < clusterversion.SchedulesV2.Since() {
-				return false
-			}
-		}
-		return true
-	})
+	c.waitFormed()
 	return c, c.waitLeaderOfAll(wait.DefaultTimeout)
 }
 

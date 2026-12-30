@@ -76,11 +76,11 @@ func TestEveryChangeOfTheClusterLeavesOneRecord(t *testing.T) {
 		}
 
 		ends("an invalid add", n1.add(core.Member{ID: "n4"}, time.Minute), domain.ErrInvalidRequest)
-		m.nodes["n4"].report.Max = 2
-		ends("an add of an old build", n1.add(newMember("n4"), time.Minute), domain.ErrMemberRefused)
+		m.nodes["n4"].report.DataFormat = 2
+		ends("an add of a build with another data format", n1.add(newMember("n4"), time.Minute), domain.ErrMemberRefused)
 		m.expectTrail("before the add", []string{"cluster.member_add n4 refused member_refused raftAddr=host-n4:7000"}, nil)
 
-		m.nodes["n4"].report.Max, m.nodes["n4"].deaf = 3, true
+		m.nodes["n4"].report.DataFormat, m.nodes["n4"].deaf = ourFormat, true
 		ends("an add of a node that gets no log", n1.add(newMember("n4"), time.Second), domain.ErrMemberNotReady)
 		ends("and once more", n1.add(newMember("n4"), time.Second), domain.ErrMemberNotReady)
 		m.expectTrail("while n4 gets no log", []string{"cluster.member_add n4 partial member_not_ready groups=3 raftAddr=host-n4:7000"}, nil)

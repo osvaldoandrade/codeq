@@ -10,7 +10,7 @@ import (
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/archive"
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -76,16 +76,16 @@ type stateView struct {
 func (v *stateView) Position() (index, term uint64) { return v.index, v.term }
 
 // Cluster returns the cluster record, which the first shard has.
-func (v *stateView) Cluster() (clusterversion.State, error) {
+func (v *stateView) Cluster() (clusterid.State, error) {
 	value, closer, err := v.state.Get(pebblestore.ClusterKey())
 	if errors.Is(err, pebbledb.ErrNotFound) {
-		return clusterversion.State{}, nil
+		return clusterid.State{}, nil
 	}
 	if err != nil {
-		return clusterversion.State{}, err
+		return clusterid.State{}, err
 	}
 	defer func() { _ = closer.Close() }()
-	return clusterversion.DecodeState(value)
+	return clusterid.DecodeState(value)
 }
 
 // Write writes the state as a stream.

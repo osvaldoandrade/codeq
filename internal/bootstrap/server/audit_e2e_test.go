@@ -17,7 +17,6 @@ import (
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -578,7 +577,7 @@ func counterValue(t *testing.T, name string) float64 {
 func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max) // for the cancel
+	c.waitFormed() // for the cancel
 	leader := c.waitLeaderOfAll(30 * time.Second)
 	follower := c.others(leader)[0]
 	send := func(node int, method, path string, body any, request string, status int) {

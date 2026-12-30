@@ -229,8 +229,7 @@ var (
 	// again under the same ID stores what is missing.
 	ErrPublishIncomplete = newCode("publish_incomplete", "the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The
-	// message names the setting that turns it on, or the cluster version it
-	// needs.
+	// message names the setting that turns it on, or what the cluster waits for.
 	ErrFeatureUnavailable = newCode("feature_unavailable", "this installation does not offer the feature")
 	// ErrNotReady: a readiness probe failed.
 	ErrNotReady = newCode("not_ready", "the node cannot serve its role now")

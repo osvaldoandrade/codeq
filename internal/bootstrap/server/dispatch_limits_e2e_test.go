@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -254,12 +253,12 @@ func TestCapHoldsAfterARestart(t *testing.T) {
 	requireDelivered(t, waiting, all...)
 }
 
-// waitClusterVersion waits until every node is at version v or a later one.
-func (c *fwdCluster) waitClusterVersion(v clusterversion.Version) {
+// waitFormed waits until every node holds the record of the cluster.
+func (c *fwdCluster) waitFormed() {
 	c.t.Helper()
-	wait.Until(c.t, 20*time.Second, "every node to reach the cluster version", func() bool {
+	wait.Until(c.t, 20*time.Second, "every node to hold the record of the cluster", func() bool {
 		for _, n := range c.nodes {
-			if n.app.ClusterReport().Current < v {
+			if !n.app.ClusterReport().Formed {
 				return false
 			}
 		}
@@ -303,7 +302,7 @@ func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
-	c.waitClusterVersion(clusterversion.DispatchLimits.Since())
+	c.waitFormed()
 	c.limitQueue(old, limitedQueue, map[string]any{keyMaxConsumers: 3})
 	for range 8 {
 		c.create(old, fwdToken, limitedQueue)

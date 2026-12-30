@@ -3,12 +3,9 @@
 // answers, and four about one node, which that node answers itself. The leader
 // asks them of the others when it carries out what the operator wants.
 //
-// Those four are the protocol between the nodes of a cluster. They can change in
-// any release, and two releases meet on them during an upgrade. A node refuses a
-// request that has a field it does not know, or that lacks one it needs, before it
-// does anything, and Nodes says so to the operator. A new field therefore waits
-// for the cluster version at which every node knows it. An answer may have new
-// fields at any time.
+// Those four are the protocol between the nodes of a cluster. It is part of what
+// datadir.FormatVersion numbers: the nodes of a cluster run builds with the same
+// number, so they understand each other.
 package cluster
 
 import (
@@ -242,8 +239,7 @@ func (h *Handler) Transferred(c *gin.Context) {
 }
 
 // decode reads the one JSON object of a body. An empty body is io.EOF. A field
-// that this build does not know is an error: a person has mistyped it, or a node of
-// a later release means more by the request than this one would do.
+// that this build does not know is an error: a person has mistyped it.
 func decode(c *gin.Context, into any) error {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()

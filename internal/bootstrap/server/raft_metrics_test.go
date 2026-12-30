@@ -102,7 +102,7 @@ func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
 	const shards = 2
 	c := newVersionCluster(t)
 	for _, n := range slices.Backward(c.nodes) { // the node that bootstraps goes last
-		c.start(n, current, withShards(t, shards))
+		c.start(n, withShards(t, shards))
 	}
 	c.waitWrites()
 	c.waitCaughtUp(shards)
@@ -127,7 +127,7 @@ func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
 			leader.id, after.raft(t, "is_leader", 0), after.raft(t, "term", 0), before.raft(t, "term", 0))
 	}
 
-	c.start(old, current, withShards(t, shards))
+	c.start(old, withShards(t, shards))
 	c.waitCaughtUp(shards)
 	if back := scrapeRaft(t, old); back.raft(t, "term", 0) < after.raft(t, "term", 0) || back.raft(t, "commit_index", 0) < before.raft(t, "commit_index", 0) {
 		t.Fatalf("the restarted node reports term %v and commit_index %v; they were %v and %v",

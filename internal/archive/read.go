@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
@@ -305,13 +305,12 @@ func (a *reader) compare(m Manifest) error {
 				i, found.Bytes, found.SHA256, named.Index, named.Bytes, named.SHA256)}
 		}
 	}
-	record, err := clusterversion.DecodeState(a.cluster)
+	record, err := clusterid.DecodeState(a.cluster)
 	if err != nil {
 		return &DamagedError{Reason: "the state has no cluster record", Err: err}
 	}
-	if record.ID != m.ClusterID || record.Version != m.ClusterVersion {
-		return &DamagedError{Reason: fmt.Sprintf("the state is of cluster %s at version %d, and the manifest says %s at %d",
-			record.ID, record.Version, m.ClusterID, m.ClusterVersion)}
+	if record.ID != m.ClusterID {
+		return &DamagedError{Reason: fmt.Sprintf("the state is of cluster %s, and the manifest says %s", record.ID, m.ClusterID)}
 	}
 	return nil
 }

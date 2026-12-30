@@ -20,7 +20,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -248,7 +247,7 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 	c := newVersionCluster(t)
 	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} { // the peers listen before node-1 bootstraps
-		c.start(c.nodes[i], current, nil)
+		c.start(c.nodes[i], nil)
 	}
 	create(t, "in plaintext", c.nodes...)
 	traffic, stop := startLoad(t, c)
@@ -269,7 +268,7 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 			n.stop()
 			before := traffic.count()
 			wait.Until(t, 20*time.Second, "writes while it restarts to "+label, func() bool { return traffic.count() >= before+3 })
-			c.start(n, current, certs.mode(n, step.mode, step.dialTLS))
+			c.start(n, certs.mode(n, step.mode, step.dialTLS))
 			// What an operator waits for before the next node: this one follows.
 			waitHas(t, create(t, "after the restart to "+label, c.nodes...), n)
 		}
@@ -292,7 +291,7 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 	// Nobody speaks plaintext any more, not even to a node that comes back.
 	accepted, dialed := raftConnections(t, "accepted", "plaintext"), raftConnections(t, "dialed", "plaintext")
 	encrypted := raftConnections(t, "accepted", "tls")
-	c.restart(c.nodes[0], current, certs.mode(c.nodes[0], config.RaftTLSStrict, false))
+	c.restart(c.nodes[0], certs.mode(c.nodes[0], config.RaftTLSStrict, false))
 	waitHas(t, create(t, "in strict mode", c.nodes...), c.nodes...)
 	if a, d := raftConnections(t, "accepted", "plaintext"), raftConnections(t, "dialed", "plaintext"); a != accepted || d != dialed {
 		t.Errorf("%v plaintext connections accepted and %v dialed in strict mode, want none", a-accepted, d-dialed)
@@ -322,9 +321,9 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 				return certs.mode(n, config.RaftTLSStrict, false, layout)
 			}
 			for _, i := range []int{1, 2, 0} {
-				c.start(c.nodes[i], current, strict(c.nodes[i]))
+				c.start(c.nodes[i], strict(c.nodes[i]))
 			}
-			c.waitVersion(clusterversion.Build().Max)
+			c.waitFormed()
 			waitHas(t, create(t, "on the new cluster", c.nodes...), c.nodes...)
 
 			// The node that leads the first shard goes away and comes back.
@@ -339,7 +338,7 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 			leader.stop()
 			left := c.without(leader)
 			waitHas(t, create(t, "after the leader has gone", left...), left...)
-			c.start(leader, current, strict(leader))
+			c.start(leader, strict(leader))
 			waitHas(t, create(t, "with the old leader back", c.nodes...), c.nodes...)
 
 			// In its place come nodes that are not of the cluster. They keep
@@ -355,7 +354,7 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 			} {
 				outsider.stop()
 				refused := raftConnections(t, "accepted", "failed")
-				c.start(outsider, current, change)
+				c.start(outsider, change)
 				wait.Until(t, 20*time.Second, "a node "+who+" to be refused", func() bool { return raftConnections(t, "accepted", "failed") >= refused+5 })
 				id := create(t, "next to a node "+who, left...)
 				waitHas(t, id, left...)
@@ -363,7 +362,7 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 					t.Errorf("a node %s follows the leader at %q", who, leaderAddr)
 				}
 			}
-			c.restart(outsider, current, strict(outsider))
+			c.restart(outsider, strict(outsider))
 			waitHas(t, create(t, "with its certificate again", c.nodes...), c.nodes...)
 		})
 	}
@@ -379,7 +378,7 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 	c := newVersionCluster(t)
 	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} {
-		c.start(c.nodes[i], current, certs.mode(c.nodes[i], config.RaftTLSStrict, false))
+		c.start(c.nodes[i], certs.mode(c.nodes[i], config.RaftTLSStrict, false))
 	}
 	waitHas(t, create(t, "on the new cluster", c.nodes...), c.nodes...)
 	first, second, expiring := c.nodes[0], c.nodes[1], c.nodes[2]
@@ -387,7 +386,7 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 
 	// Connections that are open stay open. This closes the ones to the second
 	// node, and then the first one leaves the other two to themselves.
-	c.restart(second, current, certs.mode(second, config.RaftTLSStrict, false))
+	c.restart(second, certs.mode(second, config.RaftTLSStrict, false))
 	waitHas(t, create(t, "by the two nodes with a valid certificate", first, second), first, second)
 	first.stop()
 	failed := raftConnections(t, "accepted", "failed") + raftConnections(t, "dialed", "failed")
@@ -404,7 +403,7 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 	if expiring.app != process {
 		t.Fatal("the node was restarted")
 	}
-	c.start(first, current, certs.mode(first, config.RaftTLSStrict, false))
+	c.start(first, certs.mode(first, config.RaftTLSStrict, false))
 	waitHas(t, create(t, "by all three nodes", c.nodes...), c.nodes...)
 }
 
@@ -439,14 +438,14 @@ func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
 	for _, i := range []int{1, 2, 0} {
 		n := c.nodes[i]
 		files := certs.issue(n, certs.ca)
-		c.start(n, current, func(cfg *config.Config) {
+		c.start(n, func(cfg *config.Config) {
 			cfg.TLS.HTTP = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
 			cfg.Raft.PeerHTTPCAFile = files.CA
 			lastingLead(cfg)
 		})
 		listeners[n].Store(n.app.HTTPTLS)
 	}
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 
 	leader := c.nodes[slices.IndexFunc(c.nodes, func(n *versionNode) bool { return n.app.RaftGroups[0].IsLeader() })]
 	// Every write that is forwarded has to open a connection.

@@ -140,7 +140,6 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	raiseVersion(t, nodes) // schedules need it
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	start := time.Now()
 	var created scheduleView

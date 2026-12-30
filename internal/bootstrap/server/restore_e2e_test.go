@@ -15,7 +15,6 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/restore"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -332,10 +331,9 @@ func TestATenantGoesOnAfterARestore(t *testing.T) {
 				n := c.nodes[0]
 				done := restoreInto(t, n, backup)
 				requireNoTrace(t, n, from.shards, old, oldID)
-				c.start(n, current, change(from.shards))
+				c.start(n, change(from.shards))
 				n.waitLead(t)
-				if report := n.app.ClusterReport(); report.ClusterID != done.ClusterID || done.ClusterID == oldID || done.Backup.ClusterID != oldID ||
-					report.Current != clusterversion.Build().Max {
+				if report := n.app.ClusterReport(); report.ClusterID != done.ClusterID || done.ClusterID == oldID || done.Backup.ClusterID != oldID || !report.Formed {
 					t.Errorf("the restore says %+v and the node %+v, the old cluster was %s", done, report, oldID)
 				}
 				after := *before
@@ -359,7 +357,7 @@ func (n *versionNode) waitLead(t *testing.T) {
 func startSingle(t *testing.T, shards int) (*versionCluster, *versionNode) {
 	t.Helper()
 	c := newVersionCluster(t)
-	c.start(c.nodes[0], current, withoutRaft(shards))
+	c.start(c.nodes[0], withoutRaft(shards))
 	return c, c.nodes[0]
 }
 
@@ -382,10 +380,10 @@ func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
 	c := newVersionCluster(t)
 	restoreInto(t, c.nodes[0], backup)
 	var shards *datadir.ShardCountError
-	if err := c.tryStart(c.nodes[0], current, withoutRaft(1)); !errors.As(err, &shards) || shards.Created != 2 || shards.Configured != 1 {
+	if err := c.tryStart(c.nodes[0], withoutRaft(1)); !errors.As(err, &shards) || shards.Created != 2 || shards.Configured != 1 {
 		t.Fatalf("one shard for a backup of two: %v", err)
 	}
-	c.start(c.nodes[0], current, withoutRaft(2))
+	c.start(c.nodes[0], withoutRaft(2))
 }
 
 // A cluster begins with the node that has the state of the backup. One that
@@ -406,15 +404,15 @@ func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
 	}
 	var restored *raftpkg.RestoredError
 	for with, settings := range map[string]func(*config.Config){"without raft.bootstrap": waiting, "with raft.join": joining} {
-		if err := c.tryStart(c.nodes[0], current, settings); !errors.As(err, &restored) || !strings.Contains(err.Error(), "raft.bootstrap") {
+		if err := c.tryStart(c.nodes[0], settings); !errors.As(err, &restored) || !strings.Contains(err.Error(), "raft.bootstrap") {
 			t.Fatalf("a start %s: %v, want a RestoredError", with, err)
 		}
 	}
 	// It has changed nothing.
-	c.start(c.nodes[0], current, operated(2))
+	c.start(c.nodes[0], operated(2))
 	c.nodes[0].waitLead(t)
 	c.waitWrites()
 	// The setting is for the first start only, as for any cluster.
-	c.restart(c.nodes[0], current, waiting)
+	c.restart(c.nodes[0], waiting)
 	c.nodes[0].waitLead(t)
 }

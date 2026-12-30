@@ -22,7 +22,6 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
@@ -86,11 +85,8 @@ type pebbleRuntime struct {
 	syncs *walsync.Loop
 	// dataDir is the data directory, checked against numShards.
 	dataDir *datadir.Directory
-	// gate answers which features the cluster may use. Whatever writes a
-	// record the previous release does not know asks it (clusterversion).
-	gate *clusterversion.Gate
 	// member is this node as a member of its cluster, and peers asks the
-	// other members which versions they support.
+	// other members who they are.
 	member *clusterMember
 	peers  *peerreport.Client
 	// directory resolves the HTTP address of every node of the cluster. It is
@@ -99,7 +95,7 @@ type pebbleRuntime struct {
 	// asking is set while this node holds nothing of a cluster and does not know
 	// whether it was a member of one before. joining says that it waits to be added
 	// to a cluster, or is being added and does not hold the state of it yet. turn
-	// keeps a change of the members and a raise of the cluster version apart.
+	// keeps a change of the members and the writing of the cluster record apart.
 	asking  atomic.Pointer[membership.UndecidedError]
 	joining atomic.Bool
 	turn    *membersapp.Turn
@@ -991,7 +987,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	}
 	rt.startStorageMonitor()
 	rt.findOut()
-	rt.startRaiser()
+	rt.startRecordWriter()
 	rt.startGathering(app.gatherAfter)
 	rt.watchStanding(workerStream, producerStream)
 	rt.watchCatchUp()

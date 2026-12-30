@@ -18,14 +18,14 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
 type state map[string]string
 
-var record = clusterversion.State{ID: "7d0c", Version: 2}
+var record = clusterid.State{ID: "7d0c"}
 
 func withRecord(s state) state {
 	s = maps.Clone(s)
@@ -38,7 +38,7 @@ func withRecord(s state) state {
 
 func manifestOf(shards int) Manifest {
 	m := Manifest{
-		CreatedBy: Build{Version: "0.8.0", Commit: "abc"}, ClusterID: record.ID, ClusterVersion: record.Version, DataFormatVersion: 1,
+		CreatedBy: Build{Version: "0.8.0", Commit: "abc"}, ClusterID: record.ID, DataFormatVersion: 1,
 	}
 	for i := range shards {
 		m.Shards = append(m.Shards, Shard{CapturedAt: time.Date(2026, 12, 25, 18, 0, i, 5, time.UTC), AppliedIndex: uint64(100 + i), Term: 3})
@@ -163,7 +163,7 @@ func TestTheArchiveIsPlainTar(t *testing.T) {
 			t.Errorf("the parts of shard %d have another checksum than the manifest", i)
 		}
 	}
-	for _, field := range []string{`"formatVersion": 1`, `"clusterId": "7d0c"`, `"clusterVersion": 2`, `"dataFormatVersion": 1`, `"numShards": 2`, `"appliedIndex": 100`, `"term": 3`, `"version": "0.8.0"`, `"commit": "abc"`} {
+	for _, field := range []string{`"formatVersion": 1`, `"clusterId": "7d0c"`, `"dataFormatVersion": 1`, `"numShards": 2`, `"appliedIndex": 100`, `"term": 3`, `"version": "0.8.0"`, `"commit": "abc"`} {
 		if !bytes.Contains(files["manifest.json"], []byte(field)) {
 			t.Errorf("the manifest has no %s:\n%s", field, files["manifest.json"])
 		}
@@ -198,7 +198,7 @@ func TestNoChangedByteGoesUnnoticed(t *testing.T) {
 			continue
 		}
 		unread++
-		if !slices.EqualFunc(got, states, maps.Equal) || manifest.ClusterID != m.ClusterID || manifest.ClusterVersion != m.ClusterVersion {
+		if !slices.EqualFunc(got, states, maps.Equal) || manifest.ClusterID != m.ClusterID {
 			t.Fatalf("byte %d was changed, the archive holds %v and nobody noticed", i, got)
 		}
 	}
@@ -288,7 +288,6 @@ func TestAnArchiveOfAnotherKindIsRefusedWithItsReason(t *testing.T) {
 		"an unknown entry":                 {rebuild(t, archive, only("shard-1.snap.000000", func(c []byte) (string, []byte) { return "extra", c })), &damaged, `"extra"`},
 		"an entry behind the manifest":     {append(rebuild(t, archive, only("none", nil))[:len(archive)-trailerSize], archive...), &damaged, "follows the manifest"},
 		"the ID of another cluster":        {rebuild(t, archive, replaced(manifest, `"clusterId": "7d0c"`, `"clusterId": "beef"`)), &damaged, "of cluster 7d0c"},
-		"the version of another cluster":   {rebuild(t, archive, replaced(manifest, `"clusterVersion": 2`, `"clusterVersion": 1`)), &damaged, "at version 2"},
 		"a version that is far too long":   {rebuild(t, archive, replaced("codeq-backup", "1", strings.Repeat("1", 1000))), &damaged, "too large"},
 		"a header that is not one of tar":  {append(bytes.Clone(archive[:1024]), bytes.Repeat([]byte("x"), 4096)...), &damaged, "no entry of the archive follows codeq-backup"},
 		"a stream that is no state stream": {rebuild(t, archive, replaced(first, "CDQS", "XXXX")), &damaged, "the state of shard 0"},

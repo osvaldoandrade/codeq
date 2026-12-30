@@ -852,7 +852,7 @@ func (w *consoleWorld) cluster() {
 	page := w.open(operator, "cluster")
 	page.shows("This node runs without raft.enabled and has no other members.")
 	page.shows("This server")
-	page.shows("Cluster version")
+	page.shows("Data format")
 
 	member := func(id string, more string) string {
 		return fmt.Sprintf(`{"id":%q,"raftAddr":"%s:7000","httpAddr":"http://%s:8080"%s}`, id, id, id, more)

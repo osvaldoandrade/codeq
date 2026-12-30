@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -22,7 +21,7 @@ import (
 func TestACancelThroughAnyNode(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 6, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	// The first node leads every group, and a request for any task goes there
 	// before it is looked at. The two others share the groups.
 	live, _ := c.stopLeaderOfAll(c.waitLeaderOfAll(20 * time.Second))

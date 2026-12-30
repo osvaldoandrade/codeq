@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 const askedNode = "node-2"
 
 // ask serves one answer on GET /version and returns what the client makes of it.
-func ask(t *testing.T, status int, body string) (clusterversion.Report, error) {
+func ask(t *testing.T, status int, body string) (clusterid.Report, error) {
 	t.Helper()
 	client, _ := answering(t, status, body)
 	return client.Report(context.Background(), askedNode)
@@ -44,11 +44,11 @@ func at(addrs map[string]string) func(string) string {
 }
 
 func TestReportReadsTheAnswerOfThePeer(t *testing.T) {
-	got, err := ask(t, http.StatusOK, `{"version":"0.7.0","minClusterVersion":1,"maxClusterVersion":4,"clusterVersion":3,"pinnedClusterVersion":3,"clusterId":"c-1","nodeId":"node-2"}`)
+	got, err := ask(t, http.StatusOK, `{"version":"1.0.0","dataFormatVersion":3,"formed":true,"clusterId":"c-1","nodeId":"node-2"}`)
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
-	if got.Min != 1 || got.Max != 4 || got.Current != 3 || got.Pin == nil || *got.Pin != 3 || got.ClusterID != "c-1" || got.NodeID != askedNode {
+	if got.DataFormat != 3 || !got.Formed || got.ClusterID != "c-1" || got.NodeID != askedNode {
 		t.Fatalf("report = %+v", got)
 	}
 }
@@ -69,7 +69,7 @@ func TestAnAnswerThatSaysNothingIsAnError(t *testing.T) {
 // The address of a node may be that of a load balancer. Its answers come from
 // any node, so they must not count for the one that was asked.
 func TestTheAnswerOfAnotherNodeDoesNotCount(t *testing.T) {
-	_, err := ask(t, http.StatusOK, `{"maxClusterVersion":4,"nodeId":"node-1"}`)
+	_, err := ask(t, http.StatusOK, `{"dataFormatVersion":3,"nodeId":"node-1"}`)
 	var wrong *WrongNodeError
 	if !errors.As(err, &wrong) || wrong.Asked != askedNode || wrong.Answered != "node-1" || !strings.Contains(err.Error(), "was answered by node-1") {
 		t.Fatalf("error = %v, want a WrongNodeError", err)
@@ -80,11 +80,11 @@ func TestTheAnswerOfAnotherNodeDoesNotCount(t *testing.T) {
 // whether it is the one that was meant.
 func TestAtAsksWhoeverAnswers(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"minClusterVersion":2,"maxClusterVersion":3,"nodeId":"node-9"}`))
+		_, _ = w.Write([]byte(`{"dataFormatVersion":3,"nodeId":"node-9"}`))
 	}))
 	defer srv.Close()
 	c := New(func(string) string { t.Error("asked for the address of a node"); return "" }, nil)
-	if got, err := c.At(context.Background(), srv.URL); err != nil || got.NodeID != "node-9" || got.Max != 3 {
+	if got, err := c.At(context.Background(), srv.URL); err != nil || got.NodeID != "node-9" || got.DataFormat != 3 {
 		t.Fatalf("At = %+v, %v", got, err)
 	}
 }

@@ -3,9 +3,9 @@ package membership
 import "context"
 
 // Turn lets one thing run at a time on this node: a change of the members, or a
-// round of the cluster version, which must not rise between the check of a new
-// member and its first vote. The other nodes need none of it, because both are
-// the business of the node that leads the first group.
+// round of asking them for the cluster record, which must not come between the
+// check of a new member and its first vote. The other nodes need none of it,
+// because both are the business of the node that leads the first group.
 type Turn struct {
 	taken chan struct{}
 }

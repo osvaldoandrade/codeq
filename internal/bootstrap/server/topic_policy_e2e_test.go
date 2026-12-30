@@ -82,7 +82,6 @@ func TestRaftTopicPolicyIsCurrentOnEveryNode(t *testing.T) {
 			_ = node.shutdown()
 		}
 	})
-	raiseVersion(t, nodes) // topics need it
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	onLeader := policyNode{t: t, url: leader.server.URL}
 	onLeader.topic(http.StatusCreated, time.Hour)

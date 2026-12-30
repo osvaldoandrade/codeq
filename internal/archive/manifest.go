@@ -3,8 +3,6 @@ package archive
 import (
 	"fmt"
 	"time"
-
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 )
 
 // FormatVersion is the version of the archive that this build writes, and the
@@ -29,13 +27,12 @@ type Manifest struct {
 	FormatVersion int `json:"formatVersion"`
 	// CreatedBy is the build of the node that wrote the archive.
 	CreatedBy Build `json:"createdBy"`
-	// ClusterID and ClusterVersion are what the cluster record says, which the
-	// stream of the first shard begins with. The cluster that starts from the
-	// archive gets an ID of its own and keeps the version.
-	ClusterID      string                 `json:"clusterId"`
-	ClusterVersion clusterversion.Version `json:"clusterVersion"`
-	// DataFormatVersion is the format of the data directory the state is from
-	// (datadir.FormatVersion).
+	// ClusterID is what the cluster record says, which the stream of the first
+	// shard begins with. The cluster that starts from the archive gets an ID of
+	// its own.
+	ClusterID string `json:"clusterId"`
+	// DataFormatVersion is the format of the data in the state
+	// (datadir.FormatVersion). A build restores an archive with its own.
 	DataFormatVersion int `json:"dataFormatVersion"`
 	// NumShards is how many shards the cluster has. A task is stored in the
 	// shard its ID leads to, so a restore cannot change it.

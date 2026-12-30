@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 // A node is asked who it is before it is added, in two steps. GET /version
@@ -23,16 +23,17 @@ func (m Member) CheckSetting(on, set string) error {
 }
 
 // CheckVersion decides from what a node says on GET /version whether it can
-// join the cluster under the ID of the member.
-func (m Member) CheckVersion(cluster clusterversion.State, r clusterversion.Report) error {
+// join the cluster under the ID of the member. format is the data format that
+// the builds of the cluster read and write.
+func (m Member) CheckVersion(cluster clusterid.State, format int, r clusterid.Report) error {
 	var reason error
-	switch build := (clusterversion.Range{Min: r.Min, Max: r.Max}); {
+	switch {
 	case r.NodeID != m.ID:
 		reason = &OtherNodeError{Addr: m.HTTPAddr, Answers: r.NodeID}
 	case r.ClusterID != "" && r.ClusterID != cluster.ID:
 		reason = &OtherClusterError{Theirs: r.ClusterID, Ours: cluster.ID}
-	case build.Check(cluster.Version) != nil:
-		reason = &BuildError{Cluster: cluster.Version, Build: build}
+	case r.DataFormat != format:
+		reason = &FormatError{Theirs: r.DataFormat, Ours: format}
 	default:
 		return nil
 	}
@@ -203,13 +204,13 @@ func (g Group) ids() []string {
 type OtherNodeError struct {
 	Addr string
 	// Answers is the ID of the node that answers there, or empty when it runs
-	// without Raft or a release that does not tell.
+	// without Raft.
 	Answers string
 }
 
 func (e *OtherNodeError) Error() string {
 	if e.Answers == "" {
-		return e.Addr + " answers without a node ID: it runs without raft.enabled, or an older release"
+		return e.Addr + " answers without a node ID: it runs without raft.enabled"
 	}
 	return fmt.Sprintf("%s is the node %s", e.Addr, e.Answers)
 }
@@ -223,16 +224,15 @@ func (e *OtherClusterError) Error() string {
 	return fmt.Sprintf("its data directory belongs to cluster %s and this is cluster %s; start it with an empty directory", e.Theirs, e.Ours)
 }
 
-// BuildError reports a node whose release cannot run at the version of the
-// cluster.
-type BuildError struct {
-	Cluster clusterversion.Version
-	Build   clusterversion.Range
+// FormatError reports a node whose build reads and writes another data format.
+// The nodes of a cluster have the same.
+type FormatError struct {
+	Theirs, Ours int
 }
 
-func (e *BuildError) Error() string {
-	return fmt.Sprintf("its release runs in clusters of version %d to %d and this one is at %d; install the release of the cluster",
-		e.Build.Min, e.Build.Max, e.Cluster)
+func (e *FormatError) Error() string {
+	return fmt.Sprintf("its build reads and writes data format %d and this one %d; the nodes of a cluster run builds with the same data format",
+		e.Theirs, e.Ours)
 }
 
 // LayoutError reports a node that splits its data into another number of shard

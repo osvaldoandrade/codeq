@@ -16,7 +16,7 @@ import (
 
 	hraft "github.com/hashicorp/raft"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -37,7 +37,7 @@ func emptyMemberCluster(t *testing.T, shards int) *memberCluster {
 // begin starts a node with the configuration it has for good.
 func (c *memberCluster) begin(n *versionNode) {
 	c.t.Helper()
-	c.start(n, current, c.configured(n, nil))
+	c.start(n, c.configured(n, nil))
 }
 
 // wipe empties the data directory of a node that is stopped.
@@ -202,44 +202,12 @@ func TestANodeThatFoundOutKnowsItAfterARestart(t *testing.T) {
 		return !slices.ContainsFunc(lost.groups(), func(g *raftpkg.DB) bool { return g.Progress().AppliedIndex == 0 })
 	})
 
-	c.restart(lost, current, c.configured(lost, nil))
+	c.restart(lost, c.configured(lost, nil))
 	var node membership.Node
 	if status, answer := c.operate(lost, http.MethodGet, pathCluster+"/node", nil, &node); status != http.StatusOK || !node.Joining || node.Undecided {
 		t.Fatalf("node-3 says after its restart: %d %s", status, answer)
 	}
 	c.add(one, lost)
-	c.expectMembers(lost, slices.Clone(c.nodes)...)
-}
-
-// node-3 loses its directory while an upgrade is not finished. The commands that
-// replace it need the next cluster version, so the version rises without it.
-func TestTheVersionRisesPastALostDirectory(t *testing.T) {
-	parallelCluster(t)
-	version := clusterversion.ClusterMembers.Since()
-	pin, pinned := int(version)-1, true
-	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
-		if pinned && cfg.Raft.SelfID == topicNodeThree {
-			cfg.Raft.MaxClusterVersion = &pin
-		}
-	})
-	one, two, lost := c.nodes[0], c.nodes[1], c.nodes[2]
-	lost.stop()
-	c.wipe(lost)
-	c.begin(lost)
-	c.awaitOutside(lost)
-	if status, answer := c.operate(one, http.MethodDelete, pathMembers+"/"+lost.id, nil, nil); status != http.StatusServiceUnavailable || !strings.Contains(answer, `"error":"feature_unavailable"`) {
-		t.Errorf("remove the lost node below version %d: %d %s", version, status, answer)
-	}
-
-	pinned = false
-	c.restart(lost, current, c.configured(lost, nil))
-	newest := clusterversion.Build().Max
-	wait.Until(t, 20*time.Second, "the others to reach the newest cluster version", func() bool {
-		return one.app.ClusterReport().Current == newest && two.app.ClusterReport().Current == newest
-	})
-	c.remove(one, lost.id)
-	c.add(one, lost)
-	c.waitVersion(newest)
 	c.expectMembers(lost, slices.Clone(c.nodes)...)
 }
 
@@ -270,7 +238,7 @@ func newGate(t *testing.T, to string) *gate {
 
 // node-3 answers the others and gets no answer itself. They form the cluster without
 // it, and it is a member all the same once it hears of that: nobody has to add it. The
-// version of the cluster waits for it. If it did not, node-3 would take itself for a
+// record of the cluster waits for it. If it did not, node-3 would take itself for a
 // member that has lost its directory.
 func TestAFoundingMemberCanHearOfItLate(t *testing.T) {
 	parallelCluster(t)
@@ -283,17 +251,17 @@ func TestAFoundingMemberCanHearOfItLate(t *testing.T) {
 		addrs[n.id] = gates[n.id].server.URL
 		c.begin(n)
 	}
-	c.start(three, current, c.configured(three, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = addrs }))
+	c.start(three, c.configured(three, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = addrs }))
 	c.waitWrites()
 	c.waitRounds(three)
 	c.expectUndecided(three, c.nodes[0].id, c.nodes[1].id)
-	c.requireVersion(0)
+	c.requireUnformed()
 
 	for _, g := range gates {
 		g.open.Store(true)
 	}
 	c.awaitServing()
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	c.expectMembers(three, slices.Clone(c.nodes)...)
 }
 
@@ -309,7 +277,7 @@ func TestANodeThatStillAsksCanBeAdded(t *testing.T) {
 		addrs[n.id] = gates[i].server.URL
 	}
 	four := c.newNode("node-4")
-	c.start(four, current, c.joining(four, c.freeRaftAddr(), func(cfg *config.Config) {
+	c.start(four, c.joining(four, c.freeRaftAddr(), func(cfg *config.Config) {
 		cfg.Raft.Join, cfg.Raft.PeerHTTPAddrs = nil, addrs
 	}))
 	c.expectUndecided(four, c.nodes[0].id, c.nodes[1].id, c.nodes[2].id)
@@ -328,57 +296,48 @@ func TestANodeThatStillAsksCanBeAdded(t *testing.T) {
 
 // node-4 has stored a task without Raft. It does not join a cluster that was formed
 // before, whether raft.join says so or it finds out: the state of the cluster would
-// take the place of the task. A node of this release knows that it is a cluster of its
-// own. One of a release that knows no clusters has only its task.
+// take the place of the task. It knows that it is a cluster of its own.
 func TestANodeWithTasksOfItsOwnDoesNotJoin(t *testing.T) {
 	if inOwnProcess(t) {
 		return
 	}
-	var (
-		own     *membership.OwnDataError
-		foreign *clusterversion.ForeignClusterError
-	)
+	var foreign *clusterid.ForeignClusterError
 	c := newMemberCluster(t, 2, nil)
-	for id, tc := range map[string]struct {
-		before build
-		want   any
-	}{"node-4": {current, &foreign}, "node-5": {buildOnly, &own}} {
-		n := c.newNode(id)
-		alone := c.configured(n, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} })
-		c.start(n, tc.before, alone)
-		var task struct {
-			ID string `json:"id"`
-		}
-		if status, answer := doJSON(t, t.Context(), http.MethodPost, n.server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, &task); status != http.StatusAccepted {
-			t.Fatalf("create a task on %s without Raft: %d %s", id, status, answer)
-		}
-		n.stop()
+	n := c.newNode("node-4")
+	alone := c.configured(n, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} })
+	c.start(n, alone)
+	var task struct {
+		ID string `json:"id"`
+	}
+	if status, answer := doJSON(t, t.Context(), http.MethodPost, n.server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, &task); status != http.StatusAccepted {
+		t.Fatalf("create a task on %s without Raft: %d %s", n.id, status, answer)
+	}
+	n.stop()
 
-		addr := c.freeRaftAddr()
-		if err := c.tryStart(n, current, c.joining(n, addr, nil)); !errors.As(err, tc.want) {
-			t.Fatalf("start %s with raft.join: %v, want a %T", id, err, tc.want)
-		}
-		err := c.tryStart(n, current, c.joining(n, addr, func(cfg *config.Config) {
-			cfg.Raft.Join, cfg.Raft.PeerHTTPAddrs, cfg.Raft.Bootstrap = nil, c.httpPeers, true
-		}))
-		if err == nil {
-			select {
-			case err = <-n.app.Fatal:
-			case <-time.After(wait.DefaultTimeout):
-				t.Fatalf("%s goes on, and says %v", id, n.app.CheckServing())
-			}
-			n.stop()
-		}
-		if !errors.As(err, tc.want) {
-			t.Fatalf("%s ends with %v, want a %T", id, err, tc.want)
-		}
-
-		c.start(n, tc.before, alone)
-		if status, answer := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task.ID, fwdToken, nil, nil); status != http.StatusOK {
-			t.Errorf("GET the task of %s afterwards: %d %s", id, status, answer)
+	addr := c.freeRaftAddr()
+	if err := c.tryStart(n, c.joining(n, addr, nil)); !errors.As(err, &foreign) {
+		t.Fatalf("start %s with raft.join: %v, want a %T", n.id, err, foreign)
+	}
+	err := c.tryStart(n, c.joining(n, addr, func(cfg *config.Config) {
+		cfg.Raft.Join, cfg.Raft.PeerHTTPAddrs, cfg.Raft.Bootstrap = nil, c.httpPeers, true
+	}))
+	if err == nil {
+		select {
+		case err = <-n.app.Fatal:
+		case <-time.After(wait.DefaultTimeout):
+			t.Fatalf("%s goes on, and says %v", n.id, n.app.CheckServing())
 		}
 		n.stop()
 	}
+	if !errors.As(err, &foreign) {
+		t.Fatalf("%s ends with %v, want a %T", n.id, err, foreign)
+	}
+
+	c.start(n, alone)
+	if status, answer := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task.ID, fwdToken, nil, nil); status != http.StatusOK {
+		t.Errorf("GET the task of %s afterwards: %d %s", n.id, status, answer)
+	}
+	n.stop()
 }
 
 // The nodes of a new cluster start one after the other, and one of them again before
@@ -393,7 +352,7 @@ func TestAClusterFormsOnceItsNodesAreThere(t *testing.T) {
 	c.expectUndecided(one, three.id)
 	c.expectUndecided(two, three.id)
 	expectRefusals(t, one, "still without an answer: node-3")
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 	time.Sleep(askInterval + askInterval/2) // the others ask each other a few times
 	c.expectUndecided(one, three.id)
 
@@ -401,7 +360,7 @@ func TestAClusterFormsOnceItsNodesAreThere(t *testing.T) {
 	c.begin(three)
 	c.awaitServing()
 	t.Logf("the cluster was ready %s after its last node had started", time.Since(began))
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	c.expectMembers(three, slices.Clone(c.nodes)...)
 }
 
@@ -418,7 +377,7 @@ func TestTheDirectoryOfANodeThatAsksIsMarked(t *testing.T) {
 		c.expectUndecided(one, two.id, three.id)
 		c.stopMarked(one, true)
 	}
-	c.start(one, current, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
+	c.start(one, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
 	c.stopMarked(one, false)
 	c.begin(one)
 	c.expectUndecided(one, two.id, three.id)
@@ -457,23 +416,23 @@ func TestTheNextStartFormsTheRestOfTheCluster(t *testing.T) {
 	case <-time.After(wait.DefaultTimeout):
 		t.Fatalf("node-1 goes on, and says %v", one.app.CheckServing())
 	}
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 	c.awaitServing()
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	c.expectMembers(three, slices.Clone(c.nodes)...)
 }
 
 // node-1 runs without raft.enabled at first, by mistake or because it had been a
-// server of its own. It has a cluster version then, and the others do not take it for a
-// member of a cluster that was formed before. Once its configuration is right, the
+// server of its own. It is a cluster of its own then, and the others do not take it for
+// a member of a cluster that was formed before. Once its configuration is right, the
 // three form one, which goes on with the ID that node-1 has.
 func TestAClusterFormsWithAServerThatRanWithoutRaft(t *testing.T) {
 	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
-	c.start(one, current, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
+	c.start(one, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
 	before := one.app.ClusterReport()
-	if before.Current == 0 || before.ClusterID == "" || !before.WithoutRaft() {
+	if !before.Formed || before.ClusterID == "" || !before.WithoutRaft() {
 		t.Fatalf("a server without Raft says %+v", before)
 	}
 	c.begin(two)
@@ -483,9 +442,9 @@ func TestAClusterFormsWithAServerThatRanWithoutRaft(t *testing.T) {
 	c.expectUndecided(two, one.id)
 	c.expectUndecided(three, one.id)
 
-	c.restart(one, current, c.configured(one, nil))
+	c.restart(one, c.configured(one, nil))
 	c.awaitServing()
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	c.expectMembers(three, slices.Clone(c.nodes)...)
 	if id := three.app.ClusterReport().ClusterID; id != before.ClusterID {
 		t.Errorf("the cluster has the ID %s, want the one of node-1, %s", id, before.ClusterID)

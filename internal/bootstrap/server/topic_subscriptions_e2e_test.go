@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -221,7 +220,7 @@ func TestQueueOfASubscription(t *testing.T) {
 func TestSubscriptionsThroughAFollower(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitClusterVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(wakeupTimeout)
 	path, policy := subscriptionPath(fanTopic, fanBilling), limitedPolicy(map[string]any{keyMaxAttempts: 1, keyMaxConsumers: 1})
 	call := func(node int, method, path string, body any, status int, code string) fwdResp {

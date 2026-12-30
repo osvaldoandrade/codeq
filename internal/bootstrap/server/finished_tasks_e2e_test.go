@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -317,9 +316,9 @@ func startUpgraded(t *testing.T) *versionCluster {
 	t.Helper()
 	c := newVersionCluster(t)
 	for _, i := range []int{1, 2, 0} { // the bootstrap node last: its peers listen already
-		c.start(c.nodes[i], current, nil)
+		c.start(c.nodes[i], nil)
 	}
-	c.waitVersion(clusterversion.Build().Max)
+	c.waitFormed()
 	return c
 }
 

@@ -89,7 +89,7 @@ func TestARefusedMemberLeavesNothingBehind(t *testing.T) {
 		{"an invalid address", func(_ *model, member *core.Member) { member.HTTPAddr = "n4:8080" }, new(*core.InvalidMemberError), domain.ErrInvalidRequest},
 		{"nobody there", func(m *model, _ *core.Member) { m.nodes["n4"].down = true }, new(*core.UnreachableError), domain.ErrMemberNotReady},
 		{"another node", func(_ *model, member *core.Member) { member.HTTPAddr = httpAddr("n3") }, new(*core.OtherNodeError), domain.ErrMemberRefused},
-		{"an old build", func(m *model, _ *core.Member) { m.nodes["n4"].report.Max = 2 }, new(*core.BuildError), domain.ErrMemberRefused},
+		{"a build with another data format", func(m *model, _ *core.Member) { m.nodes["n4"].report.DataFormat = 2 }, new(*core.FormatError), domain.ErrMemberRefused},
 		{"a node of another cluster", func(m *model, _ *core.Member) { m.nodes["n4"].cluster = theirCluster }, new(*core.OtherClusterError), domain.ErrMemberRefused},
 		{"a node that was not started to join", func(m *model, _ *core.Member) { m.nodes["n4"].joining = false }, new(*core.NotWaitingError), domain.ErrMemberRefused},
 		{"the Raft address of a member", func(m *model, member *core.Member) {
@@ -100,7 +100,7 @@ func TestARefusedMemberLeavesNothingBehind(t *testing.T) {
 			m.nodes["n1"].losses, m.nodes["n4"].joining, m.nodes["n4"].cluster = []string{"n4"}, false, ourCluster
 			m.nodes["n4"].members[1] = slices.Clone(m.groups[1].servers)
 		}, new(*core.PastError), domain.ErrMemberRefused},
-		{"an upgrade that is not over", func(m *model, _ *core.Member) { m.available = domain.ErrFeatureUnavailable }, nil, domain.ErrFeatureUnavailable},
+		{"a cluster without its record", func(m *model, _ *core.Member) { m.unformed = true }, nil, domain.ErrFeatureUnavailable},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			m := newModel(t, 3, "n1", "n2", "n1")
@@ -462,13 +462,13 @@ func TestAnOperationWaitsForALeader(t *testing.T) {
 	})
 }
 
-// While the cluster is being upgraded, a node that leads says so itself, and one
-// that does not has asked before it sends anybody to the leader.
-func TestNothingWorksBeforeEveryNodeKnowsTheRecords(t *testing.T) {
+// While the cluster has no ID, a node that leads says so itself, and one that
+// does not has asked before it sends anybody to the leader.
+func TestNothingWorksBeforeTheClusterHasItsID(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := newModel(t, 3, "n1", "n2")
-		m.available = domain.ErrFeatureUnavailable
+		m.unformed = true
 		s := m.on("n1")
 		_, removed := s.Remove(t.Context(), "n3", "ops", false)
 		_, transferred := s.Transfer(t.Context(), "n3", "ops")
@@ -481,7 +481,7 @@ func TestNothingWorksBeforeEveryNodeKnowsTheRecords(t *testing.T) {
 		if got := m.leaders(); !slices.Equal(got, []string{"n1", "n2"}) {
 			t.Errorf("the leaders are %q", got)
 		}
-		m.expect("before the upgrade", "n1", "n2", "n3")
+		m.expect("before the cluster has its ID", "n1", "n2", "n3")
 	})
 }
 
@@ -647,8 +647,7 @@ func TestAStepIsCheckedBeforeItIsTaken(t *testing.T) {
 	})
 }
 
-// The nodes of two releases talk to each other while a cluster is upgraded. What
-// one of them leaves out the other one may need, so it refuses the message and does
+// A node refuses a message of another node that lacks a field it needs, and does
 // nothing. A field that a message can do without is named here.
 func TestAMessageThatLacksAField(t *testing.T) {
 	t.Parallel()

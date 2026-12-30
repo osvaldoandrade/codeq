@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 )
 
 // History is what a cluster has been through. Each time it goes on without members
@@ -92,8 +92,8 @@ func (h History) Recovered() History {
 type Start struct {
 	// Own is what it says about itself. Answers are what others say who were
 	// asked, by the ID or the address they were asked under.
-	Own     clusterversion.Report
-	Answers map[string]clusterversion.Report
+	Own     clusterid.Report
+	Answers map[string]clusterid.Report
 	// Told is what an operator has told this node while it ran.
 	Told Recovery
 	// Groups reads what is left of its groups.
@@ -166,7 +166,7 @@ func (h History) check(s Start, lost []string) error {
 //
 // When they do not count on it, the cluster has gone on without this node, and the
 // error says so. It was given up for lost, or it had been removed or had no vote.
-func Missed(own clusterversion.Report, answers map[string]clusterversion.Report) (losses []string, err error) {
+func Missed(own clusterid.Report, answers map[string]clusterid.Report) (losses []string, err error) {
 	for _, other := range sorted(answers) {
 		if other.ClusterID != own.ClusterID {
 			continue
@@ -186,7 +186,7 @@ func Missed(own clusterversion.Report, answers map[string]clusterversion.Report)
 // Unseen returns the members that stayed with this node and do not say so
 // themselves, with the same losses and the same members. One that does not answer
 // is among them.
-func Unseen(own clusterversion.Report, answers map[string]clusterversion.Report) []string {
+func Unseen(own clusterid.Report, answers map[string]clusterid.Report) []string {
 	return slices.DeleteFunc(slices.Clone(own.Stayed), func(id string) bool {
 		if id == own.NodeID {
 			return true
@@ -201,8 +201,8 @@ func Unseen(own clusterversion.Report, answers map[string]clusterversion.Report)
 }
 
 // sorted returns the answers in the order of whom was asked.
-func sorted(answers map[string]clusterversion.Report) []clusterversion.Report {
-	reports := make([]clusterversion.Report, 0, len(answers))
+func sorted(answers map[string]clusterid.Report) []clusterid.Report {
+	reports := make([]clusterid.Report, 0, len(answers))
 	for _, asked := range slices.Sorted(maps.Keys(answers)) {
 		reports = append(reports, answers[asked])
 	}

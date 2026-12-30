@@ -97,7 +97,7 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 		change, err = client.AddMember(ctx, adminclient.Member{ID: four.id, RaftAddr: address, HTTPAddr: four.server.URL})
 	}()
 	time.Sleep(2 * time.Second)
-	c.start(four, current, c.joining(four, address, nil))
+	c.start(four, c.joining(four, address, nil))
 	<-added
 	expect("a new node", change, err, four.id)
 	members("", one, two, three, four)

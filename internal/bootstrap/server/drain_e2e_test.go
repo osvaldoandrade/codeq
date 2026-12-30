@@ -30,7 +30,7 @@ func (c *versionCluster) drain(n *versionNode) {
 // comeBack starts a node that was drained, at the address that it had.
 func (c *versionCluster) comeBack(n *versionNode, change func(*config.Config)) {
 	c.t.Helper()
-	c.start(n, current, change)
+	c.start(n, change)
 	lis, err := net.Listen("tcp", n.server.Listener.Addr().String())
 	if err != nil {
 		c.t.Fatal(err)
@@ -85,7 +85,7 @@ func startSharded(t *testing.T, shards int, changes ...func(*config.Config)) (c 
 		}
 	}
 	for _, i := range []int{1, 2, 0} {
-		c.start(c.nodes[i], current, sharded)
+		c.start(c.nodes[i], sharded)
 	}
 	c.gather(shards)
 	return c, sharded

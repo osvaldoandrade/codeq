@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -41,8 +41,8 @@ func TestNodesAskEachOther(t *testing.T) {
 	addr := serve(t, service)
 	nodes := Nodes{
 		Call: leaderforward.New(leaderforward.Config{}).Call,
-		Report: func(_ context.Context, addr string) (clusterversion.Report, error) {
-			return clusterversion.Report{NodeID: "at " + addr}, nil
+		Report: func(_ context.Context, addr string) (clusterid.Report, error) {
+			return clusterid.Report{NodeID: "at " + addr}, nil
 		},
 	}
 	ctx := t.Context()
@@ -77,21 +77,6 @@ func TestNodesAskEachOther(t *testing.T) {
 	}
 }
 
-// The operator is told that two releases do not understand each other, and not
-// that something is wrong with the request, which was in order.
-func TestAnotherReleaseDoesNotUnderstand(t *testing.T) {
-	t.Parallel()
-	for _, refusal := range []error{domain.ErrInvalidRequest.Withf("unknown field \"witness\""), domain.ErrNotFound} {
-		addr := serve(t, &fakeService{err: refusal})
-		_, err := Nodes{Call: leaderforward.New(leaderforward.Config{}).Call}.View(t.Context(), addr)
-		var other *OtherReleaseError
-		if !errors.As(err, &other) || other.Addr != addr || domain.CodeOf(err) != domain.ErrFeatureUnavailable.Code ||
-			!strings.Contains(err.Error(), refusal.Error()) || !strings.Contains(err.Error(), "finish the upgrade") {
-			t.Errorf("%v: %v", refusal, err)
-		}
-	}
-}
-
 // Every question ends some time, also when the operation it belongs to has all
 // the time in the world.
 func TestEveryQuestionEnds(t *testing.T) {
@@ -105,9 +90,9 @@ func TestEveryQuestionEnds(t *testing.T) {
 	}
 	nodes := Nodes{
 		Call: func(ctx context.Context, _, _, _ string, _, _ any) error { limited(ctx); return nil },
-		Report: func(ctx context.Context, _ string) (clusterversion.Report, error) {
+		Report: func(ctx context.Context, _ string) (clusterid.Report, error) {
 			limited(ctx)
-			return clusterversion.Report{}, nil
+			return clusterid.Report{}, nil
 		},
 	}
 	for name, tc := range map[string]struct {

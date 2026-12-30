@@ -19,9 +19,9 @@ var (
 
 // joinModules makes one script of the module entry and everything it imports.
 //
-// A page then never runs the parts of two versions. With a file for each module
-// it could: while a cluster is upgraded, the old and the new servers answer
-// behind one load balancer, each with the files it has.
+// A page then never runs the parts of two builds. With a file for each module
+// it could: while the nodes of a cluster are replaced by another build, the old
+// and the new servers answer behind one load balancer, each with the files it has.
 //
 // Every module becomes a function that runs once and returns what the module
 // exports, behind the functions of the modules it imports. Its other names stay

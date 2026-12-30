@@ -9,7 +9,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
@@ -29,12 +29,11 @@ func (rt *pebbleRuntime) newMembersService(forward *leaderforward.Forwarder) *me
 		Address:    rt.directory.Of,
 		Configured: rt.directory.Configured,
 		AddressIn:  rt.raftAddrIn,
-		Cluster: func() clusterversion.State {
-			return clusterversion.State{ID: rt.member.membership.ID(), Version: rt.gate.Version()}
-		},
-		Feature: func() error { return rt.gate.Require(clusterversion.ClusterMembers) },
-		Turn:    rt.turn,
-		Logger:  rt.logger,
+		Cluster:    func() clusterid.State { return clusterid.State{ID: rt.member.membership.ID()} },
+		DataFormat: datadir.FormatVersion,
+		Formed:     rt.member.membership.Formed,
+		Turn:       rt.turn,
+		Logger:     rt.logger,
 	})
 }
 

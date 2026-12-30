@@ -6,20 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
-
-// waitPauses waits until every node knows that all members can hold a pause.
-func (c *fwdCluster) waitPauses() {
-	c.t.Helper()
-	wait.Until(c.t, 20*time.Second, "every node to reach the cluster version of a pause", func() bool {
-		return !slices.ContainsFunc(c.nodes, func(n *fwdNode) bool {
-			return n.app.ClusterReport().Current < clusterversion.QueueState.Since()
-		})
-	})
-}
 
 // control pauses or resumes the queue of fwdCommand through a node.
 func (c *fwdCluster) control(node int, action string) fwdResp {
@@ -44,7 +33,7 @@ func (c *fwdCluster) waitPaused(node int, pause map[string]any) {
 // goes on with it. The resume, through a follower too, wakes a claim that waits.
 func TestPauseThroughAFollowerSurvivesALeaderChange(t *testing.T) {
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
-	c.waitPauses()
+	c.waitFormed()
 	leader := c.waitLeaderOfAll(10 * time.Second)
 	id := c.create(leader, fwdToken, fwdCommand)
 
@@ -94,7 +83,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 		}
 	}
 	t.Cleanup(release)
-	c.waitPauses()
+	c.waitFormed()
 	old := c.waitLeaderOfAll(10 * time.Second)
 	id := c.create(old, fwdToken, fwdCommand)
 	for _, f := range c.others(old) {
@@ -143,7 +132,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 4, httpPeers: true, base: staticForwardConfig})
-	c.waitPauses()
+	c.waitFormed()
 	first := c.waitLeaderOfAll(15 * time.Second)
 	waiting := map[string]bool{}
 	for range 16 {

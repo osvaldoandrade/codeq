@@ -13,14 +13,14 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
 	ourCluster   = "ours"
-	ourVersion   = clusterversion.Version(3)
+	ourFormat    = 3
 	theirCluster = "theirs"
 )
 
@@ -48,8 +48,8 @@ type model struct {
 	records map[string]core.Member
 	// settings are the HTTP addresses in the settings of every node.
 	settings map[string]string
-	// available is what the cluster version says about member records.
-	available error
+	// unformed says that the cluster has no record yet.
+	unformed bool
 	// trail has the audit records in the order they were written, and unwritten
 	// those of nodes that led no group at the end of their action.
 	trail, unwritten []string
@@ -66,7 +66,7 @@ type modelGroup struct {
 
 type modelNode struct {
 	id, raftAddr, httpAddr string
-	report                 clusterversion.Report
+	report                 clusterid.Report
 	cluster                string
 	// losses are the members that the cluster has gone on without, as far as the
 	// data of the node tells.
@@ -122,7 +122,7 @@ func newModel(t *testing.T, voters int, leaders ...string) *model {
 func (m *model) start(id string, groups int) *modelNode {
 	n := &modelNode{
 		id: id, raftAddr: "host-" + id + ":7000", httpAddr: httpAddr(id), turn: NewTurn(),
-		report: clusterversion.Report{NodeID: id, Min: 2, Max: 3},
+		report: clusterid.Report{NodeID: id, DataFormat: ourFormat},
 		holds:  make([]uint64, groups), members: make([][]core.Server, groups),
 	}
 	m.nodes[id] = n
@@ -461,13 +461,14 @@ func (c *caller) service() *Service {
 		Address:    c.m.address,
 		Configured: c.m.configured,
 		AddressIn:  func(addr string, _ int) (string, error) { return addr, nil },
-		Cluster: func() clusterversion.State {
+		Cluster: func() clusterid.State {
 			c.m.mu.Lock()
 			defer c.m.mu.Unlock()
-			return clusterversion.State{ID: c.m.nodes[c.node].cluster, Version: ourVersion}
+			return clusterid.State{ID: c.m.nodes[c.node].cluster}
 		},
-		Feature: func() error { return c.m.available },
-		Logger:  slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
+		DataFormat: ourFormat,
+		Formed:     func() bool { return !c.m.unformed },
+		Logger:     slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
 	})
 }
 
@@ -686,7 +687,7 @@ func (n modelNodes) ask(what, addr string, run func(target *Service) error) erro
 	})
 }
 
-func (n modelNodes) Version(_ context.Context, addr string) (report clusterversion.Report, err error) {
+func (n modelNodes) Version(_ context.Context, addr string) (report clusterid.Report, err error) {
 	err = n.ask("version", addr, func(target *Service) error {
 		n.m.mu.Lock()
 		defer n.m.mu.Unlock()

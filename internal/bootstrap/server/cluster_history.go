@@ -9,7 +9,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -45,7 +45,7 @@ type clusterHistory struct {
 // them is open yet: a group that runs takes other members from its leader only.
 //
 // A node that is being added gets the history with its welcome.
-func (rt *pebbleRuntime) openHistory(groups []raftpkg.Config, peers map[string]clusterversion.Report) error {
+func (rt *pebbleRuntime) openHistory(groups []raftpkg.Config, peers map[string]clusterid.Report) error {
 	h, err := datadir.History(rt.dbs[0].Raw())
 	if err == nil {
 		h, err = rt.begin(h)
@@ -92,7 +92,7 @@ func (rt *pebbleRuntime) begin(h membership.History) (membership.History, error)
 // goOn returns the history that this node goes on with. When that is a new one, its
 // groups go on without the lost members. Once the node has begun with that there is
 // no way back, because some of them can have other members already.
-func (rt *pebbleRuntime) goOn(h membership.History, groups []raftpkg.Config, peers map[string]clusterversion.Report) (membership.History, error) {
+func (rt *pebbleRuntime) goOn(h membership.History, groups []raftpkg.Config, peers map[string]clusterid.Report) (membership.History, error) {
 	if h.Phase == membership.Recovering {
 		return rt.recoverGroups(h, groups)
 	}
@@ -186,7 +186,7 @@ func (f *historyFollower) look() bool {
 
 // await takes part in the groups again once every member that stayed has been seen
 // to go on.
-func (f *historyFollower) await(h membership.History, unseen []string, others map[string]clusterversion.Report) {
+func (f *historyFollower) await(h membership.History, unseen []string, others map[string]clusterid.Report) {
 	rt := f.rt
 	rt.member.setAwaited(unseen)
 	if len(unseen) > 0 {
@@ -211,7 +211,7 @@ func (f *historyFollower) await(h membership.History, unseen []string, others ma
 
 // sayAwaited writes whom this node waits for, and what those say who answer, each
 // time that changes.
-func (f *historyFollower) sayAwaited(h membership.History, unseen []string, others map[string]clusterversion.Report) {
+func (f *historyFollower) sayAwaited(h membership.History, unseen []string, others map[string]clusterid.Report) {
 	says := map[string]string{}
 	for _, other := range others {
 		if slices.Contains(unseen, other.NodeID) {

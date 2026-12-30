@@ -24,7 +24,7 @@ type Backup struct {
 
 // errNoRecord refuses the backup of a cluster that has no ID yet, which the
 // archive has to name.
-var errNoRecord = domain.ErrFeatureUnavailable.Withf("the cluster has no ID yet; it gets one as soon as every node of it runs a release that knows cluster versions, see GET /version")
+var errNoRecord = domain.ErrFeatureUnavailable.Withf("the cluster has no ID yet; it gets one as soon as its leader has heard from every member, see GET /version")
 
 // capture takes the view of every shard, the first shard first.
 func (b *Backup) capture(ctx context.Context) error {
@@ -52,7 +52,7 @@ func (b *Backup) capture(ctx context.Context) error {
 	if record.ID == "" {
 		return errNoRecord
 	}
-	b.manifest.ClusterID, b.manifest.ClusterVersion = record.ID, record.Version
+	b.manifest.ClusterID = record.ID
 	return nil
 }
 

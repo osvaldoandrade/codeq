@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/restore"
@@ -53,7 +53,7 @@ func newRestoredCluster(t *testing.T, shards int, backup string, every func(*con
 	}
 	first := c.nodes[0]
 	done := restoreInto(t, first, backup)
-	c.start(first, current, c.configured(first, nil))
+	c.start(first, c.configured(first, nil))
 	first.waitLead(t)
 	return c, done
 }
@@ -158,7 +158,7 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 			}
 
 			for _, n := range []*versionNode{second, third} {
-				c.start(n, current, c.joining(n, c.raftPeers[n.id], nil))
+				c.start(n, c.joining(n, c.raftPeers[n.id], nil))
 				c.add(first, n)
 			}
 			c.expectMembers(second, c.nodes...)
@@ -174,7 +174,7 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 					t.Fatalf("snapshot of group %d: %v", i, err)
 				}
 			}
-			c.start(third, current, c.joining(third, c.raftPeers[third.id], nil))
+			c.start(third, c.joining(third, c.raftPeers[third.id], nil))
 			stop := c.watchPositions(third, second)
 			c.expectSamePosition(first, start)
 			if answers := stop(); answers == 0 {
@@ -254,22 +254,22 @@ func TestNodesOfTheOldClusterComeBack(t *testing.T) {
 	done := restoreInto(t, first, backup)
 	foreign := func(n *versionNode, own, other string) {
 		t.Helper()
-		var refused *clusterversion.ForeignClusterError
-		if err := c.tryStart(n, current, c.configured(n, nil)); !errors.As(err, &refused) || refused.Own != own || refused.Other != other {
+		var refused *clusterid.ForeignClusterError
+		if err := c.tryStart(n, c.configured(n, nil)); !errors.As(err, &refused) || refused.Own != own || refused.Other != other {
 			t.Fatalf("%s starts next to the other cluster: %v", n.id, err)
 		}
 	}
 	foreign(first, done.ClusterID, oldID)
 	second.stop()
 	third.stop()
-	c.start(first, current, c.configured(first, nil))
+	c.start(first, c.configured(first, nil))
 	first.waitLead(t)
 	foreign(second, oldID, done.ClusterID)
 	foreign(third, oldID, done.ClusterID)
 
 	answers := first.handler.Swap(http.HandlerFunc(nil))
-	c.start(second, current, c.configured(second, nil))
-	c.start(third, current, c.configured(third, nil))
+	c.start(second, c.configured(second, nil))
+	c.start(third, c.configured(third, nil))
 	first.handler.Store(answers)
 	for group := range shards {
 		c.leaderOf(group, second, third)

@@ -106,7 +106,7 @@ func describeBackup(out io.Writer, name string, m archive.Manifest) error {
 	_, _ = fmt.Fprintf(table, "backup\t%s\n", name)
 	_, _ = fmt.Fprintf(table, "taken\t%s\n", m.CapturedAt().Format(time.RFC3339))
 	_, _ = fmt.Fprintf(table, "cluster\t%s\n", m.ClusterID)
-	_, _ = fmt.Fprintf(table, "cluster version\t%d\n", m.ClusterVersion)
+	_, _ = fmt.Fprintf(table, "data format\t%d\n", m.DataFormatVersion)
 	_, _ = fmt.Fprintf(table, "written by\tcodeq %s\n", m.CreatedBy)
 	_, _ = fmt.Fprintf(table, "shards\t%d\n", m.NumShards)
 	_, _ = fmt.Fprintf(table, "state\t%s\n", byteSize(m.Bytes()))

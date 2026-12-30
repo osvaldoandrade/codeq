@@ -2,16 +2,14 @@ package cluster
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Where the server has the routes that a node asks another one on.
@@ -37,13 +35,13 @@ type Nodes struct {
 	// Call sends a request to the node at an address: leaderforward.Call.
 	Call func(ctx context.Context, method, addr, path string, in, out any) error
 	// Report asks the node at an address for its version.
-	Report func(ctx context.Context, addr string) (clusterversion.Report, error)
+	Report func(ctx context.Context, addr string) (clusterid.Report, error)
 }
 
 var _ membersapp.Nodes = Nodes{}
 
 // Version asks a node who it is.
-func (n Nodes) Version(ctx context.Context, addr string) (clusterversion.Report, error) {
+func (n Nodes) Version(ctx context.Context, addr string) (clusterid.Report, error) {
 	ctx, cancel := context.WithTimeout(ctx, questionTimeout)
 	defer cancel()
 	return n.Report(ctx, addr)
@@ -84,30 +82,5 @@ func (n Nodes) Transferred(ctx context.Context, addr string, t membership.Transf
 func (n Nodes) call(ctx context.Context, timeout time.Duration, method, addr, path string, in, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	err := n.Call(ctx, method, addr, path, in, out)
-	switch domain.CodeOf(err) {
-	case domain.ErrInvalidRequest.Code, domain.ErrNotFound.Code:
-		// This node has written the request, and has checked what an operator put
-		// into it, so nobody but the other release finds a fault with it.
-		return &OtherReleaseError{Addr: addr, Cause: err}
-	default:
-		return err
-	}
-}
-
-// OtherReleaseError reports a node that does not understand what this one asks of
-// it.
-type OtherReleaseError struct {
-	Addr  string
-	Cause error
-}
-
-func (e *OtherReleaseError) Error() string {
-	return fmt.Sprintf("%s runs another release, which does not understand this one (%v): finish the upgrade and repeat the request", e.Addr, e.Cause)
-}
-
-// Unwrap gives the error the code domain.ErrFeatureUnavailable: to wait does not
-// help.
-func (e *OtherReleaseError) Unwrap() error {
-	return domain.ErrFeatureUnavailable.Withf("%s", e.Error())
+	return n.Call(ctx, method, addr, path, in, out)
 }

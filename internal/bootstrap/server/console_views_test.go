@@ -287,7 +287,7 @@ var standIns = map[string]map[string]string{
 }
 
 const buildOfThree = `{"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-20T12:00:00Z","goVersion":"go1.26.12",` +
-	`"minClusterVersion":0,"maxClusterVersion":4,"clusterVersion":4,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","nodeId":"codeq-1"}`
+	`"dataFormatVersion":3,"formed":true,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","nodeId":"codeq-1"}`
 
 // membersOfThree is what the leader of a cluster of three nodes says about four
 // shards, with one node that is down or not.

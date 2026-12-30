@@ -16,7 +16,7 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterid"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/peerreport"
@@ -88,7 +88,7 @@ type Application struct {
 	Metrics *prometheus.Registry
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
-	ClusterReport func() clusterversion.Report
+	ClusterReport func() clusterid.Report
 	// CheckMember returns why this node is no full member of its cluster: it has
 	// not been added, or was removed. CheckServing returns why it must not answer
 	// requests about tasks, which is that, or that it waits for other members to go

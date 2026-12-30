@@ -15,7 +15,6 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -56,7 +55,7 @@ func newStoppable(t *testing.T, shards int) *pebbleRuntime {
 func newRoutable(t *testing.T) *pebbleRuntime {
 	t.Helper()
 	rt := newStoppable(t, 1)
-	rt.cfg, rt.loc, rt.gate = newTopicPebbleConfig(t, ""), time.UTC, clusterversion.NewGate(clusterversion.ScheduleCatalog)
+	rt.cfg, rt.loc = newTopicPebbleConfig(t, ""), time.UTC
 	if err := rt.routeRepositories(); err != nil {
 		t.Fatal(err)
 	}
