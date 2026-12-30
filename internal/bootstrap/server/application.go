@@ -57,9 +57,6 @@ type Application struct {
 	ProducerValidator auth.Validator
 	WorkerValidator   auth.Validator
 	RateLimits        *ratelimit.API
-	// WorkerNames reports whether the header X-Worker-Id counts. Without it no
-	// request can name its worker.
-	WorkerNames func() bool
 	// TopicSubscriptions are the receivers of a topic (ADR 0025).
 	TopicSubscriptions *topicsapp.Subscriptions
 	// Messages publishes to the topics (ADR 0025).

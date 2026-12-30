@@ -2828,10 +2828,6 @@ components:
         It is the `worker_id` of the worker stream, a label inside the tenant of the
         token. A token that is bound to one topic works for its subject only, and
         the server ignores the name.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        3. Below it the server ignores every name.
       schema: {type: string, maxLength: 255, pattern: '^[!-~]([ -~]*[!-~])?$'}
       example: renderer-7f9c4d5b6-x2x9k
     Traceparent:

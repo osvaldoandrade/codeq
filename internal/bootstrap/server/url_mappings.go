@@ -36,7 +36,7 @@ func SetupMappings(app *Application) {
 	unattached := app.Engine.Group("/v1/codeq")
 	v1 := unattached.Group("", requireMember(app.CheckServing))
 	producer := v1.Group("", middleware.AuthMiddleware(app.ProducerValidator, app.Config))
-	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator), middleware.NameWorker(app.WorkerNames))
+	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator), middleware.NameWorker())
 	anyToken := middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config)
 	anyAuth := v1.Group("", anyToken)
 	// The body limit runs after authentication, the binding route allow-list

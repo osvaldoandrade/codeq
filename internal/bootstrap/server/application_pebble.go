@@ -881,7 +881,6 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 
 		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.subscriptionsAvailable, rt.logger, time.Now),
 
-		WorkerNames:   func() bool { return rt.gate.Enabled(clusterversion.WorkerNames) },
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
 		CheckServing:  rt.checkServing,

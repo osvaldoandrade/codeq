@@ -161,24 +161,6 @@ func TestAWorkerHasOneNameOverHTTPAndOnAStream(t *testing.T) {
 	s.expect(s.callWith(http.MethodPost, result.path, token, result.body, middleware.HeaderWorkerID, name), http.StatusOK, "", "result of the worker on the stream")
 }
 
-// TestNoNameBelowItsClusterVersion: while a member of the cluster may not know the
-// header, it changes nothing, so a lease does not depend on the way of a request.
-func TestNoNameBelowItsClusterVersion(t *testing.T) {
-	const command, subject = "named-too-early", "subject-of-the-token"
-	s := newBindingSuiteWith(t, pinAt(int(clusterversion.WorkerNames.Since())-1))
-	token := s.workerToken(isoTenantA, subject)
-	s.createTask(s.producerToken(isoTenantA), command)
-	claimed := s.callWith(http.MethodPost, pathClaim, token, map[string]any{keyCommands: []string{command}}, middleware.HeaderWorkerID, "renderer-1")
-	s.expect(claimed, http.StatusOK, "", "claim")
-	if claimed.body[keyWorkerID] != subject {
-		t.Fatalf("claimed %s, want a task for %s", claimed.raw, subject)
-	}
-	id, _ := claimed.body[keyID].(string)
-	for _, name := range []string{"renderer-2", ""} {
-		s.expect(s.callWith(http.MethodPost, pathTasks+"/"+id+"/heartbeat", token, nil, middleware.HeaderWorkerID, name), http.StatusOK, "", "heartbeat as "+name)
-	}
-}
-
 // followerOf is a Raft group whose leader is another node.
 type followerOf string
 
