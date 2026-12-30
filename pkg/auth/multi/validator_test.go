@@ -41,6 +41,31 @@ func TestMultiValidatorAcceptsAnyConfiguredProvider(t *testing.T) {
 	}
 }
 
+// TestTheClaimsOfAChildComeOutAsItReturnedThem: a nil Claims.EventTypes says
+// that the token has no such claim, and an empty list that its claim names
+// nothing. Neither becomes the other on the way through.
+func TestTheClaimsOfAChildComeOutAsItReturnedThem(t *testing.T) {
+	raw := json.RawMessage(`{"providers":[
+		{"type":"static","config":{"token":"without","scopes":["codeq:claim"]}},
+		{"type":"static","config":{"token":"empty","scopes":["codeq:claim"],"eventTypes":[]}},
+		{"type":"static","config":{"token":"null","scopes":["codeq:claim"],"eventTypes":null}},
+		{"type":"static","config":{"token":"listed","scopes":["codeq:claim"],"eventTypes":["render"]}}
+	]}`)
+	instance, err := newValidatorFromJSON(raw)
+	if err != nil {
+		t.Fatalf("newValidatorFromJSON() error = %v", err)
+	}
+	for token, want := range map[string][]string{"without": nil, "empty": {}, "null": {}, "listed": {"render"}} {
+		claims, err := instance.Validate(token)
+		if err != nil {
+			t.Fatalf("Validate(%q): %v", token, err)
+		}
+		if (claims.EventTypes == nil) != (want == nil) || len(claims.EventTypes) != len(want) {
+			t.Errorf("Validate(%q): the event types are %#v, want %#v", token, claims.EventTypes, want)
+		}
+	}
+}
+
 func TestMultiValidatorRejectsUnsafeComposition(t *testing.T) {
 	tests := []json.RawMessage{
 		json.RawMessage(`{"providers":[]}`),

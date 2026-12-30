@@ -38,7 +38,8 @@ type Grant struct {
 }
 
 // None reports whether event types grant no command: there are none, or only
-// blank ones, which grant nothing.
+// blank ones, which grant nothing. It does not tell a token without the claim
+// from one whose claim is an empty list: authclaims.HasGrant does.
 func None(eventTypes []string) bool {
 	return !slices.ContainsFunc(eventTypes, func(ev string) bool { return !isBlank(ev) })
 }
@@ -68,7 +69,14 @@ func FromEventTypes(eventTypes []string) Grant {
 	return g
 }
 
-// Wildcard reports whether the grant holds the wildcard event type.
+// Unrestricted returns the grant of a worker token that has no claim
+// eventTypes: the wildcard without a list. It covers every command that is not
+// reserved and names none, so a claim under it names its commands. A reserved
+// command has to be named in eventTypes, so this grant never covers one.
+func Unrestricted() Grant { return Grant{wildcard: true} }
+
+// Wildcard reports whether the grant covers every command that is not
+// reserved: it holds the wildcard event type, or it is Unrestricted.
 func (g Grant) Wildcard() bool { return g.wildcard }
 
 // Explicit returns a copy of the exactly named commands, in grant order.

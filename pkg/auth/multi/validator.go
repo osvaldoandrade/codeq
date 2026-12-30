@@ -57,7 +57,10 @@ func newScopedValidatorFromJSON(raw json.RawMessage, scope *auth.Scope) (auth.Va
 	return result, nil
 }
 
-// Validate accepts a token when any configured child validator accepts it.
+// Validate accepts a token when any configured child validator accepts it. The
+// claims are the ones of that child, as it returned them: a nil
+// Claims.EventTypes, which says that the token has no such claim, stays nil,
+// and an empty list stays a list.
 func (v *validator) Validate(token string) (*auth.Claims, error) {
 	return v.ValidateContext(context.Background(), token)
 }

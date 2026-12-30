@@ -47,6 +47,8 @@ func open(t *testing.T, worker, producer auth.Validator, command string) ([]stri
 	return refusals, err
 }
 
+// producerClaims are the claims of a token with scopes and event types. nil
+// event types are a token without the claim.
 func producerClaims(scopes, eventTypes []string) *auth.Claims {
 	return &auth.Claims{Subject: "api-key-1", Scopes: scopes, EventTypes: eventTypes, Raw: map[string]any{"tid": "acme"}}
 }
@@ -56,6 +58,8 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 	workerScopes := []string{auth.ScopeClaim, auth.ScopeResult}
 	controller := producerClaims(append(slices.Clone(workerScopes), auth.ScopeTopicsManage), []string{"*"})
 	binding := producerClaims([]string{authclaims.PublishScope}, []string{render})
+	bindingWithoutEventTypes := producerClaims(workerScopes, nil)
+	bindingWithoutEventTypes.Raw[authclaims.BindingClaim] = map[string]any{}
 	refused := mapValidator{}
 	for name, tc := range map[string]struct {
 		claims  *auth.Claims
@@ -72,11 +76,19 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		"a producer":                         {claims: producerClaims(nil, nil), command: render, ends: codes.PermissionDenied},
 		"the producer of a reserved command": {claims: producerClaims(nil, []string{reserved}), command: reserved, ends: codes.PermissionDenied},
 		"no worker scope":                    {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.PermissionDenied},
-		"no grant":                           {claims: producerClaims(workerScopes, nil), command: render, ends: codes.PermissionDenied},
-		"a grant of blank entries":           {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.PermissionDenied},
-		"a blank entry next to a command":    {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
-		"a binding":                          {claims: binding, command: render, ends: codes.PermissionDenied},
-		"a topic controller":                 {claims: controller, command: render, ends: codes.PermissionDenied},
+		// The scopes decide for a token without the claim eventTypes: it claims
+		// what is not reserved, and a reserved command only by its name in the list.
+		"worker scopes and no event types":      {claims: producerClaims(workerScopes, nil), command: render},
+		"no event types, a reserved command":    {claims: producerClaims(workerScopes, nil), command: reserved, code: "event_type_not_allowed"},
+		"no event types, not the scope":         {claims: producerClaims([]string{auth.ScopeNack}, nil), command: render, code: "forbidden"},
+		"an administrator, no event types":      {claims: producerClaims([]string{auth.ScopeAdmin}, nil), command: render, ends: codes.PermissionDenied},
+		"worker scopes and an empty list":       {claims: producerClaims(workerScopes, []string{}), command: render, ends: codes.PermissionDenied},
+		"a grant of blank entries":              {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.PermissionDenied},
+		"a blank entry next to a command":       {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
+		"a binding with worker scopes, no list": {claims: bindingWithoutEventTypes, command: render, ends: codes.PermissionDenied},
+		"a controller, no event types":          {claims: producerClaims(append(slices.Clone(workerScopes), auth.ScopeTopicsManage), nil), command: render, ends: codes.PermissionDenied},
+		"a binding":                             {claims: binding, command: render, ends: codes.PermissionDenied},
+		"a topic controller":                    {claims: controller, command: render, ends: codes.PermissionDenied},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refusals, err := open(t, refused, mapValidator{tokenOfTest: tc.claims}, tc.command)
@@ -97,10 +109,14 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		claims *auth.Claims
 		ends   codes.Code
 	}{
-		"a topic controller":              {controller, codes.PermissionDenied},
-		"no grant":                        {producerClaims(workerScopes, nil), codes.PermissionDenied},
-		"a grant of blank entries":        {producerClaims(workerScopes, []string{"", " "}), codes.PermissionDenied},
-		"a blank entry next to a command": {producerClaims(workerScopes, []string{" ", render}), codes.OK},
+		"a topic controller":                    {controller, codes.PermissionDenied},
+		"worker scopes and no event types":      {producerClaims(workerScopes, nil), codes.OK},
+		"an administrator, no event types":      {producerClaims([]string{auth.ScopeAdmin}, nil), codes.PermissionDenied},
+		"no scope and no event types":           {producerClaims(nil, nil), codes.PermissionDenied},
+		"worker scopes and an empty list":       {producerClaims(workerScopes, []string{}), codes.PermissionDenied},
+		"a grant of blank entries":              {producerClaims(workerScopes, []string{"", " "}), codes.PermissionDenied},
+		"a blank entry next to a command":       {producerClaims(workerScopes, []string{" ", render}), codes.OK},
+		"a binding with worker scopes, no list": {bindingWithoutEventTypes, codes.PermissionDenied},
 	} {
 		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, render); status.Code(err) != tc.ends {
 			t.Errorf("%s, accepted by the worker validator: %v, want %s", name, err, tc.ends)
@@ -111,8 +127,8 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 // TestAWorkerIsToldWhatItsTokenLacks: a valid token that is no worker's is forbidden,
 // whichever validator has accepted it, and a new one of the same kind would be too.
 func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
-	claim, grant := []string{auth.ScopeClaim}, []string{"render"}
-	anotherScope := producerClaims([]string{auth.ScopeAdmin}, grant)
+	claim, grant, admin, empty := []string{auth.ScopeClaim}, []string{"render"}, []string{auth.ScopeAdmin}, []string{}
+	anotherScope := producerClaims(admin, grant)
 	accepted := func(claims *auth.Claims) mapValidator { return mapValidator{tokenOfTest: claims} }
 	for name, tc := range map[string]struct {
 		worker mapValidator
@@ -120,16 +136,24 @@ func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 		producer auth.Validator
 		lacks    error
 	}{
-		"no grant":                                    {accepted(producerClaims(claim, nil)), nil, errNoEventTypes},
-		"no grant, refused as a producer's":           {accepted(producerClaims(claim, nil)), mapValidator{}, errNoEventTypes},
-		"no grant, a producer's":                      {nil, accepted(producerClaims(claim, nil)), errNoEventTypes},
-		"no grant, for both":                          {accepted(producerClaims(claim, nil)), accepted(producerClaims(claim, nil)), errNoEventTypes},
-		"a blank grant, a producer's":                 {nil, accepted(producerClaims(claim, []string{" "})), errNoEventTypes},
-		"nothing at all, a producer's":                {nil, accepted(producerClaims(nil, nil)), errNoEventTypes},
-		"no scope":                                    {accepted(producerClaims(nil, grant)), nil, errNoScope},
-		"no scope, a producer's":                      {nil, accepted(producerClaims(nil, grant)), errNoScope},
-		"another scope, a producer's":                 {nil, accepted(anotherScope), errNoWorkerScope},
-		"no grant, and as a producer's another scope": {accepted(producerClaims(claim, nil)), accepted(anotherScope), errNoWorkerScope},
+		// A list that names nothing: the scopes of the token do not help it.
+		"an empty list":                          {accepted(producerClaims(claim, empty)), nil, authclaims.NoCommands},
+		"an empty list, refused as a producer's": {accepted(producerClaims(claim, empty)), mapValidator{}, authclaims.NoCommands},
+		"an empty list, a producer's":            {nil, accepted(producerClaims(claim, empty)), authclaims.NoCommands},
+		"an empty list, for both":                {accepted(producerClaims(claim, empty)), accepted(producerClaims(claim, empty)), authclaims.NoCommands},
+		"an empty list and no scope":             {accepted(producerClaims(nil, empty)), nil, authclaims.NoCommands},
+		"a blank grant":                          {accepted(producerClaims(claim, []string{" "})), nil, authclaims.NoCommands},
+		"a blank grant, a producer's":            {nil, accepted(producerClaims(claim, []string{" "})), authclaims.NoCommands},
+		// No list, and no worker scope that the token names.
+		"nothing at all":                               {accepted(producerClaims(nil, nil)), nil, authclaims.NoWorkerScope},
+		"nothing at all, a producer's":                 {nil, accepted(producerClaims(nil, nil)), authclaims.NoWorkerScope},
+		"an administrator, no event types":             {accepted(producerClaims(admin, nil)), nil, authclaims.NoWorkerScope},
+		"an administrator, no event types, a producer": {nil, accepted(producerClaims(admin, nil)), authclaims.NoWorkerScope},
+		"an administrator, no event types, for both":   {accepted(producerClaims(admin, nil)), accepted(producerClaims(admin, nil)), authclaims.NoWorkerScope},
+		"no scope":                                   {accepted(producerClaims(nil, grant)), nil, authclaims.NoScope},
+		"no scope, a producer's":                     {nil, accepted(producerClaims(nil, grant)), authclaims.NoScope},
+		"another scope, a producer's":                {nil, accepted(anotherScope), authclaims.NoWorkerScope},
+		"an empty list, and as a producer's another": {accepted(producerClaims(claim, empty)), accepted(anotherScope), authclaims.NoWorkerScope},
 	} {
 		srv := &Server{Validator: tc.worker, ProducerValidator: tc.producer}
 		want := session{ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code, text: tc.lacks.Error()}
@@ -147,10 +171,21 @@ func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 			t.Errorf("accepted without claims: %+v, want %+v", got, notValid)
 		}
 	}
-	// A token of the worker validator opens the stream with any scope. What the scope does
-	// not cover is refused one by one.
+	// A token of the worker validator with a list opens the stream with any scope. What
+	// the scope does not cover is refused one by one.
 	if got := hello(&Server{Validator: accepted(anotherScope)}, ""); got != (session{worker: anotherScope.Subject}) {
 		t.Errorf("a worker's token with another scope: %+v, want a session", got)
+	}
+	// A token without a list opens it with a worker scope, whichever validator accepts it.
+	scoped := producerClaims(claim, nil)
+	for name, srv := range map[string]*Server{
+		"the worker validator":   {Validator: accepted(scoped)},
+		"the producer validator": {Validator: mapValidator{}, ProducerValidator: accepted(scoped)},
+		"both":                   {Validator: accepted(scoped), ProducerValidator: accepted(scoped)},
+	} {
+		if got := hello(srv, ""); got != (session{worker: scoped.Subject}) {
+			t.Errorf("a worker scope and no event types, %s: %+v, want a session", name, got)
+		}
 	}
 }
 

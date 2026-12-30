@@ -359,14 +359,26 @@ func buildClaims(claims jwt.MapClaims) *auth.Claims {
 	if scope, ok := claims["scope"].(string); ok {
 		result.Scopes = strings.Fields(scope)
 	}
-	if eventTypes, ok := claims["eventTypes"].([]any); ok {
-		for _, et := range eventTypes {
-			if etStr, ok := et.(string); ok {
-				result.EventTypes = append(result.EventTypes, etStr)
-			}
-		}
+	if value, has := claims["eventTypes"]; has {
+		result.EventTypes = eventTypes(value)
 	}
 	return result
+}
+
+// eventTypes returns the commands that the claim eventTypes names. The result
+// is never nil, because nil says that the token has no such claim, and a token
+// without the claim is not restricted to a list. A claim that is no list, and
+// an entry that is no string, name nothing: a claim that the server cannot read
+// restricts the token to what is left of it, which may be nothing.
+func eventTypes(value any) []string {
+	entries, _ := value.([]any)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if name, ok := entry.(string); ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // tokenHint is what an unknown kid's 503-or-401 choice reads from the token
