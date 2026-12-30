@@ -204,6 +204,9 @@ type perfState struct {
 	commit, applied map[string]float64
 	threads         float64 // GOMAXPROCS, or 0 when the server does not say
 	cpu             float64 // seconds of processor time of the process
+	syncs           float64 // syncs of its stores
+	disk, debt      float64 // bytes of its stores on the disk, and bytes that wait for a compaction
+	written, read   float64 // bytes that the process had written to the disk and read from it
 }
 
 func perfRead(s *perfServer) (perfState, error) {
@@ -231,10 +234,27 @@ func perfRead(s *perfServer) (perfState, error) {
 				state.threads = value
 			case "process_cpu_seconds_total":
 				state.cpu = value
+			case "codeq_storage_sync_total":
+				state.syncs += value
+			case "codeq_pebble_disk_usage_bytes":
+				state.disk += value
+			case "codeq_pebble_compaction_debt_bytes":
+				state.debt += value
 			}
 		}
 		return err
 	})
+	if s.cmd != nil && s.cmd.Process != nil {
+		raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/io", s.cmd.Process.Pid))
+		for line := range strings.Lines(string(raw)) {
+			if v, ok := strings.CutPrefix(line, "write_bytes: "); ok {
+				state.written, _ = strconv.ParseFloat(strings.TrimSpace(v), 64)
+			}
+			if v, ok := strings.CutPrefix(line, "read_bytes: "); ok {
+				state.read, _ = strconv.ParseFloat(strings.TrimSpace(v), 64)
+			}
+		}
+	}
 	return state, err
 }
 
@@ -260,6 +280,14 @@ func perfCompleted(states []perfState) (n float64) {
 func perfCPU(states []perfState) (n float64) {
 	for _, s := range states {
 		n += s.cpu
+	}
+	return n
+}
+
+// perfSum adds up one value of every server.
+func perfSum(states []perfState, of func(perfState) float64) (n float64) {
+	for _, s := range states {
+		n += of(s)
 	}
 	return n
 }
@@ -334,12 +362,19 @@ func perfLoad(t *testing.T, nodes, pinned, shards int, window time.Duration) {
 		elapsed := time.Since(start).Seconds()
 		after := perfReadAll(t, servers)
 		tasks := perfCompleted(after) - perfCompleted(before)
-		cost := 0.0
-		if tasks > 0 {
-			cost = (perfCPU(after) - perfCPU(before)) * 1e6 / tasks
+		// since returns how much a value of all servers grew in the window, for a task.
+		since := func(of func(perfState) float64) float64 {
+			if tasks <= 0 {
+				return 0
+			}
+			return (perfSum(after, of) - perfSum(before, of)) / tasks
 		}
-		fmt.Printf("RESULT kind=load load=%s nodes=%d procs=%d shards=%d rate=%.0f server_cpu_us=%.1f threads=%.0f\n",
-			load, nodes, pinned, shards, tasks/elapsed, cost, after[0].threads)
+		fmt.Printf("RESULT kind=load load=%s nodes=%d procs=%d shards=%d rate=%.0f server_cpu_us=%.1f threads=%.0f"+
+			" written_per_task=%.0f read_per_task=%.0f syncs_per_task=%.3f disk_bytes=%.0f debt_bytes=%.0f\n",
+			load, nodes, pinned, shards, tasks/elapsed, since(func(s perfState) float64 { return s.cpu })*1e6, after[0].threads,
+			since(func(s perfState) float64 { return s.written }), since(func(s perfState) float64 { return s.read }),
+			since(func(s perfState) float64 { return s.syncs }),
+			perfSum(after, func(s perfState) float64 { return s.disk }), perfSum(after, func(s perfState) float64 { return s.debt }))
 	}
 	measure("http", func(ctx context.Context) { perfOverHTTP(ctx, servers, 32) })
 	producers, workers := perfStreams(t, servers, 12/len(servers), 384/len(servers))

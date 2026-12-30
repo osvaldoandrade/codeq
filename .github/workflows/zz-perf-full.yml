@@ -17,9 +17,11 @@ on:
 permissions:
   contents: read
 
+# Two pairs can be measured at once, each from a commit of its own: a push ends no
+# run. To end one, "gh run cancel".
 concurrency:
-  group: perf-full
-  cancel-in-progress: true
+  group: perf-full-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   measure:

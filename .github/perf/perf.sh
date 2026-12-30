@@ -19,6 +19,14 @@ mkdir -p "$OUT" "$STORE"
 
 ref() { sed -n "s/^$1=//p" "$HERE/refs"; }
 
+# A commit of a pull request is on no branch that the checkout has fetched.
+have() {
+  local name
+  for name in "${BUILDS[@]}"; do
+    git cat-file -e "$(ref "$name")^{commit}" 2> /dev/null || git fetch --quiet origin "$(ref "$name")"
+  done
+}
+
 # The build that goes first changes with every round, so that a drift of the
 # machine meets both.
 order() { if (($1 % 2)); then echo "base head"; else echo "head base"; fi; }
@@ -88,6 +96,7 @@ turns() {
 }
 
 machine() {
+  have
   {
     date -u
     echo "image ${ImageOS:-} ${ImageVersion:-}"
@@ -107,6 +116,7 @@ machine() {
 }
 
 build() {
+  have
   mkdir -p "$T/bin" "$T/src"
   local name what
   for name in "${BUILDS[@]}"; do
@@ -114,6 +124,7 @@ build() {
       git worktree add --quiet --detach "$T/src/$name" "$(ref "$name")"
       cp "$HERE/zz_perf_test.go" "$T/src/$name/internal/bench/"
       cp "$HERE/zz_perf_processes_test.go" "$T/src/$name/internal/bootstrap/server/"
+      cp "$HERE/zz_perf_store_test.go" "$T/src/$name/internal/storage/adapter/pebble/"
     fi
     (
       cd "$T/src/$name"
@@ -377,12 +388,28 @@ procs() {
 
 # --- the IDs ---------------------------------------------------------------------
 
+# jobs_of <log>: what the store says of every flush and compaction goes into a
+# file of its own, which is long.
+jobs_of() {
+  grep -E '\[JOB [0-9]+\]' "$1" | gzip > "${1%.log}.jobs.gz" || true
+  sed -i -E '/\[JOB [0-9]+\]/d' "$1"
+}
+
 backlog() { # <figure> <round> <build>
   TIMEOUT=20m
   SHOW='(in order|random) +[0-9]+ tasks/s \([^)]*\) +[0-9.]+ reads a task'
   run ids "$1" "$3" "$2" pebble '^TestBacklogBench$'
-  # The store says what it flushes and compacts, which nobody reads here.
-  sed -i -E '/\[JOB [0-9]+\]/d' "$OUT/logs/ids/$1/$3-r$2.log"
+  jobs_of "$OUT/logs/ids/$1/$3-r$2.log"
+}
+
+# The same backlog with what Pebble did for it (zz_perf_store_test.go).
+store() { # <round> <build> [<name>=<value>...]
+  local round="$1" build="$2"
+  shift 2
+  TIMEOUT=20m
+  SHOW='^STORE ids=[a-z-]+ phase=[a-z]+ tasks=[0-9]+ rate=[0-9]+ flushes=[0-9]+ compactions=[0-9]+'
+  run ids backlog-store "$build" "$round" pebble '^TestPerfBacklogStore$' "$@"
+  jobs_of "$OUT/logs/ids/backlog-store/$build-r$round.log"
 }
 
 # docs/performance.md took its table with 600 MB for a process that only claims,
@@ -393,10 +420,12 @@ backlog() { # <figure> <round> <build>
 ids() {
   if [ "$SMOKE" = true ]; then
     # The benchmark has two million tasks whatever one asks for: no short turn of it.
-    run ids smoke head 1 pebble '^TestNothingOfThatName$'
+    store 1 base PERF_BACKLOG=100000 PERF_TURNS=2
+    store 1 head PERF_BACKLOG=100000 PERF_TURNS=2
     return
   fi
   turns 3 backlog backlog
+  turns 2 store
 }
 
 # --- k6 --------------------------------------------------------------------------
