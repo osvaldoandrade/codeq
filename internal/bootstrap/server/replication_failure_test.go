@@ -223,7 +223,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
 		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, discard, time.Now, time.UTC),
-		Queues:        queuesapp.NewService(queueStates, tasks, always, discard, time.Now),
+		Queues:        queuesapp.NewService(queueStates, tasks, discard, time.Now),
 		Topics:        topicsapp.NewService(topics, time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),

@@ -188,7 +188,7 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 		Engine:    (&pebbleRuntime{cfg: cfg, logger: discard}).httpEngine(),
 		Scheduler: scheduler,
 		Results:   services.NewResultsService(results, nil, discard, time.Now, time.UTC),
-		Queues:    queuesapp.NewService(queueStates, taskShards[0], always, discard, time.Now),
+		Queues:    queuesapp.NewService(queueStates, taskShards[0], discard, time.Now),
 		Topics:    topicsapp.NewService(topics, time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(dbs[0]), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(dbs[0]), func() bool { return true }, time.Now, discard),

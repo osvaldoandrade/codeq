@@ -47,23 +47,16 @@ type Tasks interface {
 
 // Service pauses, resumes and purges queues.
 type Service struct {
-	states    States
-	tasks     Tasks
-	available func() error
-	logger    *slog.Logger
-	now       func() time.Time
+	states States
+	tasks  Tasks
+	logger *slog.Logger
+	now    func() time.Time
 }
 
-// NewService builds the service. available returns an error while some node of
-// the cluster may not know the record that a pause writes. It is asked on every
-// call, because the answer changes while a cluster is upgraded.
-func NewService(states States, tasks Tasks, available func() error, logger *slog.Logger, now func() time.Time) *Service {
-	return &Service{states: states, tasks: tasks, available: available, logger: logger, now: now}
+// NewService builds the service.
+func NewService(states States, tasks Tasks, logger *slog.Logger, now func() time.Time) *Service {
+	return &Service{states: states, tasks: tasks, logger: logger, now: now}
 }
-
-// Available returns nil when the service can be used, and otherwise the error
-// that every operation returns.
-func (s *Service) Available() error { return s.available() }
 
 // Pause stops the claims of a queue. by is who asks for it and reason why. No
 // task of the queue is claimed after Pause has returned without an error, until
@@ -120,9 +113,6 @@ func (s *Service) Resume(ctx context.Context, cmd domain.Command, tenantID, by, 
 // call, and 0 means DefaultPurgeLimit. A caller empties the state by repeating
 // the call until nothing remains.
 func (s *Service) Purge(ctx context.Context, cmd domain.Command, tenantID, by string, state domain.QueueState, limit int) (*domain.QueuePurge, error) {
-	if err := s.Available(); err != nil {
-		return nil, err
-	}
 	if !state.Purgeable() {
 		return nil, domain.ErrInvalidPurgeState
 	}
@@ -146,12 +136,9 @@ func (s *Service) Purge(ctx context.Context, cmd domain.Command, tenantID, by st
 	return out, nil
 }
 
-// check refuses a request the service cannot serve. It notes the reason of the
-// others for the audit trail and returns it without the space around it.
+// check refuses a reason that is too long. It notes the reason of the others
+// for the audit trail and returns it without the space around it.
 func (s *Service) check(ctx context.Context, reason string) (string, error) {
-	if err := s.Available(); err != nil {
-		return "", err
-	}
 	reason = strings.TrimSpace(reason)
 	if utf8.RuneCountInString(reason) > MaxReasonLength {
 		return "", errReasonTooLong

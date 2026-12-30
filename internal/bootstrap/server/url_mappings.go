@@ -149,7 +149,6 @@ func SetupMappings(app *Application) {
 		// Pause, resume and purge (ADR 0020). A pause is one record and forwards
 		// like a single write; a purge is gated like the bulk requeue.
 		queueControl := admin(middleware.RequireScope(auth.ScopeQueuesManage))
-		queueControl.Use(middleware.RequireAvailable(app.Queues.Available))
 		queueControl.POST("/queues/:command/pause", control, fwd.Single(), taskshttp.NewPauseQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/resume", control, fwd.Single(), taskshttp.NewResumeQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/purge", control, fwd.Batch(), taskshttp.NewPurgeQueueController(app.Queues).Handle)

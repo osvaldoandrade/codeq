@@ -1178,10 +1178,6 @@ paths:
 
         When the shards of a cluster have different leaders, a claim on another
         leader can still get a task for a moment after the answer.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']
@@ -1222,10 +1218,6 @@ paths:
         resume a queue that is not paused changes nothing. The body is optional;
         its reason goes to the log of the server. It needs the scope
         `codeq:queues:manage`.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']
@@ -1271,10 +1263,6 @@ paths:
 
         It also takes tasks that arrive while it runs, and workers go on claiming
         unless the queue is paused.
-
-        This needs
-        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
-        2.
       security:
         - producer: ['codeq:queues:manage']
         - producer: ['codeq:admin']

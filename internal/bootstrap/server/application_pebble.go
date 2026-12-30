@@ -688,7 +688,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
 	app.Schedules = rt.startSchedules(callback)
 	app.Callbacks = rt.startCallbacks()
-	app.Queues = rt.newQueueService()
+	app.Queues = queuesapp.NewService(rt.queueStates, rt.taskRepo, rt.logger, time.Now)
 	app.downloads, app.endDownloads = context.WithCancel(rt.bgCtx)
 	app.Backups = rt.startBackups(app.downloads, app.Audit.Announce)
 	if err := rt.applyOptions(app); err != nil {
@@ -746,15 +746,6 @@ func (rt *pebbleRuntime) newResultCallback() services.ResultCallbackService {
 func (rt *pebbleRuntime) sweepWorkerSubscriptions() {
 	enabled := func() bool { return rt.gate.Enabled(clusterversion.WorkerSubSweep) }
 	rt.background(pebblestore.NewWorkerSubscriptionSweep(rt.dbs[0], rt.logger, enabled).Start)
-}
-
-// newQueueService builds the service that pauses, resumes and purges queues. It
-// waits for the cluster version that introduces the record of a paused queue
-// (ADR 0020): a leader of an older release ignores the record and goes on
-// handing out the tasks.
-func (rt *pebbleRuntime) newQueueService() *queuesapp.Service {
-	available := func() error { return rt.gate.Require(clusterversion.QueueState) }
-	return queuesapp.NewService(rt.queueStates, rt.taskRepo, available, rt.logger, time.Now)
 }
 
 // reaperOptions returns what the reapers of all shards have in common.
