@@ -598,13 +598,13 @@ func cancelCases() []gateCase {
 	claimed := func(r *gateRun) { r.before.claim(r.t, gateWorker) }
 	return []gateCase{
 		{name: "cancel of a task that was created", acked: created, act: func(r *gateRun) {
-			if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+			if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusCancelled {
 				r.t.Fatalf("cancel: %+v err=%v", got, err)
 			}
 			r.expectCancelled()
 		}},
 		{name: "cancel of a task that was handed out", first: created, acked: claimed, act: func(r *gateRun) {
-			if got, err := r.after.cancel("t1"); err != nil || got.Ended {
+			if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusInProgress {
 				r.t.Fatalf("cancel: %+v err=%v", got, err)
 			}
 			if got := r.after.task(r.t, "t1"); got.Status != domain.StatusInProgress || got.WorkerID != gateWorker || got.CancelRequestedAt == nil {
@@ -619,7 +619,7 @@ func cancelCases() []gateCase {
 				r.must(err)
 			},
 			act: func(r *gateRun) {
-				if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+				if got, err := r.after.cancel("t1"); err != nil || got.Task.Status != domain.StatusCancelled {
 					r.t.Fatalf("cancel: %+v err=%v", got, err)
 				}
 				r.expectCancelled()

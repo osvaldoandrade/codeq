@@ -687,7 +687,7 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 				case err != nil:
 					t.Errorf("cancel: %v", err)
 					return
-				case out.Ended:
+				case out.Task.Status == domain.StatusCancelled:
 					cancelled.Add(1)
 				}
 			}

@@ -42,7 +42,7 @@ func (f *changeFixture) cancel(t *testing.T, task *domain.Task, reason string) c
 func (f *changeFixture) heldAndCancelled(t *testing.T, cmd domain.Command) *domain.Task {
 	t.Helper()
 	task := f.claimNew(t, cmd)
-	if cancelled := f.cancel(t, task, cancelReason); cancelled.Ended {
+	if cancelled := f.cancel(t, task, cancelReason); cancelled.Task.Status == domain.StatusCancelled {
 		t.Fatalf("the cancel ended a task that a worker holds: %+v", cancelled.Task)
 	}
 	return f.stored(t, task.ID)
@@ -133,14 +133,14 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 			writes := 0
 			f.db.onWrite = func() { writes++ }
 			cancelled := f.cancel(t, task, cancelReason)
-			if !cancelled.Ended || cancelled.Task.Status != domain.StatusCancelled || cancelled.Task.Error != cancelReason {
+			if cancelled.Task.Status != domain.StatusCancelled || cancelled.Task.Error != cancelReason {
 				t.Fatalf("cancel answered %+v of %+v", cancelled, cancelled.Task)
 			}
 			if writes != 1 {
 				t.Fatalf("%d commits, want one", writes)
 			}
 			// Again: the same task, and nothing is written.
-			if again := f.cancel(t, task, secondReason); again.Ended || again.Task.Status != domain.StatusCancelled || again.Task.Error != cancelReason {
+			if again := f.cancel(t, task, secondReason); again.Task.Status != domain.StatusCancelled || again.Task.Error != cancelReason {
 				t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 			}
 			if writes != 1 {
@@ -208,7 +208,7 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	f.skew += time.Second
 	cancelled := f.cancel(t, task, cancelReason)
 	requested := f.stored(t, task.ID)
-	if cancelled.Ended || requested.CancelRequestedAt == nil || !cancelled.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) || requested.CancelReason != cancelReason {
+	if cancelled.Task.Status != domain.StatusInProgress || requested.CancelRequestedAt == nil || !cancelled.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) || requested.CancelReason != cancelReason {
 		t.Fatalf("cancel answered %+v of %+v, stored %+v", cancelled, cancelled.Task, requested)
 	}
 	if !requested.UpdatedAt.Equal(*requested.CancelRequestedAt) {
@@ -220,7 +220,7 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 
 	// The request of the first caller stands.
 	f.skew += time.Second
-	if again := f.cancel(t, task, secondReason); again.Ended || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
+	if again := f.cancel(t, task, secondReason); again.Task.Status != domain.StatusInProgress || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
 		t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 	}
 	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !got.CancelRequested {
@@ -484,7 +484,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 	}
 	request := func(t *testing.T, repo *TaskRepository, task *domain.Task) {
 		t.Helper()
-		if cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason)); err != nil || cancelled.Ended || cancelled.Task.CancelRequestedAt == nil {
+		if cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason)); err != nil || cancelled.Task.Status != domain.StatusInProgress || cancelled.Task.CancelRequestedAt == nil {
 			t.Fatalf("cancel of a held task: %+v, %v", cancelled, err)
 		}
 	}
@@ -495,7 +495,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 		"while it is ready": {end: func(t *testing.T, _ *DB, repo *TaskRepository, _ *ResultRepository, task *domain.Task) *domain.Task {
 			t.Helper()
 			cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason))
-			if err != nil || !cancelled.Ended {
+			if err != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("cancel: %+v, %v", cancelled, err)
 			}
 			return cancelled.Task
@@ -503,7 +503,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 		"while it is delayed": {visible: 10 * time.Minute, end: func(t *testing.T, _ *DB, repo *TaskRepository, _ *ResultRepository, task *domain.Task) *domain.Task {
 			t.Helper()
 			cancelled, err := repo.CancelTask(ctx, cancelOf(task, cancelReason))
-			if err != nil || !cancelled.Ended {
+			if err != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("cancel: %+v, %v", cancelled, err)
 			}
 			return cancelled.Task
@@ -631,7 +631,7 @@ func TestCancelFollowsATaskThatMoves(t *testing.T) {
 				cancelled, err = f.repo.CancelTask(ctx, cancelOf(task, cancelReason))
 				return err
 			})
-			if moveErr != nil || cancelErr != nil || !cancelled.Ended {
+			if moveErr != nil || cancelErr != nil || cancelled.Task.Status != domain.StatusCancelled {
 				t.Fatalf("move: %v, cancel: %+v, %v; want it to end the task", moveErr, cancelled, cancelErr)
 			}
 			if ended := f.expectCancelled(t, task.ID, cancelReason); len(ended.AttemptLog) != 1 || ended.AttemptLog[0].Outcome == domain.AttemptCancelled {
@@ -814,7 +814,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 					requireGone(t, f.repo, task.ID)
 				} else {
 					cancelErr, purgeErr := interleave(f.db, cancel, purge)
-					if cancelErr != nil || !cancelled.Ended || purgeErr != nil || purged.Purged != 0 {
+					if cancelErr != nil || cancelled.Task.Status != domain.StatusCancelled || purgeErr != nil || purged.Purged != 0 {
 						t.Fatalf("cancel: %+v, %v, purge: %+v, %v; want the cancel to have the task and the purge nothing", cancelled, cancelErr, purged, purgeErr)
 					}
 					f.expectCancelled(t, task.ID, cancelReason)

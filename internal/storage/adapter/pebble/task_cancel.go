@@ -123,7 +123,7 @@ func (r *TaskRepository) cancelWaiting(ctx context.Context, t *domain.Task, entr
 		r.noteLeft(&waited)
 	}
 	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseWaiting).Inc()
-	return coretask.Cancelled{Task: t, Ended: true}, nil
+	return coretask.Cancelled{Task: t}, nil
 }
 
 // requestCancel records on the task t, if a worker holds it, that somebody has

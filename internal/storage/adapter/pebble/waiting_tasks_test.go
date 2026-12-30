@@ -521,7 +521,7 @@ var worldDeeds = []deed{
 			return err
 		}
 		cancelled, err := w.tasks.CancelTask(context.Background(), cancelOf(task, cancelReason))
-		if err == nil && !cancelled.Ended {
+		if err == nil && (task.Status == domain.StatusCancelled || cancelled.Task.Status != domain.StatusCancelled) {
 			err = errNothing // a worker holds it, or it was cancelled before
 		}
 		return err
