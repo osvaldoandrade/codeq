@@ -26,7 +26,7 @@ const (
 	// publishedImage is what Docker runs. A chart runs the image of its own
 	// release instead.
 	publishedImage = "ghcr.io/osvaldoandrade/codeq-service:latest"
-	// publishedChart has a version for every release of codeQ, from v0.8.0 on.
+	// publishedChart has a version for every release of codeQ.
 	publishedChart = "oci://ghcr.io/osvaldoandrade/charts/codeq"
 	// localImage is what --build makes.
 	localImage = "codeq-service:local"

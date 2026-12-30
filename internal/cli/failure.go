@@ -134,8 +134,6 @@ func (c *conn) advice(err error) string {
 		return c.doubt
 	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrForbidden):
 		return c.anotherToken(errors.Is(err, domain.ErrForbidden))
-	case noSuchRoute(err):
-		return "The server is older than this command. codeq version --server shows its release."
 	}
 	if split, ok := errors.AsType[*adminclient.LeadershipSplitError](err); ok {
 		return "codeq cluster transfer " + shellQuote(split.Leaders[0].NodeID) + " makes one node lead them all."
@@ -172,13 +170,6 @@ func (c *conn) anotherToken(lacking bool) string {
 	default:
 		return "Run codeq auth login for a new token, or name another one with " + setting + "."
 	}
-}
-
-// noSuchRoute reports whether err is the answer to a request that the server does not
-// know. It has the code of something that does not exist, and no other than its text
-// tells the two apart.
-func noSuchRoute(err error) bool {
-	return errors.Is(err, domain.ErrNotFound) && strings.Contains(err.Error(), "no such route")
 }
 
 // advice returns what to do about an exchange that has ended with err, when it is not the

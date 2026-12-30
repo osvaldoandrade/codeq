@@ -108,8 +108,8 @@ func (a *app) settle(cmd *cobra.Command, cfg cliConfig) {
 		a.tls.Insecure = getenvBool(envInsecure, saved.TLS.Insecure)
 	}
 	if !cmd.Flags().Changed(flagAdmin) {
-		// The header goes to another machine as well, unless CODEQ_BASE_URL names it. The
-		// CLI of v0.8.0 does that, and there are development servers that depend on it.
+		// The header goes to another machine as well, unless CODEQ_BASE_URL names it:
+		// there are development servers that depend on it.
 		a.role = getenvBool(envAdmin, saved.Admin || isLocalURL(a.baseURL) || isLocalURL(getenv(envBaseURL, defaultBaseURL)))
 	}
 }
