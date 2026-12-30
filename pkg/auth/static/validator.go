@@ -36,6 +36,8 @@ type validatorConfig struct {
 // null too, so that a key never reads as no restriction.
 type eventTypes []string
 
+// UnmarshalJSON reads the value of the key. null gives an empty list, and a
+// value that is no list of strings an error, which stops the server.
 func (e *eventTypes) UnmarshalJSON(data []byte) error {
 	list := []string{}
 	if err := json.Unmarshal(data, &list); err != nil {

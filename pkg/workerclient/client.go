@@ -95,7 +95,8 @@ type Config struct {
 
 	// Token goes with every request. Set either Token or TokenSource. The token of a
 	// worker needs the scopes codeq:claim, codeq:heartbeat, codeq:nack and
-	// codeq:result, and its eventTypes have to allow the Commands.
+	// codeq:result. When it has eventTypes, they have to allow the Commands; a
+	// token without them works on every command that is not reserved.
 	Token string
 
 	// TokenSource returns the token, for tokens that end. The client asks for one
@@ -114,8 +115,9 @@ type Config struct {
 	WorkerID string
 
 	// Commands are the queues the worker takes tasks from. Without any it takes
-	// those that the eventTypes of its token list. "*" lists none, so a token
-	// with nothing else needs Commands, and Run returns the refusal otherwise.
+	// those that the eventTypes of its token list. "*" lists none, and neither
+	// does a token without eventTypes, so such a token needs Commands, and Run
+	// returns the refusal otherwise.
 	Commands []string
 
 	// Concurrency is how many handlers run at the same time. Defaults to 1.

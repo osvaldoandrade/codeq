@@ -23,16 +23,19 @@ curl http://localhost:8080/v1/codeq/whoami -H 'Authorization: Bearer <token>'
 ```
 
 ```json
-{"subject":"ana","tenantId":"acme","role":"ADMIN","scopes":["codeq:operator"],"eventTypes":[],"expiresAt":"2026-12-25T15:00:00Z"}
+{"subject":"ana","tenantId":"acme","role":"ADMIN","scopes":["codeq:operator"],"expiresAt":"2026-12-25T15:00:00Z"}
 ```
 
 It answers every valid token, the one of the [topic controller](#administration)
 and a [binding-scoped](#binding-scoped-tokens) one included, and repeats what is
 in the token and nothing else. What the scopes open is on this page. `role` is in
 upper case, `email` is there when the token has one, and a token that does not end
-has no `expiresAt`. When the providers of the producers and of the workers both
-accept a token, the answer is what the one of the producers reads in it, because
-the administrative routes go by that one.
+has no `expiresAt`. `eventTypes` is there when the token has that claim, and is
+then a list: an empty one for a claim that names nothing, which is
+[another token](#working-on-tasks) than one without the claim. When the providers
+of the producers and of the workers both accept a token, the answer is what the
+one of the producers reads in it, because the administrative routes go by that
+one.
 
 ## Creating, reading and canceling tasks
 
@@ -140,34 +143,69 @@ the same scopes, by message.
 | `codeq:nack` | `POST /v1/codeq/tasks/{id}/nack`<br>`POST /v1/codeq/tasks/{id}/defer` | `Nack`, `Defer` |
 | `codeq:result` | `POST /v1/codeq/tasks/{id}/result`<br>`POST /v1/codeq/tasks/batch/results` | `Result`, `ResultBatch` |
 
-Besides its scopes, a worker token needs two things:
+A token that names one of these scopes works on tasks. The scopes have to be in
+the token itself: `codeq:admin` and the role `ADMIN` stand for the administrative
+scopes, and for none of these.
 
-- A command grant: the claim `eventTypes`, a list of the commands it may claim.
-  `*` stands for every command except the reserved ones that start with `cf-`,
-  which have to be named. A blank entry grants nothing.
-- A subject: the claim `sub`. A lease belongs to a worker inside a tenant, and
-  the subject is that worker. Over HTTP the header `X-Worker-Id` can name the
-  worker instead, and on the stream `worker_id` in `Hello`.
+The claim `eventTypes` restricts the commands that a worker may claim. It does
+not make a worker:
+
+| The token | Works on tasks | May claim |
+|---|---|---|
+| names a worker scope and has no `eventTypes` | yes | every command except the reserved ones that start with `cf-` |
+| names a worker scope and has `eventTypes` with a command or `*` | yes | the commands in the list. `*` stands for every command except the reserved ones, which have to be named |
+| has `eventTypes` that names nothing | no, `403` | nothing |
+| names no worker scope | no, `403` | nothing |
+
+A list restricts, an empty one to nothing. So a token whose `eventTypes` is `[]`
+claims no command, whatever its scopes, and so does one whose list has blank
+entries only, or whose `eventTypes` is no list at all, such as a string or `null`.
+Leave the claim out of a token that is to claim every command.
+
+A reserved `cf-` command always takes a token whose `eventTypes` name it. A token
+without the claim does not claim one, and does not create one either: what a token
+may [create](#creating-reading-and-canceling-tasks) does not follow from its scopes.
+
+A worker token also needs a subject: the claim `sub`. A lease belongs to a worker
+inside a tenant, and the subject is that worker. Over HTTP the header
+`X-Worker-Id` can name the worker instead, and on the stream `worker_id` in
+`Hello`.
 
 The name of a worker is a label inside the tenant of its token. It tells workers
 apart and does not protect them from each other: one that sends the name of another
 worker of its tenant acts for it. Give a worker that must not be able to do so a
 [binding-scoped token](#binding-scoped-tokens).
 
-These routes answer `403` with `forbidden` to a valid token without a grant,
-without any worker scope or without a subject. A stream whose `Hello` and token
-name no worker does not open.
+These routes answer `403` with `forbidden` to a valid token that is no worker's,
+and the message says what the token lacks:
+
+| Message | The token |
+|---|---|
+| `the token has no worker scope` | names none of the scopes above |
+| `the eventTypes of the token name no command` | has `eventTypes`, and the claim names nothing |
+| `the token has no scope` | has `eventTypes` with a command, and no scope at all |
+| `a worker token must name its subject` | has no subject |
+| `the token lacks the scope codeq:claim` | lacks the scope of the route, here the one of a claim |
+
+The worker stream ends with one of the first three for such a token, and a stream
+whose `Hello` and token name no worker does not open.
 
 ### The commands of a claim
 
 A claim is for the commands it names in `commands`. One without any is for the
-commands that the grant lists. `*` lists none, so a worker with that grant alone
-names the commands in each claim: a claim for no command gets
-`400 invalid_request`, and on the stream a `ReadyRefused` with that code.
+commands that `eventTypes` lists. `*` lists none, and neither does a token without
+`eventTypes`, so a worker with either names the commands in each claim: a claim for
+no command gets `400 invalid_request`, and on the stream a `ReadyRefused` with that
+code.
+
+A claim for a command that the token does not cover gets
+`403 event_type_not_allowed`: one outside its list, or a reserved command that its
+`eventTypes` do not name. On the stream a `Ready` under `*` or without `eventTypes`
+that names reserved commands next to others is for the others alone.
 
 ### One token that creates and works
 
-A token that carries all of this may work, whatever its audience and whether the
+A token that works on tasks may do so whatever its audience and whether the
 producer or the worker validator accepts it. With these claims, next to `iat`
 and `exp`, the token of a producer creates tasks, works on one command and
 manages the schedules of its tenant:
@@ -183,8 +221,10 @@ manages the schedules of its tenant:
 }
 ```
 
-Two things to know about such a token:
+Three things to know about such a token:
 
+- Without `eventTypes` the same token works on every command of its tenant that is
+  not reserved. An API key that is to work on some commands only gets the list.
 - `eventTypes` counts in both directions. A reserved `cf-` command in the list
   may be created, and claimed too once the token has the scopes of a worker.
 - Over HTTP, processes that share a token are one worker and can finish each

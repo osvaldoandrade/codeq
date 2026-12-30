@@ -209,6 +209,7 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 // eachScopeOpensItsRoutes holds every route to the table, for tokens with these
 // eventTypes. nil are tokens without the claim.
 func (s *bindingSuite) eachScopeOpensItsRoutes(t *testing.T, eventTypes []string) {
+	t.Helper()
 	s.t = t
 	scopes := tableScopes()
 	if len(scopes) < 11 {

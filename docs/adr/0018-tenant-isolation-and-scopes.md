@@ -1,6 +1,6 @@
 # ADR 0018: Tenant isolation and least-privilege scopes
 
-- **Status**: Accepted
+- **Status**: Accepted; rule 6 amended by [0030](0030-the-scopes-of-a-worker-token-decide.md)
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items N2 and D9

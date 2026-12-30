@@ -106,8 +106,9 @@ installation:
 - Its `go.mod` has codeQ at the version of the candidate. It creates tasks with
   `pkg/producerclient` and works on them with `pkg/workerclient`, and the driver of its
   own is gone.
-- The tokens of its workers name the commands that they may claim, in `eventTypes`. codeQ
-  asks for that since v0.7.0 ([scopes](security/scopes.md#working-on-tasks)).
+- The tokens of its workers name the worker scopes that they use. One that has
+  `eventTypes` claims the commands in that list and no other
+  ([scopes](security/scopes.md#working-on-tasks)).
 - None of the workarounds is left. One that has to stay shows that codeQ still lacks
   something: that gets an issue, and the criterion stays open.
 

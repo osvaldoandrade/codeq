@@ -23,7 +23,7 @@ may add codes.
 |---|---|---|
 | `invalid_request` | 400 | The request is wrong: a malformed body, a missing or malformed field, two options that exclude each other, or a value over a [limit](limits.md). The message says what. |
 | `unauthorized` | 401 | The request has no token, or one that is not valid: the header `WWW-Authenticate` has `error="invalid_token"` then. |
-| `forbidden` | 403 | The token is valid and does not allow the request: it lacks a [scope](security/scopes.md), for example, or the token of a worker lacks its subject or its `eventTypes`. The message says what is missing. A new token of the same kind gets the same answer. |
+| `forbidden` | 403 | The token is valid and does not allow the request: it lacks a [scope](security/scopes.md), for example, or the token of a worker lacks its subject, names no worker scope, or has `eventTypes` that name no command. The message says what is missing. A new token of the same kind gets the same answer. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
 | `event_type_not_allowed` | 403 | The token does not cover the command: a claim outside its event types, or a create or a cancel of a reserved `cf-` command. |
