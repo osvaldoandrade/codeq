@@ -54,9 +54,6 @@ limits:
   tenantMaxInFlight: 200
 ```
 
-Add the key once every node runs v0.7.0 or later: v0.6.x refuses a configuration
-file with a key it does not know.
-
 ## Tasks per second
 
 `maxDispatchPerSecond` is the rate at which the tasks of a queue are delivered in
@@ -174,11 +171,10 @@ its limit, and its rate, once per leading node. After a failure that lasts until
 some seconds later. The limit and the order of a key are always exact, because all
 tasks of a key are in one shard.
 
-The limits apply from [cluster version](upgrading.md#the-cluster-version) 2 on. A
-Raft cluster reaches it once every node runs v0.7.0 or later. Until then tasks
-are dispatched without limits, whichever node leads. A policy with
-`maxDispatchPerSecond`, `maxInFlightPerKey` or `ordered`, and a create with a
-`concurrencyKey`, are refused with `503` `feature_unavailable`.
+`maxInFlightPerKey`, `ordered` and `concurrencyKey` need
+[cluster version](upgrading.md#the-cluster-version) 2, which a Raft cluster
+reaches once every node runs v0.7.0 or later. Until then a policy or a create with
+one of them is refused with `503` `feature_unavailable`.
 
 ## What the statistics say
 

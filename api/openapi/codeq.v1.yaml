@@ -1396,8 +1396,8 @@ paths:
         All of this needs
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
         2. Below it only `absoluteExpiry` has an effect, `deadLetterTopicRef` is
-        required, and `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`,
-        `maxInFlightPerKey` and `ordered` are answered with `503`.
+        required, and `retry`, `dlqRetentionSeconds`, `maxInFlightPerKey` and
+        `ordered` are answered with `503`.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']

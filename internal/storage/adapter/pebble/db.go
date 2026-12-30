@@ -151,10 +151,6 @@ type DB struct {
 	// NoteQueueActivity.
 	activity queueActivity
 
-	// dispatchLimitsOn, when set, says whether the dispatch limits apply
-	// (SetDispatchLimits).
-	dispatchLimitsOn func() bool
-
 	// stripes keep two changes of one task apart (lockTask), and keyStripes two
 	// creates with one key (lockKey).
 	stripes, keyStripes stripes

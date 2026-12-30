@@ -133,60 +133,21 @@ func TestServicePropagatesStoreErrors(t *testing.T) {
 	}
 }
 
-// A policy with a dispatch limit that not every node knows is refused until the
-// cluster applies it. Any other policy is stored all along.
-func TestDispatchLimitsWaitForTheCluster(t *testing.T) {
-	t.Parallel()
-	waiting := errors.New("the cluster is at version 1")
-	store := &fakeStore{created: true}
-	service := NewService(store, nil, WithDispatchLimits(func() error { return waiting }))
-	put := func(change func(*queuetopic.Policy)) error {
-		store.topic = queuetopic.Topic{}
-		policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic, MaxConsumers: 3}
-		change(&policy)
-		_, _, _, err := service.Upsert(context.Background(), "payments", "events", policy)
-		if stored := store.topic.TopicName != ""; stored != (err == nil) {
-			t.Fatalf("Upsert(%+v) = %v, stored: %t", policy, err, stored)
-		}
-		return err
-	}
-	rate := func(p *queuetopic.Policy) { p.MaxDispatchPerSecond = 10 }
-	invalid := func(p *queuetopic.Policy) { p.DispatchBurst = 5 } // a burst without a rate
-
-	if err := put(func(*queuetopic.Policy) {}); err != nil {
-		t.Fatalf("a policy without a dispatch limit: %v", err)
-	}
-	if err := put(rate); !errors.Is(err, waiting) {
-		t.Fatalf("a rate that the cluster does not apply = %v, want %v", err, waiting)
-	}
-	// What is wrong with the request itself is reported first.
-	var wrong *queuetopic.ValidationError
-	if err := put(invalid); !errors.As(err, &wrong) {
-		t.Fatalf("an invalid policy = %v, want a ValidationError", err)
-	}
-	waiting = nil
-	if err := put(rate); err != nil {
-		t.Fatalf("a rate that the cluster applies: %v", err)
-	}
-}
-
 // What a policy says about the tasks of one concurrency key waits for the feature
 // of that name, and for nothing else.
 func TestKeyLimitsWaitForTheCluster(t *testing.T) {
 	t.Parallel()
-	pending := map[string]error{"rate": errors.New("no rates yet"), "keys": errors.New("no keys yet")}
-	service := NewService(&fakeStore{}, nil,
-		WithDispatchLimits(func() error { return pending["rate"] }),
-		WithConcurrencyKeys(func() error { return pending["keys"] }))
+	pending := map[string]error{"keys": errors.New("no keys yet")}
+	service := NewService(&fakeStore{}, nil, WithConcurrencyKeys(func() error { return pending["keys"] }))
 	for name, tc := range map[string]struct {
 		dispatch queuetopic.Dispatch
 		waitsFor string
 	}{
 		"nothing":        {queuetopic.Dispatch{}, ""},
-		"a rate":         {queuetopic.Dispatch{MaxDispatchPerSecond: 1, DispatchBurst: 2}, "rate"},
+		"a rate":         {queuetopic.Dispatch{MaxDispatchPerSecond: 1, DispatchBurst: 2}, ""},
 		"a limit":        {queuetopic.Dispatch{MaxInFlightPerKey: 2}, "keys"},
 		"an order":       {queuetopic.Dispatch{Ordered: true}, "keys"},
-		"rate and order": {queuetopic.Dispatch{MaxDispatchPerSecond: 1, Ordered: true}, "rate"},
+		"rate and order": {queuetopic.Dispatch{MaxDispatchPerSecond: 1, Ordered: true}, "keys"},
 	} {
 		policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, Dispatch: tc.dispatch}
 		if _, _, _, err := service.Upsert(context.Background(), "payments", "events", policy); !errors.Is(err, pending[tc.waitsFor]) {

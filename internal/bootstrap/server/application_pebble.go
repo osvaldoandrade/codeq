@@ -615,7 +615,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.ShareInFlight(inFlight)
-		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
 		db.SetCallbackOutbox(func() bool { return rt.gate.Enabled(clusterversion.CallbackOutbox) })
 		if rt.guard != nil {
@@ -869,7 +868,6 @@ func accessLogger(cfg *config.Config) *slog.Logger {
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
 	topics := topicsapp.NewService(
 		rt.topicStore, time.Now,
-		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
 		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
 	)

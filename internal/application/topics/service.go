@@ -23,17 +23,10 @@ type Store interface {
 // Option sets an optional collaborator of the Service.
 type Option func(*Service)
 
-// WithDispatchLimits tells the service whether the cluster applies the dispatch
-// rate of a policy: applied returns nil when it does, and otherwise what it is
-// waiting for. Until then a policy with such a rate, which releases before v0.7.0
-// do not know, is refused with that error. Without this option it is always
-// accepted.
-func WithDispatchLimits(applied func() error) Option {
-	return func(s *Service) { s.dispatchLimits = applied }
-}
-
-// WithConcurrencyKeys is WithDispatchLimits for what a policy says about the tasks
-// of one concurrency key.
+// WithConcurrencyKeys tells the service whether the cluster applies what a policy
+// says about the tasks of one concurrency key: applied returns nil when it does,
+// and otherwise what it is waiting for. Until then such a policy is refused with
+// that error. Without this option it is always accepted.
 func WithConcurrencyKeys(applied func() error) Option {
 	return func(s *Service) { s.concurrencyKeys = applied }
 }
@@ -51,7 +44,6 @@ type Service struct {
 	store           Store
 	now             func() time.Time
 	enforced        func() error
-	dispatchLimits  func() error
 	concurrencyKeys func() error
 }
 
@@ -61,7 +53,7 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 		now = time.Now
 	}
 	available := func() error { return nil }
-	s := &Service{store: store, now: now, enforced: available, dispatchLimits: available, concurrencyKeys: available}
+	s := &Service{store: store, now: now, enforced: available, concurrencyKeys: available}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -83,11 +75,6 @@ func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy
 // applied returns nil when the cluster applies every field that d sets, and
 // otherwise what it is waiting for.
 func (s *Service) applied(d queuetopic.Dispatch) error {
-	if d.MaxDispatchPerSecond != 0 {
-		if err := s.dispatchLimits(); err != nil {
-			return err
-		}
-	}
 	if d.MaxInFlightPerKey != 0 || d.Ordered {
 		return s.concurrencyKeys()
 	}
