@@ -69,15 +69,16 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0014](0014-jwks-key-set-cache.md) | Cache the JWKS key set, bound its staleness and answer 503 when it is unusable | Accepted |
 | [0015](0015-dispatch-memory-proportional-to-hints.md) | Leader dispatch memory proportional to queued hints | Accepted |
 | [0016](0016-delivery-accounting.md) | Delivery accounting: attempts count deliveries, defer, dead-lettered failures | Accepted |
-| [0017](0017-v1-contract.md) | The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface | Accepted |
+| [0017](0017-v1-contract.md) | The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface | Superseded by [0029](0029-a-release-stands-alone.md) |
 | [0018](0018-tenant-isolation-and-scopes.md) | Tenant isolation and least-privilege scopes | Accepted |
 | [0019](0019-task-cancellation.md) | Task cancellation | Accepted |
 | [0020](0020-enforced-queue-policy.md) | Queue policy is enforced: retry, retention, dead-letter routing, pause and purge | Accepted |
 | [0021](0021-concurrency-limits-and-keys.md) | Concurrency limits, concurrency and ordering keys, throttling and quotas | Accepted |
 | [0022](0022-transport-security.md) | Transport security on every listener | Accepted |
 | [0023](0023-cluster-operations.md) | Cluster operations: membership, leadership transfer, drain, backup and durable defaults | Accepted |
-| [0024](0024-upgrade-contract.md) | Upgrade contract: data format marker, cluster version gate, mixed-version tests | Accepted |
+| [0024](0024-upgrade-contract.md) | Upgrade contract: data format marker, cluster version gate, mixed-version tests | Superseded by [0029](0029-a-release-stands-alone.md) |
 | [0025](0025-fan-out-topics.md) | Fan-out topics with subscriptions; retiring queue-ready subscriptions | Accepted |
 | [0026](0026-durable-callbacks-and-events.md) | Durable callbacks and task lifecycle events | Accepted |
 | [0027](0027-embedded-web-console.md) | Embedded web console | Accepted |
 | [0028](0028-one-change-of-a-task-at-a-time.md) | One change of a task at a time | Accepted |
+| [0029](0029-a-release-stands-alone.md) | A release stands alone | Accepted |

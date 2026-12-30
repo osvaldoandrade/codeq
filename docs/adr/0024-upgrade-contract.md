@@ -1,6 +1,6 @@
 # ADR 0024: Upgrade contract: data format marker, cluster version gate, mixed-version tests
 
-- **Status**: Accepted
+- **Status**: Superseded by [0029](0029-a-release-stands-alone.md)
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item O9

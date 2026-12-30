@@ -1,6 +1,6 @@
 # ADR 0017: The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface
 
-- **Status**: Accepted
+- **Status**: Superseded by [0029](0029-a-release-stands-alone.md)
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items N1, D7, D8, D12, Q8, C1–C3 and R1; issues #736, #664, #687
@@ -155,8 +155,8 @@ install whose streams are off (the default,
 | Idempotency keys as v0.5.15 and older releases stored them | v1.0.0 |
 | The context helpers of `pkg/domain` for a create, `CmdGenerateMaster`, `CmdGenerateCreative` | v1.0.0 |
 
-[UPGRADING.md](../../UPGRADING.md) says for each release what to do about them, and
-[Compatibility](../compatibility.md) what stays from v1.0.0 on.
+[UPGRADING.md](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md) says for each release what to do about them, and
+[Compatibility](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/compatibility.md) what stays from v1.0.0 on.
 
 ## Consequences
 
