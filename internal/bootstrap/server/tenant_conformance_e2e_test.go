@@ -667,6 +667,34 @@ func TestTenantIsolationConformance(t *testing.T) {
 	for _, key := range slices.Sorted(maps.Keys(messages)) {
 		w.runCase("stream "+key, messages[key])
 	}
+
+	// A token is a worker's by its scopes alone too (ADR 0030). Such a worker of
+	// tenant B has no list that holds it to some commands, and it gets as little
+	// of tenant A: every case with a worker in it runs again with a token that
+	// names the worker scopes and has no eventTypes, for each of the audiences.
+	for from, audience := range audiences {
+		w.workerB = w.scopedToken(isoTenantB, strings.Fields(isoWorkerScopes), nil, audience)
+		for _, key := range slices.Sorted(maps.Keys(cases)) {
+			if withAWorker(key) {
+				w.runCase(key+", a worker without eventTypes and with "+from, cases[key].run)
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(messages)) {
+			if strings.HasPrefix(key, "worker.") {
+				w.runCase("stream "+key+", a worker without eventTypes and with "+from, messages[key])
+			}
+		}
+	}
+}
+
+// withAWorker reports whether the case of a route has the worker of tenant B in
+// it: the worker routes, and the ones that a worker may read.
+func withAWorker(row string) bool {
+	switch row {
+	case "GET /v1/codeq/tasks/:id", "GET /v1/codeq/tasks/:id/result", whoAmIRow:
+		return true
+	}
+	return len(routeScopes[row]) > 0 && !strings.Contains(row, adminPrefix)
 }
 
 // TestConformanceTablesRejectWhatHasNoCase holds the suite to its own rule:
