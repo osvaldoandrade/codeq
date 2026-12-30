@@ -262,7 +262,7 @@ func saveAnswer(t *testing.T, backup backupAnswer) string {
 func restoreInto(t *testing.T, n *versionNode, from string) restore.Result {
 	t.Helper()
 	done, err := restore.Run(t.Context(), restore.Options{
-		From: from, DataDir: n.dir, Build: "test", Versions: buildVersions(), Sizes: testSizing(),
+		From: from, DataDir: n.dir, Build: "test", Sizes: testSizing(),
 	})
 	if err != nil {
 		t.Fatal(err)

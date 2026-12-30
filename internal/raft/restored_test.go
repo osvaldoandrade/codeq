@@ -65,7 +65,7 @@ func (v *raftVoter) restore(t *testing.T, content state) {
 			}
 		}
 		marker := datadir.Marker{NumShards: 1, ClusterID: "new", CreatedBy: "test"}
-		return errors.Join(b.Commit(pebbledb.Sync), b.Close(), datadir.MarkRestored(walsync.NewWriter(files.DB(), true), files.Marks(), marker, captured))
+		return errors.Join(b.Commit(pebbledb.Sync), b.Close(), datadir.MarkRestored(walsync.NewWriter(files.DB(), true), marker, captured))
 	})
 }
 
@@ -77,7 +77,7 @@ func (v *raftVoter) waits(t *testing.T) bool {
 	v.edit(t, func(files *storeopen.Store) error {
 		marker, _, err := datadir.ReadMarker(files.DB())
 		member, stateErr := HasState(files.DB())
-		if waits = marker.Restored != nil; waits == member || waits != (marker.FormatVersion == datadir.RestoredFormatVersion) {
+		if waits = marker.Restored != nil; waits == member {
 			t.Errorf("the marker is %+v, and the store is a member: %v", marker, member)
 		}
 		return errors.Join(err, stateErr)

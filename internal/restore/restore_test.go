@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -25,8 +26,6 @@ import (
 )
 
 const testBuild = "0.8.0"
-
-var versions = clusterversion.Range{Min: 1, Max: 3}
 
 type state map[string]string
 
@@ -73,7 +72,7 @@ func save(t *testing.T, m archive.Manifest, states ...state) string {
 }
 
 func restoring(from, into string) Options {
-	return Options{From: from, DataDir: into, Build: testBuild, Versions: versions, Sizes: pebblestore.Options{CacheBytes: 1 << 20, MemTableBytes: 1 << 20}}
+	return Options{From: from, DataDir: into, Build: testBuild, Sizes: pebblestore.Options{CacheBytes: 1 << 20, MemTableBytes: 1 << 20}}
 }
 
 // twoShards are states of two shards, larger than a memtable of the test.
@@ -141,7 +140,7 @@ func requireRestored(t *testing.T, path, clusterID string, states ...state) {
 			t.Errorf("shard %d has %d entries, want %d", i, len(got), len(want))
 		}
 		if marker.NumShards != len(states) || marker.ShardIndex != i || marker.ClusterID != clusterID || marker.CreatedBy != testBuild ||
-			marker.FormatVersion != datadir.RestoredFormatVersion {
+			marker.FormatVersion != datadir.FormatVersion {
 			t.Errorf("the marker of shard %d is %+v", i, marker)
 		}
 		if from := (datadir.Restored{ClusterID: "old", Index: uint64(100 + i), Term: 3}); marker.Restored == nil || *marker.Restored != from {
@@ -226,41 +225,23 @@ func TestABackupThatIsNotWholeWritesNothing(t *testing.T) {
 	}
 }
 
-func TestABackupThisBuildCannotRunIsRefusedWithTheReleaseThatCan(t *testing.T) {
-	for name, tc := range map[string]struct {
-		change func(*archive.Manifest)
-		says   []string
-	}{
-		"a later cluster version": {
-			func(m *archive.Manifest) { m.ClusterVersion = 4 },
-			[]string{"at version 4 and this build supports 3 at most", "restore it with codeQ 0.9.0", "or with a later release"},
-		},
-		"an earlier cluster version": {
-			func(m *archive.Manifest) { m.ClusterVersion = 0 },
-			[]string{"at version 0 and this build needs at least 1", "restore it with codeQ 0.9.0", "one minor release at a time"},
-		},
-		"a later data format": {
-			func(m *archive.Manifest) { m.DataFormatVersion = 7 },
-			[]string{"format 7 and this build knows 1 at most", "restore it with codeQ 0.9.0", "or with a later release"},
-		},
-	} {
+func TestABackupInAnotherDataFormatIsRefusedWithTheReleaseThatWroteIt(t *testing.T) {
+	for _, format := range []int{1, datadir.FormatVersion + 1} {
 		m := backupOf(state{})
-		m.CreatedBy.Version = "0.9.0"
-		tc.change(&m)
+		m.CreatedBy.Version, m.DataFormatVersion = "0.9.0", format
 		into := t.TempDir()
 		_, err := Run(t.Context(), restoring(save(t, m, state{}), into))
 		var unsupported *UnsupportedError
-		if !errors.As(err, &unsupported) {
-			t.Errorf("%s: %v, want an UnsupportedError", name, err)
+		if !errors.As(err, &unsupported) || unsupported.Found != format {
+			t.Errorf("format %d: %v, want an UnsupportedError", format, err)
 			continue
 		}
-		for _, said := range tc.says {
-			if !strings.Contains(err.Error(), said) {
-				t.Errorf("%s: %q does not say %q", name, err, said)
-			}
+		want := fmt.Sprintf("data format %d, written by codeQ 0.9.0, and this build reads and writes data format %d only", format, datadir.FormatVersion)
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("format %d: %q does not say %q", format, err, want)
 		}
 		if found := names(t, into); len(found) != 0 {
-			t.Errorf("%s: the restore wrote %v", name, found)
+			t.Errorf("format %d: the restore wrote %v", format, found)
 		}
 	}
 }

@@ -57,7 +57,6 @@ func (rt *pebbleRuntime) openDataDirectory() error {
 // Raft opens. Without Raft the version rises here to what the build supports:
 // there is no other member to wait for.
 func (rt *pebbleRuntime) joinCluster() error {
-	rt.logDataDirectory()
 	store := pebblestore.NewClusterStore(rt.dbs[0], nil)
 	state, _, err := store.Load()
 	if err != nil {
@@ -109,19 +108,6 @@ func inGroup(db *pebblestore.DB) (in bool, err error) {
 		return err
 	})
 	return in, err
-}
-
-// logDataDirectory says when this start has marked a directory that an
-// earlier release wrote: the first time, and again after a rollback.
-func (rt *pebbleRuntime) logDataDirectory() {
-	if rt.dataDir.Adopted() {
-		rt.logger.Info("data directory adopted: the release that wrote it did not mark it, and it is marked now",
-			"path", rt.pc.Path, "numShards", rt.pc.NumShards, "formatVersion", datadir.FormatVersion)
-	}
-	if shards := rt.dataDir.Reopened(); len(shards) > 0 {
-		rt.logger.Info("data directory marked again: an earlier release has opened it since, or a start was interrupted",
-			"path", rt.pc.Path, "numShards", rt.pc.NumShards, "shards", shards)
-	}
 }
 
 // raiseAlone brings a node without Raft to the highest version it accepts.

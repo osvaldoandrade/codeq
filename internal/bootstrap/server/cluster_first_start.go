@@ -59,9 +59,9 @@ func (rt *pebbleRuntime) readFirstStart() error {
 }
 
 // beginEmpty has a node that holds nothing of a cluster wait to be added when raft.join
-// says so, and ask the others otherwise. outside says that no older release may start on
-// its directory, which would let it take part at once (datadir.Joining). One with tasks
-// from a time without Raft stays open to it: they are nowhere else.
+// says so, and ask the others otherwise. outside says that its directory gets the mark of
+// a node that does not hold the state of its cluster yet (datadir.Joining). One with
+// tasks from a time without Raft does not get it: with them it is never added.
 func (rt *pebbleRuntime) beginEmpty() (outside bool, err error) {
 	if join := rt.cfg.Raft.Join; len(join) > 0 {
 		return true, rt.checkOwnData(join[0])
@@ -206,9 +206,7 @@ func (f *firstStart) ask() (again bool, err error) {
 		// the mark, the next start would take it for one that is being added.
 		//
 		// If the process dies right after this, its directory is that of a node that
-		// has never started. This release asks again then. An older one takes part at
-		// once, and nothing is lost by it: every other node has just said that it holds
-		// nothing, or is at version 0.
+		// has never started, and the next start asks again.
 		if err := rt.dbs[0].WhileOpen(datadir.Joined); err != nil {
 			return false, err
 		}

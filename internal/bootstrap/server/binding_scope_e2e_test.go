@@ -199,6 +199,10 @@ func suiteData(t *testing.T, cfg *config.Config, write func(db *pebblestore.DB, 
 			t.Fatalf("close the data directory: %v", err)
 		}
 	}()
+	// A server marks a store before it writes anything else to it.
+	if _, err := openedDirectory(t, persistence.Path, 1).Claim(0, db.Raw()); err != nil {
+		t.Fatalf("mark the data directory: %v", err)
+	}
 	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, topicTestBackoffPolicy, 1, 3)
 	if err != nil {
 		t.Fatalf("open the task repository: %v", err)

@@ -22,10 +22,8 @@ import (
 type Options struct {
 	// From is the file with the backup, and DataDir the directory to write.
 	From, DataDir string
-	// Build is the version of this build, and Versions are the cluster versions
-	// it can run at.
-	Build    string
-	Versions clusterversion.Range
+	// Build is the version of this build.
+	Build string
 	// Sizes are those of the stores. One is open at a time.
 	Sizes pebblestore.Options
 	// Progress is told what the restore does next. Nil tells nobody.
@@ -59,7 +57,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %w", opts.From, err)
 	}
-	if err := opts.supports(m); err != nil {
+	if err := supports(m); err != nil {
 		return Result{}, err
 	}
 	w := writer{opts: opts, backup: m, clusterID: uuid.NewString()}
@@ -72,41 +70,27 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 // errChanged reports a file that was another one the second time.
 var errChanged = errors.New("the backup has changed while it was read")
 
-// supports refuses a backup that a server of this build could not start with.
-func (o Options) supports(m archive.Manifest) error {
-	unsupported := UnsupportedError{WrittenBy: m.CreatedBy.Version, Later: true}
-	var version *clusterversion.UnsupportedError
-	switch {
-	case m.DataFormatVersion > datadir.FormatVersion:
-		unsupported.Reason = fmt.Sprintf("its data has format %d and this build knows %d at most", m.DataFormatVersion, datadir.FormatVersion)
-	case !errors.As(o.Versions.Check(m.ClusterVersion), &version):
-		return nil
-	case version.Cluster > version.Build.Max:
-		unsupported.Reason = fmt.Sprintf("its cluster is at version %d and this build supports %d at most", version.Cluster, version.Build.Max)
-	default:
-		unsupported.Reason = fmt.Sprintf("its cluster is at version %d and this build needs at least %d", version.Cluster, version.Build.Min)
-		unsupported.Later = false
+// supports refuses a backup whose data has another format than the one this
+// build reads and writes.
+func supports(m archive.Manifest) error {
+	if m.DataFormatVersion != datadir.FormatVersion {
+		return &UnsupportedError{Found: m.DataFormatVersion, WrittenBy: m.CreatedBy.Version}
 	}
-	return &unsupported
+	return nil
 }
 
-// UnsupportedError refuses a backup of a cluster that this build cannot run.
+// UnsupportedError refuses a backup whose data has another format than the one
+// this build reads and writes.
 type UnsupportedError struct {
-	// Reason says what this build does not support.
-	Reason string
+	// Found is the data format of the backup.
+	Found int
 	// WrittenBy is the release that wrote the backup, which can restore it.
 	WrittenBy string
-	// Later is set when the releases after that one can restore it too.
-	Later bool
 }
 
 func (e *UnsupportedError) Error() string {
-	if e.Later {
-		return fmt.Sprintf("this build cannot run what the backup holds, %s: restore it with codeQ %s, which wrote it, or with a later release",
-			e.Reason, e.WrittenBy)
-	}
-	return fmt.Sprintf("this build cannot run what the backup holds, %s: restore it with codeQ %s, which wrote it, and upgrade from there "+
-		"one minor release at a time (docs/upgrading.md)", e.Reason, e.WrittenBy)
+	return fmt.Sprintf("the backup holds data format %d, written by codeQ %s, and this build reads and writes data format %d only. "+
+		"Nothing is converted: restore it with the release that wrote it", e.Found, e.WrittenBy, datadir.FormatVersion)
 }
 
 // writer fills the stores of the directory.
@@ -166,7 +150,7 @@ func (w writer) shard(index int, entries statestream.Entries) (err error) {
 	marker := datadir.Marker{NumShards: shards, ShardIndex: index, ClusterID: w.clusterID, CreatedBy: w.opts.Build}
 	captured := w.backup.Shards[index]
 	from := datadir.Restored{ClusterID: w.backup.ClusterID, Index: captured.AppliedIndex, Term: captured.Term}
-	if err := datadir.MarkRestored(db.Writer(), db.OpenMarks(), marker, from); err != nil {
+	if err := datadir.MarkRestored(db.Writer(), marker, from); err != nil {
 		return err
 	}
 	return db.Writer().Sync(func() {})

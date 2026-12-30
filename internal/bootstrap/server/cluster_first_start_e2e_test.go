@@ -87,9 +87,9 @@ func (c *memberCluster) awaitServing() {
 	}
 }
 
-// stopWithFormat stops a node and expects a data format in its first store. A release
-// before v0.8.0 starts with format 1 only.
-func (c *memberCluster) stopWithFormat(n *versionNode, want int) {
+// stopMarked stops a node and expects that its first store has the mark of a node
+// that joins, or that it does not.
+func (c *memberCluster) stopMarked(n *versionNode, want bool) {
 	c.t.Helper()
 	n.stop()
 	stores, err := openPebbleShards(pebbleConfig{Path: n.dir, NumShards: c.shards}, testSizing(), openedDirectory(c.t, n.dir, c.shards), true)
@@ -97,8 +97,8 @@ func (c *memberCluster) stopWithFormat(n *versionNode, want int) {
 		c.t.Fatal(err)
 	}
 	defer closePebbleDBs(stores)
-	if m, _, err := datadir.ReadMarker(stores[0].Raw()); err != nil || m.FormatVersion != want {
-		c.t.Fatalf("the first store of %s has format %d, want %d (%v)", n.id, m.FormatVersion, want, err)
+	if marked, err := datadir.Joining(stores[0].Raw(), false, false); err != nil || marked != want {
+		c.t.Fatalf("the first store of %s has the mark of a node that joins: %t, want %t (%v)", n.id, marked, want, err)
 	}
 }
 
@@ -405,24 +405,24 @@ func TestAClusterFormsOnceItsNodesAreThere(t *testing.T) {
 	c.expectMembers(three, slices.Clone(c.nodes)...)
 }
 
-// A node that asks may have been a member before. An older release would let it take
-// part at once, so it must not start on the directory, however often the node has
-// started. It may once the node has turned out to be new, or has stored something
-// without Raft: that is nowhere else.
-func TestNoOlderReleaseStartsForANodeThatAsks(t *testing.T) {
+// A node that asks may have been a member before, so its directory has the mark of a
+// node that joins, however often the node has started. The mark goes once the node has
+// turned out to be new, or has stored something without Raft: with that it is never
+// added.
+func TestTheDirectoryOfANodeThatAsksIsMarked(t *testing.T) {
 	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	for range 2 {
 		c.begin(one)
 		c.expectUndecided(one, two.id, three.id)
-		c.stopWithFormat(one, 2)
+		c.stopMarked(one, true)
 	}
 	c.start(one, current, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
-	c.stopWithFormat(one, 1)
+	c.stopMarked(one, false)
 	c.begin(one)
 	c.expectUndecided(one, two.id, three.id)
-	c.stopWithFormat(one, 1)
+	c.stopMarked(one, false)
 
 	for range 2 { // they are members after a restart too
 		for _, n := range c.nodes {
@@ -430,7 +430,7 @@ func TestNoOlderReleaseStartsForANodeThatAsks(t *testing.T) {
 		}
 		c.awaitServing()
 		for _, n := range c.nodes {
-			c.stopWithFormat(n, 1)
+			c.stopMarked(n, false)
 		}
 	}
 }

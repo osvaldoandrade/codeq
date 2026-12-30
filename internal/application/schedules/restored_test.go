@@ -111,7 +111,7 @@ func TestASlotAroundTheCaptureHasOneTask(t *testing.T) {
 			}
 			t.Run(moment+" and the task "+meanwhile, func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "restored")
-				_, err := restore.Run(ctx, restore.Options{From: backups[moment], DataDir: dir, Versions: clusterversion.Range{Min: 1, Max: 1}, Sizes: pebblestore.Options{MemTableBytes: 1 << 20}})
+				_, err := restore.Run(ctx, restore.Options{From: backups[moment], DataDir: dir, Sizes: pebblestore.Options{MemTableBytes: 1 << 20}})
 				if err != nil {
 					t.Fatal(err)
 				}

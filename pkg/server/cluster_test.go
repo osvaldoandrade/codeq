@@ -12,7 +12,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
-	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -24,18 +23,14 @@ const (
 	storeMarkerKey   = "local/marker"
 )
 
-// editStore changes a stopped server's store directly. The marker stays
-// current, as if a build that keeps it had made the change.
+// editStore changes a stopped server's store directly.
 func editStore(t *testing.T, path string, edit func(db *pebbledb.DB) error) {
 	t.Helper()
 	db, err := pebbledb.Open(path, &pebbledb.Options{FormatMajorVersion: datadir.PebbleFormat})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	opened, err := storeopen.Last(path)
-	marker, _, readErr := datadir.ReadMarker(db)
-	marker.LastOpen = opened
-	if err := errors.Join(err, readErr, setMarker(db, marker), edit(db), db.Close()); err != nil {
+	if err := errors.Join(edit(db), db.Close()); err != nil {
 		t.Fatalf("edit store: %v", err)
 	}
 }

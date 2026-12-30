@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/restore"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -50,7 +49,7 @@ func restoreCommand(ctx context.Context, program string, args []string, stdout, 
 	sizes := memlimit.Derive(mem.LimitBytes, 1, memlimit.Overrides{})
 	done, err := restore.Run(ctx, restore.Options{
 		From: *from, DataDir: *dataDir,
-		Build: buildinfo.Get().Version, Versions: clusterversion.Build(),
+		Build:    buildinfo.Get().Version,
 		Sizes:    pebblestore.Options{CacheBytes: sizes.CacheBytesPerShard, MemTableBytes: sizes.MemTableBytesPerShard},
 		Progress: func(step string) { fmt.Fprintln(stdout, step) },
 	})

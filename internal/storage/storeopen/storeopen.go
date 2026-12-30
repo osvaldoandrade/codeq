@@ -1,13 +1,12 @@
 // Package storeopen opens a Pebble directory and names the open that came
 // before.
 //
-// A build may keep a note in the store that is only true while every writer
-// maintains it, such as the last Raft entry the state holds. An operator can
-// run another build over the same directory, one that writes the state and
-// knows nothing of the note, and come back. The note is then still there and
-// no longer true. Comparing two opens shows it: the note carries the mark of
-// the open that wrote it, and holds only if that is the open right before
-// this one.
+// The store may hold a note that is only true while every writer maintains
+// it, such as the last Raft entry the state holds. An operator can start the
+// node without Raft on the same directory, which writes the state and leaves
+// the note alone, and come back. The note is then still there and no longer
+// true. Comparing two opens shows it: the note carries the mark of the open
+// that wrote it, and holds only if that is the open right before this one.
 package storeopen
 
 import (
@@ -37,9 +36,8 @@ import (
 //   - The directory lock is taken before Previous is read and held until the
 //     store is closed: no open fits between Previous and Current.
 //
-// This is behavior of Pebble v1.1.5, the version of every codeQ release that
-// stores in Pebble. Should a later Pebble stop writing the file, Current would
-// not grow, and Open reports both marks as unknown.
+// This is behavior of Pebble v1.1.5. Should a later Pebble stop writing the
+// file, Current would not grow, and Open reports both marks as unknown.
 type Marks struct {
 	Previous uint64
 	Current  uint64
@@ -120,11 +118,6 @@ func levels() []pebble.LevelOptions {
 	}
 	return levels
 }
-
-// Last returns the mark of the last read-write open of the store in dir, or
-// zero when there was none, without opening it. A read-only open leaves no
-// mark.
-func Last(dir string) (uint64, error) { return newestOptions(vfs.Default, dir) }
 
 // newestOptions returns the highest number of an OPTIONS file in dir, or zero
 // when there is none.

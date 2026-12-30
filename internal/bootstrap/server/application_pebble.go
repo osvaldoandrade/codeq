@@ -309,7 +309,7 @@ func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.
 			return nil, err
 		}
 		dbs = append(dbs, db)
-		_, err = dir.Claim(i, db.Raw(), db.OpenMarks())
+		_, err = dir.Claim(i, db.Raw())
 		if err == nil && raft {
 			err = raftpkg.KeepRecord(db.Raw(), db.OpenMarks())
 		}

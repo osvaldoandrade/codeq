@@ -9,48 +9,36 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
-	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
-// FormatVersion is the layout of a data directory that this build writes.
-const FormatVersion = 1
+// FormatVersion is the format of the data that this build reads and writes:
+// the records and keys of the stores, the replicated commands that write them,
+// and the layout of the directory. A build opens a directory with this number
+// and refuses any other, and it converts nothing. A change of any of them
+// that a build with the number before would get wrong raises it.
+const FormatVersion = 3
 
 // markerKey holds the marker of a store. Keys under local/ belong to this
 // node: a Raft snapshot copies the codeq/ range only, so neither taking nor
-// installing one touches them, and releases before v0.7.0 never read them.
+// installing one touches them.
 var markerKey = []byte("local/marker")
 
 // localStart and localEnd enclose the keys that belong to the node.
 var localStart, localEnd = []byte("local/"), []byte("local0")
 
-// Marker says which store of which data directory a Pebble store is.
-//
-// A release before v0.7.0 does not know the marker: it accepts any number of
-// shards and leaves the marker as it is. After such a release has run on the
-// directory, the marker is a note about the past. So every start renews
-// LastOpen, and a marker counts only while no other build has opened the
-// store since (storeopen.Marks). One that does not count is replaced, as if
-// the store had none.
+// Marker says which store of which data directory a Pebble store is, and in
+// which format its data is.
 type Marker struct {
 	FormatVersion int `json:"formatVersion"`
 	NumShards     int `json:"numShards"`
 	ShardIndex    int `json:"shardIndex"`
 	// ClusterID is the cluster whose data the store holds, once it has an ID.
 	ClusterID string `json:"clusterId,omitempty"`
-	// CreatedBy is the version of the build that first marked the store.
+	// CreatedBy is the version of the build that marked the store.
 	CreatedBy string `json:"createdBy"`
-	// LastOpen is the mark of the last open by a build that keeps the marker.
-	LastOpen uint64 `json:"lastOpen"`
 	// Restored says that the state of the store comes from a backup and that no
-	// Raft log knows it yet. The store has RestoredFormatVersion then.
+	// Raft log knows it yet.
 	Restored *Restored `json:"restored,omitempty"`
-}
-
-// current reports whether the marker still describes the store, given the
-// mark of the last open before this one. When the opens cannot be told apart,
-// it does.
-func (m Marker) current(previous uint64) bool {
-	return m.LastOpen == 0 || previous == 0 || m.LastOpen == previous
 }
 
 // ReadMarker returns the marker of a store; found is false when it has none.
@@ -115,15 +103,14 @@ type Directory struct {
 	numShards int
 	createdBy string
 	found     layout
-	adopted   bool
-	reopened  []int
 }
 
 // Open looks at the data directory path, which exists, before any of its
 // stores is opened. It returns a ShardCountError when the directory was
 // created with another number of shards, as far as the stores in it tell, and an
-// UnfinishedRestoreError when a restore into it has not come to its end.
-// createdBy is the version of the running build.
+// UnfinishedRestoreError when a restore into it has not come to its end. A
+// store it has to look into is refused as Claim refuses it. createdBy is the
+// version of the running build.
 func Open(path string, numShards int, createdBy string) (*Directory, error) {
 	if err := checkRestore(path); err != nil {
 		return nil, err
@@ -168,52 +155,47 @@ func (d *Directory) createdWith() (int, error) {
 }
 
 // createdWith is the number of shards the stores of one kind of layout were
-// created for: what a marker says or, when they have none and hold data, what
-// the layout shows. It is 0 when they are absent or empty.
+// created for, as the marker of one of them says. It is 0 when they are absent
+// or have none yet.
 func (l layout) createdWith(path string) (int, error) {
-	holdsAny := false
 	for _, dir := range l.stores(path) {
-		m, marked, data, err := look(dir)
+		m, marked, err := look(dir)
 		if err != nil {
 			return 0, err
 		}
 		if marked {
 			return m.NumShards, nil
 		}
-		holdsAny = holdsAny || data
 	}
-	switch {
-	case !holdsAny:
-		return 0, nil
-	case l.root:
-		return 1, nil
-	default:
-		return l.count(), nil
-	}
+	return 0, nil
 }
 
-// look reads what a store says about itself without changing it. A marker
-// that is no longer current is not reported.
-func look(dir string) (m Marker, marked, data bool, err error) {
-	last, err := storeopen.Last(dir)
-	if err != nil {
-		return Marker{}, false, false, fmt.Errorf("look into the store in %s: %w", dir, err)
-	}
+// look reads the marker of a store without changing the store. It refuses
+// one in another data format, and one that holds data and has no marker.
+func look(dir string) (m Marker, marked bool, err error) {
 	db, err := pebbledb.Open(dir, &pebbledb.Options{ReadOnly: true, FormatMajorVersion: PebbleFormat})
 	if err != nil {
-		return Marker{}, false, false, fmt.Errorf("look into the store in %s: %w", dir, err)
+		return Marker{}, false, fmt.Errorf("look into the store in %s: %w", dir, err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	if m, marked, err = ReadMarker(db); err != nil {
-		return Marker{}, false, false, err
+		return Marker{}, false, err
 	}
 	if marked {
-		if err := m.checkFormat(dir); err != nil || m.current(last) {
-			return m, true, true, err
-		}
+		return m, true, m.checkFormat(dir)
 	}
-	data, err = holdsData(db)
-	return Marker{}, false, data, err
+	return Marker{}, false, checkUnmarked(db, dir)
+}
+
+// checkUnmarked returns an UnmarkedStoreError for a store without a marker
+// that holds data. A build marks a store before it writes anything else to
+// it, so no build with this data format has written that data.
+func checkUnmarked(db *pebbledb.DB, dir string) error {
+	data, err := holdsData(db)
+	if err == nil && data {
+		err = &UnmarkedStoreError{Path: dir}
+	}
+	return err
 }
 
 // holdsData reports whether the store has any key besides the node's own.
@@ -232,47 +214,27 @@ func holdsData(db *pebbledb.DB) (bool, error) {
 	return found, nil
 }
 
-// Claim checks that an open store is shard index of this directory, and
-// renews its marker. A store without one gets it: the store is new, or an
-// earlier release wrote it, and then it is adopted as what the configuration
-// says it is. marks are those of this open of the store.
-func (d *Directory) Claim(index int, db *pebbledb.DB, marks storeopen.Marks) (Marker, error) {
+// Claim checks that an open store is shard index of this directory and has
+// the data format of this build. A new store gets its marker. It returns a
+// FormatVersionError for another format, and an UnmarkedStoreError for a store
+// that holds data and no marker.
+func (d *Directory) Claim(index int, db *pebbledb.DB) (Marker, error) {
+	dir := ShardPath(d.path, d.numShards, index)
 	m, found, err := ReadMarker(db)
 	if err != nil {
 		return Marker{}, err
 	}
 	if !found {
-		return d.adopt(index, db, marks)
+		if err := checkUnmarked(db, dir); err != nil {
+			return Marker{}, err
+		}
+		m = Marker{FormatVersion: FormatVersion, NumShards: d.numShards, ShardIndex: index, CreatedBy: d.createdBy}
+		return m, writeMarker(db, m)
 	}
-	if err := m.checkFormat(ShardPath(d.path, d.numShards, index)); err != nil {
-		return Marker{}, err
-	}
-	current := m.current(marks.Previous)
-	if !current {
-		// Open has compared the layout with the configuration. SetCluster
-		// adds the cluster again, from the replicated state.
-		d.reopened = append(d.reopened, index)
-		m = Marker{FormatVersion: m.FormatVersion, NumShards: d.numShards, ShardIndex: index, CreatedBy: m.CreatedBy, Restored: m.Restored}
-	}
-	// A refused start has opened the store as well. The marker is renewed
-	// before it is judged, so it still counts when the operator has put the
-	// configuration right.
-	m.LastOpen = marks.Current
-	if err := writeMarker(db, m); err != nil {
+	if err := m.checkFormat(dir); err != nil {
 		return Marker{}, err
 	}
 	return m, d.check(m, index)
-}
-
-// adopt marks a store that has no marker.
-func (d *Directory) adopt(index int, db *pebbledb.DB, marks storeopen.Marks) (Marker, error) {
-	data, err := holdsData(db)
-	if err != nil {
-		return Marker{}, err
-	}
-	d.adopted = d.adopted || data
-	m := Marker{FormatVersion: FormatVersion, NumShards: d.numShards, ShardIndex: index, CreatedBy: d.createdBy, LastOpen: marks.Current}
-	return m, writeMarker(db, m)
 }
 
 func (d *Directory) check(m Marker, index int) error {
@@ -285,23 +247,14 @@ func (d *Directory) check(m Marker, index int) error {
 	return nil
 }
 
-// checkFormat comes before any other check: in a newer format the rest of
+// checkFormat comes before any other check: in another format the rest of
 // the marker may mean something else.
 func (m Marker) checkFormat(dir string) error {
-	if m.FormatVersion > newestFormat {
+	if m.FormatVersion != FormatVersion {
 		return &FormatVersionError{Path: dir, Found: m.FormatVersion, CreatedBy: m.CreatedBy}
 	}
 	return nil
 }
-
-// Adopted reports whether Claim marked a store that already held data and had
-// no marker.
-func (d *Directory) Adopted() bool { return d.adopted }
-
-// Reopened returns the shards that were opened since a build last renewed
-// their marker: the operator went back to an earlier release and returned, or
-// a start ended before it came to the marker. Claim has marked them anew.
-func (d *Directory) Reopened() []int { return d.reopened }
 
 // Unused returns the stores of the directory that the configured number of
 // shards does not use. They are left over from an earlier change of
@@ -347,8 +300,8 @@ func (e *ShardIndexError) Error() string {
 	return fmt.Sprintf("the store in %s is shard %d and shard %d belongs there: put each shard directory back in its place", e.Path, e.Found, e.Want)
 }
 
-// FormatVersionError reports a store written by a later release in a layout
-// this build does not know.
+// FormatVersionError reports a store whose data has another format than the
+// one this build reads and writes.
 type FormatVersionError struct {
 	Path string
 	// Found is the format version of the store.
@@ -358,6 +311,19 @@ type FormatVersionError struct {
 }
 
 func (e *FormatVersionError) Error() string {
-	return fmt.Sprintf("the store in %s has data format %d, written by codeQ %s, and this build knows %d at most: run a release that knows the format (docs/upgrading.md)",
-		e.Path, e.Found, e.CreatedBy, newestFormat)
+	return fmt.Sprintf("the store in %s has data format %d, written by codeQ %s, and this build reads and writes data format %d only. "+
+		"Nothing is converted: run the release that wrote the directory, or start this build with an empty data directory (docs/upgrading.md)",
+		e.Path, e.Found, e.CreatedBy, FormatVersion)
+}
+
+// UnmarkedStoreError reports a store that holds data and does not say in
+// which format.
+type UnmarkedStoreError struct {
+	Path string
+}
+
+func (e *UnmarkedStoreError) Error() string {
+	return fmt.Sprintf("the store in %s holds data and no marker that names its data format, and this build reads and writes data format %d only. "+
+		"Nothing is converted: run the release that wrote the directory, or start this build with an empty data directory (docs/upgrading.md)",
+		e.Path, FormatVersion)
 }
