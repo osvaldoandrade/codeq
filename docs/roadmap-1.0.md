@@ -4,11 +4,15 @@ This is the plan that takes codeQ from v0.5.15 to 1.0.0: which features are
 added, in which order, and what has to be true before the version is
 called 1.0.
 
-Version 1.0 is the point where the contracts stop changing: the HTTP API
-under `/v1`, the gRPC protocols, what delivery means, the on-disk format,
-the configuration and the Go SDK. That decides the order. Whatever changes
-a contract comes first, the larger features are built on the corrected
-contract, and the freeze closes.
+Version 1.0 is the point where codeQ does what its documents say, and CI
+shows it: the HTTP API under `/v1`, the gRPC protocols, what delivery means,
+the configuration and the Go SDK are written down and held to the code. That
+decided the order: whatever corrected one of them came first, and the larger
+features were built on the corrected form.
+
+Nothing is frozen with 1.0. A release stands alone
+([ADR 0029](adr/0029-a-release-stands-alone.md)): it reads the data of its
+own format, and its changelog says what it changed.
 
 Each feature below is one issue. A feature that changes a contract has an
 ADR, in status `Proposed` until it is accepted; the ADR, not this page, is
@@ -25,15 +29,14 @@ where the design is argued.
 
 1.0.0 is released when all of these hold:
 
-1. The contract is written and frozen: an OpenAPI document for `/v1`,
-   versioned protos and a compatibility policy.
+1. The contract is written: an OpenAPI document for `/v1` and versioned
+   protos, and CI holds both to the code.
 2. Every policy field the API accepts is enforced or refused.
 3. A conformance suite proves that no route reads or changes the data of
    another tenant.
-4. A three-node cluster can be installed with the Helm chart, upgraded by
-   a rolling restart from the previous minor, have a node replaced and be
-   restored from a backup, by following the documentation, and CI does
-   each of these.
+4. A three-node cluster can be installed with the Helm chart, have a node
+   replaced and be restored from a backup, by following the documentation,
+   and CI does each of these.
 5. TLS is available on every listener.
 6. Sous, the main consumer of codeQ, runs on the release candidate with
    the official Go SDK and without the workarounds it carries today.
@@ -140,13 +143,13 @@ The larger features, built on the contract of the earlier releases.
 | C4 | CLI parity with the admin API | The CLI has no command for most admin routes | M | — | #797 | v0.9.0 |
 | U1 | Embedded web console | Operating a queue means writing `curl` commands | L | [0027](adr/0027-embedded-web-console.md) | #798 | v0.9.0 |
 
-## v1.0.0: freeze
+## v1.0.0: the release
 
 Tracking issue: #808.
 
 | ID | Feature | Why | Size | ADR | Issue | State |
 |---|---|---|---|---|---|---|
-| R1 | Compatibility policy and final removals | 1.0 has to say what it promises | S | [0017](adr/0017-v1-contract.md) | #799 | open |
+| R1 | Final removals, and nothing kept for an earlier release | 1.0 carries one form of everything | M | [0029](adr/0029-a-release-stands-alone.md) | #799, #1020 | open |
 | R2 | A release pipeline that can be trusted | The release workflow fails on every tag; installers verify nothing | M | — | #800 | v0.8.0 |
 | R3 | Documentation that matches the product | The landing page, examples and many links describe what no longer exists | M | — | #801 | open |
 | R4 | Resilience evidence | No test partitions a cluster, kills a node or fills a disk | L | — | #802 | v0.9.0 |

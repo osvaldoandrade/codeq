@@ -11,14 +11,13 @@ with every release candidate of 1.0.0 and bring it up to date.
 
 | | Criterion | State |
 |---|---|---|
-| [1](#1-the-contract) | The contract is written and frozen | Written for the HTTP API and the streams. Not frozen: [a release stands alone](adr/0029-a-release-stands-alone.md) |
+| [1](#1-the-contract) | The contract is written | Met |
 | [2](#2-the-policy-of-a-topic) | Every policy field is enforced or refused | Met |
 | [3](#3-tenants) | No route reads or changes the data of another tenant | Met |
-| [4](#4-a-cluster-on-kubernetes) | A cluster is installed, upgraded, repaired and restored with the chart | Met |
+| [4](#4-a-cluster-on-kubernetes) | A cluster is installed, repaired and restored with the chart | Met |
 | [5](#5-tls) | TLS is available on every listener | Met |
 | [6](#6-the-main-consumer-on-a-candidate) | The main consumer runs on a candidate without its workarounds | Open. Cannot be shown here |
 | [7](#7-faults) | No acknowledged task is lost | Met for the faults that are tested. The report of a candidate is the summary of its run of the long tests |
-| | [Two weeks on a candidate](#two-weeks-on-a-candidate) without a change to a contract | Open. Cannot be shown here |
 
 "Met" means that CI fails when it no longer holds. The jobs are those of
 [`ci.yml`](../.github/workflows/ci.yml), and a release needs all of them green on its
@@ -73,7 +72,6 @@ it takes out of the documents.
 | Step | Document | In `helm-e2e` | With faults and under load |
 |---|---|---|---|
 | Install | [Forming the cluster](../helm/codeq/README.md#forming-the-cluster) | `TestCluster` | |
-| Upgrade | [Upgrades](../helm/codeq/README.md#upgrades), [Rolling upgrade](upgrading.md#rolling-upgrade-of-a-raft-cluster) | `TestUpgradeFromTheLastRelease`, from the chart and the image that it has published | the job `upgrade`, from the last release: `TestUpgrade_NodeByNodeThenTheRaise`, `TestUpgrade_RollBackBeforeTheRaise` |
 | Replace a node | [A lost volume](../helm/codeq/README.md#a-lost-volume), [Replace a node](cluster-operations.md#replace-a-node) | `TestCluster` | the job `chaos`: `TestChaos_ReplaceMember`, `TestChaos_LoseDisk` |
 | Restore | [From a single node to a cluster](../helm/codeq/README.md#from-a-single-node-to-a-cluster), [Restore](recovery.md#restore) | `TestASingleNodeBecomesACluster` | the job `chaos`: `TestChaos_RestoreBackup` |
 
@@ -138,39 +136,6 @@ table with every scenario, its seed, what it did and how it ended.
 [#803](https://github.com/osvaldoandrade/codeq/issues/803) has the link for each
 candidate, and [the page about resilience](resilience.md#report-of-a-run) has such a
 report in full.
-
-## Two weeks on a candidate
-
-#803 asks for this besides the seven criteria. No test can stand in for it either: it
-takes the installation of [criterion 6](#6-the-main-consumer-on-a-candidate) and its
-work.
-
-- The two weeks begin when the last node of that installation runs the candidate. What
-  shows them is `GET /version` of every node at the beginning and at the end, with the
-  same `version` and `commit`.
-- Every new candidate starts them again, also one that only repairs something: 1.0.0 is
-  made from the one that ran.
-- A candidate that changes a contract opens [criterion 1](#1-the-contract) again as well.
-
-[ADR 0017](adr/0017-v1-contract.md) says what the contracts are. This lists the files in
-which one can have changed since the candidate before:
-
-```bash
-git diff --stat v1.0.0-rc.1 v1.0.0-rc.2 -- api pkg internal/observability/metrics \
-  internal/storage/datadir internal/core/clusterversion/features.go
-```
-
-| Contract | Where |
-|---|---|
-| The HTTP API | `api/openapi/codeq.v1.yaml` |
-| The gRPC API | the `.proto` files below `pkg/api` |
-| The Go packages | what `pkg/producerclient`, `pkg/workerclient`, `pkg/adminclient` ([#795](https://github.com/osvaldoandrade/codeq/issues/795)), `pkg/domain`, `pkg/auth` and `pkg/api` export |
-| Configuration keys and variables | `pkg/config` |
-| Metric names and labels | `internal/observability/metrics` |
-| The format on disk and the upgrade path | `internal/storage/datadir`, and the features in `internal/core/clusterversion/features.go` |
-
-When it lists nothing, no contract has changed. For a file that it lists, read the
-difference: a comment is no change, and a new field is one.
 
 ## Tag 1.0.0
 
