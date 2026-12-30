@@ -182,7 +182,6 @@ test("reads the checksums as sha256sum writes them", () => {
   const sum = sha256(BINARY);
   assert.strictEqual(checksumOf(ASSET, LINE, TAG), sum);
   assert.strictEqual(checksumOf(ASSET, `${sum} *${ASSET}\n`, TAG), sum);
-  assert.strictEqual(checksumOf(ASSET, `${sum}  dist/${ASSET}\n`, TAG), sum, "the form of v0.6.0 and older");
 });
 
 for (const [name, sums] of Object.entries({
@@ -193,7 +192,7 @@ for (const [name, sums] of Object.entries({
   "a checksum in capitals": LINE.slice(0, 64).toUpperCase() + LINE.slice(64),
   "one space": LINE.replace("  ", " "),
   "a file of another directory": LINE.replace(ASSET, `other/${ASSET}`),
-  "two checksums for the file": `${LINE}${sha256("other")}  dist/${ASSET}\n`,
+  "two checksums for the file": `${LINE}${sha256("other")}  ${ASSET}\n`,
 })) {
   test(`takes checksums with ${name} for malformed`, () => {
     assert.throws(() => checksumOf(ASSET, sums, TAG), /is malformed, so codeq-linux-amd64 cannot be checked/);

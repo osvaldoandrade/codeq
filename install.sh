@@ -235,8 +235,6 @@ read_checksum() {
       "  "* | " *"*) name="${name#??}" ;;
       *) name="" ;;
     esac
-    # The files of releases up to v0.6.0 are listed as dist/<name>.
-    name="${name#dist/}"
     case "$name" in
       '' | *[!A-Za-z0-9._+-]*) sum="" ;;
     esac
