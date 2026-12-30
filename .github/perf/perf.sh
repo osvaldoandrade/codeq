@@ -377,10 +377,7 @@ procs() {
 
 # --- the IDs ---------------------------------------------------------------------
 
-LIMIT=(sudo systemd-run --quiet --scope -p MemoryMax=1G -p MemorySwapMax=0 "--uid=$(id -u)")
-
 backlog() { # <figure> <round> <build>
-  if [ "$1" = backlog-1g ]; then WRAP=("${LIMIT[@]}"); fi
   TIMEOUT=20m
   SHOW='(in order|random) +[0-9]+ tasks/s \([^)]*\) +[0-9.]+ reads a task'
   run ids "$1" "$3" "$2" pebble '^TestBacklogBench$'
@@ -388,19 +385,18 @@ backlog() { # <figure> <round> <build>
   sed -i -E '/\[JOB [0-9]+\]/d' "$OUT/logs/ids/$1/$3-r$2.log"
 }
 
+# docs/performance.md took its table with 600 MB for a process that only claims,
+# from stores that another process had filled. This benchmark fills its stores
+# itself, and under a memory limit the kernel ends it while it does: with 600 MB
+# and with 1 GB, in both builds (WRAP=(sudo systemd-run --quiet --scope -p
+# MemoryMax=1G -p MemorySwapMax=0 "--uid=$(id -u)") before a run). So it has none.
 ids() {
   if [ "$SMOKE" = true ]; then
-    # The benchmark has two million tasks whatever one asks for. This only tries the limit.
-    WRAP=("${LIMIT[@]}")
+    # The benchmark has two million tasks whatever one asks for: no short turn of it.
     run ids smoke head 1 pebble '^TestNothingOfThatName$'
     return
   fi
   turns 3 backlog backlog
-  # docs/performance.md took its table with 600 MB for a process that only claims,
-  # so that the backlog does not fit into the memory of the machine. This benchmark
-  # also plants the backlog, and with 600 MB the kernel ends it then. It has 1 GB.
-  turns 2 backlog backlog-1g
-  sudo dmesg | grep -iE "out of memory|oom-kill" | tail -5 || true
 }
 
 # --- k6 --------------------------------------------------------------------------
