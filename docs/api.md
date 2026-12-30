@@ -53,10 +53,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   number of items, a largest number. An answer can go up to the new limit then. Do
   not check answers against the limits, and see to it that a generated client does
   not do so either.
-- **What goes away.** Only a major release removes something, and a release before it
-  has marked it as `deprecated`. Each answer of a deprecated operation has the header
-  `Deprecation`. [Compatibility](compatibility.md) has the rule, and says what else a
-  release may do.
+- **What a release changes.** The [changelog](../CHANGELOG.md) of a release says what
+  it changed and what it removed.
 - **Misspelled names.** The server refuses an unknown field in six bodies: the
   progress of a task, a topic, a subscription of a topic, a schedule, a new member
   of the cluster and the target of a transfer. Their schemas say so with
