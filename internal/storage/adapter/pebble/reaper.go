@@ -361,8 +361,8 @@ func (r *Reaper) runTick(ctx context.Context, tick func(context.Context) (sweepR
 // path notices the expiry first. Pre-M2 this scanned KeyLease entries
 // on disk; the in-memory swap removed a per-tick Pebble iter from the
 // reaper's hot path AND eliminated 1 KeyLease write per Claim.
-func (r *Reaper) sweepLeases(ctx context.Context) (int, error) {
-	res, err := r.leaseSweepDetailed(ctx)
+func (r *Reaper) sweepLeases(context.Context) (int, error) {
+	res, err := r.leaseSweepDetailed()
 	return res.done - res.cleared, err
 }
 
@@ -373,12 +373,12 @@ type leaseSweepResult struct {
 	cleared int
 }
 
-func (r *Reaper) leaseSweep(ctx context.Context) (sweepResult, error) {
-	res, err := r.leaseSweepDetailed(ctx)
+func (r *Reaper) leaseSweep(context.Context) (sweepResult, error) {
+	res, err := r.leaseSweepDetailed()
 	return res.sweepResult, err
 }
 
-func (r *Reaper) leaseSweepDetailed(ctx context.Context) (leaseSweepResult, error) {
+func (r *Reaper) leaseSweepDetailed() (leaseSweepResult, error) {
 	now := r.clock().Unix()
 	ids := r.db.Leases.SnapshotExpired(now, r.leaseBatch)
 	if len(ids) == 0 {
