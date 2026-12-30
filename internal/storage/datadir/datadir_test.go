@@ -458,13 +458,16 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	}
 }
 
-// A store that this build creates has PebbleFormat, whatever Pebble would choose
-// by itself.
+// The Pebble format is a part of the data format, so it is named here once more:
+// whoever changes PebbleFormat changes this test, and FormatVersion with it. A
+// store that this build creates has that format, whatever Pebble would choose by
+// itself.
 func TestAStoreHasThePebbleFormatOfThisBuild(t *testing.T) {
 	t.Parallel()
+	const want = pebbledb.FormatMostCompatible
 	store := openStore(t, t.TempDir())
 	defer closeStore(t, store)
-	if got := store.DB().FormatMajorVersion(); got != PebbleFormat {
-		t.Fatalf("a new store has Pebble format %d, want %d", got, PebbleFormat)
+	if got := store.DB().FormatMajorVersion(); got != want || PebbleFormat != want {
+		t.Fatalf("a new store has Pebble format %d and PebbleFormat is %d, want %d for both", got, PebbleFormat, want)
 	}
 }

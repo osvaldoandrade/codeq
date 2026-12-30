@@ -296,12 +296,17 @@ func TestANodeThatStillAsksCanBeAdded(t *testing.T) {
 
 // node-4 has stored a task without Raft. It does not join a cluster that was formed
 // before, whether raft.join says so or it finds out: the state of the cluster would
-// take the place of the task. It knows that it is a cluster of its own.
+// take the place of the task. It knows that it is a cluster of its own, and says so
+// when a member answers. When none does, the task alone keeps it from waiting to be
+// added.
 func TestANodeWithTasksOfItsOwnDoesNotJoin(t *testing.T) {
 	if inOwnProcess(t) {
 		return
 	}
-	var foreign *clusterid.ForeignClusterError
+	var (
+		foreign *clusterid.ForeignClusterError
+		own     *membership.OwnDataError
+	)
 	c := newMemberCluster(t, 2, nil)
 	n := c.newNode("node-4")
 	alone := c.configured(n, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} })
@@ -318,7 +323,13 @@ func TestANodeWithTasksOfItsOwnDoesNotJoin(t *testing.T) {
 	if err := c.tryStart(n, c.joining(n, addr, nil)); !errors.As(err, &foreign) {
 		t.Fatalf("start %s with raft.join: %v, want a %T", n.id, err, foreign)
 	}
-	err := c.tryStart(n, c.joining(n, addr, func(cfg *config.Config) {
+	silent := httptest.NewServer(http.NotFoundHandler())
+	silent.Close()
+	err := c.tryStart(n, c.joining(n, addr, func(cfg *config.Config) { cfg.Raft.Join = []string{silent.URL} }))
+	if !errors.As(err, &own) || own.By != silent.URL {
+		t.Fatalf("start %s with raft.join and no member that answers: %v, want a %T that names %s", n.id, err, own, silent.URL)
+	}
+	err = c.tryStart(n, c.joining(n, addr, func(cfg *config.Config) {
 		cfg.Raft.Join, cfg.Raft.PeerHTTPAddrs, cfg.Raft.Bootstrap = nil, c.httpPeers, true
 	}))
 	if err == nil {
