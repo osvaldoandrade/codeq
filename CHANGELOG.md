@@ -179,7 +179,7 @@ contract.
   you have set `persistence.artifacts.enabled`, the claims stay and nothing uses them. In a
   cluster, which `codeq install --size medium` and `large` made with it, leave it and its
   size in your values, because Kubernetes lets no upgrade take a volume away from the nodes
-  ([how to get rid of it](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#volumes-for-artifacts),
+  ([how to get rid of it](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/helm/codeq/README.md#volumes-for-artifacts),
   [#799](https://github.com/osvaldoandrade/codeq/issues/799)).
 - In Go, `domain.ArtifactIn` has no `ContentBase64` and no `ContentType`, and
   `config.Config` no `LocalArtifactsDir`. A program that names one of them does not
@@ -1028,7 +1028,7 @@ contract.
   The objects now have the name of the release. The old chart called them `codeq`
   in every release, so if yours has another name, add `fullnameOverride: codeq`.
   The
-  [README of the chart](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#moving-from-the-chart-of-v070)
+  [README of the chart](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/helm/codeq/README.md#moving-from-the-chart-of-v070)
   has the way back too
   ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
 

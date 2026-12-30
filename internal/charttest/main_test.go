@@ -4,7 +4,6 @@ package charttest
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -30,7 +29,6 @@ const commandTimeout = 10 * time.Minute
 const (
 	currentServer = "current"
 	nextServer    = "next"
-	oldServer     = "old"
 )
 
 // kindConfig makes a node of its own for the cluster, with ports that Docker
@@ -51,10 +49,6 @@ var shared struct {
 	dir string
 	// kubeconfig leads to the cluster of the tests and to no other.
 	kubeconfig string
-	// oldRelease is the tag of the last release whose chart installed a
-	// Deployment, and oldChart that chart.
-	oldRelease string
-	oldChart   string
 }
 
 func TestMain(m *testing.M) {
@@ -101,52 +95,13 @@ func done(what string, step func() error) bool {
 
 func image(tag string) string { return *flagName + "/codeq-service:" + tag }
 
-// buildImages builds the server of this tree, and the one of the old release
-// from its tag.
+// buildImages builds the server of this tree.
 func buildImages() error {
-	root := shipped.Path()
-	if _, err := output(nil, "docker", "build", "--quiet", "--build-arg", "VERSION="+currentServer, "--tag", image(currentServer), root); err != nil {
+	if _, err := output(nil, "docker", "build", "--quiet", "--build-arg", "VERSION="+currentServer, "--tag", image(currentServer), shipped.Path()); err != nil {
 		return err
 	}
-	if _, err := output(nil, "docker", "tag", image(currentServer), image(nextServer)); err != nil {
-		return err
-	}
-	var err error
-	if shared.oldRelease, err = lastReleaseWithADeployment(root); err != nil {
-		return err
-	}
-	source := filepath.Join(shared.dir, "old")
-	if err := os.Mkdir(source, 0o755); err != nil {
-		return err
-	}
-	archive := source + ".tar"
-	if _, err := output(nil, "git", "-C", root, "archive", "--output", archive, shared.oldRelease); err != nil {
-		return err
-	}
-	if _, err := output(nil, "tar", "-x", "-f", archive, "-C", source); err != nil {
-		return err
-	}
-	shared.oldChart = filepath.Join(source, "helm", "codeq")
-	_, err = output(nil, "docker", "build", "--quiet", "--build-arg", "VERSION="+strings.TrimPrefix(shared.oldRelease, "v"), "--tag", image(oldServer), source)
+	_, err := output(nil, "docker", "tag", image(currentServer), image(nextServer))
 	return err
-}
-
-// lastReleaseWithADeployment returns the tag of the newest release this tree
-// descends from whose chart installed a Deployment.
-func lastReleaseWithADeployment(root string) (string, error) {
-	tags, err := output(nil, "git", "-C", root, "tag", "--list", "v*", "--merged", "HEAD", "--sort=-version:refname")
-	if err != nil {
-		return "", err
-	}
-	for _, tag := range strings.Fields(tags) {
-		if strings.Contains(tag, "-") {
-			continue // a release candidate
-		}
-		if _, err := output(nil, "git", "-C", root, "cat-file", "-e", tag+":helm/codeq/templates/deployment.yaml"); err == nil {
-			return tag, nil
-		}
-	}
-	return "", errors.New("no release tag has helm/codeq/templates/deployment.yaml; fetch the tags with git fetch --tags")
 }
 
 func makeCluster() error {
@@ -156,7 +111,7 @@ func makeCluster() error {
 }
 
 func loadImages() error {
-	_, err := output(nil, "kind", "load", "docker-image", "--name", *flagName, image(currentServer), image(nextServer), image(oldServer))
+	_, err := output(nil, "kind", "load", "docker-image", "--name", *flagName, image(currentServer), image(nextServer))
 	return err
 }
 
@@ -169,7 +124,7 @@ func removeCluster() {
 // removeImages says nothing about an image that is not there: a build that
 // failed made none.
 func removeImages() {
-	for _, tag := range []string{currentServer, nextServer, oldServer} {
+	for _, tag := range []string{currentServer, nextServer} {
 		_, _ = output(nil, "docker", "image", "rm", image(tag))
 	}
 }

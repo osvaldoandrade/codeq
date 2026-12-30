@@ -3,10 +3,9 @@
 {{- end -}}
 
 {{/*
-The name of the objects of a release. A release called codeq has the names that
-every release had up to v0.7.0; any other has names of its own, so that several
-fit in one namespace. 52 characters leave room for what Kubernetes adds to the
-name of a StatefulSet in a label of its pods.
+The name of the objects of a release. Each release has names of its own, so that
+several fit in one namespace. 52 characters leave room for what Kubernetes adds to
+the name of a StatefulSet in a label of its pods.
 */}}
 {{- define "codeq.fullname" -}}
 {{- if .Values.fullnameOverride -}}
@@ -156,11 +155,9 @@ storageClassName: {{ . }}
 {{/*
 The settings that every pod shares, as YAML: config, the addresses of the streams,
 the certificates of the listeners, and where the volume is mounted.
-allowProducerAsWorker is gone; only false gets here (codeq.checkValues), which is
-what the server does anyway.
 */}}
 {{- define "codeq.sharedConfig" -}}
-{{- $config := omit (deepCopy .Values.config) "allowProducerAsWorker" -}}
+{{- $config := deepCopy .Values.config -}}
 {{- $persistence := $config.persistenceConfig | default dict -}}
 {{- $_ := set $persistence "path" .Values.persistence.pebble.path -}}
 {{- $_ := set $config "persistenceConfig" $persistence -}}

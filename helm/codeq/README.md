@@ -15,10 +15,10 @@ check who built it.
   [TLS](#tls)
 - [Forming the cluster](#forming-the-cluster), [its members](#members-of-the-cluster)
   and [scaling it](#scaling-a-cluster)
-- [Upgrades](#upgrades), and [moving from the chart of v0.7.0](#moving-from-the-chart-of-v070)
+- [Upgrades](#upgrades)
 - [From a single node to a cluster](#from-a-single-node-to-a-cluster)
 - [Volumes](#volumes): [a lost volume](#a-lost-volume), [more disk](#more-disk),
-  [volumes for artifacts](#volumes-for-artifacts), uninstalling
+  uninstalling
 - [Metrics and network policy](#metrics-and-network-policy)
 
 ## Install
@@ -174,8 +174,7 @@ let an HTTP worker ask every node too.
 ### Web console
 
 `config.console.enabled: true` serves the [web console](../../docs/console.md) at
-`/console/`, on the port of the API. A server before v0.9.0 does not start with this
-setting: set it once every pod runs v0.9.0, and take it out before a pod goes back.
+`/console/`, on the port of the API.
 
 The ingress forwards only the paths in `ingress.hosts`. Add `/console` there to reach
 the console from outside Kubernetes, or go around the ingress:
@@ -369,12 +368,12 @@ helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
   --namespace codeq -f my-values.yaml
 ```
 
-The pods are replaced one at a time, each after the one before it is ready. A pod of
-v0.8.0 or later [hands its work over](../../docs/cluster-operations.md#stop-a-node)
+The pods are replaced one at a time, each after the one before it is ready. A pod
+[hands its work over](../../docs/cluster-operations.md#stop-a-node)
 before it ends: a write waits for a moment, and the workers on the streams go on with
 the next leader. A single node does not answer until its new pod is ready.
 
-If workers without the Go client of v0.9.0 need more than 15 seconds for a task on a
+If workers without the Go client need more than 15 seconds for a task on a
 stream, raise `config.shutdown.gracePeriodSeconds`
 ([how long a stop takes](../../docs/cluster-operations.md#how-long-a-stop-takes)), and
 `terminationGracePeriodSeconds` with it. The chart refuses an upgrade in which Kubernetes
@@ -390,85 +389,13 @@ many entries it is behind. Under load that can take minutes, or not come to an e
   [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
   until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back
   open, goes into `extraEnv`. The way back is `helm rollback`.
-- A cluster from the chart of v0.8.0 whose values have neither `tls.raft.mode` nor
-  `config.raft.allowInsecure` is refused: its nodes replicate in plaintext, and
-  the server of v0.9.0 does not start like that. The upgrade changes nothing, and
-  the cluster goes on. Add one of the two to your values, as [TLS](#tls) says,
-  and upgrade again.
 - Give your values with `-f`. `--reuse-values` goes on with the defaults of the
-  chart that you had. A new chart can need values it did not have, and refuse
-  one that is gone.
+  chart that you had, and a new chart can need values it did not have.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.
-  Whoever runs Helm has to be allowed to list Deployments, StatefulSets, Pods and
+  Whoever runs Helm has to be allowed to read the ConfigMaps, StatefulSets and
   volume claims in the namespace. The role `edit` of Kubernetes is enough. A tool that
   renders the chart without asking Kubernetes, such as Argo CD, gets no such check:
   read the notes of the release, and do the steps yourself.
-
-### Moving from the chart of v0.7.0
-
-Up to v0.7.0 the chart installed a Deployment. This one goes on with its volume,
-so the tasks stay, but the old server has to be down before the new one starts:
-only one can have the store open. Clients get no answer in between. The upgrade
-is refused, and changes nothing, while the old server runs and when the new one
-would not find the volume.
-
-The commands are for a release called `codeq` in the current namespace.
-
-1. Run v0.7.0 first; no release can be left out. If you got there with `image.tag`
-   and an older chart, tell Helm to keep the volume, as the chart of v0.7.0 does:
-
-   ```bash
-   kubectl annotate pvc codeq-pebble helm.sh/resource-policy=keep
-   ```
-
-2. Go through `my-values.yaml`:
-   - Delete `image.tag`, or it keeps the old server. Without it the chart runs the
-     server it was published with.
-   - Delete `autoscaling`, and set `replicaCount: 1`. A single node cannot become a
-     cluster by an upgrade; see
-     [the next section](#from-a-single-node-to-a-cluster).
-   - Delete `secrets.enabled` and `service.targetPort`. A secret is used when it is
-     set, and the port is `config.port`.
-   - Delete `config.subscriptionMinIntervalSeconds` and
-     `config.subscriptionCleanupIntervalSeconds`, which the values of the old chart
-     had. The server does not start with either.
-   - Add `fullnameOverride: codeq` if the release has another name. The old chart
-     called its objects `codeq` whatever the release was called.
-   - To be able to go back, hold the
-     [cluster version](../../docs/upgrading.md#a-node-without-raft) at the one of
-     v0.7.0. Remove this once you know that you stay:
-
-     ```yaml
-     extraEnv:
-       - name: RAFT_MAX_CLUSTER_VERSION
-         value: "2"
-     ```
-
-3. Stop the old server, and wait until it has closed its store:
-
-   ```bash
-   kubectl scale deployment codeq --replicas=0
-   kubectl wait pod --for=delete --selector app.kubernetes.io/instance=codeq --timeout=2m
-   ```
-
-4. Upgrade:
-
-   ```bash
-   helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
-   kubectl rollout status statefulset/codeq --timeout=10m
-   ```
-
-   If it fails halfway, correct the values and run it again.
-
-The way back is the same in the other direction. `helm history codeq` shows the last
-revision that had the old chart, here `1`:
-
-```bash
-kubectl scale statefulset codeq --replicas=0
-kubectl wait pod --for=delete --selector app.kubernetes.io/instance=codeq --timeout=2m
-helm rollback codeq 1
-kubectl rollout status deployment/codeq --timeout=10m
-```
 
 ## From a single node to a cluster
 
@@ -586,26 +513,6 @@ for node in 0 1 2; do
 done
 kubectl delete statefulset codeq --cascade=orphan
 helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
-```
-
-### Volumes for artifacts
-
-Up to v0.9.0 the server could store files that workers sent with a result. With
-`persistence.artifacts.enabled` the chart made a volume for them: the claim
-`codeq-artifacts` of a single node, or `artifacts-codeq-0` and so on in a cluster. The
-server uses neither since v1.0.0. No upgrade deletes them, so delete the claims when you
-need none of the files any more.
-
-In a cluster, first leave `persistence.artifacts.enabled` and `persistence.artifacts.size`
-as they are: Kubernetes lets no upgrade take a volume away from the nodes. To be rid of it,
-delete the two values, the StatefulSet but not its pods, and upgrade again. When every
-node has been replaced, the claims go too:
-
-```bash
-kubectl delete statefulset codeq --cascade=orphan
-helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
-kubectl rollout status statefulset/codeq
-kubectl delete pvc artifacts-codeq-0 artifacts-codeq-1 artifacts-codeq-2
 ```
 
 ## Metrics and network policy

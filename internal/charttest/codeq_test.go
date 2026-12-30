@@ -21,8 +21,7 @@ const (
 	workerToken   = "worker"
 	command       = "RENDER"
 
-	// The settings of the two tokens, which the tests give to the old chart as
-	// variables and to the new one as values.
+	// The settings of the two tokens, which the tests give to the chart as values.
 	producerAuth = `{"token":"producer","subject":"producer","raw":{"role":"ADMIN","tenantId":"acme"}}`
 	workerAuth   = `{"token":"worker","subject":"worker","raw":{"tenantId":"acme"},"eventTypes":["*"],"scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"]}`
 
