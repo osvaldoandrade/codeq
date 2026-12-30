@@ -792,9 +792,8 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 }
 
 // startSchedules wires the recurring schedule catalog on the first shard
-// and starts the runner gated on that shard's leadership (ADR 0006). Both
-// wait for the cluster version that introduces the replicated catalog, and
-// what schedules gained in v0.7.0 waits for its own.
+// and starts the runner gated on that shard's leadership (ADR 0006). What
+// schedules gained in v0.7.0 waits for its cluster version.
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService) *schedulesapp.Service {
@@ -821,8 +820,7 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 		Reasons:  func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
 	}
 	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
-	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
-	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
+	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
 		schedulesapp.WithQueuePolicy(rt.dbs[0]),
 		schedulesapp.WithTasks(creator),
@@ -833,9 +831,6 @@ func (rt *pebbleRuntime) startSchedules(callback services.ResultCallbackService)
 
 // firesSchedules reports whether this node is the one that fires schedules.
 func (rt *pebbleRuntime) firesSchedules() bool {
-	if !rt.gate.Enabled(clusterversion.ScheduleCatalog) {
-		return false
-	}
 	return !rt.cfg.Raft.Enabled || rt.raftNodes[0].IsLeader()
 }
 

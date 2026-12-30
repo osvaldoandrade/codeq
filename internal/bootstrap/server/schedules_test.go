@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 const (
@@ -115,33 +113,6 @@ func TestSchedulesRequireAdmin(t *testing.T) {
 	status, _ := doJSON(t, context.Background(), http.MethodPut, srv.URL+scheduleEndpoint, "dev-token", map[string]any{keyCron: "@hourly", keyCommand: scheduleCommand}, nil)
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		t.Fatalf("non-admin PUT: status %d, want 401 or 403", status)
-	}
-}
-
-// The pin keeps a single voter, which would raise the version at once, below
-// the one that opens the catalog.
-func TestRaftSchedulesStayClosedBelowTheirClusterVersion(t *testing.T) {
-	ports := pickThreeFreePorts(t)
-	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-	held := 0
-	cfg.Raft = config.RaftConfig{
-		Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + ports[0], Bootstrap: true, MaxClusterVersion: &held,
-		Peers:       map[string]string{topicNodeOne: "127.0.0.1:" + ports[0]},
-		HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
-	}
-	a, err := NewApplication(cfg)
-	if err != nil {
-		t.Fatalf("NewApplication: %v", err)
-	}
-	SetupMappings(a)
-	srv := httptest.NewServer(openapi.Check(t, a.Engine))
-	t.Cleanup(func() {
-		srv.Close()
-		_ = a.TracingShutdown(context.Background())
-	})
-	status, raw := doJSON(t, context.Background(), http.MethodPut, srv.URL+scheduleEndpoint, "dev-token", map[string]any{keyCron: "@hourly", keyCommand: scheduleCommand}, nil)
-	if status != http.StatusServiceUnavailable || !strings.Contains(raw, `"error":"feature_unavailable"`) || !strings.Contains(raw, "raft.maxClusterVersion") {
-		t.Fatalf("schedules at cluster version 0: %d %s, want 503 feature_unavailable and what holds the version", status, raw)
 	}
 }
 
