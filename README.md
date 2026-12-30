@@ -548,7 +548,7 @@ headers, how to check the signature, and the settings for the attempts.
 
 ### Errors and limits
 
-Every error response has the same body, with a stable code to match on and a
+Every error response has the same body, with a code to match on and a
 text for people:
 
 ```json
@@ -1462,13 +1462,10 @@ what the access log says is in [docs/observability.md](docs/observability.md), w
 alert rules for Prometheus and a dashboard for Grafana in
 [deploy/observability](deploy/observability).
 
-What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
-release, and what the release after it will change, is in
-[UPGRADING.md](UPGRADING.md): read it before an upgrade. How to upgrade a
-cluster without downtime, and until when you can go back, is in
-[docs/upgrading.md](docs/upgrading.md). What stays as it is in every 1.x, and how
-something goes away, is in [docs/compatibility.md](docs/compatibility.md). What a
-worker does in place of the queue-ready subscriptions, which v0.9.0 removed, is in
+What each release changed is in [CHANGELOG.md](CHANGELOG.md): read it before an
+upgrade. How to upgrade a cluster without downtime, and until when you can go
+back, is in [docs/upgrading.md](docs/upgrading.md). What a worker does in place
+of the queue-ready subscriptions, which v0.9.0 removed, is in
 [docs/worker-subscriptions.md](docs/worker-subscriptions.md).
 
 The web console is in [docs/console.md](docs/console.md): how to turn it on, what it shows

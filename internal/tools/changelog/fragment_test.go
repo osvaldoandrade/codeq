@@ -14,10 +14,8 @@ func TestCheckAcceptsEveryCategory(t *testing.T) {
 		"breaking-2-attempts.md":      "- attempts counts deliveries.\n  Halve a doubled maxAttempts.\n",
 		"added-3-defer.md":            "- defer gives a task back.\n\n- A second bullet, after a blank line.\n",
 		"changed-4-wake.md":           "- A waiting claim wakes when a task arrives.\n  - A nested bullet.\n",
-		"deprecated-5-subs.md":        "- Queue-ready subscriptions are deprecated.\n",
 		"removed-6-cluster.md":        "- The static-ring cluster mode is gone.\n",
 		"fixed-7-heartbeat.md":        "\n\n- Heartbeat on an unknown task answers 404.\n\n",
-		"upcoming-8-durable.md":       "- Raft will sync to disk by default.\n",
 		"added-9-saved-with-crlf.md":  "- Saved on Windows,\r\n  with a continuation.\r\n",
 		"added-10-0-digits-2-slug.md": "- Digits and dashes are fine in a slug.   \n",
 		"added-12-links.md":           "- See [the\n  guide](https://example.com/guide#a), or `tasks[](docs)` in code.\n",
@@ -32,7 +30,7 @@ func TestCheckAcceptsEveryCategory(t *testing.T) {
 	if got.status != exitOK || got.stderr != "" {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
-	if want := "changelog.d: 11 fragments ok\n"; got.stdout != want {
+	if want := "changelog.d: 9 fragments ok\n"; got.stdout != want {
 		t.Errorf("stdout %q, want %q", got.stdout, want)
 	}
 }
@@ -117,7 +115,7 @@ func TestCheckNamesEveryBadFile(t *testing.T) {
 // the convention documents.
 func TestFragmentNamePattern(t *testing.T) {
 	t.Parallel()
-	want := `^(security|breaking|added|changed|deprecated|removed|fixed|upcoming)-([0-9]+)-[a-z0-9-]+\.md$`
+	want := `^(security|breaking|added|changed|removed|fixed)-([0-9]+)-[a-z0-9-]+\.md$`
 	if got := fragmentName.String(); got != want {
 		t.Fatalf("fragment name pattern\n got %s\nwant %s", got, want)
 	}

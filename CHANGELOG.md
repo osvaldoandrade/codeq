@@ -1,9 +1,7 @@
 # Changelog
 
 What changed in each release of codeQ, newest first, in the layout of
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A release that comes
-before an incompatible change announces it under "Announced for the next
-release"; [UPGRADING.md](UPGRADING.md) says what to do about it.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
@@ -13,7 +11,7 @@ and leaves this file alone.
 
 This is the first candidate of 1.0.0. It has what 1.0.0 will have: everything that
 v0.9.0 announced is removed, and
-[the compatibility policy](https://github.com/osvaldoandrade/codeq/blob/main/docs/compatibility.md)
+[the compatibility policy](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/compatibility.md)
 says what every release of 1.x keeps. From here on a candidate changes no contract any
 more, and gets repairs only.
 
@@ -29,7 +27,7 @@ contract.
 
 ### Added
 
-- [Compatibility](https://github.com/osvaldoandrade/codeq/blob/main/docs/compatibility.md)
+- [Compatibility](https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/docs/compatibility.md)
   says what every release of 1.x keeps: the HTTP API, the gRPC streams, callbacks, the Go
   packages, settings, the command line, metrics and the way to upgrade. It also says what a
   release may add, what is no promise, and how something goes away: only a major release

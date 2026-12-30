@@ -25,24 +25,14 @@ type category struct {
 	heading string // the title of the subsection in CHANGELOG.md
 }
 
-// The categories that also go to UPGRADING.md: the first two say what breaks in the
-// release, and the third what the next one will change.
-const (
-	categoryBreaking = "breaking"
-	categoryRemoved  = "removed"
-	categoryUpcoming = "upcoming"
-)
-
 // categories lists the kinds of change in the order of their subsections.
 var categories = []category{
 	{name: "security", heading: "Security"},
-	{name: categoryBreaking, heading: "Breaking changes"},
+	{name: "breaking", heading: "Breaking changes"},
 	{name: "added", heading: "Added"},
 	{name: "changed", heading: "Changed"},
-	{name: "deprecated", heading: "Deprecated"},
-	{name: categoryRemoved, heading: "Removed"},
+	{name: "removed", heading: "Removed"},
 	{name: "fixed", heading: "Fixed"},
-	{name: categoryUpcoming, heading: "Announced for the next release"},
 }
 
 // fragmentName matches <category>-<issue>-<slug>.md.

@@ -132,7 +132,7 @@ func TestLinksThatLeadNowhere(t *testing.T) {
 		"a line":                    {"docs/a.md", "[b](../pkg/api/task.proto#L2-L4)", "1: ../pkg/api/task.proto#L2-L4: pkg/api/task.proto has no such line"},
 		"a heading of a source":     {"docs/a.md", "[b](../pkg/api/task.proto#one)", "1: ../pkg/api/task.proto#one: pkg/api/task.proto has no such line"},
 		"a whole URL":               {"changelog.d/a.md", "- b\n  ([c](" + main + "docs/d.md))", "2: " + main + "docs/d.md: there is no docs/d.md in the repository"},
-		"a whole URL with a stop":   {"UPGRADING.md", "See " + main + "docs/limits.md#gone.", "1: " + main + "docs/limits.md#gone: docs/limits.md has no heading with this anchor"},
+		"a whole URL with a stop":   {"CHANGELOG.md", "See " + main + "docs/limits.md#gone.", "1: " + main + "docs/limits.md#gone: docs/limits.md has no heading with this anchor"},
 		"a whole URL in the source": {"pkg/a.go", "// See\nconst b = \"(" + main + "c.md)\"", "2: " + main + "c.md: there is no c.md in the repository"},
 		"a file from the landing page": {
 			landingPage, `<a href="README.md">a</a>`,

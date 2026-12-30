@@ -14,11 +14,11 @@ import (
 func TestReleaseThenNotes(t *testing.T) {
 	t.Parallel()
 	dir := newRepo(t, map[string]string{
-		"upcoming-740-attempts.md": "- From the next release attempts counts deliveries:\n" +
+		"changed-740-attempts.md": "- attempts counts deliveries:\n" +
 			"  nack and lease expiry no longer add to it.\n",
-		"upcoming-771-cluster.md": "- The next release removes the static-ring cluster mode.\n" +
+		"changed-771-cluster.md": "- A cluster is a Raft cluster.\n" +
 			"  Move to Raft before upgrading.\n" +
-			"- It also removes these keys:\n" +
+			"- The server no longer reads these keys:\n" +
 			"  - redisAddr\n" +
 			"  - redisPassword\n",
 		"added-759-changelog.md": "- Every release has a changelog section.\n",
@@ -28,7 +28,7 @@ func TestReleaseThenNotes(t *testing.T) {
 	if first.status != exitOK || first.stderr != "" {
 		t.Fatalf("release 0.5.16: status %d, stderr:\n%s", first.status, first.stderr)
 	}
-	if want := "CHANGELOG.md and UPGRADING.md: added the section of 0.5.16 (2026-12-26) from 3 fragments, now deleted\n" +
+	if want := "CHANGELOG.md: added the section of 0.5.16 (2026-12-26) from 3 fragments, now deleted\n" +
 		"helm/codeq/Chart.yaml: the chart installs 0.5.16\n"; first.stdout != want {
 		t.Errorf("release 0.5.16 printed %q, want %q", first.stdout, want)
 	}
@@ -38,32 +38,17 @@ func TestReleaseThenNotes(t *testing.T) {
 
 - Every release has a changelog section.
 
-### Announced for the next release
+### Changed
 
-- From the next release attempts counts deliveries:
+- attempts counts deliveries:
   nack and lease expiry no longer add to it.
-- The next release removes the static-ring cluster mode.
+- A cluster is a Raft cluster.
   Move to Raft before upgrading.
-- It also removes these keys:
-  - redisAddr
-  - redisPassword
-`
-	const firstUpgrading = `## 0.5.16
-
-No incompatible changes.
-
-### What the next release will change
-
-- From the next release attempts counts deliveries:
-  nack and lease expiry no longer add to it.
-- The next release removes the static-ring cluster mode.
-  Move to Raft before upgrading.
-- It also removes these keys:
+- The server no longer reads these keys:
   - redisAddr
   - redisPassword
 `
 	requireFile(t, dir, changelogFile, changelogIntro+"\n"+firstChangelog)
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n"+firstUpgrading)
 	requireFile(t, dir, chartFile, strings.ReplaceAll(chartText, "0.1.0", "0.5.16"))
 	if left := fragmentFiles(t, dir); !slices.Equal(left, []string{fragmentsReadme}) {
 		t.Errorf("changelog.d after the release holds %v, want only the README", left)
@@ -76,11 +61,11 @@ No incompatible changes.
 
 - Every release has a changelog section.
 
-### Announced for the next release
+### Changed
 
-- From the next release attempts counts deliveries: nack and lease expiry no longer add to it.
-- The next release removes the static-ring cluster mode. Move to Raft before upgrading.
-- It also removes these keys:
+- attempts counts deliveries: nack and lease expiry no longer add to it.
+- A cluster is a Raft cluster. Move to Raft before upgrading.
+- The server no longer reads these keys:
   - redisAddr
   - redisPassword
 `
@@ -90,14 +75,12 @@ No incompatible changes.
 	addFragments(t, dir, map[string]string{
 		"fixed-736-heartbeat.md":    "- Heartbeat on an unknown task answers 404.\n",
 		"removed-771-cluster.md":    "- The static-ring cluster mode is gone.\n",
-		"deprecated-792-subs.md":    "- Queue-ready subscriptions are deprecated.\n",
 		"changed-764-wake.md":       "- A waiting claim wakes when a task arrives.\n",
 		"added-761-defer.md":        "- defer gives a task back\n  without counting the delivery.\n",
 		"added-9-version.md":        "- codeq version prints the build.\n",
 		"breaking-771-cluster.md":   "- A server configured with cluster.enabled refuses to start.\n",
 		"breaking-740-attempts.md":  "- attempts counts deliveries.\n  Halve a doubled maxAttempts.\n",
 		"security-801-compare.md":   "- Tokens are compared in constant time.\n",
-		"upcoming-787-durable.md":   "- The next release syncs Raft to disk by default.\n",
 		"added-761-a-first-slug.md": "- Two fragments of one issue sort by name.\n",
 	})
 	second := changelog(t, dir, commandRelease, "v0.6.0", "--date", "2027-01-15")
@@ -127,10 +110,6 @@ No incompatible changes.
 
 - A waiting claim wakes when a task arrives.
 
-### Deprecated
-
-- Queue-ready subscriptions are deprecated.
-
 ### Removed
 
 - The static-ring cluster mode is gone.
@@ -138,28 +117,9 @@ No incompatible changes.
 ### Fixed
 
 - Heartbeat on an unknown task answers 404.
-
-### Announced for the next release
-
-- The next release syncs Raft to disk by default.
 `
-	const secondUpgrading = `## 0.6.0
-
-### What breaks in this release
-
-- attempts counts deliveries.
-  Halve a doubled maxAttempts.
-- A server configured with cluster.enabled refuses to start.
-- The static-ring cluster mode is gone.
-
-### What the next release will change
-
-- The next release syncs Raft to disk by default.
-`
-	// CHANGELOG.md has the newest release first; UPGRADING.md is read in the
-	// order of the upgrade, so its newest section is last.
+	// CHANGELOG.md has the newest release first.
 	requireFile(t, dir, changelogFile, changelogIntro+"\n"+secondChangelog+"\n"+firstChangelog)
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n"+firstUpgrading+"\n"+secondUpgrading)
 	requireFile(t, dir, chartFile, strings.ReplaceAll(chartText, "0.1.0", "0.6.0"))
 	if left := fragmentFiles(t, dir); !slices.Equal(left, []string{fragmentsReadme}) {
 		t.Errorf("changelog.d after the second release holds %v, want only the README", left)
@@ -184,10 +144,6 @@ No incompatible changes.
 
 - A waiting claim wakes when a task arrives.
 
-### Deprecated
-
-- Queue-ready subscriptions are deprecated.
-
 ### Removed
 
 - The static-ring cluster mode is gone.
@@ -195,10 +151,6 @@ No incompatible changes.
 ### Fixed
 
 - Heartbeat on an unknown task answers 404.
-
-### Announced for the next release
-
-- The next release syncs Raft to disk by default.
 `
 	requireNotes(t, dir, "0.6.0", secondNotes)
 	requireNotes(t, dir, "v0.6.0", secondNotes)
@@ -223,28 +175,6 @@ func requireNotes(t *testing.T, dir, version, want string) {
 	}
 }
 
-func TestReleaseSaysWhenNothingIsIncompatible(t *testing.T) {
-	t.Parallel()
-	dir := newRepo(t, map[string]string{"fixed-736-heartbeat.md": "- Heartbeat on an unknown task answers 404.\n"})
-	if got := changelog(t, dir, commandRelease, "0.5.17", "--date", "2027-01-02"); got.status != exitOK {
-		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
-	}
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.5.17\n\nNo incompatible changes.\n")
-	requireFile(t, dir, changelogFile, changelogIntro+"\n## [0.5.17] - 2027-01-02\n\n### Fixed\n\n- Heartbeat on an unknown task answers 404.\n")
-}
-
-// What is gone breaks whoever still uses it.
-func TestReleaseWithBreakingChangesOnly(t *testing.T) {
-	t.Parallel()
-	for _, category := range []string{categoryBreaking, categoryRemoved} {
-		dir := newRepo(t, map[string]string{category + "-740-attempts.md": "- attempts counts deliveries.\n"})
-		if got := changelog(t, dir, commandRelease, "0.6.0", "--date", "2027-01-15"); got.status != exitOK {
-			t.Fatalf("%s: status %d, stderr:\n%s", category, got.status, got.stderr)
-		}
-		requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.6.0\n\n### What breaks in this release\n\n- attempts counts deliveries.\n")
-	}
-}
-
 func TestReleaseIsDatedTodayByDefault(t *testing.T) {
 	t.Parallel()
 	dir := newRepo(t, map[string]string{"added-1-thing.md": "- A thing.\n"})
@@ -252,7 +182,7 @@ func TestReleaseIsDatedTodayByDefault(t *testing.T) {
 	if got.status != exitOK {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
-	if want := "CHANGELOG.md and UPGRADING.md: added the section of 1.2.3 (2026-12-26) from 1 fragment, now deleted\n" +
+	if want := "CHANGELOG.md: added the section of 1.2.3 (2026-12-26) from 1 fragment, now deleted\n" +
 		"helm/codeq/Chart.yaml: the chart installs 1.2.3\n"; got.stdout != want {
 		t.Errorf("release printed %q, want %q", got.stdout, want)
 	}
@@ -283,7 +213,6 @@ func TestReleaseCandidate(t *testing.T) {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
 	requireFile(t, dir, changelogFile, changelogIntro+"\n## [1.0.0-rc.1] - 2027-06-01\n\n### Added\n\n- A thing.\n")
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 1.0.0-rc.1\n\nNo incompatible changes.\n")
 	requireNotes(t, dir, "v1.0.0-rc.1", "### Added\n\n- A thing.\n")
 	if got := changelog(t, dir, commandNotes, "1.0.0"); got.status != exitFailed {
 		t.Errorf("notes 1.0.0 found the section of the release candidate: status %d, stdout %q", got.status, got.stdout)
@@ -294,7 +223,7 @@ func TestReleaseRefusedChangesNothing(t *testing.T) {
 	t.Parallel()
 	valid := map[string]string{
 		"added-1-thing.md":       "- A thing.\n",
-		"upcoming-2-removal.md":  "- The next release removes a thing.\n",
+		"removed-2-removal.md":   "- Another thing is gone.\n",
 		"breaking-3-renaming.md": "- A thing has a new name.\n",
 	}
 	cases := map[string]struct {
@@ -316,11 +245,6 @@ func TestReleaseRefusedChangesNothing(t *testing.T) {
 		"CHANGELOG.md is missing": {
 			fragments: valid,
 			prepare:   func(t *testing.T, dir string) { t.Helper(); removeFile(t, dir, changelogFile) },
-			stderr:    "is --dir the repository root?",
-		},
-		"UPGRADING.md is missing": {
-			fragments: valid,
-			prepare:   func(t *testing.T, dir string) { t.Helper(); removeFile(t, dir, upgradingFile) },
 			stderr:    "is --dir the repository root?",
 		},
 		"the chart is missing": {
@@ -351,7 +275,7 @@ func TestReleaseRefusedChangesNothing(t *testing.T) {
 			if !strings.Contains(got.stderr, tc.stderr) {
 				t.Errorf("stderr %q does not contain %q", got.stderr, tc.stderr)
 			}
-			for _, doc := range []string{changelogFile, upgradingFile, chartFile} {
+			for _, doc := range []string{changelogFile, chartFile} {
 				if _, err := os.Stat(filepath.Join(dir, doc)); err != nil {
 					continue // the case removed it
 				}
@@ -380,7 +304,7 @@ func TestReleaseRefusesAVersionThatHasASection(t *testing.T) {
 	fragments := map[string]string{"added-1-thing.md": "- A thing.\n"}
 	late := map[string]string{"fixed-2-late.md": "- A late fix.\n"}
 
-	t.Run("in both documents", func(t *testing.T) {
+	t.Run("the same version", func(t *testing.T) {
 		t.Parallel()
 		dir := newRepo(t, fragments)
 		if got := changelog(t, dir, commandRelease, "0.5.16", "--date", "2026-12-26"); got.status != exitOK {
@@ -395,19 +319,6 @@ func TestReleaseRefusesAVersionThatHasASection(t *testing.T) {
 		}
 		requireFile(t, dir, changelogFile, released)
 		requireFile(t, dir, fragmentsDir+"/fixed-2-late.md", late["fixed-2-late.md"])
-	})
-
-	t.Run("in UPGRADING.md only", func(t *testing.T) {
-		t.Parallel()
-		dir := newRepo(t, fragments)
-		writeFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.5.16  \n\nWritten by hand.\n")
-
-		got := changelog(t, dir, commandRelease, "0.5.16")
-		if want := "changelog: UPGRADING.md already has a section for 0.5.16\n"; got.status != exitFailed || got.stderr != want {
-			t.Fatalf("status %d, stderr %q; want status %d and %q", got.status, got.stderr, exitFailed, want)
-		}
-		requireFile(t, dir, changelogFile, changelogIntro)
-		requireFile(t, dir, fragmentsDir+"/added-1-thing.md", fragments["added-1-thing.md"])
 	})
 
 	t.Run("another version that starts the same", func(t *testing.T) {
@@ -435,10 +346,10 @@ func TestReleaseChangesNothingWhenADocumentIsReadOnly(t *testing.T) {
 		t.Skip("root writes to read-only files")
 	}
 	fragments := map[string]string{
-		"added-1-thing.md":      "- A thing.\n",
-		"upcoming-2-removal.md": "- The next release removes a thing.\n",
+		"added-1-thing.md":     "- A thing.\n",
+		"removed-2-removal.md": "- Another thing is gone.\n",
 	}
-	for _, readOnly := range []string{changelogFile, upgradingFile, chartFile} {
+	for _, readOnly := range []string{changelogFile, chartFile} {
 		t.Run(readOnly, func(t *testing.T) {
 			t.Parallel()
 			dir := newRepo(t, fragments)
@@ -478,7 +389,7 @@ func TestReleaseSaysWhenItIsHalfWritten(t *testing.T) {
 		t.Fatalf("status %d, stdout %q; want status %d and nothing on stdout", got.status, got.stdout, exitFailed)
 	}
 	lines := strings.Split(strings.TrimSuffix(got.stderr, "\n"), "\n")
-	hint := "changelog: the release is half written: restore CHANGELOG.md, UPGRADING.md, helm/codeq/Chart.yaml and changelog.d from git, fix the cause and run it again"
+	hint := "changelog: the release is half written: restore CHANGELOG.md, helm/codeq/Chart.yaml and changelog.d from git, fix the cause and run it again"
 	if len(lines) != 2 || !strings.Contains(lines[0], "added-1-thing.md") || lines[1] != hint {
 		t.Errorf("want the cause, then how to get back; got:\n%s", got.stderr)
 	}
@@ -488,18 +399,16 @@ func TestReleaseSaysWhenItIsHalfWritten(t *testing.T) {
 	requireFile(t, dir, fragmentsDir+"/added-1-thing.md", fragments["added-1-thing.md"])
 }
 
-// The documents keep what was written by hand around the sections: the
-// introduction above them and the older sections as they are.
-func TestReleaseKeepsTheRestOfTheDocuments(t *testing.T) {
+// The changelog keeps what was written by hand around the sections: the
+// introduction above them, here saved with CRLF, and the older sections as they are.
+func TestReleaseKeepsTheRestOfTheChangelog(t *testing.T) {
 	t.Parallel()
 	dir := newRepo(t, map[string]string{"added-1-thing.md": "- A thing.\n"})
 	const older = "## [0.5.15] - 2026-12-18\n\n### Fixed\n\n- Written by hand,  \n  with a hard line break.\n"
-	writeFile(t, dir, changelogFile, changelogIntro+"\n\n\n"+older+"\n\n")
-	writeFile(t, dir, upgradingFile, strings.ReplaceAll(upgradingIntro, "\n", "\r\n"))
+	writeFile(t, dir, changelogFile, strings.ReplaceAll(changelogIntro, "\n", "\r\n")+"\n\n\n"+older+"\n\n")
 
 	if got := changelog(t, dir, commandRelease, "0.5.16", "--date", "2026-12-26"); got.status != exitOK {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
 	requireFile(t, dir, changelogFile, changelogIntro+"\n## [0.5.16] - 2026-12-26\n\n### Added\n\n- A thing.\n\n"+older)
-	requireFile(t, dir, upgradingFile, upgradingIntro+"\n## 0.5.16\n\nNo incompatible changes.\n")
 }

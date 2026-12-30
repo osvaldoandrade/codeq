@@ -69,8 +69,7 @@ send_mail     0      0        0            0    2026-12-25T10:00:00Z
 
 With `-o json` it prints the answer of the server byte for byte, and with `-o yaml` the
 same as YAML. `codeq task get` and `codeq task result` print JSON without the flag. Take
-one of these two for a script, because a table can get another column
-([compatibility](compatibility.md#the-command-line)).
+one of these two for a script, because a table can get another column.
 
 A list has all entries, however many pages the server makes of them. With `--limit` it
 has fewer, and says which `--cursor` goes on after them. In JSON that is `nextCursor`, and

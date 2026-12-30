@@ -17,8 +17,7 @@ where the design is argued.
 - **Size** is relative effort: S, M or L.
 - **State** is the release that shipped the feature, or open.
 - **Breaking**: the feature changes behavior that clients or operators
-  depend on. Before 1.0 such a change is announced in the release before
-  it lands ([ADR 0017](adr/0017-v1-contract.md)).
+  depend on.
 - Findings and code references were taken from `main` at `095589c`
   (v0.5.15).
 
@@ -51,7 +50,7 @@ A small release that goes out before any incompatible change.
 
 | ID | Feature | Why | Size | ADR | Issue | State |
 |---|---|---|---|---|---|---|
-| N1 | Announce incompatible changes: `CHANGELOG.md`, `UPGRADING.md`, startup warnings | Without them the one-release notice cannot be given | S | [0017](adr/0017-v1-contract.md) | #759 | v0.5.16 |
+| N1 | Announce incompatible changes: a changelog, notes for an upgrade, startup warnings | Without them the one-release notice cannot be given | S | [0017](adr/0017-v1-contract.md) | #759 | v0.5.16 |
 | N2 | Tenant isolation: audit fixes and a conformance suite | The rules were never checked route by route | M | [0018](adr/0018-tenant-isolation-and-scopes.md) | #760 | v0.5.16 |
 
 ## v0.6.0: the delivery contract
@@ -173,5 +172,3 @@ Planned, and deliberately not part of 1.0:
   started.
 - A feature moves between releases by editing this page and the milestone
   of its issue in the same pull request.
-- Before 1.0, a change that breaks clients or operators is announced in
-  `CHANGELOG.md` and `UPGRADING.md` one release ahead.

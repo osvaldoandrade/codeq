@@ -38,11 +38,11 @@ stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- end -}}
 
 {{- if eq (toString .Values.config.allowProducerAsWorker) "true" -}}
-{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" -}}
 {{- end -}}
 {{- range $setting := list "subscriptionMinIntervalSeconds" "subscriptionCleanupIntervalSeconds" -}}
 {{- if hasKey $.Values.config $setting -}}
-{{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" $setting) -}}
+{{- fail (printf "config.%s was removed in v0.9.0 with the queue-ready worker subscriptions, and the server does not start with it, whatever its value: delete it from your values; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" $setting) -}}
 {{- end -}}
 {{- end -}}
 {{- /* What v1.0.0 removed. All of it at once, because the charts before had two of these
@@ -65,7 +65,7 @@ values and an operator can have a copy of all. */ -}}
 {{- $removed = append $removed "secrets.identityServiceApiKey (it had no effect)" -}}
 {{- end -}}
 {{- if $removed -}}
-{{- fail (printf "v1.0.0 removed some values, and the server does not start with them: %s. Delete them. One that your values do not have comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" (join ", " $removed)) -}}
+{{- fail (printf "v1.0.0 removed some values, and the server does not start with them: %s. Delete them. One that your values do not have comes from the older chart, because helm upgrade --reuse-values keeps the values of that one: give your own values with -f instead; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" (join ", " $removed)) -}}
 {{- end -}}
 {{- /* The server does not start without one of these. A variable has it too: extraEnv says
 which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
@@ -76,7 +76,7 @@ which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{- end -}}
 {{- end -}}
 {{- if not $identity -}}
-{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- fail "config.identityServiceUrl is required, or config.identityJwksUrl with config.identityIssuer: they say who signs the tokens of your producers, and the server does not start without them. To check the tokens in another way, name a provider in config.producerAuthProvider, such as static. The README of the chart has examples under \"Tokens\". Up to v0.9.0 the default was http://api.codecompany.ai; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/v1.0.0-rc.1/UPGRADING.md)" -}}
 {{- end -}}
 {{- if .Values.config.webhookHmacSecret -}}
 {{- fail "config.webhookHmacSecret is a secret, and config ends up in a ConfigMap. Set secrets.webhookHmacSecret" -}}

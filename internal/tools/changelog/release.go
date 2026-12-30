@@ -12,38 +12,24 @@ import (
 
 const (
 	changelogFile = "CHANGELOG.md"
-	upgradingFile = "UPGRADING.md"
 	// chartFile names the release that the Helm chart installs, so it moves
 	// with the release.
 	chartFile = "helm/codeq/Chart.yaml"
 )
 
-// Headings and lines of an UPGRADING.md section.
-const (
-	headingBreaks      = "### What breaks in this release"
-	headingNextRelease = "### What the next release will change"
-	nothingBreaks      = "No incompatible changes."
-)
-
-// The headings of a section, which capture its version: "## [0.5.16] - 2026-12-26"
-// in CHANGELOG.md and "## 0.5.16" in UPGRADING.md.
-var (
-	releaseHeading = regexp.MustCompile(`^## \[([^\]]+)\]`)
-	upgradeHeading = regexp.MustCompile(`^## (\S+)\s*$`)
-)
+// releaseHeading matches the heading of a section, and captures its version:
+// "## [0.5.16] - 2026-12-26".
+var releaseHeading = regexp.MustCompile(`^## \[([^\]]+)\]`)
 
 // errNoFragments stops a release that would publish an empty section.
 var errNoFragments = errors.New(fragmentsDir + " has no fragments: there is nothing to release")
 
 // duplicateSection stops a release whose section is already written, which
 // would otherwise appear twice.
-type duplicateSection struct {
-	file    string
-	version string
-}
+type duplicateSection struct{ version string }
 
 func (e *duplicateSection) Error() string {
-	return fmt.Sprintf("%s already has a section for %s", e.file, e.version)
+	return fmt.Sprintf("%s already has a section for %s", changelogFile, e.version)
 }
 
 // missingField stops a release whose chart does not say which release it is
@@ -63,7 +49,7 @@ type halfWritten struct{ cause error }
 
 func (e *halfWritten) Error() string {
 	return e.cause.Error() + "\nthe release is half written: restore " + changelogFile + ", " +
-		upgradingFile + ", " + chartFile + " and " + fragmentsDir + " from git, fix the cause and run it again"
+		chartFile + " and " + fragmentsDir + " from git, fix the cause and run it again"
 }
 
 func (e *halfWritten) Unwrap() error { return e.cause }
@@ -74,12 +60,11 @@ type document struct {
 	lines []string
 }
 
-// release moves the fragments into a new section of CHANGELOG.md and of
-// UPGRADING.md, and gives the Helm chart the version of the release. A final
-// release also takes over the sections of its candidates. Every document is
-// built, and opened for writing, before any is changed, and the fragments are
-// deleted last: a release that is refused, or that cannot write a document,
-// changes nothing.
+// release moves the fragments into a new section of CHANGELOG.md, and gives the
+// Helm chart the version of the release. A final release also takes over the
+// sections of its candidates. Every document is built, and opened for writing,
+// before any is changed, and the fragments are deleted last: a release that is
+// refused, or that cannot write a document, changes nothing.
 func release(repo *os.Root, opts options, stdout io.Writer) error {
 	fragments, err := loadFragments(repo)
 	if err != nil {
@@ -97,22 +82,22 @@ func release(repo *os.Root, opts options, stdout io.Writer) error {
 			return &halfWritten{cause: err}
 		}
 	}
-	fmt.Fprintf(stdout, "%s and %s: added the section of %s (%s) from %s, now deleted\n",
-		changelogFile, upgradingFile, opts.version, opts.date, sourcesOf(candidates.versions, fragments))
+	fmt.Fprintf(stdout, "%s: added the section of %s (%s) from %s, now deleted\n",
+		changelogFile, opts.version, opts.date, sourcesOf(candidates.versions, fragments))
 	printIntroductions(stdout, candidates.introductions)
 	fmt.Fprintf(stdout, "%s: the chart installs %s\n", chartFile, opts.version)
 	return nil
 }
 
-// releaseDocuments returns both documents with the section of the release
+// releaseDocuments returns the changelog with the section of the release
 // added, and the metadata of the chart with its version. It writes nothing. It
 // also returns which candidates of the release are in that section.
 func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]document, *takenOver, error) {
-	changelog, candidates, err := withoutCandidates(repo, changelogLayout(), opts.version)
+	changelog, err := readLines(repo, changelogFile)
 	if err != nil {
 		return nil, nil, err
 	}
-	upgrading, inUpgrading, err := withoutCandidates(repo, upgradingLayout(), opts.version)
+	changelog, candidates, err := takeOver(changelog, opts.version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,37 +105,19 @@ func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]docu
 	if err != nil {
 		return nil, nil, err
 	}
-	if !slices.Equal(candidates.versions, inUpgrading.versions) {
-		return nil, nil, &differentCandidates{version: opts.version, changelog: candidates.versions, upgrading: inUpgrading.versions}
-	}
 	if len(fragments) == 0 && len(candidates.versions) == 0 {
 		return nil, nil, errNoFragments
 	}
 	if changelog, err = addChangelogSection(changelog, opts.version, opts.date, slices.Concat(candidates.lists, fragments)); err != nil {
 		return nil, nil, err
 	}
-	if upgrading, err = addUpgradeSection(upgrading, opts.version, slices.Concat(inUpgrading.lists, fragments)); err != nil {
-		return nil, nil, err
-	}
 	if err = setChartVersion(chart, opts.version); err != nil {
 		return nil, nil, err
 	}
-	candidates.introductions = slices.Concat(candidates.introductions, inUpgrading.introductions)
 	return []document{
 		{name: changelogFile, lines: changelog},
-		{name: upgradingFile, lines: upgrading},
 		{name: chartFile, lines: chart},
 	}, candidates, nil
-}
-
-// withoutCandidates reads a document and takes the sections of the candidates of
-// a version out of it.
-func withoutCandidates(repo *os.Root, l layout, version string) ([]string, *takenOver, error) {
-	doc, err := readLines(repo, l.file)
-	if err != nil {
-		return nil, nil, err
-	}
-	return l.takeOver(doc, version)
 }
 
 // setChartVersion writes a version into the lines of a Chart.yaml: as the one
@@ -174,7 +141,7 @@ func addChangelogSection(doc []string, version, date string, fragments []fragmen
 	final, _, _ := strings.Cut(version, candidateMark)
 	for _, written := range []string{version, final} {
 		if _, _, found := findRelease(doc, written); found {
-			return nil, &duplicateSection{file: changelogFile, version: written}
+			return nil, &duplicateSection{version: written}
 		}
 	}
 	section := []string{"## [" + version + "] - " + date}
@@ -191,33 +158,11 @@ func addChangelogSection(doc []string, version, date string, fragments []fragmen
 	return insertSection(doc, newest, section), nil
 }
 
-// addUpgradeSection appends the section of a release: what breaks in it and
-// what the next release will change. A release where nothing breaks says so,
-// because an operator reads every section between two versions.
-func addUpgradeSection(doc []string, version string, fragments []fragment) ([]string, error) {
-	heading := "## " + version
-	if slices.ContainsFunc(doc, func(line string) bool { return strings.TrimSpace(line) == heading }) {
-		return nil, &duplicateSection{file: upgradingFile, version: version}
-	}
-	section := []string{heading, ""}
-	if breaks := append(bulletsOf(fragments, categoryBreaking), bulletsOf(fragments, categoryRemoved)...); len(breaks) > 0 {
-		section = append(section, headingBreaks, "")
-		section = append(section, breaks...)
-	} else {
-		section = append(section, nothingBreaks)
-	}
-	if next := bulletsOf(fragments, categoryUpcoming); len(next) > 0 {
-		section = append(section, "", headingNextRelease, "")
-		section = append(section, next...)
-	}
-	return insertSection(doc, len(doc), section), nil
-}
-
 // findRelease returns the lines of the CHANGELOG.md section of a version:
 // doc[start] is its heading and doc[end] the heading of the release before
 // it, or the end of the document.
 func findRelease(doc []string, version string) (start, end int, found bool) {
-	for _, s := range spans(doc, releaseHeading) {
+	for _, s := range spans(doc) {
 		if s.version == version {
 			return s.start, s.end, true
 		}

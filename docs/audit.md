@@ -116,7 +116,7 @@ The four actions on the [cluster](cluster-operations.md) are about no tenant, an
 [backup](recovery.md) holds the data of every tenant. Their records are in the trail
 of the tenant whose token asked for them. `allTenants=true` finds them in any case.
 
-Later releases add actions. A name keeps its spelling and its meaning.
+Later releases add actions.
 
 ## What leaves a record
 

@@ -6,8 +6,7 @@ Every HTTP response with a status of 400 or above has this body:
 {"error": "task_not_found", "message": "no such task"}
 ```
 
-- `error` is a code from the table below. A code keeps its spelling, its
-  meaning and its status. Match on it.
+- `error` is a code from the table below. Match on it.
 - `message` says the same in words, for people. It may change in any release.
 - Some answers have more fields. `validation_failed` names the refused
   `field`, `rate_limited` has `scope`, `operation` and `retryAfterSeconds`, a
@@ -16,7 +15,7 @@ Every HTTP response with a status of 400 or above has this body:
   with, and a failed readiness probe has the result of its checks.
 
 A client should treat a code it does not know by its status: later releases
-may add codes ([compatibility](compatibility.md#the-http-api)).
+may add codes.
 
 ## Codes
 
