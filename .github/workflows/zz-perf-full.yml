@@ -1,6 +1,8 @@
 # Lives on the branch trial/perf-full only, which is never merged and has no pull
 # request. It measures the two builds that .github/perf/refs names on hosted
-# runners, both on the same runner in turns; .github/perf/perf.sh says how.
+# runners, both on the same runner in turns; .github/perf/perf.sh says how. The
+# scripts of .github/perf/read turn the artifacts of a run into tables: they run
+# on the machine that downloads them, with "python3 -I", and never here.
 #
 # For another pair, change a line of .github/perf/refs and push. A commit message
 # with [smoke] runs a little of every part, to try the rig, and one with
