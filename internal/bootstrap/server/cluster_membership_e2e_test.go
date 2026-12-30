@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -266,11 +267,21 @@ func (c *memberCluster) onLeaders(what string, change func(ctx context.Context, 
 func expectNoMember(t *testing.T, n *versionNode, standing membership.Standing, reason string) {
 	t.Helper()
 	waitNoMember(t, n.server.URL, &membership.NotServingError{Standing: standing}, false)
-	view := getStatus(t, n.server.URL)
-	for _, g := range view.Groups {
-		if g.Standing != string(standing) || g.IsLeader || g.HasLeader || g.LeaderHTTPAddr != "" {
-			t.Fatalf("GET /raft/status = %+v, want %s and no leader", view, standing)
+	// The node stops serving when the first of its groups knows. Each group
+	// learns it from its own log, so the others follow a moment later.
+	var last string
+	settled := wait.Poll(wait.DefaultTimeout, func() bool {
+		view := getStatus(t, n.server.URL)
+		last = fmt.Sprintf("%+v", view)
+		for _, g := range view.Groups {
+			if g.Standing != string(standing) || g.IsLeader || g.HasLeader || g.LeaderHTTPAddr != "" {
+				return false
+			}
 		}
+		return true
+	})
+	if !settled {
+		t.Fatalf("GET /raft/status = %s, want %s and no leader", last, standing)
 	}
 	expectRefusals(t, n, reason)
 }
