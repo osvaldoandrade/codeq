@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -55,37 +54,6 @@ func TestPebbleTopicCatalogSurvivesApplicationRestart(t *testing.T) {
 	got, err := second.Topics.Get(context.Background(), "acme", "events")
 	if err != nil || got.Version != 1 || got.Policy.MaxConsumers != 20 {
 		t.Fatalf("after restart = %#v err=%v", got, err)
-	}
-}
-
-// The pin keeps a single voter, which would raise the version at once, below
-// the one that opens the catalog.
-func TestRaftTopicCatalogStaysClosedBelowItsClusterVersion(t *testing.T) {
-	ports := pickThreeFreePorts(t)
-	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-	held := 0
-	cfg.Raft = config.RaftConfig{
-		Enabled:             true,
-		SelfID:              topicNodeOne,
-		BindAddr:            "127.0.0.1:" + ports[0],
-		Bootstrap:           true,
-		Peers:               map[string]string{topicNodeOne: "127.0.0.1:" + ports[0]},
-		HeartbeatMS:         50,
-		ElectionMS:          50,
-		LeaderLeaseMS:       50,
-		CommitMS:            10,
-		ApplyTimeoutSeconds: 3,
-		MaxClusterVersion:   &held,
-	}
-	app, err := NewApplication(cfg)
-	if err != nil {
-		t.Fatalf("NewApplication: %v", err)
-	}
-	defer func() { _ = app.TracingShutdown(context.Background()) }()
-	_, _, _, err = app.Topics.Upsert(context.Background(), "acme", "events", topicTestPolicy(20))
-	var unavailable *queuetopic.UnavailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("error = %v, want unavailable", err)
 	}
 }
 

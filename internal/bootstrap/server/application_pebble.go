@@ -890,7 +890,7 @@ func accessLogger(cfg *config.Config) *slog.Logger {
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
 	topics := topicsapp.NewService(
-		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
+		rt.topicStore, time.Now,
 		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
 		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
