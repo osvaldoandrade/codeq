@@ -25,10 +25,17 @@ order() { if (($1 % 2)); then echo "base head"; else echo "head base"; fi; }
 
 rounds() { if [ "$SMOKE" = true ]; then echo 1; else echo "$1"; fi; }
 
-# Connections that were closed keep their ports for a minute.
 calm() {
   sync
   sleep 1
+}
+
+# Connections that were closed keep their ports for a minute. A test that opens
+# one for most of its requests waits until the ones of the test before are free.
+ports() {
+  local n
+  n="$(ss -Htan state time-wait | wc -l)"
+  if [ "$n" -gt 15000 ]; then echo "   $n ports are still held"; fi
   while [ "$(ss -Htan state time-wait | wc -l)" -gt 15000 ]; do sleep 5; done
 }
 
@@ -58,6 +65,9 @@ run() {
   mkdir -p "$dir"
   log="$dir/$build-r$round.log"
   calm
+  case "$figure" in
+    producer-rest | worker-rest | worker-stream | sat-worker | gobench) ports ;;
+  esac
   if ! (cd "$T/src/$build/$(package "$bin")" && "${WRAP[@]}" env TMPDIR="$DISK" "$@" "$T/bin/$build-$bin.test" \
     -test.run="$pattern" -test.count=1 -test.timeout="$TIMEOUT" -test.v "${FLAGS[@]}") > "$log" 2>&1; then
     echo "FAILED $group/$figure $build r$round"
@@ -156,14 +166,15 @@ cycle_counted() { # <figure> <round> <build> [<name>=<value>...]
 cycle_single() { cycle_counted cycle-counted "$1" "$2"; }
 cycle_batch() { cycle_counted cycle-batch "$1" "$2" PHASE8_SHARDS=4 PHASE6_BATCH=32 PHASE6_PROD_BATCH=8; }
 
+# In this order a test that needs many ports follows one that needs few.
 STREAMS=(
-  "sat-producer ^TestSaturation_ProducerStreamPath$"
-  "sat-worker ^TestSaturation_StreamPath$"
   "producer-rest ^TestProducerThroughput_RESTPath$"
+  "sat-producer ^TestSaturation_ProducerStreamPath$"
+  "worker-rest ^TestThroughput_RESTPath$"
   "producer-stream ^TestProducerThroughput_StreamPath$"
   "producer-stream-batch ^TestProducerThroughput_StreamBatchPath$"
-  "worker-rest ^TestThroughput_RESTPath$"
   "worker-stream ^TestThroughput_StreamPath$"
+  "sat-worker ^TestSaturation_StreamPath$"
 )
 
 streams() { # <round> <build>
@@ -320,17 +331,17 @@ cluster_profiles() {
 }
 
 cluster() {
-  turns "$(rounds 5)" three own "$STORE"
-  turns "$(rounds 3)" three_four
+  turns "$(rounds 7)" three own "$STORE"
+  turns "$(rounds 5)" three_four
   if [ "$SMOKE" != true ]; then cluster_profiles; fi
   sudo apt-get update -qq
   sudo apt-get install -y -qq bpftrace > /dev/null
   syncs own "$STORE"
   slow 300000 /mnt/slow
-  turns "$(rounds 3)" three 0.3ms /mnt/slow
+  turns "$(rounds 5)" three 0.3ms /mnt/slow
   syncs 0.3ms /mnt/slow
   slow 1000000 /mnt/slow
-  turns "$(rounds 3)" three 1ms /mnt/slow
+  turns "$(rounds 5)" three 1ms /mnt/slow
   syncs 1ms /mnt/slow
   sudo umount /mnt/slow
   if [ "$SMOKE" != true ]; then turns 3 tls; fi
@@ -361,7 +372,7 @@ procs() {
   fi
   slow 300000 /mnt/slow0 /mnt/slow1 /mnt/slow2
   for entry in "${away[@]}"; do turns "$(rounds 3)" process "$entry"; done
-  for entry in "${loads[@]}"; do turns "$(rounds 3)" process "$entry"; done
+  for entry in "${loads[@]}"; do turns "$(rounds 3)" process "load/$entry"; done
 }
 
 # --- the IDs ---------------------------------------------------------------------
@@ -404,6 +415,7 @@ scenario() {
   local dir="$OUT/logs/k6/$figure"
   mkdir -p "$dir"
   calm
+  ports
   rm -rf "$STORE/k6"
   mkdir -p "$STORE/k6"
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="$STORE/k6" PORT=8080 CODEQ_ENV=dev LOG_LEVEL=error \
@@ -456,7 +468,7 @@ k6() {
   turns "$n" scenario 01-sustained 01_sustained_throughput.js "DURATION=$d"
   turns "$n" scenario 02-burst 02_burst_10k_10s.js "DRAIN_DURATION=$d"
   turns "$n" scenario 03-many-workers 03_many_workers.js "DURATION=$d"
-  turns "$n" scenario 04-prefill 04_prefill_queue.js TASKS=50000
+  turns "$n" scenario 04-prefill 04_prefill_queue.js
   turns "$n" scenario 05-mixed-priorities 05_mixed_priorities.js "DURATION=$d"
   turns "$n" scenario 06-delayed 06_delayed_tasks.js "DURATION=$d" MAX_DELAY_SECONDS=10
   date -u +"k6 ends %T"
