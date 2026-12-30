@@ -215,7 +215,7 @@ type Cluster struct {
 
 // clusterSpec says what the nodes of a cluster run when it starts.
 type clusterSpec struct {
-	// binary is the server every node starts with. Replace changes it.
+	// binary is the server every node runs.
 	binary string
 	// env is added to what the harness configures on every node, and wins.
 	env []string
@@ -596,16 +596,6 @@ func (c *Cluster) StartAndKill(id string, after time.Duration) error {
 		return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
 	}
 	return c.Kill(id)
-}
-
-// Replace restarts a node with another binary on the same data directory, as
-// an upgrade or a rollback does. env is added to its environment and wins
-// over what is there.
-func (c *Cluster) Replace(id, binary string, env ...string) error {
-	n := c.nodes[id]
-	n.mark("replace the binary with %s %v", binary, env)
-	n.binary, n.env = binary, append(n.env, env...)
-	return c.Restart(id)
 }
 
 // Pause stops a node's process with SIGSTOP: it keeps its sockets and its

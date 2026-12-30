@@ -569,10 +569,6 @@ starts, each follower refuses once for each shard, and a leader that looks for t
 place where a node goes on adds a few. Thousands mean that the two do not find
 it. Each scenario also logs both figures for every node.
 
-`make test-upgrade` uses the same harness, workload and checker to run two
-releases in one cluster; [upgrading a cluster](upgrading.md#what-is-tested)
-describes it.
-
 Flags go in `CHAOS_ARGS`:
 
 | Flag | Default | |
