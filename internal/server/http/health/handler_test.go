@@ -11,7 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 )
 
@@ -29,7 +29,7 @@ func (p *fixedProber) Probe(context.Context) readiness.Report {
 var testVersion = Version{
 	Info:    buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"},
 	Report:  clusterversion.Report{Min: 1, Max: 4, Current: 3, ClusterID: "c-1", NodeID: "node-2"},
-	Streams: peerversion.Streams{Worker: ":9091", Producer: "producers.example.com:443"},
+	Streams: peerreport.Streams{Worker: ":9091", Producer: "producers.example.com:443"},
 }
 
 // get serves one request the way the server routes it: no authentication

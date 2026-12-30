@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 )
 
 const (
@@ -42,7 +42,7 @@ type Group interface {
 // Watch observes which shards a node leads, for all streams of the process.
 type Watch struct {
 	groups []Group
-	ask    func(ctx context.Context, node string) (peerversion.Streams, error)
+	ask    func(ctx context.Context, node string) (peerreport.Streams, error)
 	logger *slog.Logger
 
 	mu sync.Mutex
@@ -64,14 +64,14 @@ type Watch struct {
 // answer is what a leader has said about where it takes streams.
 type answer struct {
 	leader  string
-	streams peerversion.Streams
+	streams peerreport.Streams
 	failed  bool
 	until   time.Time
 }
 
 // NewWatch returns the watch of a node with these groups. ask returns the addresses at
 // which another node takes streams.
-func NewWatch(groups []Group, ask func(ctx context.Context, node string) (peerversion.Streams, error), logger *slog.Logger) *Watch {
+func NewWatch(groups []Group, ask func(ctx context.Context, node string) (peerreport.Streams, error), logger *slog.Logger) *Watch {
 	return &Watch{groups: groups, ask: ask, logger: logger, asking: make(chan struct{}, 1)}
 }
 
@@ -144,16 +144,16 @@ func (w *Watch) leader() string {
 // streams returns the addresses at which the leader takes streams. They are empty when
 // nobody leads, when the leader cannot be asked or does not say, and when ctx has ended
 // before it was asked.
-func (w *Watch) streams(ctx context.Context) peerversion.Streams {
+func (w *Watch) streams(ctx context.Context) peerreport.Streams {
 	select {
 	case w.asking <- struct{}{}:
 		defer func() { <-w.asking }()
 	case <-ctx.Done():
-		return peerversion.Streams{}
+		return peerreport.Streams{}
 	}
 	leader := w.leader()
 	if leader == "" {
-		return peerversion.Streams{}
+		return peerreport.Streams{}
 	}
 	last := w.known
 	if last.leader == leader && time.Now().Before(last.until) {
@@ -179,20 +179,20 @@ func (w *Watch) streams(ctx context.Context) peerversion.Streams {
 // without Raft, which serves every stream.
 type Guide struct {
 	watch *Watch
-	pick  func(peerversion.Streams) string
+	pick  func(peerreport.Streams) string
 }
 
 // Workers returns the guide for the streams of workers. A nil Watch has a nil one.
 func (w *Watch) Workers() *Guide {
-	return w.guide(func(s peerversion.Streams) string { return s.Worker })
+	return w.guide(func(s peerreport.Streams) string { return s.Worker })
 }
 
 // Producers returns the guide for the streams of producers. A nil Watch has a nil one.
 func (w *Watch) Producers() *Guide {
-	return w.guide(func(s peerversion.Streams) string { return s.Producer })
+	return w.guide(func(s peerreport.Streams) string { return s.Producer })
 }
 
-func (w *Watch) guide(pick func(peerversion.Streams) string) *Guide {
+func (w *Watch) guide(pick func(peerreport.Streams) string) *Guide {
 	if w == nil {
 		return nil
 	}

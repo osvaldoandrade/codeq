@@ -30,7 +30,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -92,7 +92,7 @@ type pebbleRuntime struct {
 	// member is this node as a member of its cluster, and peers asks the
 	// other members which versions they support.
 	member *clusterMember
-	peers  *peerversion.Client
+	peers  *peerreport.Client
 	// directory resolves the HTTP address of every node of the cluster. It is
 	// nil without Raft, as peers is.
 	directory *memberaddr.Directory
@@ -355,7 +355,7 @@ func (rt *pebbleRuntime) openRaft() error {
 		return rt.stayAlone()
 	}
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
-	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
+	rt.peers = peerreport.New(rt.directory.Of, rt.tls.dialPeers(peerreport.DialTimeout))
 	peers, err := rt.checkPeers()
 	if err != nil {
 		return err
@@ -1017,7 +1017,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	app.Streams = peerversion.Streams{
+	app.Streams = peerreport.Streams{
 		Worker:   workerStream.announced(rt.cfg.WorkerStreamAdvertiseAddr),
 		Producer: producerStream.announced(rt.cfg.ProducerStreamAdvertiseAddr),
 	}

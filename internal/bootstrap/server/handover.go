@@ -7,7 +7,7 @@ import (
 
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 )
 
 // handover gives the shards that this node leads to another one.
@@ -34,7 +34,7 @@ func (rt *pebbleRuntime) startHandoverSeries(reason string) {
 // about it has to do.
 func (rt *pebbleRuntime) peerReady(ctx context.Context, node string) error {
 	err := rt.peers.Ready(ctx, node)
-	var unknown *peerversion.NoAddressError
+	var unknown *peerreport.NoAddressError
 	if errors.As(err, &unknown) {
 		return nil
 	}

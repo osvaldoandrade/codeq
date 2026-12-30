@@ -1368,7 +1368,7 @@ internal/             unexported packages
   core/               domain rules with no storage or transport imports
   application/        use-cases (schedules, topics, callbacks, the audit trail, the members of a cluster, raising the cluster version)
   leaderforward/      sends a request to the leader, and says who is asking
-  peerversion/        asks the peers of a node for GET /version
+  peerreport/         asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services

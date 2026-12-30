@@ -13,7 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -67,7 +67,7 @@ func TestAPlannedRecoveryIsCheckedAgain(t *testing.T) {
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return nil, nil }, cfg.Raft.PeerHTTPAddrs, logger)
 			rt := &pebbleRuntime{
 				cfg: cfg, pc: pebbleConfig{Path: t.TempDir(), NumShards: 1}, logger: logger, bgCtx: t.Context(), directory: directory,
-				peers: peerversion.New(directory.Of, nil), dbs: []*pebblestore.DB{db},
+				peers: peerreport.New(directory.Of, nil), dbs: []*pebblestore.DB{db},
 				member: newClusterMember(cfg, "c", clusterversion.NewGate(), nil, logger),
 			}
 			peers, err := rt.checkPeers()

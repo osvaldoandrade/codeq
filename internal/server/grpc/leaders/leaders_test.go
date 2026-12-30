@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 )
 
 const (
@@ -54,17 +54,17 @@ type addresses struct {
 
 var errUnreachable = errors.New("connection refused")
 
-func (a *addresses) ask(ctx context.Context, node string) (peerversion.Streams, error) {
+func (a *addresses) ask(ctx context.Context, node string) (peerreport.Streams, error) {
 	a.asked.Add(1)
 	select {
 	case <-ctx.Done():
-		return peerversion.Streams{}, ctx.Err()
+		return peerreport.Streams{}, ctx.Err()
 	case <-time.After(a.takes):
 	}
 	if a.fails.Load() {
-		return peerversion.Streams{}, errUnreachable
+		return peerreport.Streams{}, errUnreachable
 	}
-	return peerversion.Streams{Worker: node + ":9091", Producer: node + ":9092"}, nil
+	return peerreport.Streams{Worker: node + ":9091", Producer: node + ":9092"}, nil
 }
 
 // node is a node whose watch runs, in virtual time.

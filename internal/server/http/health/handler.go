@@ -11,7 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -27,11 +27,11 @@ type Prober interface {
 // cluster versions it supports, the one its cluster is at, and where the node takes
 // streams. The leader of a Raft cluster reads the same body from every member before
 // it raises the version, and the other nodes read it from the leader to name it to
-// their clients (internal/peerversion).
+// their clients (internal/peerreport).
 type Version struct {
 	buildinfo.Info
 	clusterversion.Report
-	peerversion.Streams
+	peerreport.Streams
 }
 
 // Handler answers the probes and the version request.

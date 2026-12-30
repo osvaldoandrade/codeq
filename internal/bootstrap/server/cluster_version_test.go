@@ -16,7 +16,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -230,7 +230,7 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(&log, nil))
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return records, nil }, cfg.Raft.PeerHTTPAddrs, logger)
 			rt := &pebbleRuntime{
-				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
+				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerreport.New(directory.Of, nil),
 				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
 			}
 			_, err := rt.checkPeers()

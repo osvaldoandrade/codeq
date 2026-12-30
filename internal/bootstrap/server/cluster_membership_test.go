@@ -14,7 +14,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	"github.com/osvaldoandrade/codeq/internal/peerreport"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -149,7 +149,7 @@ func TestAJoiningNodeAsksTheMembersWhetherItCanRun(t *testing.T) {
 			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "n4", Join: tc.join}}
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return nil, nil }, nil, logger)
 			rt := &pebbleRuntime{
-				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
+				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerreport.New(directory.Of, nil),
 				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
 			}
 			_, err := rt.checkPeers()

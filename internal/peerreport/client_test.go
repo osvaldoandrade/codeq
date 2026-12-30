@@ -1,4 +1,4 @@
-package peerversion
+package peerreport
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -54,25 +53,8 @@ func TestReportReadsTheAnswerOfThePeer(t *testing.T) {
 	}
 }
 
-// v0.5.x serves no /version and v0.6.x reports its build only. Both run at
-// cluster version 0.
-func TestAnOlderReleaseSupportsVersionZero(t *testing.T) {
-	answers := map[string]struct {
-		status int
-		body   string
-	}{
-		"no such route": {http.StatusNotFound, "404 page not found"},
-		"a build only":  {http.StatusOK, `{"version":"0.6.0","commit":"abc","builtAt":"","goVersion":"go1.26"}`},
-	}
-	for name, a := range answers {
-		if got, err := ask(t, a.status, a.body); err != nil || !reflect.DeepEqual(got, clusterversion.Report{}) {
-			t.Errorf("%s: %+v, %v; want the zero report", name, got, err)
-		}
-	}
-}
-
 func TestAnAnswerThatSaysNothingIsAnError(t *testing.T) {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusFound, http.StatusNoContent} {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusFound, http.StatusNoContent, http.StatusNotFound} {
 		_, err := ask(t, status, "")
 		var unexpected *StatusError
 		if !errors.As(err, &unexpected) || unexpected.Status != status || !strings.Contains(err.Error(), "/version answered") {
@@ -161,7 +143,7 @@ func TestThePeerSaysWhereItTakesStreams(t *testing.T) {
 		"its ports":                {fmt.Sprintf(both, ":9091", ":9092"), "HOST:9091", "HOST:9092"},
 		"the addresses of a proxy": {fmt.Sprintf(both, "workers.example.com:443", "[2001:db8::1]:9092"), "workers.example.com:443", "[2001:db8::1]:9092"},
 		"one listener is off":      {`{"nodeId":"node-2","producerStreamAddr":":9092"}`, "", "HOST:9092"},
-		"a release that says none": {`{"nodeId":"node-2","maxClusterVersion":3}`, "", ""},
+		"both listeners are off":   {`{"nodeId":"node-2"}`, "", ""},
 		"something else":           {fmt.Sprintf(both, "9091", "node-2:"), "", ""},
 	} {
 		client, host := answering(t, http.StatusOK, tc.body)
