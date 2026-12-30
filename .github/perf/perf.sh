@@ -426,6 +426,13 @@ ids() {
   fi
   turns 3 backlog backlog
   turns 2 store
+  # One more turn of each build with a CPU profile, which is no figure.
+  local build
+  for build in "${BUILDS[@]}"; do
+    mkdir -p "$OUT/profiles/ids/backlog-store"
+    FLAGS=(-test.cpuprofile="$OUT/profiles/ids/backlog-store/$build.cpu.pb.gz")
+    store 0 "$build"
+  done
 }
 
 # --- k6 --------------------------------------------------------------------------
