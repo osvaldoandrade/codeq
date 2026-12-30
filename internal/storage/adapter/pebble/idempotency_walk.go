@@ -17,7 +17,7 @@ import (
 // one, so the record is worth nothing from then on. What removes a task cannot
 // remove the record with it, because the task does not know its key (ADR 0009). So
 // the leader walks over the records and removes those whose task is gone. A record
-// and its task are on one shard, in every form a key was ever stored in.
+// and its task are on one shard, in every form of a key.
 //
 // The key of a slot of a schedule has a longer life: see slots.
 

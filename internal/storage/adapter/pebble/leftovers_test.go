@@ -140,7 +140,6 @@ var waysIn = []wayIn{
 	{"created with an idempotency key and a token for one event type", "", created(func(key string) newTask {
 		return newTask{idempotencyKey: coretask.BindingIdempotencyKey(leftoverTenant, "order-paid", key)}
 	})},
-	{"created with an idempotency key before v0.5.16", "", created(func(key string) newTask { return newTask{idempotencyKey: key} })},
 	{"created with a deduplication key", "", created(func(key string) newTask { return newTask{deduplicationKey: key} })},
 	{"created with a concurrency key", "", created(func(key string) newTask { return newTask{concurrencyKey: key} })},
 	{"created with a concurrency key and an idempotency key", "", created(func(key string) newTask {

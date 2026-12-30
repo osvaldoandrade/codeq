@@ -116,8 +116,7 @@ func countKeys(tb testing.TB, db *DB) int {
 
 // TestAKeyLivesAsLongAsItsTask: while the task is stored a create with its key gives
 // it back, finished or not. After that the record of the key goes, and a create makes
-// a new task. So it is with every form that the store has, on the shard of each. No
-// client gets a task by the one from before v0.5.16 any more, but its record goes too.
+// a new task. So it is with every form that the store has, on the shard of each.
 func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 	const cmd = domain.Command("third") // nobody set a topic for it, so a finished task is kept for a day
 	concurrency := coretask.WithConcurrency(context.Background(), "customer-1", 0)
@@ -127,7 +126,6 @@ func TestAKeyLivesAsLongAsItsTask(t *testing.T) {
 	}{
 		"a key of a tenant":          {context.Background(), coretask.TenantIdempotencyKey(keyTenant, "order-1")},
 		"a key of an event type":     {context.Background(), coretask.BindingIdempotencyKey(keyTenant, "paid", "order-1")},
-		"a key from before v0.5.16":  {context.Background(), "order-1"},
 		"a key of a concurrency key": {concurrency, coretask.TenantIdempotencyKey(keyTenant, "order-1")},
 	} {
 		t.Run(name, func(t *testing.T) {

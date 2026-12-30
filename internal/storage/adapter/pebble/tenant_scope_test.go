@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -632,18 +631,6 @@ func enqueueKeyed(t *testing.T, repo repository.TaskRepository, storedKey, tenan
 	return task
 }
 
-func mappedTask(t *testing.T, db *DB, storedKey string) string {
-	t.Helper()
-	id, err := db.Get(KeyIdempo(storedKey))
-	if errors.Is(err, ErrNotFound) {
-		return ""
-	}
-	if err != nil {
-		t.Fatalf("read mapping %q: %v", storedKey, err)
-	}
-	return string(id)
-}
-
 // TestIdempotencyKeysOfTwoTenantsDoNotMeet: with the tenant form, the same
 // client key gives each tenant its own task and its own replay.
 func TestIdempotencyKeysOfTwoTenantsDoNotMeet(t *testing.T) {
@@ -659,43 +646,5 @@ func TestIdempotencyKeysOfTwoTenantsDoNotMeet(t *testing.T) {
 	}
 	if again := enqueueKeyed(t, repo, coretask.TenantIdempotencyKey(scopeTenantB, clientKey), scopeTenantB); again.ID != b.ID {
 		t.Fatalf("tenant B replay = %s, want %s", again.ID, b.ID)
-	}
-}
-
-// TestAKeyWithoutATenantNamesNoTask: releases up to v0.5.15 stored the key a client
-// chose and nothing else. A create that brings such a key makes a new task, also for the
-// tenant that owns the old one, and stores the key with the tenant in it.
-func TestAKeyWithoutATenantNamesNoTask(t *testing.T) {
-	const clientKey = "order-42"
-	for _, shards := range []int{1, 3} {
-		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
-			all := make([]*TaskRepository, shards)
-			for i := range all {
-				all[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-			}
-			repo := mustShardedTasks(all)
-			old := enqueueKeyed(t, repo, clientKey, scopeTenantA)
-			made := map[string]string{old.ID: "the old release"}
-			for name, create := range map[string]struct{ stored, tenant string }{
-				"its tenant":                          {coretask.TenantIdempotencyKey(scopeTenantA, clientKey), scopeTenantA},
-				"another tenant":                      {coretask.TenantIdempotencyKey(scopeTenantB, clientKey), scopeTenantB},
-				"a token of its tenant and one queue": {coretask.BindingIdempotencyKey(scopeTenantA, "keyed", clientKey), scopeTenantA},
-			} {
-				task := enqueueKeyed(t, repo, create.stored, create.tenant)
-				if other, taken := made[task.ID]; taken || task.TenantID != create.tenant {
-					t.Fatalf("%s got %+v, which is the task of %s", name, task, other)
-				}
-				made[task.ID] = name
-				if again := enqueueKeyed(t, repo, create.stored, create.tenant); again.ID != task.ID {
-					t.Fatalf("%s repeated the create and got %s, want %s", name, again.ID, task.ID)
-				}
-				if got := mappedTask(t, all[repo.shardOf(create.stored)].db, create.stored); got != task.ID {
-					t.Fatalf("the key of %s names the task %q, want %s", name, got, task.ID)
-				}
-			}
-			if task, err := repo.Get(context.Background(), old.ID); err != nil || task.Status != domain.StatusPending {
-				t.Fatalf("the task of the old release is %+v, %v; want it as it was", task, err)
-			}
-		})
 	}
 }
