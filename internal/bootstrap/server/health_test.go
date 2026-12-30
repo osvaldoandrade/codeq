@@ -89,8 +89,8 @@ func TestRaftCheckNeedsALeaderForEveryGroup(t *testing.T) {
 	}
 }
 
-// SetupMappings accepts an Application assembled by hand (the deprecated
-// pkg/app aliases allow it); its probes must answer, not panic.
+// SetupMappings accepts an Application assembled by hand; its probes must
+// answer, not panic.
 func TestHealthRoutesWorkWithoutAReadinessState(t *testing.T) {
 	t.Parallel()
 	app := &Application{Engine: gin.New()}

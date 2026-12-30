@@ -37,7 +37,9 @@ other. The nodes of a cluster run builds with the same number:
   sends a request on it. So a build of another data format gets nothing of the
   cluster and gives it nothing: no entry, no snapshot, no vote and no heartbeat. Each
   of the two logs it once for every peer, with both numbers
-  (`event=codeq_raft_data_format_refused`).
+  (`event=codeq_raft_data_format_refused`). A build from before v1.0.0, which knows
+  no such number, logs `unknown rpc type 192` for every attempt of a node of this
+  build instead.
 - A node with another number is not added
   ([Add a node](cluster-operations.md#add-a-node)), and a node that is to join a
   cluster of another number stops at its start. These two say why before the
