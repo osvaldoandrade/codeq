@@ -25,11 +25,19 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 		cluster.start(n, withShards(t, shards))
 	}
 	cluster.waitFormed()
+	// The histograms also have what this test observed when it ran before in this
+	// process, so it looks at what it adds to them.
+	observed := func(name string) (count, sum float64) {
+		got, labels := metric.Process(t, name), map[string]string{"command": command}
+		return got.Total(name+"_count", labels), got.Total(name+"_sum", labels)
+	}
+	waitsBefore, waitedBefore := observed("codeq_task_wait_seconds")
+	runsBefore, ranBefore := observed("codeq_task_run_seconds")
 	// The tasks took between least and most each.
-	requireTimes := func(name string, least, most time.Duration) {
+	requireTimes := func(name string, countBefore, sumBefore float64, least, most time.Duration) {
 		t.Helper()
-		got, labels := metric.Process(t), map[string]string{"command": command}
-		count, sum := got.Total(name+"_count", labels), got.Total(name+"_sum", labels)
+		count, sum := observed(name)
+		count, sum = count-countBefore, sum-sumBefore
 		if count != tasks || sum < tasks*least.Seconds() || sum > tasks*most.Seconds() {
 			t.Errorf("%s has %v observations of %vs together; want %d between %v and %v", name, count, sum, tasks, least, most)
 		}
@@ -58,7 +66,7 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 		return len(claimed) >= tasks
 	})
 	afterClaims := time.Now()
-	requireTimes("codeq_task_wait_seconds", beforeClaims.Sub(afterCreates), afterClaims.Sub(beforeCreates))
+	requireTimes("codeq_task_wait_seconds", waitsBefore, waitedBefore, beforeClaims.Sub(afterCreates), afterClaims.Sub(beforeCreates))
 
 	cluster.start(first, withShards(t, shards))
 	cluster.leader().stop()
@@ -67,5 +75,5 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 	for _, id := range claimed {
 		c.end(id, "result", completedBody)
 	}
-	requireTimes("codeq_task_run_seconds", beforeResults.Sub(afterClaims), time.Since(beforeClaims))
+	requireTimes("codeq_task_run_seconds", runsBefore, ranBefore, beforeResults.Sub(afterClaims), time.Since(beforeClaims))
 }

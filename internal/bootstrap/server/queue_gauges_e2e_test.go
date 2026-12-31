@@ -209,6 +209,9 @@ func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
 	waits := func(what string) float64 {
 		return metric.Process(t).Total("codeq_task_wait_seconds_"+what, map[string]string{"command": command})
 	}
+	// The histogram also has the waits of this test when it ran before in this process,
+	// so the test looks at what it adds.
+	countBefore, sumBefore := waits("count"), waits("sum")
 	c.fill(command, 4, "")
 	age := 0.0
 	for range 2 {
@@ -218,14 +221,14 @@ func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
 			return age > before
 		})
 	}
-	if n := waits("count"); n != 0 {
+	if n := waits("count") - countBefore; n != 0 {
 		t.Fatalf("%v waits are over before anybody took a task", n)
 	}
 
 	for range 4 {
 		c.end(c.take(command, notInThisTest), "result", completedBody)
 	}
-	if n, sum := waits("count"), waits("sum"); n != 4 || sum < age {
+	if n, sum := waits("count")-countBefore, waits("sum")-sumBefore; n != 4 || sum < age {
 		t.Errorf("%v waits took %v seconds together, want 4 of which one took %v", n, sum, age)
 	}
 	wait.Until(t, wait.DefaultTimeout, "the queue to be empty and without an age", func() bool {
