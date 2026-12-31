@@ -20,9 +20,12 @@ both. The tenant comes from the token.
 | `GET /v1/codeq/admin/topics/{topic}/subscriptions` | The subscriptions of the topic, in the order of their names |
 | `DELETE /v1/codeq/admin/topics/{topic}/subscriptions/{name}?deletionPolicy=Delete` | Delete; also `204` when there is none |
 
-The topic has to exist. The name of a subscription follows the rule of a topic
-name: up to 63 lowercase letters, digits and dashes, with a letter or a digit at
-both ends.
+The topic has to exist, and its name has to be a DNS label: up to 63 lowercase
+letters, digits and dashes, with a letter or a digit at both ends. The name of a
+subscription follows the same rule. A topic with another name, such as
+`cs.invoke`, is the [policy of its queue](../README.md#queue-topic-administration)
+only: it has no subscriptions, these routes answer `422 validation_failed` for
+it, and a publish to it answers `404 not_found`.
 
 `codeq topic subscription` has [a command](cli.md#codeq-topic-subscription-apply) for each
 of the routes, and `codeq apply` takes [a file](cli.md#topics-and-schedules-in-a-file) with

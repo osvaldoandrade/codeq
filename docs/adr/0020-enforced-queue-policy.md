@@ -1,6 +1,6 @@
 # ADR 0020: Queue policy is enforced: retry, retention, dead-letter routing, pause and purge
 
-- **Status**: Accepted
+- **Status**: Accepted; the names of topics amended by [0031](0031-a-topic-for-any-queue.md)
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items Q1, Q2 and Q9; issue #744

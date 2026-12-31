@@ -139,6 +139,7 @@ func TestTypedErrors(t *testing.T) {
 	}{
 		{&ValidationError{Field: testFieldTopicName, Message: "must be a DNS label"}, domain.ErrValidationFailed},
 		{&NotFoundError{TopicID: testPhysicalTopicID}, domain.ErrNotFound},
+		{&NotFoundError{TopicID: "payments.cs.invoke", QueueOnly: true}, domain.ErrNotFound},
 		{&ConflictError{TopicID: testPhysicalTopicID}, domain.ErrTopicInUse},
 		{&UnavailableError{Reason: "replication disabled"}, domain.ErrFeatureUnavailable},
 	} {
@@ -146,6 +147,12 @@ func TestTypedErrors(t *testing.T) {
 		if told.Code != tc.want.Code || told.Message != tc.err.Error() || told.Message == "" {
 			t.Fatalf("%T tells a client %v, want the code %s with its own text", tc.err, told, tc.want.Code)
 		}
+	}
+	if there, queueOnly := (&NotFoundError{TopicID: "a.b"}).Error(), (&NotFoundError{TopicID: "a.b", QueueOnly: true}).Error(); there == queueOnly || !strings.Contains(queueOnly, "policy of a queue only") {
+		t.Fatalf("a topic that is not there says %q, one that takes no messages %q", there, queueOnly)
+	}
+	if !TakesMessages("events") || TakesMessages("cs.invoke") || TakesMessages("") {
+		t.Fatal("TakesMessages() does not follow the rule of a label")
 	}
 	if got := (&ValidationError{Field: testFieldTopicName}).InvalidField(); got != testFieldTopicName {
 		t.Fatalf("InvalidField() = %q", got)

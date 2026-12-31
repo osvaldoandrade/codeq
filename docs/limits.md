@@ -189,8 +189,15 @@ refusal has the same code ([errors](errors.md#streams)):
 A task, a schedule or a topic is created under a name of 1 to 200 characters
 from `[A-Za-z0-9._:@+-]` that starts with a letter or a digit, the rule of task
 IDs. Any other name is refused: `400 invalid_request` for a task and
-`422 validation_failed` for the command of a schedule. The name of a topic
-follows a stricter rule: a DNS label of up to 63 characters.
+`422 validation_failed` for the command of a schedule.
+
+The name of a topic is such a name in lower case, of up to 136 characters, so
+that it is still a command with the tenant and a dot in front. It is refused
+when it is the queue of a subscription, `<topic>:<name>`, or starts with the
+tenant and a dot ([the names of topics](../README.md#queue-topic-administration)).
+The queue of a longer command has no topic. A topic that takes messages, a
+subscription and a `deadLetterTopicRef` follow a stricter rule: a DNS label of up
+to 63 characters.
 
 ## Limits without a setting
 

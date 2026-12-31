@@ -694,6 +694,17 @@ tenant that have the name as their command, in upper or lower case. An
 authenticated admin can reconcile it. The tenant comes only from the validated
 token; codeq stores the physical identifier as `<tenant>.<topicName>`.
 
+The name of a topic is the name of a command in lower case, `payments-events` or
+`cs.invoke`: 1 to 136 characters from `[a-z0-9._:@+-]`, starting with a letter or
+a digit. Two kinds of names are refused, because their queues have a policy from
+elsewhere: `<topic>:<name>` with two DNS labels, which is the
+[queue of a subscription](docs/subscriptions.md#the-queue-of-a-subscription), and
+a name that starts with the tenant and a dot, because a command that starts so
+has the topic that the rest names. A topic whose name is a DNS label of up to 63
+characters can also be [published to](docs/subscriptions.md) and be a
+[dead-letter topic](#dead-letter-topics); one with another name is the policy of
+its queue only ([ADR 0031](docs/adr/0031-a-topic-for-any-queue.md)).
+
 ```bash
 curl -X PUT http://localhost:8080/v1/codeq/admin/topics/payments-events \
   -H 'Authorization: Bearer <admin-token>' \
