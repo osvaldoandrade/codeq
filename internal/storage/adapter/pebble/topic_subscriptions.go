@@ -32,7 +32,8 @@ func subscriptionKey(tenantID, topic, name string) []byte {
 }
 
 // subscriptionID is the id of a subscription in its catalog. Without a name it is what
-// the ids of all subscriptions of the topic begin with, and those of no other: no name
+// the ids of all subscriptions of the topic begin with, and those of no other: a topic
+// with subscriptions has a label as its name, and so has a subscription, and no label
 // has a ':' in it.
 func subscriptionID(tenantID, topic, name string) string {
 	return queuetopic.PhysicalID(tenantID, string(queuetopic.SubscriptionCommand(topic, name)))
@@ -148,13 +149,22 @@ func (s *TopicStore) Subscriptions(ctx context.Context, tenantID, topic string, 
 	return queuetopic.SubscriptionPage{Subscriptions: subs, NextCursor: next}, nil
 }
 
-// topic is Get for a caller that wants a topic, and not what governs a queue: the
-// queue of a subscription has a policy, but nobody can publish or subscribe to it.
+// topic is Get for a caller that wants a topic to publish or to subscribe to, and
+// not what governs a queue. The queue of a subscription has a policy, but it is
+// no topic. A topic whose name is no label is one, but only as the policy of its
+// queue, and for this caller it is not there: the error says why.
 func (s *TopicStore) topic(ctx context.Context, tenantID, name string) (queuetopic.Topic, error) {
 	if _, _, isSubscription := queuetopic.SplitSubscription(name); isSubscription {
 		return queuetopic.Topic{}, &queuetopic.NotFoundError{TopicID: queuetopic.PhysicalID(tenantID, name)}
 	}
-	return s.Get(ctx, tenantID, name)
+	topic, err := s.Get(ctx, tenantID, name)
+	if err != nil {
+		return queuetopic.Topic{}, err
+	}
+	if !queuetopic.TakesMessages(name) {
+		return queuetopic.Topic{}, &queuetopic.NotFoundError{TopicID: topic.TopicID, QueueOnly: true}
+	}
+	return topic, nil
 }
 
 // published reads what a publish to a topic depends on, the topic and its

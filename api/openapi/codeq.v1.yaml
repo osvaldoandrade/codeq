@@ -1525,7 +1525,7 @@ paths:
 
   /v1/codeq/topics/{topicName}/publish:
     parameters:
-      - $ref: '#/components/parameters/TopicName'
+      - $ref: '#/components/parameters/MessageTopicName'
     post:
       operationId: publishMessage
       tags: [messages]
@@ -1597,7 +1597,7 @@ paths:
 
   /v1/codeq/admin/topics/{topicName}/subscriptions:
     parameters:
-      - $ref: '#/components/parameters/TopicName'
+      - $ref: '#/components/parameters/MessageTopicName'
     get:
       operationId: listTopicSubscriptions
       tags: [messages]
@@ -1645,7 +1645,7 @@ paths:
 
   /v1/codeq/admin/topics/{topicName}/subscriptions/{name}:
     parameters:
-      - $ref: '#/components/parameters/TopicName'
+      - $ref: '#/components/parameters/MessageTopicName'
       - $ref: '#/components/parameters/SubscriptionName'
     put:
       operationId: putTopicSubscription
@@ -2748,7 +2748,23 @@ components:
       name: topicName
       in: path
       required: true
-      description: The name of the topic, which is the command of its tasks.
+      description: |
+        The name of the topic, which is the command of its tasks in lower case:
+        `payments-events` or `cs.invoke`. Two kinds of names are no topic's and
+        answer `422`: `<topic>:<name>` with two DNS labels, which is the queue of a
+        subscription and has its policy from the subscription, and a name that
+        starts with the tenant and a dot. Only a topic whose name is a DNS label
+        of up to 63 characters takes messages, has subscriptions and can be the
+        `deadLetterTopicRef` of another.
+      schema: {$ref: '#/components/schemas/QueueName'}
+      example: payments-events
+    MessageTopicName:
+      name: topicName
+      in: path
+      required: true
+      description: |
+        The name of a topic that takes messages: a DNS label. A topic with another
+        name is the policy of a queue only.
       schema: {$ref: '#/components/schemas/Label'}
       example: payments-events
     SubscriptionName:
@@ -3136,7 +3152,9 @@ components:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [not_found]}}
     TopicNotFound:
-      description: '`not_found`: the tenant of the token has no topic with this name.'
+      description: |
+        `not_found`: the tenant of the token has no topic with this name, or the
+        topic is the policy of a queue only, because its name is no DNS label.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -3891,6 +3909,11 @@ components:
       type: string
       maxLength: 200
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
+    QueueName:
+      description: "The name of a command in lower case: 1 to 136 characters from `a-z 0-9 . _ : @ + -`, the first one a letter or a digit."
+      type: string
+      maxLength: 136
+      pattern: '^[a-z0-9][a-z0-9._:@+-]*$'
     Label:
       description: |
         A DNS label: 1 to 63 lower-case letters, digits and hyphens, with a letter

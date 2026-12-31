@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -197,22 +198,65 @@ func ValidateTenant(tenantID string) error {
 	return nil
 }
 
-// ValidateIdentity checks the tenant and logical provider name without
-// requiring a policy payload.
+// ValidateIdentity checks the tenant and the name of a topic without requiring
+// a policy.
+//
+// A topic is the policy of the queue with its name, and a queue has the name of
+// its command in lower case, so a topic may have any such name. Two kinds of
+// names are no topic's: the one of a subscription's queue, which has its policy
+// from the subscription, and one that starts with the tenant and a dot, because
+// a command that starts so has the topic that the rest names (see
+// ValidateMessageTopic for the topics that take messages).
 func ValidateIdentity(tenantID, topicName string) error {
 	if err := ValidateTenant(tenantID); err != nil {
 		return err
 	}
-	if !validName(topicName) {
-		return &ValidationError{Field: fieldTopicName, Message: nameRule}
+	switch _, _, ofSubscription := SplitSubscription(topicName); {
+	case validName(topicName):
+		return nil
+	case len(topicName) > maxNameLength || topicName != strings.ToLower(topicName) || !domain.ValidCommand(domain.Command(topicName)):
+		return &ValidationError{Field: fieldTopicName, Message: queueRule}
+	case ofSubscription:
+		return &ValidationError{Field: fieldTopicName, Message: "is the name of a subscription's queue, which has its policy from the subscription"}
+	case strings.HasPrefix(topicName, tenantID+"."):
+		return &ValidationError{Field: fieldTopicName, Message: "starts with the tenant and a dot: a command that starts so has the topic that the rest names"}
 	}
 	return nil
 }
 
-// nameRule describes the names of topics and of their subscriptions.
-const nameRule = "must be a DNS label with at most 63 characters"
+// ValidateMessageTopic checks the tenant and the name of a topic that messages
+// are published to and that has subscriptions. Its name is a DNS label. No other
+// name can stand in front of the ':' in the command of a subscription's queue, so
+// a topic with another name is the policy of a queue and nothing else.
+func ValidateMessageTopic(tenantID, topicName string) error {
+	if err := ValidateTenant(tenantID); err != nil {
+		return err
+	}
+	if !validName(topicName) {
+		return &ValidationError{Field: fieldTopicName, Message: nameRule + messageTopicRule}
+	}
+	return nil
+}
+
+const (
+	// nameRule describes the names of subscriptions, and of the topics that
+	// take messages and dead letters.
+	nameRule = "must be a DNS label with at most 63 characters"
+	// messageTopicRule goes on where the name of a topic has to be such a label.
+	messageTopicRule = ": a topic with another name is the policy of a queue only, without messages and subscriptions"
+	// queueRule describes the names of topics.
+	queueRule = "must be the name of a command in lower case: 1 to 136 characters from [a-z0-9._:@+-], starting with a letter or a digit"
+	// maxNameLength is the longest name of a topic. With the longest tenant and
+	// the dot in front it is a command of 200 characters, the longest there is:
+	// the tasks of a topic can be created under its PhysicalID.
+	maxNameLength = 136
+)
 
 func validName(name string) bool { return len(name) <= 63 && namePattern.MatchString(name) }
+
+// TakesMessages reports whether a topic of the name can be published to and can
+// have subscriptions (ValidateMessageTopic).
+func TakesMessages(topicName string) bool { return validName(topicName) }
 
 func validatePolicy(topicName string, policy Policy) error {
 	if err := validatePriorities(policy.PriorityTiers); err != nil {
@@ -260,8 +304,8 @@ func validateAttempts(policy Policy) error {
 }
 
 func validateDeadLetterName(topicName, ref string) error {
-	if len(ref) > 63 || !namePattern.MatchString(ref) {
-		return &ValidationError{Field: fieldDeadLetter, Message: "must be a DNS label with at most 63 characters"}
+	if !validName(ref) {
+		return &ValidationError{Field: fieldDeadLetter, Message: nameRule}
 	}
 	if ref == topicName {
 		return &ValidationError{Field: fieldDeadLetter, Message: "must differ from topicName"}

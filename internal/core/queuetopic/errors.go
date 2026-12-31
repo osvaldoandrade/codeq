@@ -25,12 +25,18 @@ func (e *ValidationError) Unwrap() error { return domain.ErrValidationFailed.Wit
 // InvalidField names the refused field in the answer.
 func (e *ValidationError) InvalidField() string { return e.Field }
 
-// NotFoundError reports that a tenant-scoped topic does not exist.
+// NotFoundError reports that a tenant-scoped topic does not exist. With
+// QueueOnly there is one, but only as the policy of a queue: for whoever wants to
+// publish to it there is no such topic.
 type NotFoundError struct {
-	TopicID string
+	TopicID   string
+	QueueOnly bool
 }
 
 func (e *NotFoundError) Error() string {
+	if e.QueueOnly {
+		return fmt.Sprintf("queue topic %q takes no messages: its name is no DNS label, so it is the policy of a queue only", e.TopicID)
+	}
 	return fmt.Sprintf("queue topic %q not found", e.TopicID)
 }
 

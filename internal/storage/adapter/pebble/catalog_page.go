@@ -57,6 +57,6 @@ func catalogPage[E any](ctx context.Context, db database, catalog, owner string,
 	return entries, "", nil
 }
 
-// tenantIDs starts the ids of what a tenant has in a catalog. Neither a tenant nor a
-// name has a '.' in it.
+// tenantIDs starts the ids of what a tenant has in a catalog. No tenant has a '.' in
+// it, so the ids of no other tenant begin so, whatever the names are.
 func tenantIDs(tenantID string) string { return tenantID + "." }

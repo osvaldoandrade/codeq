@@ -83,3 +83,4 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0028](0028-one-change-of-a-task-at-a-time.md) | One change of a task at a time | Accepted |
 | [0029](0029-a-release-stands-alone.md) | A release stands alone | Accepted |
 | [0030](0030-the-scopes-of-a-worker-token-decide.md) | The scopes of a worker token decide | Accepted |
+| [0031](0031-a-topic-for-any-queue.md) | A topic may have the name of any queue | Accepted |
