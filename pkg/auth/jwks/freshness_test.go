@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -62,71 +63,78 @@ func TestRemovedKeyRefusedAtEveryAgePastGrace(t *testing.T) {
 // Tikti does not delay the request, and the set is still used.
 func TestWithinGraceRefreshDoesNotWait(t *testing.T) {
 	keys := testKeys(t)
-	h := newHarness(t)
-	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-		t.Fatalf("warm-up: %v", err)
-	}
-	h.jwks.set(serveStall)
-	h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace - time.Second)
-	token := h.token(t, keys[0], "k1") // signed before any timing
-	started := time.Now()
-	if _, err := h.v.Validate(token); err != nil {
-		t.Fatalf("rejected inside the grace window: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
-		t.Fatalf("validation inside the grace window waited %v", elapsed)
-	}
-	h.settle(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t)
+		h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("warm-up: %v", err)
+		}
+		h.jwks.set(serveStall)
+		h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace - time.Second)
+		started := time.Now()
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("rejected inside the grace window: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("validation inside the grace window waited %v", elapsed)
+		}
+		h.settle(t)
+	})
 }
 
 // Past the grace window the stale set is used only after a refresh failed,
 // within maxKeySetAge; beyond it the answer is 503, never an acceptance.
 func TestPastGraceStaleSetOnlyAfterFailedRefresh(t *testing.T) {
 	keys := testKeys(t)
-	for name, mode := range map[string]serveMode{"failure": serveFailure, "stall": serveStall} {
+	for name, tc := range map[string]struct {
+		mode serveMode
+		// waits is how long the validation waits for the refresh that fails.
+		waits time.Duration
+	}{
+		"failure": {serveFailure, 0},
+		"stall":   {serveStall, stallTimeout},
+	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-			if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-				t.Fatalf("warm-up: %v", err)
-			}
-			h.jwks.set(mode)
-			h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace + time.Second)
-			// Waits for the failing refresh (bounded by the HTTP timeout),
-			// then falls back to the last good set.
-			started := time.Now()
-			if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-				t.Fatalf("outage: cached key rejected: %v", err)
-			}
-			if elapsed := time.Since(started); elapsed > h.v.httpTimeout+time.Second {
-				t.Fatalf("wait %v exceeded the HTTP timeout %v", elapsed, h.v.httpTimeout)
-			}
-			// Within the minimum interval the recent failure is known: no
-			// wait and no fetch.
-			// The token is signed before the clock starts: only validation
-			// is timed, not RSA signing under the race detector.
-			token := h.token(t, keys[0], "k1")
-			before := h.jwks.fetches.Load()
-			started = time.Now()
-			for range 10 {
-				if _, err := h.v.Validate(token); err != nil {
+			synctest.Test(t, func(t *testing.T) {
+				h := newBubbleHarness(t)
+				h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
+				if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+					t.Fatalf("warm-up: %v", err)
+				}
+				h.jwks.set(tc.mode)
+				h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace + time.Second)
+				// Waits for the failing refresh, for as long as that takes and for
+				// the HTTP timeout at the most, then falls back to the last good set.
+				started := time.Now()
+				if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
 					t.Fatalf("outage: cached key rejected: %v", err)
 				}
-			}
-			if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
-				t.Fatalf("validation after a recent failure waited %v", elapsed)
-			}
-			if got := h.jwks.fetches.Load() - before; got != 0 {
-				t.Fatalf("%d fetches inside the minimum interval", got)
-			}
-			// Up to the bound the set keeps verifying, then 503.
-			h.clock.Advance(h.v.maxKeySetAge - h.v.refreshInterval - h.v.refreshGrace - 2*time.Second)
-			if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-				t.Fatalf("rejected inside the bound: %v", err)
-			}
-			h.clock.Advance(2 * time.Second)
-			requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
+				if elapsed := time.Since(started); elapsed != tc.waits {
+					t.Fatalf("the validation waited %v for the refresh, want %v", elapsed, tc.waits)
+				}
+				// Within the minimum interval the recent failure is known: no
+				// wait and no fetch.
+				before := h.jwks.fetches.Load()
+				started = time.Now()
+				for range 10 {
+					if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+						t.Fatalf("outage: cached key rejected: %v", err)
+					}
+				}
+				if elapsed := time.Since(started); elapsed != 0 {
+					t.Fatalf("validation after a recent failure waited %v", elapsed)
+				}
+				if got := h.jwks.fetches.Load() - before; got != 0 {
+					t.Fatalf("%d fetches inside the minimum interval", got)
+				}
+				// Up to the bound the set keeps verifying, then 503.
+				h.clock.Advance(h.v.maxKeySetAge - h.v.refreshInterval - h.v.refreshGrace - 2*time.Second)
+				if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+					t.Fatalf("rejected inside the bound: %v", err)
+				}
+				h.clock.Advance(2 * time.Second)
+				requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
+			})
 		})
 	}
 }
@@ -197,37 +205,43 @@ func TestUnknownKidAfterWaitedRefreshUsesIssuedAt(t *testing.T) {
 // refresh still completes for the others. Abandoning is never an acceptance.
 func TestWaiterHonorsRequestContext(t *testing.T) {
 	keys := testKeys(t)
-	h := newHarness(t)
-	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-		t.Fatalf("warm-up: %v", err)
-	}
-	h.jwks.set(serveStall)
-	h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace)
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t)
+		h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("warm-up: %v", err)
+		}
+		h.jwks.set(serveStall)
+		h.clock.Advance(h.v.refreshInterval + h.v.refreshGrace)
 
-	token := h.token(t, keys[0], "k1") // signed before any timing
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	retry := requireUnavailable(t, mustErr(h.v.ValidateContext(ctx, token)))
-	if elapsed := time.Since(started); elapsed >= h.v.httpTimeout {
-		t.Fatalf("canceled waiter returned after %v, not before the HTTP timeout", elapsed)
-	}
-	if retry < time.Second {
-		t.Fatalf("Retry-After %v below 1s", retry)
-	}
-	h.settle(t)
-	if !strings.Contains(h.logs.String(), `"outcome":"fetch_timeout"`) {
-		t.Fatalf("the shared refresh did not complete: %s", h.logs.String())
-	}
+		const patience = 20 * time.Millisecond
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		defer cancel()
+		started := time.Now()
+		retry := requireUnavailable(t, mustErr(h.v.ValidateContext(ctx, h.token(t, keys[0], "k1"))))
+		if elapsed := time.Since(started); elapsed != patience {
+			t.Fatalf("canceled waiter returned after %v, want %v, when its context ended", elapsed, patience)
+		}
+		if retry < time.Second {
+			t.Fatalf("Retry-After %v below 1s", retry)
+		}
+		h.settle(t)
+		if !strings.Contains(h.logs.String(), `"outcome":"fetch_timeout"`) {
+			t.Fatalf("the shared refresh did not complete: %s", h.logs.String())
+		}
 
-	// An already-canceled context on a cold validator: 503, not a hang.
-	cold := newHarness(t)
-	cold.jwks.set(serveStall)
-	done, stop := context.WithCancel(context.Background())
-	stop()
-	requireUnavailable(t, mustErr(cold.v.ValidateContext(done, cold.token(t, keys[0], "k1"))))
-	cold.settle(t)
+		// An already-canceled context on a cold validator: 503, not a hang.
+		cold := newBubbleHarness(t)
+		cold.jwks.set(serveStall)
+		done, stop := context.WithCancel(context.Background())
+		stop()
+		started = time.Now()
+		requireUnavailable(t, mustErr(cold.v.ValidateContext(done, cold.token(t, keys[0], "k1"))))
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("a waiter whose context had ended returned after %v", elapsed)
+		}
+		cold.settle(t)
+	})
 }
 
 // Review F3: redirects stay on the configured origin.
@@ -255,7 +269,7 @@ func TestJWKSRedirectsStayOnTheConfiguredOrigin(t *testing.T) {
 	sameURL = srv.URL
 
 	validatorFor := func(path string) *Validator {
-		v, err := newValidator(Config{JwksURL: srv.URL + path, Issuer: testIssuer, Audience: testAudience, HTTPTimeout: 250 * time.Millisecond})
+		v, err := newValidator(Config{JwksURL: srv.URL + path, Issuer: testIssuer, Audience: testAudience, HTTPTimeout: maxHTTPTimeout})
 		if err != nil {
 			t.Fatalf("newValidator: %v", err)
 		}
