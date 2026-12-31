@@ -6,62 +6,106 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// TestLongPollGetResult_E2E exercises the `?waitSeconds=N` long-poll
-// added to `GET /v1/codeq/tasks/:id/result`. Three cases:
-//   - waiter receives the result mid-flight, before the deadline
-//   - waiter times out cleanly with a 404 when the result never lands
-//   - missing task returns 404 immediately even with waitSeconds set
+// longestWait is the most that ?waitSeconds gives a request, in seconds.
+const longestWait = 60
+
+// lookedResults counts how often the server reads the result of each task: once for a
+// request that it answers at once, and again and again for one that it holds.
+type lookedResults struct {
+	services.ResultsService
+	mu    sync.Mutex
+	looks map[string]int
+}
+
+func (r *lookedResults) Get(ctx context.Context, id string) (*domain.ResultRecord, *domain.Task, error) {
+	rec, task, err := r.ResultsService.Get(ctx, id)
+	r.mu.Lock()
+	r.looks[id]++
+	r.mu.Unlock()
+	return rec, task, err
+}
+
+// of returns how often the server has read the result of a task.
+func (r *lookedResults) of(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.looks[id]
+}
+
+// longPollAnswer is what came back for a request that waits for a result.
+type longPollAnswer struct {
+	status int
+	body   string
+	err    error
+}
+
+// longPoll asks for the result of a task and gives the server waitSeconds to have one. The
+// client itself gives up when half of the longest wait is over. That is far more than an
+// answer takes on any machine, and less than a server takes that holds a request with the
+// longest wait to its end.
+func longPoll(base, id string, waitSeconds int) longPollAnswer {
+	ctx, cancel := context.WithTimeout(context.Background(), longestWait*time.Second/2)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/codeq/tasks/"+id+"/result?waitSeconds="+strconv.Itoa(waitSeconds), nil)
+	if err != nil {
+		return longPollAnswer{err: err}
+	}
+	req.Header.Set("Authorization", "Bearer dev-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return longPollAnswer{err: err}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return longPollAnswer{status: resp.StatusCode, body: string(body), err: err}
+}
+
+// TestLongPollGetResult_E2E: GET /v1/codeq/tasks/:id/result?waitSeconds=N holds a request
+// until the task has its result or the time is up, and holds none for a task that is not
+// there.
+//
+// No case measures an answer against a bound of the clock of the machine. A result arrives
+// after the server has looked for it in vain, which is an order of events. A request that
+// is not held is read once by the server, which is a count. How long exactly a request is
+// held is in TestGetResultLongPollVisibility of the controller, by a clock of its own.
 func TestLongPollGetResult_E2E(t *testing.T) {
-	server := startLongPollServer(t)
+	server, looks := startLongPollServer(t)
 
 	t.Run("waiter receives result mid-flight", func(t *testing.T) {
 		id := createTaskNoHook(t, server.URL)
 		claimTaskByID(t, server.URL, id)
 
-		// Submit the result 300 ms after starting the long-poll.
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			submitBody := `{"status":"COMPLETED","result":{"ok":true}}`
-			req, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/codeq/tasks/"+id+"/result", strings.NewReader(submitBody))
-			req.Header.Set("Authorization", "Bearer dev-token")
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Errorf("background submit: %v", err)
-				return
-			}
-			resp.Body.Close()
-		}()
-
-		start := time.Now()
-		req, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/codeq/tasks/"+id+"/result?waitSeconds=5", nil)
-		req.Header.Set("Authorization", "Bearer dev-token")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("long-poll GET: %v", err)
-		}
-		defer resp.Body.Close()
-		elapsed := time.Since(start)
-
-		if resp.StatusCode != http.StatusOK {
-			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("long-poll: expected 200, got %d body=%s", resp.StatusCode, string(b))
-		}
-		if elapsed < 200*time.Millisecond || elapsed > 2*time.Second {
-			t.Errorf("long-poll elapsed=%v, want ~300ms-1s (submit fires at 300ms, poll interval 100ms)", elapsed)
+		answered := make(chan longPollAnswer, 1)
+		go func() { answered <- longPoll(server.URL, id, longestWait) }()
+		// The request waits now: the server has looked for the result and found none.
+		wait.Until(t, wait.DefaultTimeout, "the server to look for the result", func() bool { return looks.of(id) > 0 })
+		done := map[string]any{"status": "COMPLETED", "result": map[string]any{"ok": true}}
+		if status, raw := doJSON(t, context.Background(), http.MethodPost, server.URL+"/v1/codeq/tasks/"+id+"/result", "dev-token", done, nil); status != http.StatusOK {
+			t.Fatalf("submit: %d %s", status, raw)
 		}
 
+		// The server has a minute for this request. An answer that came only then would
+		// find that the client has given up.
+		got := <-answered
+		if got.err != nil || got.status != http.StatusOK {
+			t.Fatalf("long-poll: %d %s, %v; want 200 as soon as the result is there", got.status, got.body, got.err)
+		}
 		var out map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		if err := json.Unmarshal([]byte(got.body), &out); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
 		rec, _ := out["result"].(map[string]any)
@@ -75,45 +119,39 @@ func TestLongPollGetResult_E2E(t *testing.T) {
 		claimTaskByID(t, server.URL, id) // task is IN_PROGRESS, no result.
 
 		start := time.Now()
-		req, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/codeq/tasks/"+id+"/result?waitSeconds=1", nil)
-		req.Header.Set("Authorization", "Bearer dev-token")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("long-poll GET: %v", err)
-		}
-		defer resp.Body.Close()
+		got := longPoll(server.URL, id, 1)
 		elapsed := time.Since(start)
-
-		if resp.StatusCode != http.StatusNotFound {
-			b, _ := io.ReadAll(resp.Body)
-			t.Fatalf("expected 404 on timeout, got %d body=%s", resp.StatusCode, string(b))
+		if got.err != nil || got.status != http.StatusNotFound || !strings.Contains(got.body, `"error":"not_found"`) {
+			t.Fatalf("long-poll: %d %s, %v; want 404 not_found when the time is up", got.status, got.body, got.err)
 		}
-		if elapsed < 900*time.Millisecond || elapsed > 1500*time.Millisecond {
-			t.Errorf("timeout elapsed=%v, want ~1s", elapsed)
+		// The request began before the server counted its second, so no machine is too
+		// slow for this bound.
+		if elapsed < time.Second {
+			t.Errorf("answered after %v, before the second that the request gave was over", elapsed)
+		}
+		// It looked once more when the time was up.
+		if n := looks.of(id); n < 2 {
+			t.Errorf("the server looked for the result %d times, want once at the beginning and once at the end", n)
 		}
 	})
 
 	t.Run("missing task short-circuits long-poll", func(t *testing.T) {
-		start := time.Now()
-		req, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/codeq/tasks/does-not-exist/result?waitSeconds=10", nil)
-		req.Header.Set("Authorization", "Bearer dev-token")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("long-poll GET: %v", err)
+		const missing = "does-not-exist"
+		got := longPoll(server.URL, missing, longestWait)
+		if got.err != nil || got.status != http.StatusNotFound || !strings.Contains(got.body, `"error":"task_not_found"`) {
+			t.Fatalf("long-poll: %d %s, %v; want 404 task_not_found", got.status, got.body, got.err)
 		}
-		defer resp.Body.Close()
-		elapsed := time.Since(start)
-
-		if resp.StatusCode != http.StatusNotFound {
-			t.Errorf("expected 404, got %d", resp.StatusCode)
-		}
-		if elapsed > 500*time.Millisecond {
-			t.Errorf("missing-task call took %v — should short-circuit, not wait 10s", elapsed)
+		// The answer is that of the first look. A server that held the request would have
+		// looked again, ten times a second and when the time was up.
+		if n := looks.of(missing); n > 1 {
+			t.Errorf("the server looked for the task %d times: it held a request about a task that is not there", n)
 		}
 	})
 }
 
-func startLongPollServer(t *testing.T) *httptest.Server {
+// startLongPollServer starts a server, and returns it with the count of how often it
+// reads the result of each task.
+func startLongPollServer(t *testing.T) (*httptest.Server, *lookedResults) {
 	t.Helper()
 	dir := t.TempDir()
 	pcfg, _ := json.Marshal(map[string]any{"path": dir})
@@ -155,10 +193,12 @@ func startLongPollServer(t *testing.T) *httptest.Server {
 			_ = app.TracingShutdown(context.Background())
 		}
 	})
+	looks := &lookedResults{ResultsService: app.Results, looks: map[string]int{}}
+	app.Results = looks
 	SetupMappings(app)
 	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, looks
 }
 
 func createTaskNoHook(t *testing.T, base string) string {
