@@ -7,6 +7,53 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [1.1.0] - 2026-12-31
+
+This release has the data format of v1.0.0, the number 3. It takes over the data
+directories of v1.0.0 and its nodes form a cluster with nodes of v1.0.0, so replace the
+build node after node ([Moving to another
+release](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-same-data-format)).
+Give a topic one of the new names when every node runs this release: a node of v1.0.0
+refuses the request.
+
+### Added
+
+- `bindAddr` (`BIND_ADDR`) is the address of the HTTP listener, which had a port and
+  no address of its own. Without it the server listens on every interface of its
+  machine, as before. `bindAddr: 127.0.0.1` keeps a server that you try out to your own
+  machine, and another address of the machine keeps the API on one interface. The value
+  is an IP address or a host name, without a port. Leave it out in a container: the
+  Compose files do, and the Helm chart refuses `config.bindAddr`, because the probes,
+  the Services and the other nodes reach a pod at its own address.
+  [The HTTP listener](https://github.com/osvaldoandrade/codeq/blob/main/deploy/config/README.md#the-http-listener)
+  says who has to reach the listener, in a cluster too
+  ([#1017](https://github.com/osvaldoandrade/codeq/issues/1017)).
+- A topic may have the name of any queue. The name of a topic had to be a DNS
+  label, so the queue of a command with a dot, an underscore, a colon, an at sign
+  or a plus, such as `cs.invoke`, or of one with more than 63 characters, ran
+  with the defaults of the server and could have no `maxAttempts`, retry,
+  dispatch limit, retention or dead-letter topic of its own. Now
+  `PUT /v1/codeq/admin/topics/cs.invoke` stores its policy. The name is that of
+  the command in lower case, of up to 136 characters. Two kinds of names are
+  refused: `<topic>:<name>` with two labels, the queue of a subscription, which
+  has its policy from the subscription, and a name that starts with the tenant
+  and a dot. A topic whose name is no DNS label is the policy of its queue only:
+  it has no subscriptions, cannot be a `deadLetterTopicRef`, and a publish to it
+  answers `404 not_found`. Nothing changes for a topic whose name is a label, and
+  nothing is stored differently
+  ([the names of topics](https://github.com/osvaldoandrade/codeq/blob/main/README.md#queue-topic-administration),
+  [ADR 0031](https://github.com/osvaldoandrade/codeq/blob/main/docs/adr/0031-a-topic-for-any-queue.md),
+  [#1033](https://github.com/osvaldoandrade/codeq/issues/1033)).
+
+### Fixed
+
+- When a server refuses the connection of the command line, as it does with a client
+  certificate that it does not take, the reason that `codeq` prints is what the server
+  said, such as `remote error: tls: certificate required`. Now and then it had
+  `readLoopPeekFailLocked:` in front of that, a word of the HTTP library for when it
+  came to know
+  ([#1018](https://github.com/osvaldoandrade/codeq/issues/1018)).
+
 ## [1.0.0] - 2026-12-30
 
 This release carries nothing for an earlier one: no reader of older data, no cluster
