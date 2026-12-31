@@ -86,7 +86,7 @@ func (s *Subscriptions) Get(ctx context.Context, tenantID, topicName, name strin
 // List returns one page of the subscriptions of a topic, in the order of their names.
 // The limit is 0 for a page of the default size.
 func (s *Subscriptions) List(ctx context.Context, tenantID, topicName string, limit int, cursor string) (queuetopic.SubscriptionPage, error) {
-	if err := queuetopic.ValidateIdentity(tenantID, topicName); err != nil {
+	if err := queuetopic.ValidateMessageTopic(tenantID, topicName); err != nil {
 		return queuetopic.SubscriptionPage{}, err
 	}
 	size, err := paging.Size(limit)

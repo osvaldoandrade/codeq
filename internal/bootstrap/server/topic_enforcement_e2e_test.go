@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -84,6 +85,7 @@ func TestTopicPolicyIsEnforcedE2E(t *testing.T) {
 			t.Run("retry", c.with(retryFollowsTheTopic))
 			t.Run("retention", c.with(retentionFollowsTheTopic))
 			t.Run("dead letters", c.with(deadLettersFollowTheTopic))
+			t.Run("a queue of any name", c.with(aQueueOfAnyNameFollowsItsTopic))
 		})
 	}
 }
@@ -235,6 +237,83 @@ func deadLettersFollowTheTopic(c finishedClient) {
 	c.expectList("mail-dlq", "completed", copied.ID)
 	c.expectList("mail-dlq", "ready")
 	c.expectList("mail", "dlq", "early", "letter")
+}
+
+// A topic may have the name of any queue, which is that of a command in lower
+// case. One whose name is no label is the policy of its queue and nothing else:
+// nobody publishes or subscribes to it.
+func aQueueOfAnyNameFollowsItsTopic(c finishedClient) {
+	const policy = `{"priorityTiers":[0],"maxAttempts":3,"deadLetterTopicRef":"cs-invoke-dlq"}`
+	for name, why := range map[string]string{
+		"Cs.Invoke":              "lower case",
+		"mail:late":              "subscription's queue",
+		"dev-tenant.cs.invoke":   "starts with the tenant",
+		strings.Repeat("a", 137): "1 to 136 characters",
+	} {
+		if raw := c.topic(http.StatusUnprocessableEntity, name, policy); !strings.Contains(raw, `"error":"validation_failed"`) || !strings.Contains(raw, why) {
+			c.t.Errorf("a topic with the name %s: %s, want it refused because of %q", name, raw, why)
+		}
+	}
+	c.topic(http.StatusCreated, "cs.invoke", policy)
+	c.topic(http.StatusOK, "cs.invoke", policy)
+	// Commands that differ in case only share the queue, so one task at a time. A
+	// command with the tenant in front has its dead letters under a command that
+	// has it too.
+	c.topic(http.StatusCreated, "cs-invoke-dlq", `{"priorityTiers":[0],"maxAttempts":1}`)
+	for _, task := range []struct{ id, command, deadLetters string }{
+		{"dotted", "cs.invoke", "cs-invoke-dlq"},
+		{"dotted-upper", "CS.Invoke", "cs-invoke-dlq"},
+		{"dotted-tenant", "dev-tenant.cs.invoke", "dev-tenant.cs-invoke-dlq"},
+	} {
+		if _, created := c.post(http.StatusAccepted, fmt.Sprintf(`"command":%q,"taskId":%q`, task.command, task.id)); created.MaxAttempts != 3 {
+			c.t.Errorf("the task %s under %s says %d attempts, want the 3 of the topic", task.id, task.command, created.MaxAttempts)
+		}
+		if n := c.deliveries(task.id, task.command); n != 3 {
+			c.t.Errorf("%s was delivered %d times under %s, want the 3 of the topic", task.id, n, task.command)
+		}
+		copied := c.taskOf(task.deadLetters)
+		if origin := copied.DeadLetter; origin == nil || origin.TaskID != task.id || string(origin.SourceCommand) != task.command {
+			c.t.Errorf("the dead letter of %s comes from %+v", task.id, origin)
+		}
+		c.end(copied.ID, "result", completedBody)
+	}
+
+	var stored queuetopic.Topic
+	c.call(http.StatusOK, http.MethodGet, "/admin/topics/cs.invoke", "", &stored)
+	if stored.TopicName != "cs.invoke" || stored.TopicID != "dev-tenant.cs.invoke" || stored.Policy.MaxAttempts != 3 {
+		c.t.Errorf("the stored topic is %+v", stored)
+	}
+	if raw := c.call(http.StatusOK, http.MethodGet, "/admin/topics", "", nil); !strings.Contains(raw, `"topicName":"cs.invoke"`) {
+		c.t.Errorf("the list of the topics has no cs.invoke: %s", raw)
+	}
+
+	// It takes no messages, has no subscriptions and gets no dead letters.
+	const queueOnly = "policy of a queue only"
+	for _, refused := range []struct {
+		want         int
+		method, path string
+		body         string
+	}{
+		{http.StatusNotFound, http.MethodPost, "/topics/cs.invoke/publish", `{"payload":{}}`},
+		{http.StatusUnprocessableEntity, http.MethodPut, "/admin/topics/cs.invoke/subscriptions/billing", `{"priorityTiers":[0],"maxAttempts":5}`},
+		{http.StatusUnprocessableEntity, http.MethodGet, "/admin/topics/cs.invoke/subscriptions/billing", ""},
+		{http.StatusUnprocessableEntity, http.MethodGet, "/admin/topics/cs.invoke/subscriptions", ""},
+	} {
+		if raw := c.call(refused.want, refused.method, refused.path, refused.body, nil); !strings.Contains(raw, queueOnly) {
+			c.t.Errorf("%s %s: %s, want it to say %q", refused.method, refused.path, raw, queueOnly)
+		}
+	}
+	if raw := c.topic(http.StatusUnprocessableEntity, "other", `{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":"cs.invoke"}`); !strings.Contains(raw, "deadLetterTopicRef") {
+		c.t.Errorf("cs.invoke as a dead-letter topic: %s", raw)
+	}
+	if raw := c.call(http.StatusNotFound, http.MethodPost, "/topics/no.topic/publish", `{"payload":{}}`, nil); strings.Contains(raw, queueOnly) {
+		c.t.Errorf("a publish to a name without a topic: %s", raw)
+	}
+
+	c.call(http.StatusNoContent, http.MethodDelete, "/admin/topics/cs.invoke?deletionPolicy=Delete", "", nil)
+	if _, task := c.post(http.StatusAccepted, `"command":"cs.invoke","taskId":"after-the-topic"`); task.MaxAttempts != 5 {
+		c.t.Errorf("after the topic is gone a task says %d attempts, want the 5 of the server", task.MaxAttempts)
+	}
 }
 
 // TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange: the copy is a part of the

@@ -10,8 +10,9 @@ import (
 )
 
 // commandSeparator stands between the topic and the subscription in the command
-// of a subscription's queue. The name of neither can contain it, so such a
-// command has one reading, and no topic has a queue of that name.
+// of a subscription's queue. Both names are DNS labels, which cannot contain it,
+// so such a command has one reading, and no topic may have its name
+// (ValidateIdentity).
 const commandSeparator = ":"
 
 const (
@@ -114,7 +115,7 @@ func normalizeFilter(filter *Filter) (*Filter, error) {
 // ValidateSubscriptionIdentity checks the names of a subscription, of its topic
 // and of the tenant without requiring a policy.
 func ValidateSubscriptionIdentity(tenantID, topicName, name string) error {
-	if err := ValidateIdentity(tenantID, topicName); err != nil {
+	if err := ValidateMessageTopic(tenantID, topicName); err != nil {
 		return err
 	}
 	if !validName(name) {

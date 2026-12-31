@@ -63,7 +63,7 @@ func TestServiceUseCases(t *testing.T) {
 	if err != nil || got.TopicName != "events" {
 		t.Fatalf("Get() = %#v, %v", got, err)
 	}
-	if _, err := service.Get(context.Background(), "payments", "bad.topic"); err == nil {
+	if _, err := service.Get(context.Background(), "payments", "Bad.Topic"); err == nil {
 		t.Fatal("Get() accepted invalid topic")
 	}
 	if _, err := service.Get(context.Background(), "payments", "validation-dlq"); err != nil {
@@ -76,7 +76,7 @@ func TestServiceUseCases(t *testing.T) {
 	if store.topic.TopicName != "events" {
 		t.Fatalf("Delete() topic = %#v", store.topic)
 	}
-	if err := service.Delete(context.Background(), "payments", "bad.topic"); err == nil {
+	if err := service.Delete(context.Background(), "payments", "Bad.Topic"); err == nil {
 		t.Fatal("Delete() accepted invalid topic")
 	}
 }

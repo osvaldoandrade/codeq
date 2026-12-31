@@ -98,8 +98,8 @@ func TestNewRejectsInvalidContracts(t *testing.T) {
 		field     string
 	}{
 		{name: "tenant", tenantID: "P", topicName: testEventsTopic, policy: valid, field: "tenantId"},
-		{name: "topic pattern", tenantID: testPaymentsTenant, topicName: "bad.topic", policy: valid, field: testFieldTopicName},
-		{name: "topic length", tenantID: testPaymentsTenant, topicName: strings.Repeat("a", 64), policy: valid, field: testFieldTopicName},
+		{name: "topic pattern", tenantID: testPaymentsTenant, topicName: "bad/topic", policy: valid, field: testFieldTopicName},
+		{name: "topic length", tenantID: testPaymentsTenant, topicName: strings.Repeat("a", 137), policy: valid, field: testFieldTopicName},
 		{name: "no priorities", tenantID: testPaymentsTenant, topicName: testEventsTopic, policy: Policy{MaxAttempts: 5, DeadLetterTopicRef: testDeadLetter}, field: testFieldPriority},
 		{name: "too many priorities", tenantID: testPaymentsTenant, topicName: testEventsTopic, policy: Policy{PriorityTiers: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, MaxAttempts: 5, DeadLetterTopicRef: testDeadLetter}, field: testFieldPriority},
 		{name: "priority range", tenantID: testPaymentsTenant, topicName: testEventsTopic, policy: Policy{PriorityTiers: []int{11}, MaxAttempts: 5, DeadLetterTopicRef: testDeadLetter}, field: testFieldPriority},
@@ -162,7 +162,7 @@ func TestEveryTopicNameIsAValidCommand(t *testing.T) {
 	t.Parallel()
 	longest := strings.Repeat("a", 63)
 	for _, tenant := range []string{"ab", "acme-eu-1", longest} {
-		for _, name := range []string{"a", "0", "events", "a-1", longest} {
+		for _, name := range []string{"a", "0", "events", "a-1", longest, "cs.invoke", "a_b:c@d+e", strings.Repeat("b", 136)} {
 			if err := ValidateIdentity(tenant, name); err != nil {
 				t.Fatalf("%s/%s: %v", tenant, name, err)
 			}
@@ -181,5 +181,57 @@ func TestEveryTopicNameIsAValidCommand(t *testing.T) {
 		if err := ValidateIdentity("acme", name); !errors.As(err, &refused) || refused.Field != testFieldTopicName {
 			t.Errorf("topic %q: %v, want topicName refused", name, err)
 		}
+	}
+}
+
+// A topic is the policy of the queue with its name, so it may have the name of
+// any queue: that of a command in lower case. Only a label takes messages.
+func TestATopicMayHaveTheNameOfAQueue(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"cs.invoke", "a.b.c", "send_mail", "mail@eu", "a+b", "events:billing:eu", "events:", "v1.orders-eu", "payments", "payments-events", strings.Repeat("a", 136)} {
+		if err := ValidateIdentity(testPaymentsTenant, name); err != nil {
+			t.Errorf("topic %q: %v", name, err)
+		}
+		if _, err := New(testPaymentsTenant, name, Policy{PriorityTiers: []int{0}, MaxAttempts: 5}, time.Now()); err != nil {
+			t.Errorf("a policy for %q: %v", name, err)
+		}
+	}
+	for name, why := range map[string]string{
+		"Cs.Invoke":              "lower case",
+		"cs/invoke":              "lower case",
+		".invoke":                "lower case",
+		"":                       "lower case",
+		strings.Repeat("a", 137): "1 to 136 characters",
+		"events:billing":         "subscription's queue",
+		"payments.events":        "starts with the tenant",
+		"payments.a:b":           "starts with the tenant",
+	} {
+		var refused *ValidationError
+		if err := ValidateIdentity(testPaymentsTenant, name); !errors.As(err, &refused) || refused.Field != testFieldTopicName || !strings.Contains(refused.Message, why) {
+			t.Errorf("topic %q: %v, want topicName refused because of %q", name, err, why)
+		}
+	}
+	// What starts with another tenant is a name like any other.
+	if err := ValidateIdentity("acme", "payments.events"); err != nil {
+		t.Errorf("payments.events in another tenant: %v", err)
+	}
+}
+
+func TestOnlyALabelTakesMessages(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"a", "events", "payments-events", strings.Repeat("a", 63)} {
+		if err := ValidateMessageTopic(testPaymentsTenant, name); err != nil {
+			t.Errorf("topic %q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"cs.invoke", "send_mail", "events:billing", "Events", strings.Repeat("a", 64), ""} {
+		var refused *ValidationError
+		if err := ValidateMessageTopic(testPaymentsTenant, name); !errors.As(err, &refused) || refused.Field != testFieldTopicName || !strings.Contains(refused.Message, "DNS label") {
+			t.Errorf("topic %q: %v, want topicName refused as no label", name, err)
+		}
+	}
+	var refused *ValidationError
+	if err := ValidateMessageTopic("P", testEventsTopic); !errors.As(err, &refused) || refused.Field != "tenantId" {
+		t.Errorf("tenant P: %v, want tenantId refused", err)
 	}
 }
