@@ -32,8 +32,8 @@ func (t outspoken) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil || got.Reused {
 		return resp, err
 	}
-	if isAlert(err) {
-		return nil, &turnedAway{err}
+	if said := alert(err); said != nil {
+		return nil, &turnedAway{said}
 	}
 	written, _ := errors.AsType[*net.OpError](err)
 	if errors.Is(err, net.ErrClosed) || written != nil && written.Op == "write" {
@@ -52,15 +52,18 @@ func lastAlert(conn net.Conn) error {
 		return nil
 	}
 	_ = secure.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := secure.Read(make([]byte, 1)); isAlert(err) {
-		return err
-	}
-	return nil
+	_, err := secure.Read(make([]byte, 1))
+	return alert(err)
 }
 
-// isAlert reports whether err is what the other side of a TLS connection said as it ended
-// that.
-func isAlert(err error) bool {
+// alert returns what the other side of a TLS connection said as it ended that, or nil if
+// err is not about that. It returns the words of the other side alone. When net/http has
+// read them before it sends the request, its error has a word of its own in front of them,
+// readLoopPeekFailLocked, which says nothing to whoever reads the reason.
+func alert(err error) error {
 	said, ok := errors.AsType[*net.OpError](err)
-	return ok && said.Op == "remote error"
+	if !ok || said.Op != "remote error" {
+		return nil
+	}
+	return said
 }

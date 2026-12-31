@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -86,7 +87,11 @@ const (
 
 // jwksFixture is a JWKS endpoint whose content and failure mode tests change.
 type jwksFixture struct {
-	srv     *httptest.Server
+	// srv serves the endpoint on the loopback interface. It is nil in a bubble, where
+	// the endpoint is the transport of the validator.
+	srv *httptest.Server
+	// url is the address that a validator is given for the endpoint.
+	url     string
 	fetches atomic.Int64
 	stall   chan struct{}
 
@@ -99,30 +104,54 @@ type jwksFixture struct {
 func newJWKSFixture(t *testing.T) *jwksFixture {
 	t.Helper()
 	f := &jwksFixture{stall: make(chan struct{})}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.fetches.Add(1)
-		f.mu.Lock()
-		mode, keys, raw := f.mode, f.keys, f.raw
-		f.mu.Unlock()
-		switch mode {
-		case serveKeys:
-			_ = json.NewEncoder(w).Encode(map[string]any{jwksKeys: keys})
-		case serveFailure:
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		case serveStall:
-			select {
-			case <-f.stall:
-			case <-r.Context().Done():
-			}
-		case serveRaw:
-			_, _ = w.Write(raw)
-		}
-	}))
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.url = f.srv.URL
 	t.Cleanup(func() {
 		close(f.stall)
 		f.srv.Close()
 	})
 	return f
+}
+
+// newBubbleFixture is newJWKSFixture for a test in a bubble of testing/synctest. The
+// clock of a bubble stands still while something in it waits for the network of the
+// machine, so this endpoint has no listener: a validator reaches it with RoundTrip.
+func newBubbleFixture(t *testing.T) *jwksFixture {
+	t.Helper()
+	f := &jwksFixture{stall: make(chan struct{}), url: "http://identity.test/jwks"}
+	t.Cleanup(func() { close(f.stall) })
+	return f
+}
+
+func (f *jwksFixture) serve(w http.ResponseWriter, r *http.Request) {
+	f.fetches.Add(1)
+	f.mu.Lock()
+	mode, keys, raw := f.mode, f.keys, f.raw
+	f.mu.Unlock()
+	switch mode {
+	case serveKeys:
+		_ = json.NewEncoder(w).Encode(map[string]any{jwksKeys: keys})
+	case serveFailure:
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	case serveStall:
+		select {
+		case <-f.stall:
+		case <-r.Context().Done():
+		}
+	case serveRaw:
+		_, _ = w.Write(raw)
+	}
+}
+
+// RoundTrip answers a request in memory. Like a connection, it fails when the request
+// has ended before the endpoint answers.
+func (f *jwksFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	f.serve(rec, r)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	return rec.Result(), nil
 }
 
 func (f *jwksFixture) set(mode serveMode, keys ...map[string]any) {
@@ -172,12 +201,37 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// stallTimeout is how long the validator of a bubble waits for its identity provider. A
+// provider that stalls costs a test this much of the clock of its bubble, and no time of
+// the machine.
+const stallTimeout = 250 * time.Millisecond
+
+// newHarness returns a validator with an identity provider on the loopback interface. The
+// provider answers at once, so the validator gives it the longest time that it has: that
+// only ends a test that hangs. A test that lets the provider stall, or that says how long
+// a validation takes, uses newBubbleHarness.
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
-	fixture := newJWKSFixture(t)
+	return newHarnessOn(t, newJWKSFixture(t), maxHTTPTimeout)
+}
+
+// newBubbleHarness is newHarness for a test in a bubble of testing/synctest. The clock of
+// the bubble goes on only while everything in it waits, so a validation that waits for
+// nothing takes no time at all, and one that waits for a provider that stalls takes
+// stallTimeout to the millisecond.
+func newBubbleHarness(t *testing.T) *testHarness {
+	t.Helper()
+	fixture := newBubbleFixture(t)
+	h := newHarnessOn(t, fixture, stallTimeout)
+	h.v.client.Transport = fixture
+	return h
+}
+
+func newHarnessOn(t *testing.T, fixture *jwksFixture, timeout time.Duration) *testHarness {
+	t.Helper()
 	v, err := newValidator(Config{
-		JwksURL: fixture.srv.URL, Issuer: testIssuer, Audience: testAudience,
-		HTTPTimeout: 250 * time.Millisecond,
+		JwksURL: fixture.url, Issuer: testIssuer, Audience: testAudience,
+		HTTPTimeout: timeout,
 	})
 	if err != nil {
 		t.Fatalf("newValidator: %v", err)
@@ -291,73 +345,74 @@ func TestConcurrentUnknownKidsFetchAtMostOncePerInterval(t *testing.T) {
 
 func TestStallKeepsLastGoodSetWithinBoundThen503(t *testing.T) {
 	keys := testKeys(t)
-	h := newHarness(t)
-	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-		t.Fatalf("warm-up: %v", err)
-	}
-
-	h.jwks.set(serveStall)
-	// Past the refresh interval: the token is accepted from the cached set
-	// without waiting for the stalled identity provider.
-	h.clock.Advance(h.v.refreshInterval + time.Second)
-	token := h.token(t, keys[0], "k1") // signed before any timing
-	started := time.Now()
-	if _, err := h.v.Validate(token); err != nil {
-		t.Fatalf("cached valid token rejected during stall: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
-		t.Fatalf("validation waited %v for a background refresh", elapsed)
-	}
-	h.settle(t)
-
-	// Failing refreshes are spaced by the minimum interval.
-	before := h.jwks.fetches.Load()
-	for range 20 {
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t)
+		h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
 		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-			t.Fatalf("cached valid token rejected: %v", err)
+			t.Fatalf("warm-up: %v", err)
 		}
-	}
-	h.settle(t)
-	if got := h.jwks.fetches.Load() - before; got != 0 {
-		t.Fatalf("stalled provider received %d extra fetches within the interval", got)
-	}
 
-	// An unknown kid while the last refresh failed cannot be decided: 503.
-	requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[1], "k-new"))))
+		h.jwks.set(serveStall)
+		// Past the refresh interval: the token is accepted from the cached set
+		// without waiting for the stalled identity provider.
+		h.clock.Advance(h.v.refreshInterval + time.Second)
+		started := time.Now()
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("cached valid token rejected during stall: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("validation waited %v for a background refresh", elapsed)
+		}
+		h.settle(t)
 
-	// Just inside the bound the cached key still verifies.
-	h.clock.Advance(h.v.maxKeySetAge - h.v.refreshInterval - 2*time.Second)
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-		t.Fatalf("token rejected inside the bound: %v", err)
-	}
-	h.settle(t)
+		// Failing refreshes are spaced by the minimum interval.
+		before := h.jwks.fetches.Load()
+		for range 20 {
+			if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+				t.Fatalf("cached valid token rejected: %v", err)
+			}
+		}
+		h.settle(t)
+		if got := h.jwks.fetches.Load() - before; got != 0 {
+			t.Fatalf("stalled provider received %d extra fetches within the interval", got)
+		}
 
-	// Beyond the bound: no usable key set, 503 with Retry-After, never 401.
-	h.clock.Advance(2 * time.Second)
-	retry := requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
-	if retry < time.Second || retry > h.v.minRefreshInterval {
-		t.Fatalf("Retry-After %v outside [1s, %v]", retry, h.v.minRefreshInterval)
-	}
-	// A failed synchronous attempt beyond the bound is still 503.
-	h.jwks.set(serveFailure)
-	h.clock.Advance(h.v.minRefreshInterval)
-	requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
+		// An unknown kid while the last refresh failed cannot be decided: 503.
+		requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[1], "k-new"))))
 
-	// Recovery: the next successful refresh restores acceptance.
-	h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
-	h.clock.Advance(h.v.minRefreshInterval)
-	if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
-		t.Fatalf("token rejected after recovery: %v", err)
-	}
+		// Just inside the bound the cached key still verifies.
+		h.clock.Advance(h.v.maxKeySetAge - h.v.refreshInterval - 2*time.Second)
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("token rejected inside the bound: %v", err)
+		}
+		h.settle(t)
 
-	logs := h.logs.String()
-	if !strings.Contains(logs, `"outcome":"fetch_timeout"`) || !strings.Contains(logs, `"outcome":"http_status"`) {
-		t.Fatalf("refresh failures not logged with fixed outcomes: %s", logs)
-	}
-	if strings.Contains(logs, h.jwks.srv.URL) || strings.Contains(logs, "eyJ") {
-		t.Fatalf("logs leak the JWKS URL or token data: %s", logs)
-	}
+		// Beyond the bound: no usable key set, 503 with Retry-After, never 401.
+		h.clock.Advance(2 * time.Second)
+		retry := requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
+		if retry < time.Second || retry > h.v.minRefreshInterval {
+			t.Fatalf("Retry-After %v outside [1s, %v]", retry, h.v.minRefreshInterval)
+		}
+		// A failed synchronous attempt beyond the bound is still 503.
+		h.jwks.set(serveFailure)
+		h.clock.Advance(h.v.minRefreshInterval)
+		requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
+
+		// Recovery: the next successful refresh restores acceptance.
+		h.jwks.set(serveKeys, jwkFor("k1", &keys[0].PublicKey))
+		h.clock.Advance(h.v.minRefreshInterval)
+		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
+			t.Fatalf("token rejected after recovery: %v", err)
+		}
+
+		logs := h.logs.String()
+		if !strings.Contains(logs, `"outcome":"fetch_timeout"`) || !strings.Contains(logs, `"outcome":"http_status"`) {
+			t.Fatalf("refresh failures not logged with fixed outcomes: %s", logs)
+		}
+		if strings.Contains(logs, h.jwks.url) || strings.Contains(logs, "eyJ") {
+			t.Fatalf("logs leak the JWKS URL or token data: %s", logs)
+		}
+	})
 }
 
 func TestColdStartFailureIs503WithoutLeakingDetails(t *testing.T) {

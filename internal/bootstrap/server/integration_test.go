@@ -132,7 +132,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		if task := taskTold(payload); task[keyID] != taskID || task[keyStatus] != string(domain.StatusCompleted) {
 			t.Fatalf("the callback is %v, want one of %s that says COMPLETED", payload, taskID)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(wakeupTimeout): // far more than a callback takes: it only ends a test that hangs
 		t.Fatalf("expected webhook callback")
 	}
 }

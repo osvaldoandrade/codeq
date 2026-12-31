@@ -16,6 +16,9 @@ const (
 	keyCron          = "cron"
 	scheduleCommand  = "SCHEDULED_SYNC"
 	scheduleEndpoint = "/v1/codeq/admin/schedules/every-second"
+	// The witness is the schedule that shows how far the loop of the scheduler has come.
+	witnessCommand  = "SCHEDULED_WITNESS"
+	witnessEndpoint = "/v1/codeq/admin/schedules/witness"
 )
 
 type scheduleView struct {
@@ -26,8 +29,14 @@ type scheduleView struct {
 
 func readyTasks(t *testing.T, url string) int {
 	t.Helper()
+	return readyOf(t, url, scheduleCommand)
+}
+
+// readyOf returns how many tasks of a command wait for a worker.
+func readyOf(t *testing.T, url, command string) int {
+	t.Helper()
 	var stats struct{ Ready int }
-	status, raw := doJSON(t, context.Background(), http.MethodGet, url+"/v1/codeq/admin/queues/"+scheduleCommand, "dev-token", nil, &stats)
+	status, raw := doJSON(t, context.Background(), http.MethodGet, url+"/v1/codeq/admin/queues/"+command, "dev-token", nil, &stats)
 	if status != http.StatusOK {
 		t.Fatalf("queue stats: %d %s", status, raw)
 	}
@@ -36,14 +45,21 @@ func readyTasks(t *testing.T, url string) int {
 
 func waitReady(t *testing.T, url string, atLeast int, timeout time.Duration) int {
 	t.Helper()
+	return waitReadyOf(t, url, scheduleCommand, atLeast, timeout)
+}
+
+// waitReadyOf waits until so many tasks of a command wait for a worker, and returns how
+// many there are then.
+func waitReadyOf(t *testing.T, url, command string, atLeast int, timeout time.Duration) int {
+	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if n := readyTasks(t, url); n >= atLeast {
+		if n := readyOf(t, url, command); n >= atLeast {
 			return n
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("fewer than %d scheduled tasks after %s (have %d)", atLeast, timeout, readyTasks(t, url))
+	t.Fatalf("fewer than %d tasks of %s after %s (have %d)", atLeast, command, timeout, readyOf(t, url, command))
 	return 0
 }
 
@@ -89,9 +105,25 @@ func TestSchedulesFireOverHTTP(t *testing.T) {
 	if status, _ := doJSON(t, ctx, http.MethodDelete, srv.URL+scheduleEndpoint, "dev-token", nil, nil); status != http.StatusNoContent {
 		t.Fatalf("delete: status %d", status)
 	}
-	time.Sleep(1500 * time.Millisecond) // let a tick in flight finish
+
+	// A deleted schedule fires no more, and a second schedule tells when that can be
+	// seen. The scheduler goes through its schedules in rounds, one round after the
+	// other, and a round gives a schedule one task. A round that began before the delete
+	// may still fire the deleted schedule once. The witness is stored after the delete,
+	// so the round that fires it first found the deleted schedule gone, and every round
+	// before that one is over: what the deleted schedule has now is all that it gets.
+	witness := map[string]any{keyCron: "@every 1s", keyCommand: witnessCommand}
+	if status, raw := doJSON(t, ctx, http.MethodPut, srv.URL+witnessEndpoint, "dev-token", witness, nil); status != http.StatusCreated {
+		t.Fatalf("create the witness: %d %s", status, raw)
+	}
+	waitReadyOf(t, srv.URL, witnessCommand, 1, wakeupTimeout)
 	stopped := readyTasks(t, srv.URL)
-	time.Sleep(2500 * time.Millisecond)
+	// Three tasks of the witness later, one whole round has begun and ended since the
+	// count was read: the first of them can be of a round that had begun by then, and
+	// the third shows that the round of the second is over. A schedule that still fired
+	// would have its task of that round.
+	seen := readyOf(t, srv.URL, witnessCommand)
+	waitReadyOf(t, srv.URL, witnessCommand, seen+3, wakeupTimeout)
 	if after := readyTasks(t, srv.URL); after != stopped {
 		t.Fatalf("a deleted schedule kept firing: %d → %d tasks", stopped, after)
 	}

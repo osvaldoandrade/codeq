@@ -397,12 +397,16 @@ func (s *bindingSuite) readyDepth(adminToken, command string) float64 {
 }
 
 func TestBindingScopeE2E(t *testing.T) {
-	s := newBindingSuite(t)
+	var looks *lookedResults
+	s := newBindingSuiteWith(t, func(*config.Config) {}, func(app *Application) {
+		looks = &lookedResults{ResultsService: app.Results, looks: map[string]int{}}
+		app.Results = looks
+	})
 	publish := s.bindingToken(policyPublish, tenantConveste, bindingTopic, "pod-1", nil)
 	subscribe := s.bindingToken(policySubscribe, tenantConveste, bindingTopic, "pod-1", nil)
 	t.Run("publish", func(t *testing.T) { s.t = t; s.publishRules(publish) })
 	t.Run("batch", func(t *testing.T) { s.t = t; s.batchAllOrNothing(publish) })
-	t.Run("read isolation", func(t *testing.T) { s.t = t; s.readIsolation(publish, subscribe) })
+	t.Run("read isolation", func(t *testing.T) { s.t = t; s.readIsolation(publish, subscribe, looks) })
 	t.Run("worker ownership", func(t *testing.T) { s.t = t; s.workerOwnership(publish, subscribe) })
 	t.Run("route allow-list", func(t *testing.T) { s.t = t; s.routeAllowList(publish, subscribe) })
 	t.Run("invalid binding tokens", func(t *testing.T) { s.t = t; s.invalidTokens() })
@@ -457,7 +461,9 @@ func (s *bindingSuite) batchAllOrNothing(publish string) {
 	}
 }
 
-func (s *bindingSuite) readIsolation(publish, subscribe string) {
+// readIsolation: who may read a task and its result. looks counts how often the server
+// reads the result of a task.
+func (s *bindingSuite) readIsolation(publish, subscribe string, looks *lookedResults) {
 	id := s.createTask(publish, bindingTopic)
 	localID := s.createTask(staticProducerTok, bindingTopic)
 	allowed := map[string]string{
@@ -481,10 +487,16 @@ func (s *bindingSuite) readIsolation(publish, subscribe string) {
 		if got.status != http.StatusNotFound || got.raw != missingTask.raw {
 			s.t.Fatalf("%s GET task: %d %s, want the missing-task response %s", name, got.status, got.raw, missingTask.raw)
 		}
-		start := time.Now()
-		got = s.call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result?waitSeconds=5", token, nil)
-		if got.status != http.StatusNotFound || got.raw != missingResult.raw || time.Since(start) > 2*time.Second {
-			s.t.Fatalf("%s GET result: %d %s after %s, want immediate %s", name, got.status, got.raw, time.Since(start), missingResult.raw)
+		// The answer comes as fast as the one for a task that is not there, so that its
+		// time does not tell that the task exists: the server reads the task once and
+		// holds nothing. A server that held the request would read the task again, ten
+		// times a second and when the time was up. The request names the longest wait,
+		// and half of it is a bound that only a request that was held to its end passes.
+		before, start := looks.of(id), time.Now()
+		got = s.call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result?waitSeconds="+strconv.Itoa(longestWait), token, nil)
+		read, took := looks.of(id)-before, time.Since(start)
+		if got.status != http.StatusNotFound || got.raw != missingResult.raw || read > 1 || took > longestWait*time.Second/2 {
+			s.t.Fatalf("%s GET result: %d %s after %s and %d looks at the task, want %s from the first look", name, got.status, got.raw, took, read, missingResult.raw)
 		}
 	}
 	// Legacy static tokens keep reading their own tenant.
@@ -642,7 +654,9 @@ func (s *bindingSuite) legacyUnchanged() {
 }
 
 func (s *bindingSuite) grpcStreams(publish, subscribe string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The streams answer at once. Their time only ends a test that hangs: a stream that
+	// ran out of it would be refused with another code than the one that is compared.
+	ctx, cancel := context.WithTimeout(context.Background(), wakeupTimeout)
 	defer cancel()
 	workerConn := s.workerStreams()
 	for name, token := range map[string]string{"subscribe": subscribe, "publish": publish} {

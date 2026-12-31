@@ -18,10 +18,14 @@ import (
 // are still on their way. The tests of this file stop such a call right before it
 // writes, and let it go at a chosen moment of the rebuild.
 
-// calmWorld is a keyWorld in which nothing happens by chance.
+// calmWorld is a keyWorld in which nothing happens by chance. Its clock stands
+// still: a task that waits for a second is due when the next one begins, and with
+// a clock that runs that can be between the look at the store and the claim that
+// is held to it.
 func calmWorld(t *testing.T, policy queuetopic.Policy) *keyWorld {
 	t.Helper()
 	f := newChangeFixture(t)
+	f.stopTime()
 	withPolicy(string(worldCmd), policy, f.db)
 	return &keyWorld{
 		changeFixture: f, t: t, hintCap: f.repo.hintCap, policy: policy, created: 10,

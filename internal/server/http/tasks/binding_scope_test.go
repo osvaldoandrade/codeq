@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -236,6 +237,11 @@ func TestBatchResultsBindingEdgeCases(t *testing.T) {
 	}
 }
 
+// TestGetResultLongPollVisibility: a request with waitSeconds is held only while its
+// caller may see the task and the task has no result, and for no longer than it asked
+// for. Each case runs in a bubble, where the clock goes on only while the request
+// waits: a request that is answered at once is held for no time at all, and one that
+// waits is held to the millisecond.
 func TestGetResultLongPollVisibility(t *testing.T) {
 	own := ownTask("t")
 	foreign := &domain.Task{TenantID: otherTenant, Command: topicA}
@@ -243,43 +249,54 @@ func TestGetResultLongPollVisibility(t *testing.T) {
 		get    func(n int32) (*domain.ResultRecord, *domain.Task, error)
 		status int
 		body   string
+		held   time.Duration
 	}{
 		"result appears during wait": {func(n int32) (*domain.ResultRecord, *domain.Task, error) {
 			if n < 3 {
 				return nil, own, errNoResult
 			}
 			return &domain.ResultRecord{TaskID: "t"}, own, nil
-		}, http.StatusOK, `"result":{"taskId":"t"`},
+		}, http.StatusOK, `"result":{"taskId":"t"`, 2 * longPollInterval},
 		"task becomes foreign during wait": {func(n int32) (*domain.ResultRecord, *domain.Task, error) {
 			if n < 2 {
 				return nil, own, errNoResult
 			}
 			return nil, foreign, errNoResult
-		}, http.StatusNotFound, taskNotFoundBody},
+		}, http.StatusNotFound, taskNotFoundBody, longPollInterval},
 		"foreign without result returns immediately": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
 			return nil, foreign, errNoResult
-		}, http.StatusNotFound, taskNotFoundBody},
+		}, http.StatusNotFound, taskNotFoundBody, 0},
 		"result without task is hidden": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
 			return &domain.ResultRecord{}, nil, nil
-		}, http.StatusNotFound, taskNotFoundBody},
+		}, http.StatusNotFound, taskNotFoundBody, 0},
+		"unknown task returns immediately": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
+			return nil, nil, domain.ErrTaskNotFound
+		}, http.StatusNotFound, taskNotFoundBody, 0},
+		"result that is there returns immediately": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
+			return &domain.ResultRecord{TaskID: "t"}, own, nil
+		}, http.StatusOK, `"result":{"taskId":"t"`, 0},
 		"deadline with own task": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
 			return nil, own, errNoResult
-		}, http.StatusNotFound, `{"error":"not_found","message":"this task has no result yet"}`},
+		}, http.StatusNotFound, `{"error":"not_found","message":"this task has no result yet"}`, time.Second},
 	}
+	gin.SetMode(gin.TestMode)
 	for name, tc := range cases {
-		gin.SetMode(gin.TestMode)
-		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodGet, "/?waitSeconds=1", nil)
-		c.Set("tenantID", bindingTenant)
-		start := time.Now()
-		NewGetResultController(&resultStub{get: tc.get}).Handle(c)
-		if rec.Code != tc.status || !bodyContains(rec, tc.body) {
-			t.Fatalf("%s: status %d body %s", name, rec.Code, rec.Body.String())
-		}
-		if name == "foreign without result returns immediately" && time.Since(start) > 500*time.Millisecond {
-			t.Fatalf("foreign task waited %s", time.Since(start))
-		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodGet, "/?waitSeconds=1", nil)
+				c.Set("tenantID", bindingTenant)
+				start := time.Now()
+				NewGetResultController(&resultStub{get: tc.get}).Handle(c)
+				if rec.Code != tc.status || !bodyContains(rec, tc.body) {
+					t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+				}
+				if held := time.Since(start); held != tc.held {
+					t.Fatalf("the request was held for %s, want %s", held, tc.held)
+				}
+			})
+		})
 	}
 }
 

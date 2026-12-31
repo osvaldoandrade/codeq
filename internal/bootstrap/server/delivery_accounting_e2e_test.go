@@ -280,6 +280,16 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 	failedResult := func(id string) apiResult {
 		return s.call(http.MethodPost, pathTasks+"/"+id+"/result", staticWorkerTok, map[string]any{keyStatus: statusFailed, keyError: "no such order"})
 	}
+	// The counters belong to the process, so they also have what this test counted when
+	// it ran before. It looks at what it adds.
+	failed := map[string]string{
+		"fail-result":        `codeq_task_completed_total{command="fail-result",reason="FAILED_RESULT",status="FAILED"}`,
+		"fail-not-retryable": `codeq_task_completed_total{command="fail-not-retryable",reason="NOT_RETRYABLE",status="FAILED"}`,
+	}
+	before := map[string]float64{}
+	for command, series := range failed {
+		before[command] = s.metric(series)
+	}
 	for command, fail := range map[string]func(id string) apiResult{
 		"fail-result": failedResult,
 		"fail-batch-result": func(id string) apiResult {
@@ -326,10 +336,9 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 		}
 	}
 	// The completion counter tells the failures apart.
-	for command, reason := range map[string]string{"fail-result": "FAILED_RESULT", "fail-not-retryable": "NOT_RETRYABLE"} {
-		series := `codeq_task_completed_total{command="` + command + `",reason="` + reason + `",status="FAILED"}`
-		if got := s.metric(series); got != 2 {
-			s.t.Fatalf("%s = %v, want 2", series, got)
+	for command, series := range failed {
+		if got := s.metric(series) - before[command]; got != 2 {
+			s.t.Fatalf("%s rose by %v, want 2", series, got)
 		}
 	}
 }
