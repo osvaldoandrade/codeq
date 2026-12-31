@@ -148,6 +148,24 @@ func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
 	expect(t, validated(t, chart(t, args...)), map[string]any{"producerStreamAddr": ":9092", "workerStreamAddr": "0.0.0.0:9191"})
 }
 
+// The kubelet sends its probes to the address of a pod, and the Services and the other
+// nodes come in there too. So a server of the chart listens on every interface, and the
+// chart refuses a value that would have it listen anywhere else: on loopback no pod would
+// ever be ready.
+func TestTheServerOfTheChartListensOnEveryInterface(t *testing.T) {
+	for _, args := range [][]string{nil, {"--set", "config.bindAddr="}, {"-f", shipped.Path("helm", "codeq", raftValues)}} {
+		expect(t, validated(t, chart(t, args...)), map[string]any{"bindAddr": ""})
+	}
+	for _, addr := range []string{"127.0.0.1", "0.0.0.0", "codeq-0"} {
+		refusal := refusalOf(t, "--set", "config.bindAddr="+addr)
+		for _, part := range []string{"config.bindAddr is " + addr, "has to be on every interface", "Delete it", "networkPolicy.enabled"} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("config.bindAddr=%s: helm says %q, want it to say %q", addr, refusal, part)
+			}
+		}
+	}
+}
+
 // The streams of the chart are open. But a server that is told to take workers and not who
 // issues their tokens does not start, and the default values do not say it.
 func TestWhichStreamsTheChartOpens(t *testing.T) {

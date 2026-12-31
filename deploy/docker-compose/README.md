@@ -40,3 +40,20 @@ docker compose --env-file .env.codeq \
 
 For several nodes in production, use the [Helm chart](../../helm/codeq/README.md),
 which runs a Raft cluster of three or five.
+
+## Who reaches the ports
+
+Docker publishes the ports of these stacks on every interface of the machine, so
+the server is open to the network the machine is in. To keep a port to the machine,
+put the loopback address in front of its entry under `ports` in the Compose file:
+
+```yaml
+    ports:
+      - "127.0.0.1:${CODEQ_PORT:-8080}:8080"
+```
+
+The setting `bindAddr` (`BIND_ADDR`) of the server is not for this, and no stack sets
+it. In a container the server has to listen on every interface, as it does without the
+setting: Docker sends what arrives at a published port to the address of the
+container, and a server on loopback would not hear it.
+[The HTTP listener](../config/README.md#the-http-listener) says what the setting is for.

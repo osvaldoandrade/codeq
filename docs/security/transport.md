@@ -14,7 +14,7 @@ key it does not know, but **it ignores the variables and speaks plaintext**.
 
 | Block | Listener | Its variables start with |
 |---|---|---|
-| `tls.http` | The API, the probes and `/metrics`, at `port` | `TLS_HTTP_` |
+| `tls.http` | The API, the probes and `/metrics`, at `port` on `bindAddr` | `TLS_HTTP_` |
 | `tls.workerStream` | The worker stream, at `workerStreamAddr` | `TLS_WORKER_STREAM_` |
 | `tls.producerStream` | The producer stream, at `producerStreamAddr` | `TLS_PRODUCER_STREAM_` |
 | `tls.raft` | Raft, at `raft.bindAddr`, and the connections to the peers | `TLS_RAFT_` |

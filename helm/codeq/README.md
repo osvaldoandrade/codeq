@@ -97,6 +97,12 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 - The server posts webhooks to public addresses only. For receivers in the
   Kubernetes cluster, set `config.webhooks.allowedHosts`, for example to
   `["*.svc.cluster.local"]`.
+- The chart refuses `config.bindAddr`, the address of the HTTP listener. In a pod the
+  server has to listen on every interface, as it does without the setting: the kubelet
+  sends its probes to the address of the pod, the Services and the other nodes come in
+  there, and `kubectl port-forward` on loopback. Do not set `BIND_ADDR` in `extraEnv`
+  either, which the chart does not see. Who reaches the ports is up to
+  [`networkPolicy`](#metrics-and-network-policy).
 - With several shards (`config.persistenceConfig.numShards`), set no CPU limit under
   `resources`, or one well above their number. Under a limit the server has about as
   many threads as the limit has processors, and nothing else runs while all of them

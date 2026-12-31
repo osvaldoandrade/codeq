@@ -14,6 +14,10 @@
 
 # Core Settings
 port: 8080
+# Without an address the server listens on every interface of the machine, and
+# the tokens below are known to everybody. 127.0.0.1 keeps a server that you try
+# out to your own machine. Leave it out in a container. Env: BIND_ADDR.
+# bindAddr: 127.0.0.1
 timezone: America/Sao_Paulo
 env: dev  # "dev" or "prod"
 logLevel: info

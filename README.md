@@ -71,7 +71,9 @@ flowchart LR
 Ports and protocols:
 
 - `:8080` — HTTP/JSON API (Gin), used by the `codeq` CLI, curl, and dashboards
-  ([reference](docs/api.md)).
+  ([reference](docs/api.md)). It listens on every interface of the machine unless
+  `bindAddr` (`BIND_ADDR`) [names an address](deploy/config/README.md#the-http-listener):
+  `127.0.0.1` keeps a server to its own machine.
 - `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
@@ -270,6 +272,10 @@ workers on port 9091 and those of producers on 9092. If another program has one 
 these ports, name a free one in `codeq-install/.env`. This is a development stack:
 the producer token and the worker token are both `dev-token`. `codeq` uses them from
 then on, so [its commands](docs/cli.md), such as `codeq queue list`, talk to this server.
+Docker publishes the ports on every interface of the machine, so whoever reaches the
+machine reaches this server;
+[who reaches the ports](deploy/docker-compose/README.md#who-reaches-the-ports) says how
+to keep them to it.
 
 Create a task over HTTP:
 

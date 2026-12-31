@@ -105,10 +105,12 @@ implement `auth.ContextValidator`, so the wait ends when the request does.
 ## Run it
 
 Every setting of the stock server applies. These select the provider and give
-each kind of caller its keys:
+each kind of caller its keys. `BIND_ADDR=127.0.0.1` keeps the server to your own
+machine; without it the port is open to the network the machine is in:
 
 ```bash
 PORT=8080 \
+BIND_ADDR=127.0.0.1 \
 PERSISTENCE_CONFIG='{"path":"./data"}' \
 PRODUCER_AUTH_PROVIDER=apikey \
 PRODUCER_AUTH_CONFIG='{"keys":{"producer-key":{"subject":"billing","tenant":"acme","scopes":["codeq:admin"]}}}' \

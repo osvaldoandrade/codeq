@@ -73,8 +73,8 @@ included, and opens no store and no port. It reads the files of the
 [certificates](#certificates) too; one that is missing on this machine, or that has
 expired, gives a `[WARN]` line as well. What it accepts can still fail to
 start because of the machine or the network: a port in use, also by another
-listener of the same server, a directory the server may not write, or a host
-name that does not resolve.
+listener of the same server, an address the machine does not have, a directory
+the server may not write, or a host name that does not resolve.
 
 The server refuses the same configurations when it starts:
 
@@ -173,6 +173,47 @@ startup while it is on.
 `env` does not turn it on. A setup that sends the `X-Role` header,
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token
 that carries the `ADMIN` role or the `codeq:admin` scope.
+
+## The HTTP listener
+
+The API, the health routes, `GET /metrics` and the [web console](#the-web-console)
+share one listener. `port` (`PORT`) is its port, 8080 unless you set it, and
+`bindAddr` (`BIND_ADDR`) its address:
+
+| `bindAddr` | Who reaches the listener |
+|---|---|
+| Not set, the default | Everyone who reaches the machine: the server listens on every interface. `0.0.0.0` and `::` say the same. |
+| `127.0.0.1`, or `"::1"` | Only programs on the same machine. |
+| Another address of the machine, such as `10.0.0.7` | Whoever reaches that address. |
+
+Set `bindAddr: 127.0.0.1` for a server that you try out on your own machine. Without
+it the port is open to the network the machine is in.
+
+The value is an IP address or a host name. An IPv6 address has no brackets, and in the
+file it is in quotes, because YAML reads some of them as something else. The server
+resolves a name when it starts and listens on one of its addresses, an IPv4 one if
+there is any. A value with a port in it, or one that is neither an address nor a name,
+stops the start, and `--validate` reports it. An address that the machine does not
+have stops the start as well, when the server opens the listener.
+
+Whatever calls the listener from another machine has to reach its address:
+
+- **Probes and metrics.** `/livez`, `/readyz` and `/metrics` have no listener of their
+  own. A load balancer or a Prometheus on another machine does not reach a server on
+  loopback.
+- **The other nodes of a cluster.** They pass writes on to the leader and ask each
+  node who it is, at
+  [the URL they have for it](../../docs/cluster-operations.md#the-addresses-of-the-nodes),
+  from `raft.peerHTTPAddrs` or from `codeq cluster add`. That URL has to lead to the
+  listener. No node works out an address from `bindAddr`, and none tells it to another.
+- **Containers.** Docker sends what arrives at a published port to the address of the
+  container, and Kubernetes its probes and its Services to the address of the pod.
+  Leave `bindAddr` out there: the Compose files of the repository do, and the Helm chart
+  refuses it. To keep a published port to your machine, say so
+  [where it is published](../docker-compose/README.md#who-reaches-the-ports).
+
+The gRPC streams and Raft have listeners of their own, each with its address and its
+port in one setting: `workerStreamAddr`, `producerStreamAddr` and `raft.bindAddr`.
 
 ## Streams
 

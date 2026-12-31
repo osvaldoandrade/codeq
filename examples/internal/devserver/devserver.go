@@ -26,12 +26,14 @@ const (
 	worker   = `{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`
 )
 
-// Start runs a server until the end of the test and returns the URL of its HTTP API.
+// Start runs a server until the end of the test and returns the URL of its HTTP API. The
+// server listens on loopback only: nobody but the test has to reach it.
 func Start(t *testing.T) (url string) {
 	t.Helper()
 	for name, value := range map[string]string{
 		"CODEQ_CONFIG_PATH":      "",
 		"CODEQ_ENV":              "dev",
+		"BIND_ADDR":              "127.0.0.1",
 		"LOG_LEVEL":              "error",
 		"PERSISTENCE_CONFIG":     fmt.Sprintf(`{"path":%q}`, t.TempDir()),
 		"PRODUCER_AUTH_PROVIDER": "static",

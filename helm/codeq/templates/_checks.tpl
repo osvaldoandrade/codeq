@@ -46,6 +46,12 @@ which ones there are, and only Kubernetes knows what extraEnvFrom brings. */ -}}
 {{- if ($persistence | default dict).path -}}
 {{- fail "the chart sets config.persistenceConfig.path. Set persistence.pebble.path, where the volume is mounted" -}}
 {{- end -}}
+{{- /* The kubelet sends its probes to the address of the pod, and the Services and the
+other nodes come in there too. No address that a value can name is the one of every pod,
+and on loopback no pod would ever be ready. */ -}}
+{{- if .Values.config.bindAddr -}}
+{{- fail (printf "config.bindAddr is %v, and in a pod the HTTP listener has to be on every interface, as it is without the setting: the kubelet sends its probes to the address of the pod, and the Services and the other nodes come in there. Delete it. To decide who reaches the port, see networkPolicy.enabled" .Values.config.bindAddr) -}}
+{{- end -}}
 {{- range $setting := list "enabled" "selfId" "muxEnabled" "bindAddr" "bootstrap" "peers" "peerHTTPAddrs" "join" -}}
 {{- if hasKey ($.Values.config.raft | default dict) $setting -}}
 {{- fail (printf "config.raft.%s is up to the chart, which knows the nodes from replicaCount. Delete it" $setting) -}}

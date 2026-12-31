@@ -148,10 +148,12 @@ func composeFile(t *testing.T, stack, name string) string {
 }
 
 // expectStreams fails the test unless the server of a stack listens for HTTP and for both
-// streams, and Docker publishes just these ports, at the wanted ones of the machine.
+// streams, and Docker publishes just these ports, at the wanted ones of the machine. It
+// sends what arrives there to the address of the container, so the server listens on every
+// interface: on loopback it would hear none of it.
 func expectStreams(t *testing.T, got map[string]any, stack, service string, published map[string]string) {
 	t.Helper()
-	expect(t, got, map[string]any{"port": 8080, "workerStreamAddr": ":9091", "producerStreamAddr": ":9092"})
+	expect(t, got, map[string]any{"port": 8080, "bindAddr": "", "workerStreamAddr": ":9091", "producerStreamAddr": ":9092"})
 	if ports := shipped.Published(t, composeFile(t, stack, "compose.yaml"), service, nil); !maps.Equal(ports, published) {
 		t.Errorf("%s publishes the ports %v of %s, want %v", stack, ports, service, published)
 	}

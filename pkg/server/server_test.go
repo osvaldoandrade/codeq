@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,8 +186,10 @@ func testConfig(t *testing.T) *config.Config {
 type running struct {
 	// url is the base URL of the HTTP API.
 	url string
-	// port is the port the HTTP API is bound to.
-	port int
+	// port is the port the HTTP API is bound to, and bound the address: the
+	// unspecified one for a listener on every interface.
+	port  int
+	bound net.IP
 
 	cancel context.CancelFunc
 	done   chan error
@@ -206,7 +209,7 @@ func tryStart(t *testing.T, opts ...Option) (*running, error) {
 	select {
 	case addr := <-bound:
 		port := addr.(*net.TCPAddr).Port
-		r := &running{url: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, cancel: cancel, done: done}
+		r := &running{url: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, bound: addr.(*net.TCPAddr).IP, cancel: cancel, done: done}
 		t.Cleanup(func() { _ = r.stop(t) })
 		return r, nil
 	case err := <-done:
@@ -600,6 +603,7 @@ func serverEnvironment(t *testing.T, dataDir string) {
 		"LOG_LEVEL":                "",
 		"LOG_FORMAT":               "",
 		"PORT":                     "",
+		"BIND_ADDR":                "",
 		"PERSISTENCE_PROVIDER":     "",
 		"PERSISTENCE_CONFIG":       string(persistence),
 		"PRODUCER_AUTH_PROVIDER":   "static",
@@ -635,15 +639,15 @@ func TestRunLoadsTheConfigurationFromTheFileAndTheEnvironment(t *testing.T) {
 	var r *running
 	for attempt := 1; r == nil; attempt++ {
 		port := freePort(t)
-		if err := os.WriteFile(file, fmt.Appendf(nil, "port: %d\nlogLevel: error\n", port), 0o600); err != nil {
+		if err := os.WriteFile(file, fmt.Appendf(nil, "port: %d\nbindAddr: 127.0.0.1\nlogLevel: error\n", port), 0o600); err != nil {
 			t.Fatalf("write config: %v", err)
 		}
 		started, err := tryStart(t)
 		switch {
-		case err == nil && started.port == port:
+		case err == nil && started.port == port && started.bound.Equal(loopback):
 			r = started
 		case err == nil:
-			t.Fatalf("Run listens on port %d, the file says %d", started.port, port)
+			t.Fatalf("Run listens on %s, port %d; the file says %s and %d", started.bound, started.port, loopback, port)
 		case !errors.Is(err, syscall.EADDRINUSE) || attempt == 5:
 			t.Fatalf("Run (attempt %d): %v", attempt, err)
 		}
@@ -741,6 +745,105 @@ func TestRunReportsAPortInUseAndClosesTheStores(t *testing.T) {
 
 	// The stores were open when the listener failed; they are closed now.
 	cfg.Port = 0
+	r := start(t, WithConfig(cfg))
+	r.createTask(t, producerToken)
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// loopback is the address that keeps a server to its own machine.
+var loopback = net.IPv4(127, 0, 0, 1)
+
+// taking returns the addresses of this machine, loopback apart, at which a
+// connection to port is taken. An address that does not answer in a second is
+// not among them.
+func taking(t *testing.T, port int) []string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taken []string
+	for _, addr := range addrs {
+		network, ok := addr.(*net.IPNet)
+		if !ok || network.IP.IsLoopback() {
+			continue
+		}
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(network.IP.String(), strconv.Itoa(port)), time.Second)
+		if err != nil {
+			continue
+		}
+		_ = conn.Close()
+		taken = append(taken, network.IP.String())
+	}
+	return taken
+}
+
+// A server that is given no address listens on every interface of its machine,
+// as every server did before there was the setting. With one it listens there
+// and nowhere else: 127.0.0.1 keeps it to its own machine.
+func TestRunListensAtItsAddressAndNowhereElse(t *testing.T) {
+	everywhere := start(t, WithConfig(testConfig(t)))
+	if !everywhere.bound.IsUnspecified() {
+		t.Fatalf("without bindAddr the server listens at %s, want every interface", everywhere.bound)
+	}
+	if status, _ := everywhere.call(t, http.MethodGet, "/livez", "", ""); status != http.StatusOK {
+		t.Fatalf("GET /livez of a server on every interface: status %d, want 200", status)
+	}
+	// What other machines can reach, as far as this one has such addresses.
+	others := taking(t, everywhere.port)
+	if len(others) == 0 {
+		t.Log("this machine takes connections at no address but loopback, so nothing shows who else a server is closed to")
+	}
+
+	cfg := testConfig(t)
+	cfg.BindAddr = "127.0.0.1"
+	local := start(t, WithConfig(cfg))
+	if !local.bound.Equal(loopback) {
+		t.Fatalf("with bindAddr 127.0.0.1 the server listens at %s", local.bound)
+	}
+	if status, _ := local.call(t, http.MethodGet, "/livez", "", ""); status != http.StatusOK {
+		t.Fatalf("GET /livez of a server on loopback: status %d, want 200", status)
+	}
+	for _, addr := range others {
+		if target := net.JoinHostPort(addr, strconv.Itoa(local.port)); !refusesConnections(target) {
+			t.Errorf("a server with bindAddr 127.0.0.1 takes connections at %s", target)
+		}
+	}
+	for _, r := range []*running{everywhere, local} {
+		if err := r.stop(t); err != nil {
+			t.Fatalf("Run returned %v, want nil", err)
+		}
+	}
+}
+
+// The listener takes the address as it is written, IPv6 included, and the port
+// from its own setting.
+func TestTheHTTPListenerJoinsItsAddressAndItsPort(t *testing.T) {
+	for addr, want := range map[string]string{
+		"": ":8080", "  ": ":8080", "127.0.0.1": "127.0.0.1:8080", " 127.0.0.1 ": "127.0.0.1:8080", "0.0.0.0": "0.0.0.0:8080",
+		"::": "[::]:8080", "::1": "[::1]:8080", "fe80::1%eth0": "[fe80::1%eth0]:8080", "localhost": "localhost:8080",
+	} {
+		if got := listenAddr(&config.Config{BindAddr: addr, Port: 8080}); got != want {
+			t.Errorf("bindAddr %q: the server listens at %q, want %q", addr, got, want)
+		}
+	}
+	if got := listenAddr(&config.Config{BindAddr: "::1"}); got != "[::1]:0" {
+		t.Errorf("port 0: the server listens at %q", got)
+	}
+}
+
+// Only the machine knows which addresses it has. One that it does not have stops
+// the start like a port in use does, and leaves nothing open.
+func TestRunReportsAnAddressTheMachineDoesNotHave(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.BindAddr = "192.0.2.1" // of a network for documents (RFC 5737), which no machine is in
+	if err := returned(t, WithConfig(cfg)); !errors.Is(err, syscall.EADDRNOTAVAIL) || !strings.Contains(err.Error(), cfg.BindAddr) {
+		t.Fatalf("Run returned %v, want the error of an address that cannot be assigned, with the address in it", err)
+	}
+
+	cfg.BindAddr = ""
 	r := start(t, WithConfig(cfg))
 	r.createTask(t, producerToken)
 	if err := r.stop(t); err != nil {

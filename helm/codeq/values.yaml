@@ -93,6 +93,8 @@ extraVolumeMounts: []
 # pods restart when this changes. A variable in extraEnv overrides the setting it
 # stands for. Secrets have a place of their own, under secrets.
 config:
+  # The port of HTTP in the pod. The server listens there on every interface, where the
+  # probes, the Services and the other nodes reach it: the chart refuses bindAddr.
   port: 8080
   # The addresses the gRPC streams listen on. "" keeps a stream closed. Without an address
   # here producers have ":9092", and workers ":9091" once workerJwksUrl or

@@ -370,7 +370,10 @@ of it, and every shard when the publisher has named the message.
 - **The HTTP address** of another node is the one in `raft.peerHTTPAddrs`, or else
   the one it was added with. So a node that is named in `raft.peerHTTPAddrs` can
   only be added with that address; to replace it by one at another address, change
-  the setting on every node that has it.
+  the setting on every node that has it. No node works the address out from where it
+  listens: with [`bindAddr`](../deploy/config/README.md#the-http-listener) a node
+  chooses the address of its HTTP listener, and the URL that the others have for it
+  has to lead there.
 
 When you change HTTP addresses in the settings, run `codeq cluster add` for any
 member once more, with the addresses it has now. That brings what the cluster has

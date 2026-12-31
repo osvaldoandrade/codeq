@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -24,15 +25,22 @@ import (
 // with a lower-case first letter, and its value a mapping or a string that
 // holds JSON.
 type Config struct {
-	TopicControllerAuthorityURL string          `yaml:"topicControllerAuthorityUrl"`
-	Port                        int             `yaml:"port"`
-	PersistenceProvider         string          `yaml:"persistenceProvider"`
-	PersistenceConfig           json.RawMessage `yaml:"-"`
-	TracingEnabled              bool            `yaml:"tracingEnabled"`
-	TracingServiceName          string          `yaml:"tracingServiceName"`
-	TracingOtlpEndpoint         string          `yaml:"tracingOtlpEndpoint"`
-	TracingOtlpInsecure         bool            `yaml:"tracingOtlpInsecure"`
-	TracingSampleRatio          float64         `yaml:"tracingSampleRatio"`
+	TopicControllerAuthorityURL string `yaml:"topicControllerAuthorityUrl"`
+	Port                        int    `yaml:"port"`
+	// BindAddr is the address the HTTP listener has, with Port: an IP address, or
+	// a host name, which the system resolves when the server starts. Empty, the
+	// default, is every interface of the machine, and 127.0.0.1 keeps the server
+	// to its own machine. The health routes and GET /metrics have no other
+	// listener, and in a cluster the other nodes call this one at the URL they
+	// have for the node in Raft.PeerHTTPAddrs. Env BIND_ADDR.
+	BindAddr            string          `yaml:"bindAddr"`
+	PersistenceProvider string          `yaml:"persistenceProvider"`
+	PersistenceConfig   json.RawMessage `yaml:"-"`
+	TracingEnabled      bool            `yaml:"tracingEnabled"`
+	TracingServiceName  string          `yaml:"tracingServiceName"`
+	TracingOtlpEndpoint string          `yaml:"tracingOtlpEndpoint"`
+	TracingOtlpInsecure bool            `yaml:"tracingOtlpInsecure"`
+	TracingSampleRatio  float64         `yaml:"tracingSampleRatio"`
 	// IdentityServiceURL is who signs the tokens of producers. It is the default of
 	// IdentityIssuer and, with /v1/.well-known/jwks.json behind it, of
 	// IdentityJwksURL. A server starts only when it or IdentityJwksURL is set, or
@@ -346,6 +354,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 // overrides. The variable is CODEQ_ENV because ENV belongs to the shell.
 func applyServerEnv(env *environment, c *Config) {
 	env.integer(&c.Port, "PORT")
+	env.text(&c.BindAddr, "BIND_ADDR")
 	env.text(&c.Env, "CODEQ_ENV")
 	env.text(&c.LogLevel, "LOG_LEVEL")
 	env.text(&c.LogFormat, "LOG_FORMAT")
@@ -561,8 +570,13 @@ func validateListeners(c *Config) []error {
 	if c.Port < 0 || c.Port > maxPort {
 		errs = append(errs, &ValueError{Key: "port", Problem: fmt.Sprintf("%d is not a port number", c.Port)})
 	}
-	// The server trims the addresses of the streams and takes the one of Raft
-	// as it is.
+	// The server trims the address of HTTP and the ones of the streams, and
+	// takes the one of Raft as it is.
+	if addr := strings.TrimSpace(c.BindAddr); addr != "" {
+		if problem := bindProblem(addr); problem != "" {
+			errs = append(errs, &ValueError{Key: "bindAddr", Problem: fmt.Sprintf("%q %s", addr, problem)})
+		}
+	}
 	addrs := []struct{ key, addr string }{
 		{"workerStreamAddr", strings.TrimSpace(c.WorkerStreamAddr)},
 		{"producerStreamAddr", strings.TrimSpace(c.ProducerStreamAddr)},
@@ -627,6 +641,56 @@ func listenerProblem(addr string) string {
 	}
 	return ""
 }
+
+// bindProblem says why addr is no address for the HTTP listener, whose port is
+// another setting. Whether the machine has the address, and what a host name
+// stands for, is only known when the listener is opened.
+func bindProblem(addr string) string {
+	if _, err := netip.ParseAddr(addr); err == nil {
+		return ""
+	}
+	if inner, found := strings.CutPrefix(addr, "["); found {
+		if _, err := netip.ParseAddr(strings.TrimSuffix(inner, "]")); err == nil {
+			return "is in brackets, which an IPv6 address has only in front of a port"
+		}
+	}
+	if _, port, err := net.SplitHostPort(addr); err == nil {
+		if _, err := net.LookupPort("tcp", port); err == nil {
+			return "has a port in it, and the port of the listener is the setting port"
+		}
+	}
+	if !isHostName(addr) {
+		return "is not an IP address or a host name"
+	}
+	return ""
+}
+
+// isHostName reports whether name has the form of a host name: labels of
+// letters, digits, hyphens and underscores with dots in between. The last label
+// is not a number, so an IPv4 address with a mistake in it is no name.
+func isHostName(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > maxHostName {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > maxHostLabel || strings.ContainsFunc(label, notInHostName) {
+			return false
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+func notInHostName(r rune) bool {
+	return r != '-' && r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+}
+
+// The lengths that DNS gives a host name and each of its labels.
+const (
+	maxHostName  = 253
+	maxHostLabel = 63
+)
 
 const maxPort = 65535
 
