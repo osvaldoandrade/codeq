@@ -241,6 +241,64 @@ func TestListenersHaveToBeAddresses(t *testing.T) {
 	}
 }
 
+// The HTTP listener has its address in bindAddr, next to its port. Nobody has to
+// set it: without it the server listens on every interface.
+func TestTheHTTPListenerTakesItsAddressFromTheFileAndTheEnvironment(t *testing.T) {
+	t.Setenv("BIND_ADDR", "")
+	if cfg, err := LoadConfigOptional(""); err != nil || cfg.BindAddr != "" {
+		t.Fatalf("nothing set: bindAddr = %q, %v; want none", cfg.BindAddr, err)
+	}
+	path := writeConfig(t, "port: 8181\nbindAddr: 127.0.0.1\n")
+	for name, load := range loaders {
+		if cfg, err := load(path); err != nil || cfg.BindAddr != "127.0.0.1" || cfg.Port != 8181 {
+			t.Errorf("%s: bindAddr = %q, port %d, %v; want what the file says", name, cfg.BindAddr, cfg.Port, err)
+		}
+	}
+	t.Setenv("BIND_ADDR", "::1")
+	cfg, err := Check(path)
+	if err != nil || cfg.BindAddr != "::1" {
+		t.Errorf("bindAddr = %q, %v; want the variable over the file", cfg.BindAddr, err)
+	}
+	// Check refuses what the file and the variable say alike.
+	for _, source := range []struct{ file, variable string }{{"bindAddr: 127.0.0.1:8181\n", ""}, {"bindAddr: 127.0.0.1\n", "127.0.0.1:8181"}} {
+		t.Setenv("BIND_ADDR", source.variable)
+		cfg, err := Check(writeConfig(t, source.file))
+		if invalid := errorsOf[*ValueError](err); len(invalid) != 1 || invalid[0].Key != "bindAddr" || cfg == nil {
+			t.Errorf("file %q, variable %q: %v; want bindAddr refused", source.file, source.variable, err)
+		}
+	}
+}
+
+// The address is one a listener can have, without the port: an IP address, or a
+// host name. Whether the machine has it is only known when the server starts.
+func TestTheAddressOfTheHTTPListenerHasToBeOne(t *testing.T) {
+	const (
+		withPort   = "has a port in it, and the port of the listener is the setting port"
+		inBrackets = "is in brackets, which an IPv6 address has only in front of a port"
+		noAddress  = "is not an IP address or a host name"
+	)
+	for addr, problem := range map[string]string{
+		"": "", "  ": "", "127.0.0.1": "", " 127.0.0.1 ": "", "0.0.0.0": "", "10.0.0.7": "",
+		"::": "", "::1": "", "2001:db8::1": "", "fe80::1%eth0": "", "::ffff:10.0.0.7": "",
+		"localhost": "", "node-1": "", "node_1.example.com": "", "codeq-0.codeq-headless.queues.svc.": "", "7up.example": "",
+
+		"127.0.0.1:8080": withPort, ":8080": withPort, "127.0.0.1:": withPort, "localhost:8080": withPort, "[::1]:8080": withPort, "node-1:http": withPort,
+		"[::1]": inBrackets, "[2001:db8::1]": inBrackets, "[fe80::1%eth0]": inBrackets,
+		"http://127.0.0.1": noAddress, "http://127.0.0.1:8080": noAddress, "127.0.0.1/8": noAddress, "256.0.0.1": noAddress, "127.1": noAddress,
+		"8080": noAddress, "node 1": noAddress, "node-1,node-2": noAddress, "*": noAddress, ".": noAddress, "node..example": noAddress,
+		"[node-1]": noAddress, "::1::": noAddress, strings.Repeat("a", 64): noAddress, strings.Repeat("a.", 128): noAddress,
+	} {
+		cfg := Config{Env: "dev", WorkerAudience: "w", Port: 8080, BindAddr: addr}
+		invalid := errorsOf[*ValueError](cfg.Validate())
+		switch {
+		case problem == "" && len(invalid) != 0:
+			t.Errorf("bindAddr %q is refused: %v", addr, invalid)
+		case problem != "" && (len(invalid) != 1 || invalid[0].Error() != fmt.Sprintf("bindAddr %q %s", strings.TrimSpace(addr), problem)):
+			t.Errorf("bindAddr %q: %v; want it refused because it %s", addr, invalid, problem)
+		}
+	}
+}
+
 // A client dials the advertised address as it is, so it has to be one that leads
 // somewhere, and there has to be a stream behind it.
 func TestAdvertisedAddressesHaveToLeadSomewhere(t *testing.T) {

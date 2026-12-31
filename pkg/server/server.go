@@ -38,6 +38,8 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // The time zones the server knows do not depend on the machine: an unknown one stops the start.
@@ -140,9 +142,9 @@ func WithWorkerValidator(v auth.Validator) Option {
 // that logger the default of log/slog, sets the Go soft memory limit from the
 // container limit, raises GOMAXPROCS for a node with at least as many shards as
 // processors that syncs every commit (docs/performance.md), listens on the
-// configured port and, when CODEQ_PPROF=1, serves net/http/pprof on
-// CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with mutex and block profiling
-// on.
+// configured port, at the configured bindAddr or else on every interface, and,
+// when CODEQ_PPROF=1, serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060
+// by default) with mutex and block profiling on.
 //
 // A listener that the configuration has a certificate for speaks TLS, and Run
 // reads its files again when they change (docs/security/transport.md).
@@ -177,7 +179,7 @@ func Run(ctx context.Context, opts ...Option) error {
 	bootstrap.SetupMappings(app)
 
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              listenAddr(cfg),
 		Handler:           app.Engine,
 		ReadHeaderTimeout: readHeaderTimeout,
 		TLSConfig:         app.HTTPTLS,
@@ -198,6 +200,12 @@ func Run(ctx context.Context, opts ...Option) error {
 		o.listening(lis)
 	}
 	return serve(ctx, srv, lis, app, signals)
+}
+
+// listenAddr is where the HTTP API listens: at bindAddr, which is every
+// interface of the machine when it is empty, on port.
+func listenAddr(cfg *config.Config) string {
+	return net.JoinHostPort(strings.TrimSpace(cfg.BindAddr), strconv.Itoa(cfg.Port))
 }
 
 // serve answers requests on lis, with TLS when srv has a certificate, until the
