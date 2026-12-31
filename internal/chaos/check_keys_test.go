@@ -120,6 +120,23 @@ func TestCheck_I12_KeyOverItsLimit(t *testing.T) {
 	}
 }
 
+// A restore takes the claims that the lost cluster answered out of the history, and
+// their workers go on. The result of such a delivery ends a later lease of the same
+// worker for the task, as every late result does, and the next task of the key may
+// start then.
+func TestCheck_I12_AResultOfADeliveryThatIsGoneEndsTheLease(t *testing.T) {
+	r := keyedRun()
+	r.op(KindResult, 15_200).Delivery = "d-gone" // w1 holds o-1 as d36, and o-2 is answered at 15,215
+	if rep := checkKeyedRun(r); !rep.OK() {
+		t.Fatalf("reported although the task had ended: %v", rep.Violations)
+	}
+	// A result of another worker ends nothing, whatever its delivery.
+	r = keyedRun()
+	late := r.op(KindResult, 15_200)
+	late.Delivery, late.Worker = "d-gone", "w9"
+	theViolation(t, checkKeyedRun(r), "key-over-its-limit")
+}
+
 // Only a lease that certainly stood counts. The worker of the first task may have
 // given it back with a request whose answer is lost, or its lease may have run
 // out.
