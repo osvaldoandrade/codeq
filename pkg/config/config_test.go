@@ -254,6 +254,13 @@ func TestTheHTTPListenerTakesItsAddressFromTheFileAndTheEnvironment(t *testing.T
 			t.Errorf("%s: bindAddr = %q, port %d, %v; want what the file says", name, cfg.BindAddr, cfg.Port, err)
 		}
 	}
+	// YAML reads an IPv6 address that ends in a colon as something else, so the
+	// documents put them all in quotes.
+	for written, want := range map[string]string{`"::1"`: "::1", `"::"`: "::", `"2001:db8::"`: "2001:db8::", "::1": "::1", "localhost": "localhost"} {
+		if cfg, err := Check(writeConfig(t, "bindAddr: "+written+"\n")); err != nil || cfg.BindAddr != want {
+			t.Errorf("bindAddr: %s in the file: %v; want %q accepted", written, err, want)
+		}
+	}
 	t.Setenv("BIND_ADDR", "::1")
 	cfg, err := Check(path)
 	if err != nil || cfg.BindAddr != "::1" {

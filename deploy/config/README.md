@@ -183,13 +183,14 @@ share one listener. `port` (`PORT`) is its port, 8080 unless you set it, and
 | `bindAddr` | Who reaches the listener |
 |---|---|
 | Not set, the default | Everyone who reaches the machine: the server listens on every interface. `0.0.0.0` and `::` say the same. |
-| `127.0.0.1`, or `::1` | Only programs on the same machine. |
+| `127.0.0.1`, or `"::1"` | Only programs on the same machine. |
 | Another address of the machine, such as `10.0.0.7` | Whoever reaches that address. |
 
 Set `bindAddr: 127.0.0.1` for a server that you try out on your own machine. Without
 it the port is open to the network the machine is in.
 
-The value is an IP address, an IPv6 one without brackets, or a host name. The server
+The value is an IP address or a host name. An IPv6 address has no brackets, and in the
+file it is in quotes, because YAML reads some of them as something else. The server
 resolves a name when it starts and listens on one of its addresses, an IPv4 one if
 there is any. A value with a port in it, or one that is neither an address nor a name,
 stops the start, and `--validate` reports it. An address that the machine does not

@@ -272,6 +272,10 @@ workers on port 9091 and those of producers on 9092. If another program has one 
 these ports, name a free one in `codeq-install/.env`. This is a development stack:
 the producer token and the worker token are both `dev-token`. `codeq` uses them from
 then on, so [its commands](docs/cli.md), such as `codeq queue list`, talk to this server.
+Docker publishes the ports on every interface of the machine, so whoever reaches the
+machine reaches this server;
+[who reaches the ports](deploy/docker-compose/README.md#who-reaches-the-ports) says how
+to keep them to it.
 
 Create a task over HTTP:
 
