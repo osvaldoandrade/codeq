@@ -43,14 +43,19 @@ else
   npm publish --access public --provenance --tag "$dist_tag"
 fi
 
-# The registry takes a moment until it lists a new version.
-for ((pause = 1; pause <= 60; pause *= 2)); do
+# The registry takes its time until it lists a new version, two minutes for v1.0.0,
+# and an installation before that is told that there is no such version.
+for ((waited = 0; waited < 600; waited += 10)); do
   published="$(is_published)"
   if [[ "$published" == true ]]; then
     break
   fi
-  sleep "$pause"
+  sleep 10
 done
+if [[ "$published" != true ]]; then
+  echo "publish-npm.sh: the registry does not list $package@$version ten minutes after it took it; run the job again, it installs what is published" >&2
+  exit 1
+fi
 
 prefix="$(mktemp -d)"
 trap 'rm -rf "$prefix"' EXIT

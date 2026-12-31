@@ -584,21 +584,26 @@ candidates.
 #### The npm package
 
 The job `publish-npm` runs only when the repository variable `PUBLISH_NPM` is
-`true`. It is not set today, so the job is skipped, for a candidate as for a final
-release. The run is green all the same, and npm keeps the versions it has.
+`true`, which it is since v1.0.0. Without the variable the job is skipped, the run
+is green all the same, and npm keeps the versions it has.
 
-The job has never published a real release. Turn it on before a candidate rather
-than before a final release: whatever is wrong then is under `next`, where only
-those find it who ask for it. To turn it on:
+The job publishes with the token in the secret `NPM_TOKEN`: a granular access
+token of the account that owns `@osvaldoandrade/codeq`, which may write to that
+package and publish without a second factor. npm lets such a token live for a
+limited time. When it is over, the job fails with `E404` at the `PUT`, although the
+package is there: write a new token into the secret and run the job again
+(`gh run rerun <run> --job <id of the job>`). A version that the registry has
+already is not published again, so a repeat only installs it and looks at what it
+says.
 
-1. On npmjs.com, add a trusted publisher in the settings of the package
-   `@osvaldoandrade/codeq`: GitHub Actions, the repository
-   `osvaldoandrade/codeq` and the workflow `release.yml`. npm drops one that is
-   not used within two days, so do this when a release is due.
-2. Set the variable: `gh variable set PUBLISH_NPM --body true`.
+A trusted publisher takes the place of the token. On npmjs.com, add one in the
+settings of the package: GitHub Actions, the repository `osvaldoandrade/codeq` and
+the workflow `release.yml`. npm drops one that is not used within two days, so do
+this when a release is due. npm then accepts the package from this workflow
+alone, and the secret can go.
 
-npm then accepts the package from this workflow alone, and no token has to be
-kept: the secret `NPM_TOKEN` can go.
+The registry lists a new version some minutes after it has taken it, and the job
+waits for that before it installs the package.
 
 #### Settings of the repository
 

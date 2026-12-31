@@ -555,6 +555,7 @@ func TestPackageThatDoesNotWorkFails(t *testing.T) {
 		"it cannot get its version":    func(box *sandbox) { box.env["FAILS"] = "version" },
 		"npm refuses it":               func(box *sandbox) { box.env["FAILS"] = "publish" },
 		"it cannot be installed":       func(box *sandbox) { box.env["FAILS"] = "install" },
+		"the registry never lists it":  func(box *sandbox) { box.env["UNLISTED"] = "1" },
 		"it installs another version":  func(box *sandbox) { box.write("installed", "1.2.30\n") },
 	} {
 		t.Run(name, func(t *testing.T) {
