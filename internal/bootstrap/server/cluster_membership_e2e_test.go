@@ -441,13 +441,15 @@ func TestARemovedNodeSendsItsClientsAway(t *testing.T) {
 
 	c.remove(c.nodes[0], removed.id)
 	kept := false
+	var before []string
 	wait.Until(t, wait.DefaultTimeout, "the removed node to refuse requests", func() bool {
 		var answer string
 		answer, kept = ask()
+		before = append(before, fmt.Sprintf("kept=%v %.160s", kept, answer))
 		return strings.Contains(answer, "it was removed")
 	})
 	if !kept {
-		t.Error("the first refusal came over a new connection, want the one that was open")
+		t.Errorf("the first refusal came over a new connection, want the one that was open; the answers: %q", before)
 	}
 	if answer, kept := ask(); kept {
 		t.Errorf("the client asks again over the same connection and gets %s", answer)
