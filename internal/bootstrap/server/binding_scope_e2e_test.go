@@ -654,7 +654,9 @@ func (s *bindingSuite) legacyUnchanged() {
 }
 
 func (s *bindingSuite) grpcStreams(publish, subscribe string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The streams answer at once. Their time only ends a test that hangs: a stream that
+	// ran out of it would be refused with another code than the one that is compared.
+	ctx, cancel := context.WithTimeout(context.Background(), wakeupTimeout)
 	defer cancel()
 	workerConn := s.workerStreams()
 	for name, token := range map[string]string{"subscribe": subscribe, "publish": publish} {

@@ -199,9 +199,13 @@ func TestIdleLongPollGetsATaskAtOnce(t *testing.T) {
 				}
 			}
 			// The median, so that one slow round on a busy machine does not
-			// fail the test. A poll every 250 ms has a median of 125 ms.
+			// fail the test. A claim that nothing wakes looks again after
+			// wakeupFallback, and a round takes that long then. Half of it is the
+			// bound of the other tests of a wake-up, and no runner is that slow in
+			// five of nine rounds. That a claim is woken, and not only found by its
+			// next look, is in the tests of the store, whose fallback never comes.
 			slices.Sort(took)
-			if median := took[rounds/2]; median > 75*time.Millisecond {
+			if median := took[rounds/2]; median > wakeupFallback/2 {
 				t.Fatalf("median from create to delivery %s, all: %v", median, took)
 			}
 		})
