@@ -71,7 +71,9 @@ flowchart LR
 Ports and protocols:
 
 - `:8080` — HTTP/JSON API (Gin), used by the `codeq` CLI, curl, and dashboards
-  ([reference](docs/api.md)).
+  ([reference](docs/api.md)). It listens on every interface of the machine unless
+  `bindAddr` (`BIND_ADDR`) [names an address](deploy/config/README.md#the-http-listener):
+  `127.0.0.1` keeps a server to its own machine.
 - `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).

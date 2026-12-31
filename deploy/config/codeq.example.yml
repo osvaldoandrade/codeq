@@ -6,6 +6,11 @@
 
 # Core settings
 port: 8080
+# The address of the HTTP listener. Without it the server listens on every
+# interface of the machine. 127.0.0.1 keeps it to the machine itself, and another
+# address of the machine to one interface. Leave it out in a container. See
+# README.md in this directory. Env: BIND_ADDR.
+# bindAddr: 127.0.0.1
 env: prod  # dev or prod
 timezone: America/Sao_Paulo
 logLevel: info
