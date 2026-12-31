@@ -42,7 +42,8 @@ type workload struct {
 	// longest time between two of them.
 	lastAck time.Time
 	longest time.Duration
-	// twice has the creates that failed again when they were repeated once.
+	// twice has the creates that failed again when they were repeated once, each
+	// with what the nodes said to it.
 	twice []string
 }
 
@@ -77,37 +78,54 @@ func (l *workload) end() {
 
 // post sends one request and returns the status, or zero when there was no answer.
 func (l *workload) post(ctx context.Context, url string, body any, out any) int {
+	status, _ := l.ask(ctx, url, body, out)
+	return status
+}
+
+// ask is post, and returns what a node said that did not do what it was asked: the code
+// of its error, or why there was no answer.
+func (l *workload) ask(ctx context.Context, url string, body any, out any) (status int, said string) {
 	raw, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
-		return 0
+		return 0, err.Error()
 	}
 	req.Header.Set("Authorization", "Bearer "+fwdToken)
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return 0
+		return 0, err.Error()
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0
+		return 0, err.Error()
 	}
 	if out != nil {
 		_ = json.Unmarshal(answer, out)
 	}
-	return resp.StatusCode
+	if resp.StatusCode >= http.StatusBadRequest {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(answer, &refusal)
+		said = refusal.Error
+	}
+	return resp.StatusCode, said
 }
 
 // insist sends a request to one node after the other until one of them gives an
-// answer that counts, and returns how many have not.
-func (l *workload) insist(ctx context.Context, first int, path string, body any, counts func(status int) bool) (failed int) {
-	for ; ctx.Err() == nil; failed++ {
-		if counts(l.post(ctx, l.urls[(first+failed)%len(l.urls)]+path, body, nil)) {
+// answer that counts, and returns what the others said, each with its node and the time.
+func (l *workload) insist(ctx context.Context, first int, path string, body any, counts func(status int) bool) (told []string) {
+	for ctx.Err() == nil {
+		node := (first + len(told)) % len(l.urls)
+		status, said := l.ask(ctx, l.urls[node]+path, body, nil)
+		if counts(status) {
 			break
 		}
+		told = append(told, fmt.Sprintf("node %d at %s: %d %s", node+1, time.Now().Format("15:04:05.000"), status, said))
 		pause(ctx)
 	}
-	return failed
+	return told
 }
 
 // pause is the rhythm of the load. It keeps a client from asking a node that is
@@ -122,7 +140,7 @@ func pause(ctx context.Context) {
 func (l *workload) produce(ctx context.Context, producer int) {
 	for i := 0; ctx.Err() == nil; i++ {
 		id := fmt.Sprintf("load-%d-%d", producer, i)
-		failed := l.insist(ctx, i, pathTasks, map[string]any{keyCommand: loadCommand, keyPayload: i, fwdTaskID: id}, func(status int) bool {
+		told := l.insist(ctx, i, pathTasks, map[string]any{keyCommand: loadCommand, keyPayload: i, fwdTaskID: id}, func(status int) bool {
 			if status != http.StatusAccepted {
 				return false
 			}
@@ -133,9 +151,9 @@ func (l *workload) produce(ctx context.Context, producer int) {
 			l.lastAck = time.Now()
 			return true
 		})
-		if failed > 1 {
+		if len(told) > 1 {
 			l.mu.Lock()
-			l.twice = append(l.twice, id)
+			l.twice = append(l.twice, id+" ("+strings.Join(told, "; ")+")")
 			l.mu.Unlock()
 		}
 		pause(ctx)
@@ -196,7 +214,7 @@ func (l *workload) measure() {
 }
 
 // failedTwice returns the creates that were not acknowledged when they were repeated
-// once, on another node.
+// once, on another node, and what each node said to them.
 func (l *workload) failedTwice() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
