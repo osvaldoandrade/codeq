@@ -131,9 +131,24 @@ func TestTheReasonOfARefusedConnection(t *testing.T) {
 	// that said. Whether net/http reads the refusal before it sends the request or finds
 	// out as it writes is a matter of timing, for each try of the command, and the text is
 	// the same in both.
+	//
+	// A third timing takes the reason away, and the test goes on to the next try then.
+	// The server ends the connection before it has read all that the client sent, so its
+	// machine resets the connection, and on Linux a reset discards what the client has
+	// not read yet. The command line knows only that it could not write. It does not say
+	// that the server has refused the request when it cannot show that for every
+	// connection of the call, so it says that nobody knows the outcome, with the reason
+	// of the last connection. On a machine with Linux that is one or two tries of a
+	// hundred.
 	want := srv.URL + ": " + said + "\n" +
 		"The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
-	err := run(t, "task", "create", "--event", "e", "--payload", "{}", "--base-url", srv.URL, "--producer-token", "tok", "--insecure")
+	var err error
+	for range 20 {
+		err = run(t, "task", "create", "--event", "e", "--payload", "{}", "--base-url", srv.URL, "--producer-token", "tok", "--insecure")
+		if err == nil || !strings.HasPrefix(err.Error(), "outcome_unknown: "+srv.URL+": ") {
+			break
+		}
+	}
 	if err == nil || err.Error() != want {
 		t.Errorf("codeq task create: %v\nwant\n%s", err, want)
 	}
