@@ -133,6 +133,11 @@ type checker struct {
 	// followups maps a delivery to the results, nacks, abandons and
 	// heartbeats sent for it.
 	followups map[string][]*Op
+	// sentFor maps a task to the same operations, whatever their delivery. It
+	// has those of a delivery whose claim the history does not have as well: a
+	// restore takes the claims that the lost cluster answered away, and their
+	// workers go on.
+	sentFor map[string][]*Op
 	// results maps a task to every result submitted for it.
 	results map[string][]*Op
 	// cancels maps a task to every cancel sent for it.
@@ -159,6 +164,7 @@ func newChecker(ops []Op, final FinalState, opt Options) *checker {
 		deliveries: map[string][]*Op{},
 		claim:      map[string]*Op{},
 		followups:  map[string][]*Op{},
+		sentFor:    map[string][]*Op{},
 		results:    map[string][]*Op{},
 		cancels:    map[string][]*Op{},
 		callbacks:  map[string][]*Op{},
@@ -188,8 +194,10 @@ func (c *checker) index(op *Op) {
 	case KindResult:
 		c.results[op.TaskID] = append(c.results[op.TaskID], op)
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
+		c.sentFor[op.TaskID] = append(c.sentFor[op.TaskID], op)
 	case KindNack, KindAbandon, KindHeartbeat:
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
+		c.sentFor[op.TaskID] = append(c.sentFor[op.TaskID], op)
 	case KindCancel:
 		c.indexCancel(op)
 	case KindCallback:

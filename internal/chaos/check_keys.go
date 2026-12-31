@@ -30,11 +30,11 @@ type hold struct {
 
 func (c *checker) holdOf(claim *Op) hold {
 	h := hold{claim: claim, from: claim.End, to: c.leaseFloor(claim)}
-	for _, delivery := range c.deliveries[claim.Task.ID] {
-		for _, op := range c.followups[delivery.Delivery] {
-			if mayEndLease(op, claim) && op.Start.Before(h.to) {
-				h.to = op.Start
-			}
+	// Whatever was sent for the task counts, also for a delivery that the history
+	// does not have: the server does not ask which delivery a worker means.
+	for _, op := range c.sentFor[claim.Task.ID] {
+		if mayEndLease(op, claim) && op.Start.Before(h.to) {
+			h.to = op.Start
 		}
 	}
 	return h
