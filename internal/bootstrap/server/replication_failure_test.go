@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	callbacksapp "github.com/osvaldoandrade/codeq/internal/application/callbacks"
 	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
@@ -87,6 +89,22 @@ type replicatedApp struct {
 	raft   *failingRaft
 	writes map[string]writeRequest
 	trail  *auditapp.Trail
+	// panics counts the requests whose handler panicked. The server recovers such a
+	// panic and answers 500, and the handler has not done what the test asks about.
+	panics atomic.Int32
+}
+
+// notePanics counts a request that ends in a panic, and leaves the panic to the
+// recovery of the server.
+func (a *replicatedApp) notePanics(c *gin.Context) {
+	returned := false
+	defer func() {
+		if !returned {
+			a.panics.Add(1)
+		}
+	}()
+	c.Next()
+	returned = true
 }
 
 type writeRequest struct {
@@ -216,6 +234,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	topics, outbox := pebblestore.NewTopicStore(db), pebblestore.NewOutbox(db)
 	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
 	scheduler := services.NewSchedulerService(tasks, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	out := &replicatedApp{store: db.Raw(), raft: broken}
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
@@ -241,6 +260,19 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"},
 		}},
 	}
+	// A backup reads the store, as it does on a server without Raft, and is on record
+	// before it is sent. It ends before the store closes. The cluster has its ID, without
+	// which there is no backup of it.
+	must(pebblestore.NewClusterStore(db, nil).Write(ctx, failingCluster))
+	app.downloads, app.endDownloads = context.WithCancel(ctx)
+	app.Backups = backupapp.NewService(app.downloads, backupapp.Options{
+		Shards: []backupapp.Shard{backupShard{store: db}}, Announce: app.Audit.Announce, Logger: discard,
+	})
+	t.Cleanup(func() {
+		app.EndDownloads()
+		app.Backups.Wait()
+	})
+	app.Engine.Use(out.notePanics)
 	SetupMappings(app)
 
 	// Every state a write needs exists before the replication breaks.
@@ -282,7 +314,7 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	_, _, err = app.TopicSubscriptions.Upsert(ctx, tenant, fanTopic, fanBilling, ordered, nil)
 	must(err)
 
-	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: broken, trail: app.Audit}
+	out.engine, out.trail = app.Engine, app.Audit
 	if forwarder == nil {
 		db.AttachReplicator(broken)
 	}

@@ -715,6 +715,12 @@ var answersUnconfirmed = map[string]string{
 // Each route gets a request that it refuses without a write, about something
 // that is not there and with a body that is no JSON: an answer below 500 that
 // a node gives only when it leads.
+//
+// A request has to come as far as its handler for that. One whose handler
+// panics for want of something that the application of this test lacks is
+// answered 500 by the recovery of the server, and has asked nobody whatever its
+// route does. That fails here, for every route. A backup has no body to refuse:
+// it is taken, and the answer is the archive.
 func TestEveryWritingRouteConfirmsItsAnswerOrNot(t *testing.T) {
 	group := &unconfirmed{}
 	app := newWritingApp(t, leaderforward.New(leaderforward.Config{SelfID: "node-1", Groups: []leaderforward.Leadership{group}}))
@@ -738,9 +744,14 @@ func TestEveryWritingRouteConfirmsItsAnswerOrNot(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		group.asked.Store(0)
+		panics := app.panics.Load()
 		app.engine.ServeHTTP(rec, req)
 		asked := group.asked.Load()
 		switch {
+		case app.panics.Load() != panics:
+			t.Errorf("%s: its handler panicked, and the server answered %d %s for it; build what the route needs in newWritingApp", key, rec.Code, rec.Body.String())
+		case key == takesBackup && (rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/x-tar"):
+			t.Errorf("%s: answered %d %s, want the archive: a backup that does not begin shows nothing about what it asks", key, rec.Code, rec.Body.String())
 		case exempt && asked != 0:
 			t.Errorf("%s: its answer waited for the leadership to be confirmed, and answersUnconfirmed says it does not (%s)", key, reason)
 		case !exempt && asked == 0:
