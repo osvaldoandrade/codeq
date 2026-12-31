@@ -80,15 +80,21 @@ func (a *api) RemoveNeededMember(id string, through []string) error {
 // them has settings of its own here, in which the others are behind its proxies. The
 // leader refuses an HTTP address that is not the one in its settings, so it gets that
 // one, and another leader gets another one.
+//
+// A request whose answer was lost may have been carried out all the same, and then
+// the node that was added can be the one that leads. Only a voter is elected, so the
+// add is done: nobody is left to ask, and the node would refuse the address that
+// another leader has for it.
 func (a *api) AddMember(id string, through []string) error {
+	voters := append(slices.Clone(through), id)
 	for deadline := time.Now().Add(changeTimeout); ; {
-		leader, err := a.cluster.WaitLeaderAmong(through, time.Until(deadline))
-		if err != nil {
+		leader, err := a.cluster.WaitLeaderAmong(voters, time.Until(deadline))
+		if err != nil || leader == id {
 			return err
 		}
 		member := membership.Member{ID: id, RaftAddr: a.cluster.nodes[id].raftAddr, HTTPAddr: "http://" + a.cluster.http[link{leader, id}].Addr()}
 		err = a.changeMembers(through, http.MethodPost, pathMembers+"?timeoutSeconds=5", member)
-		if refused := (*refusedChange)(nil); !errors.As(err, &refused) || slices.Equal(a.cluster.leaders(through), []string{leader}) {
+		if refused := (*refusedChange)(nil); !errors.As(err, &refused) || slices.Equal(a.cluster.leaders(voters), []string{leader}) {
 			return err
 		}
 	}
