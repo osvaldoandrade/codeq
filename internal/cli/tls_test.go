@@ -79,7 +79,10 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func TestTheReasonOfARefusedConnection(t *testing.T) {
 	ca := pki.NewCA(t, "codeq")
 	srv := tlsServer(t, ca, tls.RequireAndVerifyClientCert, sends([]byte(`{"id":"t-1"}`)))
+	const said = "remote error: tls: certificate required"
 	unwritten := &net.OpError{Op: "write", Err: syscall.EPIPE}
+	// What net/http returns when it has read the refusal before it sends the request.
+	readFirst := fmt.Errorf("readLoopPeekFailLocked: %w", &net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")})
 	for name, tc := range map[string]struct {
 		insecure, reused bool
 		err              error
@@ -87,6 +90,7 @@ func TestTheReasonOfARefusedConnection(t *testing.T) {
 	}{
 		"the write fails":                   {err: unwritten, refused: true},
 		"the connection is closed":          {err: fmt.Errorf("http: %w", net.ErrClosed), refused: true},
+		"the refusal is read first":         {err: readFirst, refused: true},
 		"the server has taken it before":    {err: unwritten, reused: true},
 		"there is no TLS":                   {err: unwritten, insecure: true},
 		"it is not about the connection":    {err: context.Canceled},
@@ -116,28 +120,25 @@ func TestTheReasonOfARefusedConnection(t *testing.T) {
 		if _, refused := errors.AsType[*turnedAway](err); refused != tc.refused {
 			t.Errorf("%s: %v, refused is %v", name, err, refused)
 		}
-		if !tc.refused && !errors.Is(err, tc.err) || tc.refused && !strings.Contains(err.Error(), "certificate required") {
+		// The reason is what the server said, and nothing that net/http says about how it
+		// came to know.
+		if !tc.refused && !errors.Is(err, tc.err) || tc.refused && err.Error() != said {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 
-	// So the outcome of a change is known: there is none. The text begins with the server and
-	// ends with what that said. In between net/http has a word of its own when it has read the
-	// refusal before it sends the request, and which of the two comes first is a matter of
-	// timing, for each try of the command. So the reason is compared as the error that it is.
-	const said = "remote error: tls: certificate required"
-	begin, end := srv.URL+": ", said+"\n"+
+	// So the outcome of a change is known: there is none. The text is the server and what
+	// that said. Whether net/http reads the refusal before it sends the request or finds
+	// out as it writes is a matter of timing, for each try of the command, and the text is
+	// the same in both.
+	want := srv.URL + ": " + said + "\n" +
 		"The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
 	err := run(t, "task", "create", "--event", "e", "--payload", "{}", "--base-url", srv.URL, "--producer-token", "tok", "--insecure")
-	if err == nil || !strings.HasPrefix(err.Error(), begin) || !strings.HasSuffix(err.Error(), end) {
-		t.Errorf("codeq task create: %v\nwant\n%s%s", err, begin, end)
+	if err == nil || err.Error() != want {
+		t.Errorf("codeq task create: %v\nwant\n%s", err, want)
 	}
-	away, refused := errors.AsType[*turnedAway](err)
-	if !refused {
+	if _, refused := errors.AsType[*turnedAway](err); !refused {
 		t.Fatalf("codeq task create: %v, want a connection that the server has refused", err)
-	}
-	if alert, ok := errors.AsType[*net.OpError](away.said); !ok || alert.Error() != said {
-		t.Errorf("the reason is %q, want what the server said, %q", away, said)
 	}
 }
 
