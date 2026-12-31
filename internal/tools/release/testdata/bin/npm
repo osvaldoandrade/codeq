@@ -11,8 +11,9 @@ printf 'npm %s\n' "$*" >>"$SANDBOX/log"
 case "$1" in
   view)
     "$REAL_CAT" "$SANDBOX/registry" || exit
-    # A version that is published shows up in the answer after the next one.
-    if [ -e "$SANDBOX/published" ]; then
+    # A version that is published shows up in the answer after the next one, or
+    # never with UNLISTED.
+    if [ -e "$SANDBOX/published" ] && [ -z "${UNLISTED:-}" ]; then
       IFS= read -r versions <"$SANDBOX/registry"
       IFS= read -r version <"$SANDBOX/published"
       echo "${versions%]}, \"$version\"]" >"$SANDBOX/registry"
