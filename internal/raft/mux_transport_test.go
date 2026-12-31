@@ -19,6 +19,12 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/scripted"
 )
 
+// loopbackPatience is how long a test gives the loopback interface for a connection, or
+// for bytes that are on their way. Both are there at once. A runner that stands still for
+// a moment needs more than the second that these tests had, and this much only ends a
+// test that hangs.
+const loopbackPatience = time.Minute
+
 // TestMux_TwoGroupsRouteIndependently is the core mux property:
 // two RegisterGroup calls on the same MuxAcceptor receive only the
 // connections destined for THEIR groupID. Cross-group leaks would
@@ -45,7 +51,7 @@ func TestMux_TwoGroupsRouteIndependently(t *testing.T) {
 	// Dial each group; on the other side, Accept should yield the
 	// matching connection. Sequence the dials so accept order is
 	// deterministic (per-group queues remain independent regardless).
-	c0Out, err := g0.Dial(target, time.Second)
+	c0Out, err := g0.Dial(target, loopbackPatience)
 	if err != nil {
 		t.Fatalf("dial g0: %v", err)
 	}
@@ -54,7 +60,7 @@ func TestMux_TwoGroupsRouteIndependently(t *testing.T) {
 		t.Fatalf("accept g0: %v", err)
 	}
 
-	c1Out, err := g1.Dial(target, time.Second)
+	c1Out, err := g1.Dial(target, loopbackPatience)
 	if err != nil {
 		t.Fatalf("dial g1: %v", err)
 	}
@@ -93,65 +99,73 @@ func TestMux_DuplicateRegistrationErrors(t *testing.T) {
 	}
 }
 
+// TestMux_UnknownGroupClosesConn: a connection for a group that the acceptor does not
+// have is closed, and nothing is sent on it before.
+//
+// The connection is in memory and the test in a bubble. A read with a deadline passed
+// here before, whether the acceptor had closed the connection or had only said nothing
+// for half a second. Now the read ends when the connection does, and a connection that
+// stays open ends the test as a deadlock.
 func TestMux_UnknownGroupClosesConn(t *testing.T) {
-	acc, err := NewMuxAcceptor("127.0.0.1:0", nil)
-	if err != nil {
-		t.Fatalf("acceptor: %v", err)
-	}
-	t.Cleanup(func() { _ = acc.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		port := scripted.Listen()
+		acc := newMuxAcceptor(port, nil, nil, nil)
+		go acc.acceptLoop()
+		defer acc.Close()
+		if _, err := acc.RegisterGroup(0); err != nil {
+			t.Fatalf("register: %v", err)
+		}
 
-	// Register groupID=0 so the acceptor is fully wired; dial with
-	// a different groupID (manually emit the prefix so we can mimic a
-	// malformed peer).
-	if _, err := acc.RegisterGroup(0); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-
-	d := net.Dialer{Timeout: time.Second}
-	conn, err := d.Dial("tcp", acc.Addr().String())
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer conn.Close()
-
-	// Emit groupID=99 — unknown.
-	if _, err := conn.Write([]byte{0x00, 0x00, 0x00, 0x63}); err != nil {
-		t.Fatalf("write groupID: %v", err)
-	}
-
-	// The server should close the connection. A subsequent Read
-	// should observe EOF (or RST → EOF/Connection reset).
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	buf := make([]byte, 4)
-	_, err = conn.Read(buf)
-	if err == nil {
-		t.Error("expected connection close on unknown groupID")
-	}
+		conn, err := port.DialContext(t.Context())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		// Group 99, as a peer with another number of shards would name it.
+		if _, err := conn.Write([]byte{0x00, 0x00, 0x00, 0x63}); err != nil {
+			t.Fatalf("write groupID: %v", err)
+		}
+		began := time.Now()
+		if n, err := conn.Read(make([]byte, 4)); n != 0 || !errors.Is(err, io.EOF) {
+			t.Errorf("read %d bytes and %v from a connection for a group that is not there, want its end", n, err)
+		}
+		if took := time.Since(began); took != 0 {
+			t.Errorf("the connection was closed after %s, want at once", took)
+		}
+	})
 }
 
+// TestMux_AcceptUnblocksOnClose: an Accept that waits for a connection ends when the
+// acceptor closes.
+//
+// In a bubble the test knows that the Accept waits before it closes the acceptor, where
+// it slept for 20 ms and hoped before. And no clock bounds the end of the Accept: one
+// that goes on waiting ends the test as a deadlock.
 func TestMux_AcceptUnblocksOnClose(t *testing.T) {
-	acc, err := NewMuxAcceptor("127.0.0.1:0", nil)
-	if err != nil {
-		t.Fatalf("acceptor: %v", err)
-	}
-	g, _ := acc.RegisterGroup(0)
-
-	done := make(chan struct{})
-	go func() {
-		_, err := g.Accept()
-		if err == nil {
-			t.Errorf("Accept after Close: want error, got nil")
+	synctest.Test(t, func(t *testing.T) {
+		acc := newMuxAcceptor(scripted.Listen(), nil, nil, nil)
+		go acc.acceptLoop()
+		g, err := acc.RegisterGroup(0)
+		if err != nil {
+			t.Fatalf("register: %v", err)
 		}
-		close(done)
-	}()
-	time.Sleep(20 * time.Millisecond)
-	_ = acc.Close()
 
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Accept did not unblock within 1s of Close")
-	}
+		done := make(chan error, 1)
+		go func() {
+			_, err := g.Accept()
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Accept returned %v with no connection, before the acceptor was closed", err)
+		default:
+		}
+		_ = acc.Close()
+		if err := <-done; err == nil {
+			t.Error("Accept after Close: want error, got nil")
+		}
+	})
 }
 
 // TestMux_ConcurrentTraffic verifies a barrage of concurrent dials on
@@ -200,7 +214,7 @@ func TestMux_ConcurrentTraffic(t *testing.T) {
 	dialLoop := func(layer hraft.StreamLayer, tag byte) {
 		defer wg.Done()
 		for range perGroup {
-			conn, err := layer.Dial(target, time.Second)
+			conn, err := layer.Dial(target, loopbackPatience)
 			if err != nil {
 				t.Errorf("dial: %v", err)
 				return
@@ -226,7 +240,7 @@ func writeAndExpect(w net.Conn, r net.Conn, payload []byte) error {
 		return err
 	}
 	got := make([]byte, len(payload))
-	_ = r.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	_ = r.SetReadDeadline(time.Now().Add(loopbackPatience))
 	if _, err := io.ReadFull(r, got); err != nil {
 		return err
 	}
