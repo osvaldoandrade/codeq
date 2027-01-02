@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"math"
 	"strings"
 	"time"
@@ -75,13 +76,7 @@ func queueKey(command, tenant, state, order, id string) string {
 	return "codeq/q/" + command + "/" + tenant + "/" + state + "/" + order + id
 }
 
-func eight(n uint64) string {
-	out := make([]byte, 8)
-	for i := range out {
-		out[7-i] = byte(n >> (8 * i))
-	}
-	return string(out)
-}
+func eight(n uint64) string { return string(binary.BigEndian.AppendUint64(nil, n)) }
 
 // readKeyCases begin with the seeds of FuzzRead.
 func readKeyCases(d drawn) []question {
@@ -119,7 +114,7 @@ func noteCases(d drawn) []question {
 	}
 	for range 40 {
 		questions = append(questions, ask("note.write", d.name("abcXYZ-7", 12), d.IntN(2000), d.Uint64()>>d.IntN(64), d.IntN(2) == 0))
-		notes = append(notes, "\x01"+string(some(1+d.IntN(8), func() byte { return byte(d.Uint32()) })))
+		notes = append(notes, "\x01"+string(some(1+d.IntN(8), func() byte { return byte(d.Uint32() & math.MaxUint8) })))
 	}
 	return concat(questions, each("note.read", notes...))
 }
@@ -177,7 +172,7 @@ func cursorCases() []question {
 		code(queueKey("render", "acme", "pending", "\x05/"+eight(1)+"/", "t1")), code(queueKey("render", "acme", "pending", "\x09/"+eight(1)+"/", "t1")), code(queueKey("render", "acme", "pending", "\x0a/"+eight(1)+"/", "t1")),
 		code(queueKey("render", "other", "pending", "\x05/"+eight(1)+"/", "t1")), code(queueKey("render", "acme", "dlq", "", "t1")), code(queueKey("render", "acme", "dlq", "", "")), code(queueKey("render", "acme", "delayed", eight(9)+"/", "t1")), code(queueKey("render", "acme", "inprog", "", "t1")),
 	}
-	for _, state := range []string{"ready", "delayed", "in_progress", "dlq", "completed", "", "READY"} {
+	for _, state := range []string{"ready", "delayed", "inProgress", "in_progress", "failed", "cancelled", "dlq", "completed", "", "READY"} {
 		for _, cursor := range cursors {
 			questions = append(questions, ask("cursor.tasks", "Render", someTenant, state, cursor))
 		}

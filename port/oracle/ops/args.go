@@ -25,7 +25,9 @@ func (a Args) Text(i int) string { return string(a[i]) }
 func (a Args) Int(i int) int { return int(a.Int64(i)) }
 
 // Int64 is Int for a number of 64 bits.
-func (a Args) Int64(i int) int64 { return number(a, i, func(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }) }
+func (a Args) Int64(i int) int64 {
+	return number(a, i, func(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) })
+}
 
 // Uint64 is Int for a number that is not negative.
 func (a Args) Uint64(i int) uint64 {

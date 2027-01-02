@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/osvaldoandrade/codeq/port/oracle/ops"
 )
 
 const (
@@ -31,6 +33,7 @@ const (
 )
 
 func main() {
+	ops.Quiet()
 	check := flag.Bool("check", false, "write nothing, and fail when a file differs from what the code gives")
 	dir := flag.String("dir", filepath.Join("port", "vectors"), "the directory of the files")
 	flag.Parse()
@@ -46,7 +49,8 @@ func main() {
 
 // checkToolchain refuses a Go that the server is not built with.
 func checkToolchain(path string) error {
-	want, err := os.ReadFile(path) // #nosec G304 -- a file of the repository.
+	// #nosec G304 -- a file of the repository.
+	want, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("the version of Go: %w", err)
 	}
@@ -88,7 +92,8 @@ func run(dir string, check bool) error {
 
 // compare reports the first line in which a file differs from content.
 func compare(path string, content []byte) error {
-	stored, err := os.ReadFile(path) // #nosec G304 -- a file of the repository.
+	// #nosec G304 -- a file of the repository.
+	stored, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}

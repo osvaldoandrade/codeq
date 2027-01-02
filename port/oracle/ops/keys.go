@@ -39,7 +39,9 @@ var recordKeyOps = []Op{
 	},
 	{
 		Name: "key.dedupe", In: "command tenant concurrency_key key", Out: "key", From: adapter + "KeyDedupeWithin, " + adapter + "KeyDedupe",
-		Do: func(in Args) Answer { return ok(pebble.KeyDedupeWithin(in.command(0), in.Text(1), in.Text(2), in.Text(3))) },
+		Do: func(in Args) Answer {
+			return ok(pebble.KeyDedupeWithin(in.command(0), in.Text(1), in.Text(2), in.Text(3)))
+		},
 	},
 	{
 		Name: "key.ttl", In: "expire id", Out: "key", From: adapter + "KeyTTLIndex",

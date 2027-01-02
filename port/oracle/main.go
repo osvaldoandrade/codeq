@@ -48,6 +48,7 @@ const (
 )
 
 func main() {
+	ops.Quiet()
 	list := flag.Bool("list", false, "print the operations and end")
 	flag.Parse()
 	if *list {
@@ -163,5 +164,6 @@ func frame(kind byte, fields ...[]byte) []byte {
 
 // appendNumber writes a length. None is near 4 GiB: the questions are bounded.
 func appendNumber(to []byte, n int) []byte {
-	return binary.BigEndian.AppendUint32(to, uint32(n)) // #nosec G115 -- see above.
+	// #nosec G115 -- see above.
+	return binary.BigEndian.AppendUint32(to, uint32(n))
 }

@@ -9,7 +9,8 @@ import (
 // drawn is a source of inputs that are the same each time.
 type drawn struct{ *rand.Rand }
 
-func seeded(seed uint64) drawn { return drawn{rand.New(rand.NewPCG(seed, 0))} } // #nosec G404 -- no secret is drawn.
+// #nosec G404 -- no secret is drawn.
+func seeded(seed uint64) drawn { return drawn{rand.New(rand.NewPCG(seed, 0))} }
 
 // pick returns one of the choices.
 func pick[T any](d drawn, choices ...T) T { return choices[d.IntN(len(choices))] }

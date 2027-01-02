@@ -16,13 +16,29 @@ import (
 
 // subjects are the files, in the order of their names.
 var subjects = []subject{
+	{"backoff", "The seconds before the next attempt of a task, with the number that is drawn given.", backoffCases},
+	{"callbacks", "The events of ended tasks, their IDs, bodies and deliveries, and when a delivery is tried again.", callbackCases},
 	{"canonical-json", "The JSON of payloads, results and progress reports, and how strings and numbers are written.", jsonCases},
+	{"cron", "The slots of rules in time zones, also when the clocks change, and the rules that are refused.", cronCases},
 	{"cursors", "The cursors of listings, and how a page goes on from one.", cursorCases},
+	{"dead-letters", "Where a dead task comes from and goes to, and the identity of a task with a deadline.", deadLetterCases},
+	{"errors", "The status, the headers and the body of an answer for every error code.", errorCases},
+	{"forwarding", "Which node a request is sent on to, and its address.", forwardCases},
 	{"hashes", "The shard of a key, the ID of a topic and of a schedule, and the signature of a callback.", hashCases},
 	{"idempotency-keys", "The stored forms of an idempotency key, and the keys of the slots of a schedule.", idempotencyCases},
+	{"messages", "The tasks that a message becomes, and when a stored one is a copy of it.", messageCases},
+	{"names", "Which names are valid, and how a message quotes a text.", nameCases},
 	{"queue-keys", "The keys of the queue index, their ranges, how they are read, and the note of an entry.", queueKeyCases},
+	{"rates", "What a token bucket answers in a series of calls.", rateCases},
 	{"record-keys", "The keys of every other record.", recordKeyCases},
+	{"requests", "How the handlers read a request, what they ask the service for, and the JSON they answer.", requestCases},
+	{"rules", "The rules about metadata, states, results and sizes, and the limits of an operator.", ruleCases},
+	{"schedules", "How a schedule is made, what it does when it is late, and how it is read from storage.", scheduleCases},
+	{"tasks", "What happens to the record of a task: attempts, cancels, results and replays.", taskCases},
 	{"times", "How times are read, written and rounded.", timeCases},
+	{"tokens", "What the claims of a token give: a tenant, a role, scopes, a grant or a binding.", tokenCases},
+	{"topics", "The policies of topics and subscriptions, and how they are read from storage.", topicCases},
+	{"webhooks", "Which URL and which address an operator lets a callback go to.", webhookCases},
 }
 
 // subject is what one file is about.
