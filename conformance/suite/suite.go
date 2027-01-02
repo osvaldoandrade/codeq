@@ -162,6 +162,14 @@ func StartAt(t *testing.T, dir string, shards int, prepare ...func(*node.Setting
 	return &Server{URL: n.URL(), Client: &http.Client{Transport: transport}, StreamAddr: settings.WorkerStreamAddr, Stop: n.Halt, Node: n}
 }
 
+// OneOperator returns the settings of OneToken, and lets that token move shards.
+func OneOperator(t *testing.T) *node.Settings {
+	t.Helper()
+	settings := OneToken(t)
+	settings.ProducerAuthConfig = json.RawMessage(`{"token":"dev-token","subject":"ops","scopes":["codeq:operator"],"raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`)
+	return settings
+}
+
 // OneToken returns settings with one token for everything. Workers can give a task back with
 // any delay.
 func OneToken(t *testing.T) *node.Settings {
