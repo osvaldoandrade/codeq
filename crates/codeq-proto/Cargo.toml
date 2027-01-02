@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [package.metadata.codeq]
-layer = "base"
+layer = "edge"
 
 [lints]
 workspace = true

@@ -9,22 +9,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Let Cargo read the repository of eben
-      shell: bash
-      env:
-        KEY: ${{ inputs.eben-key }}
-      run: |
-        if [ -z "$KEY" ]; then
-          echo "::error::The secret EBEN_DEPLOY_KEY is not set (ADR 0033)."
-          exit 1
-        fi
-        install -d -m 700 ~/.ssh
-        (umask 077 && printf '%s\n' "$KEY" > ~/.ssh/eben)
-        # The host key that https://api.github.com/meta publishes.
-        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/eben_hosts
-        git config --global core.sshCommand \
-          'ssh -i ~/.ssh/eben -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/eben_hosts'
-        git config --global url.'git@github.com:codecompany/eben'.insteadOf 'https://github.com/codecompany/eben'
     # Neither ~/.cargo/git nor target may be in a cache: a pull request of a stranger can read
     # the caches of this repository, and the source of eben is not public.
     - name: Cache what comes from crates.io
@@ -35,6 +19,26 @@ runs:
         restore-keys: crates-io-${{ runner.os }}-
     - name: Install the toolchain of rust-toolchain.toml
       shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+    # The key is gone when this step ends. What runs later is code of others: the build scripts,
+    # the macros and the tests of every dependency.
+    - name: Fetch the dependencies, with the key of eben
+      shell: bash
+      env:
+        KEY: ${{ inputs.eben-key }}
       run: |
-        rustup show active-toolchain || rustup toolchain install
+        if [ -z "$KEY" ]; then
+          echo "::error::The secret EBEN_DEPLOY_KEY is not set (ADR 0033)."
+          exit 1
+        fi
+        secret=$(mktemp -d)
+        trap 'rm -rf "$secret"' EXIT
+        (umask 077 && printf '%s\n' "$KEY" > "$secret/key")
+        unset KEY
+        # The host key that https://api.github.com/meta publishes.
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$secret/hosts"
+        export GIT_SSH_COMMAND="ssh -i $secret/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$secret/hosts"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0='url.git@github.com:codecompany/eben.insteadOf'
+        export GIT_CONFIG_VALUE_0='https://github.com/codecompany/eben'
         cargo fetch --locked
