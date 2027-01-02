@@ -2,6 +2,9 @@ module github.com/osvaldoandrade/codeq
 
 go 1.26.12
 
+// What Cargo builds.
+ignore ./target
+
 require (
 	github.com/briandowns/spinner v1.23.2
 	github.com/bytedance/sonic v1.16.0

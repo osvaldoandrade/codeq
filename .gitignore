@@ -39,3 +39,6 @@ build-steps.log
 
 # Local build output and pinned dev tools (make build, make tools)
 /bin/
+
+# Build output of Cargo
+/target/

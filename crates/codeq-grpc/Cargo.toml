@@ -1,0 +1,27 @@
+[package]
+name = "codeq-grpc"
+description = "The streams of producers and workers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "edge"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-app.workspace = true
+codeq-auth.workspace = true
+codeq-authz.workspace = true
+codeq-core.workspace = true
+codeq-domain.workspace = true
+codeq-encoding.workspace = true
+codeq-ports.workspace = true
+codeq-proto.workspace = true
+codeq-ratelimit.workspace = true
+codeq-telemetry.workspace = true

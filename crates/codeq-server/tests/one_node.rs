@@ -1,0 +1,193 @@
+//! A server as a process of its own: the life of a task over HTTP, and what is left after a kill.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const PRODUCER: &str = r#"{"token":"produce","subject":"p","raw":{"tenantId":"acme"}}"#;
+const WORKER: &str = r#"{"token":"work","subject":"w-1","raw":{"tenantId":"acme"}}"#;
+
+struct Server {
+    process: Child,
+    port: u16,
+}
+
+impl Server {
+    /// Starts a server on a directory, and returns once it listens.
+    fn start(dir: &Path) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let process = Command::new(env!("CARGO_BIN_EXE_codeq-server"))
+            .env("PORT", port.to_string())
+            .env(
+                "PERSISTENCE_CONFIG",
+                json!({"path": dir, "fsyncOnCommit": true}).to_string(),
+            )
+            .env("PRODUCER_AUTH_CONFIG", PRODUCER)
+            .env("WORKER_AUTH_CONFIG", WORKER)
+            .spawn()
+            .unwrap();
+        let mut server = Self { process, port };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert_eq!(
+                server.process.try_wait().unwrap(),
+                None,
+                "the server has ended"
+            );
+            assert!(Instant::now() < deadline, "the server does not listen");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server
+    }
+
+    fn client(&self) -> Client {
+        Client(BufReader::new(
+            TcpStream::connect(("127.0.0.1", self.port)).unwrap(),
+        ))
+    }
+
+    fn kill(mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // It has ended already if the test killed it.
+        self.process.kill().ok();
+        self.process.wait().ok();
+    }
+}
+
+/// One connection to the server.
+struct Client(BufReader<TcpStream>);
+
+impl Client {
+    /// Posts a body, and returns the status and the answer. Fails when the server is gone.
+    fn try_post(&mut self, token: &str, path: &str, body: &Value) -> std::io::Result<(u16, Value)> {
+        let body = body.to_string();
+        let request = format!(
+            "POST /v1/codeq/tasks{path} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        self.0.get_mut().write_all(request.as_bytes())?;
+        let (mut status, mut length) = (None, 0);
+        loop {
+            let mut line = String::new();
+            if self.0.read_line(&mut line)? == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let line = line.trim_end().to_ascii_lowercase();
+            if status.is_none() {
+                status = line.split(' ').nth(1).map(|code| code.parse().unwrap());
+            } else if let Some(value) = line.strip_prefix("content-length: ") {
+                length = value.parse().unwrap();
+            } else if line.is_empty() {
+                break;
+            }
+        }
+        let mut answer = vec![0; length];
+        self.0.read_exact(&mut answer)?;
+        Ok((
+            status.unwrap(),
+            serde_json::from_slice(&answer).unwrap_or(Value::Null),
+        ))
+    }
+
+    fn post(&mut self, token: &str, path: &str, body: &Value) -> (u16, Value) {
+        self.try_post(token, path, body).unwrap()
+    }
+}
+
+#[test]
+fn a_task_is_created_claimed_and_finished_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let mut client = server.client();
+    let new = json!({"command": "Render", "payload": {"b": 1, "a": "<"}, "priority": 3});
+
+    assert_eq!(client.post("work", "", &new).0, 401);
+    let (status, created) = client.post("produce", "", &new);
+    assert_eq!((status, &created["status"]), (202, &json!("PENDING")));
+    assert_eq!(created["payload"], r#"{"a":"\u003c","b":1}"#);
+
+    let claim = json!({"commands": ["render"], "leaseSeconds": 60});
+    let (status, claimed) = client.post("work", "/claim", &claim);
+    assert_eq!((status, &claimed["id"]), (200, &created["id"]));
+    assert_eq!(
+        (&claimed["workerId"], &claimed["attempts"]),
+        (&json!("w-1"), &json!(1))
+    );
+    assert_eq!(client.post("work", "/claim", &claim).0, 204);
+
+    let path = format!("/{}/result", created["id"].as_str().unwrap());
+    let result = json!({"status": "COMPLETED", "result": {"ok": true}});
+    let (status, record) = client.post("work", &path, &result);
+    assert_eq!((status, &record["result"]), (200, &json!({"ok": true})));
+    let (status, refusal) = client.post("work", &path, &result);
+    assert_eq!(
+        (status, &refusal["error"]),
+        (409, &json!("task_not_in_progress"))
+    );
+    assert_eq!(client.post("work", "/unknown/result", &result).0, 404);
+}
+
+#[test]
+fn an_acknowledged_task_survives_a_kill() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let producers: Vec<_> = (0..8)
+        .map(|_| {
+            let mut client = server.client();
+            thread::spawn(move || {
+                let new = json!({"command": "render", "payload": 1});
+                let mut acknowledged = Vec::new();
+                while let Ok((202, task)) = client.try_post("produce", "", &new) {
+                    acknowledged.push(task["id"].as_str().unwrap().to_owned());
+                }
+                acknowledged
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(500));
+    server.kill();
+    let acknowledged: Vec<_> = producers
+        .into_iter()
+        .flat_map(|p| p.join().unwrap())
+        .collect();
+    assert!(!acknowledged.is_empty());
+
+    let server = Server::start(dir.path());
+    let mut client = server.client();
+    let mut claimed = BTreeSet::new();
+    while let (200, task) = client.post("work", "/claim", &json!({"commands": ["render"]})) {
+        assert!(
+            claimed.insert(task["id"].as_str().unwrap().to_owned()),
+            "claimed twice: {task}"
+        );
+    }
+    let missing: Vec<_> = acknowledged
+        .iter()
+        .filter(|id| !claimed.contains(*id))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{} of {} are missing",
+        missing.len(),
+        acknowledged.len()
+    );
+}

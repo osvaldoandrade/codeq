@@ -1,0 +1,4 @@
+# The storage engine comes from a private repository. The git command uses the
+# credentials of whoever builds, and the deploy key of the CI.
+[net]
+git-fetch-with-cli = true

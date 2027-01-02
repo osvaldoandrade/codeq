@@ -1,0 +1,96 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# The build stamps the version of a release (codeq-server and codeq-cli).
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+repository = "https://github.com/osvaldoandrade/codeq"
+
+[workspace.dependencies]
+codeq-app = { path = "crates/codeq-app" }
+codeq-auth = { path = "crates/codeq-auth" }
+codeq-authz = { path = "crates/codeq-authz" }
+codeq-callbacks = { path = "crates/codeq-callbacks" }
+codeq-cli = { path = "crates/codeq-cli" }
+codeq-client = { path = "crates/codeq-client" }
+codeq-cluster = { path = "crates/codeq-cluster" }
+codeq-config = { path = "crates/codeq-config" }
+codeq-consensus = { path = "crates/codeq-consensus" }
+codeq-core = { path = "crates/codeq-core" }
+codeq-dispatch = { path = "crates/codeq-dispatch" }
+codeq-domain = { path = "crates/codeq-domain" }
+codeq-encoding = { path = "crates/codeq-encoding" }
+codeq-engine = { path = "crates/codeq-engine" }
+codeq-forward = { path = "crates/codeq-forward" }
+codeq-grpc = { path = "crates/codeq-grpc" }
+codeq-http = { path = "crates/codeq-http" }
+codeq-keys = { path = "crates/codeq-keys" }
+codeq-membership = { path = "crates/codeq-membership" }
+codeq-ports = { path = "crates/codeq-ports" }
+codeq-proto = { path = "crates/codeq-proto" }
+codeq-raft = { path = "crates/codeq-raft" }
+codeq-ratelimit = { path = "crates/codeq-ratelimit" }
+codeq-server = { path = "crates/codeq-server" }
+codeq-store = { path = "crates/codeq-store" }
+codeq-telemetry = { path = "crates/codeq-telemetry" }
+codeq-testkit = { path = "crates/codeq-testkit" }
+codeq-tls = { path = "crates/codeq-tls" }
+
+# The storage engine. Only codeq-engine may depend on it (deny.toml).
+eben = { git = "https://github.com/codecompany/eben", rev = "d74fbbc1850376bffd042dad33301418d890f731" }
+# Its files that fail on demand, for tests only.
+eben-vfs = { git = "https://github.com/codecompany/eben", rev = "d74fbbc1850376bffd042dad33301418d890f731" }
+
+async-trait = "0.1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "tokio"] }
+bytes = "1.12"
+jiff = { version = "1.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.158", features = ["raw_value"] }
+tempfile = "3.27"
+thiserror = "2.0.32"
+tokio = { version = "1.55", default-features = false }
+uuid = { version = "1.30", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+redundant_clone = "warn"
+let_underscore_must_use = "warn"
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+semicolon_if_nothing_returned = "warn"
+needless_pass_by_value = "warn"
+cognitive_complexity = "warn"
+await_holding_lock = "deny"
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+
+# Checksums and compression dominate the time of many tests.
+[profile.dev.package."*"]
+opt-level = 3

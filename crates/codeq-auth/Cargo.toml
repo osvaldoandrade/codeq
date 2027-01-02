@@ -1,0 +1,20 @@
+[package]
+name = "codeq-auth"
+description = "Verifies tokens: key sets, fixed tokens, and several of them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "edge"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-authz.workspace = true
+codeq-domain.workspace = true
+codeq-telemetry.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "codeq-keys"
+description = "The keys of the store, the notes of their entries, and the shard of a task"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-domain.workspace = true
+codeq-encoding.workspace = true

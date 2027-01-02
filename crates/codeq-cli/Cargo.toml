@@ -1,0 +1,20 @@
+[package]
+name = "codeq-cli"
+description = "The command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "binary"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-client.workspace = true
+codeq-domain.workspace = true
+codeq-encoding.workspace = true

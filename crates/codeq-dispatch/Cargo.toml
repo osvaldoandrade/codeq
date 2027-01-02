@@ -1,0 +1,19 @@
+[package]
+name = "codeq-dispatch"
+description = "The state of the queues in memory: leases, room under the limits and lines of keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "rules"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-core.workspace = true
+codeq-domain.workspace = true

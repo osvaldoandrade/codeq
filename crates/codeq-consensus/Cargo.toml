@@ -1,0 +1,24 @@
+[package]
+name = "codeq-consensus"
+description = "One Raft group for each shard, over the stores of a data directory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-cluster.workspace = true
+codeq-domain.workspace = true
+codeq-engine.workspace = true
+codeq-keys.workspace = true
+codeq-raft.workspace = true
+codeq-telemetry.workspace = true
+codeq-tls.workspace = true

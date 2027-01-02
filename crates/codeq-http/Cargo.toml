@@ -1,0 +1,34 @@
+[package]
+name = "codeq-http"
+description = "The HTTP API and the web console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "edge"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+codeq-app.workspace = true
+codeq-auth.workspace = true
+codeq-authz.workspace = true
+codeq-core.workspace = true
+codeq-domain.workspace = true
+codeq-encoding.workspace = true
+codeq-forward.workspace = true
+codeq-membership.workspace = true
+codeq-ports.workspace = true
+codeq-ratelimit.workspace = true
+codeq-telemetry.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }

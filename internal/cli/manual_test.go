@@ -337,7 +337,7 @@ func TestTheCommandsInTheDocuments(t *testing.T) {
 		name := entry.Name()
 		left := slices.Contains(aboutOtherReleases, name)
 		if entry.IsDir() {
-			if left || path != repository && strings.HasPrefix(name, ".") || slices.Contains([]string{"bin", "tmp", "node_modules"}, name) {
+			if left || path != repository && strings.HasPrefix(name, ".") || slices.Contains([]string{"bin", "tmp", "node_modules", "target"}, name) {
 				return fs.SkipDir
 			}
 			return nil

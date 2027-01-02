@@ -1,0 +1,20 @@
+[package]
+name = "codeq-domain"
+description = "The types that the API and the store share: tasks, results, error codes and names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "base"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true

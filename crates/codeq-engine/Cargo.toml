@@ -1,0 +1,26 @@
+[package]
+name = "codeq-engine"
+description = "The stores of a data directory. The only crate that knows the storage engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-telemetry.workspace = true
+eben.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+eben-vfs = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

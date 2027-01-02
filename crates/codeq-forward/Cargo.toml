@@ -1,0 +1,21 @@
+[package]
+name = "codeq-forward"
+description = "Sends a request to the node that leads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "edge"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-cluster.workspace = true
+codeq-domain.workspace = true
+codeq-ports.workspace = true
+codeq-telemetry.workspace = true

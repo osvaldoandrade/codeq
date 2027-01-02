@@ -1,0 +1,20 @@
+[package]
+name = "codeq-client"
+description = "The client that the command line uses. Not a public SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "edge"
+
+[lints]
+workspace = true
+
+[dependencies]
+codeq-domain.workspace = true
+codeq-encoding.workspace = true
+codeq-proto.workspace = true

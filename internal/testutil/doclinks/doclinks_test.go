@@ -64,6 +64,7 @@ func repository(files map[string]string) fs.FS {
 		".github/pull_request.md":    "",
 		".claude/other/README.md":    "[gone](gone.md)",
 		"node_modules/dep/README.md": "[gone](gone.md)",
+		"target/doc/index.html":      `<a href="gone.html">gone</a>`,
 		"bin/tools/README.md":        "[gone](gone.md)",
 		"image.png":                  "\x00https://github.com/osvaldoandrade/codeq/blob/main/gone.md",
 	} {

@@ -1,0 +1,21 @@
+[package]
+name = "codeq-encoding"
+description = "Text forms that are stored or sent: canonical JSON, times and variable-length integers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "base"
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

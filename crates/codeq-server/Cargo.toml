@@ -1,0 +1,43 @@
+[package]
+name = "codeq-server"
+description = "The server: starts and stops everything in order"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "binary"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+codeq-app.workspace = true
+codeq-auth.workspace = true
+codeq-callbacks.workspace = true
+codeq-cluster.workspace = true
+codeq-config.workspace = true
+codeq-consensus.workspace = true
+codeq-core.workspace = true
+codeq-domain.workspace = true
+codeq-engine.workspace = true
+codeq-forward.workspace = true
+codeq-grpc.workspace = true
+codeq-http.workspace = true
+codeq-membership.workspace = true
+codeq-ports.workspace = true
+codeq-ratelimit.workspace = true
+codeq-store.workspace = true
+codeq-telemetry.workspace = true
+codeq-tls.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -94,7 +94,7 @@ func isLocal(directory string) bool {
 	switch directory {
 	case ".", ".github":
 		return false
-	case "bin", "tmp":
+	case "bin", "target", "tmp":
 		return true
 	default:
 		name := path.Base(directory)

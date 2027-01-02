@@ -1,0 +1,15 @@
+[package]
+name = "codeq-proto"
+description = "The messages and services of the gRPC streams, generated from api/proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.codeq]
+layer = "base"
+
+[lints]
+workspace = true
