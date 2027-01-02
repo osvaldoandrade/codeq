@@ -36,7 +36,7 @@ func (s *newLeaderSuite) leader(t *testing.T) (*suite.Voter, []*suite.Voter) {
 	t.Helper()
 	var leader *suite.Voter
 	var others []*suite.Voter
-	wait.Until(t, wait.DefaultTimeout, "a leader", func() bool {
+	wait.Until(t, suite.Patience, "a leader", func() bool {
 		leader, others = nil, nil
 		for _, n := range s.nodes {
 			switch {

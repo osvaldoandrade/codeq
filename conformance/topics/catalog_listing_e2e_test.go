@@ -178,7 +178,7 @@ func TestCatalogListingsWhileTheCatalogsChange(t *testing.T) {
 			})
 		}
 		for node := range c.Nodes {
-			wait.Until(t, wait.DefaultTimeout, "the "+l.key+" on "+c.Nodes[node].ID, func() bool {
+			wait.Until(t, suite.Patience, "the "+l.key+" on "+c.Nodes[node].ID, func() bool {
 				all, _ := l.read(t, c.Call(node, http.MethodGet, l.path(), "dev-token", nil, nil).Raw)
 				return len(all) == len(kept)
 			})

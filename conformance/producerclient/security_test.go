@@ -17,8 +17,8 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/onenode"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
 
@@ -77,7 +77,7 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			limit := wait.DefaultTimeout
+			limit := suite.Patience
 			if !tc.connects {
 				limit = time.Second
 			}

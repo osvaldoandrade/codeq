@@ -85,14 +85,14 @@ func TestRaftTopicPolicyIsCurrentOnEveryNode(t *testing.T) {
 			_ = node.Shutdown()
 		}
 	})
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	onLeader := policyNode{t: t, url: leader.URL()}
 	onLeader.topic(http.StatusCreated, time.Hour)
 	onLeader.create(http.StatusAccepted, "first", 30*time.Minute)
 	for _, node := range nodes {
 		// A task with a deadline is read under the policy of its queue, so
 		// every node knows the policy from here on.
-		wait.Until(t, wait.DefaultTimeout, node.ID+" to read the task", func() bool {
+		wait.Until(t, suite.Patience, node.ID+" to read the task", func() bool {
 			status, _ := suite.DoJSON(t, context.Background(), http.MethodGet, node.URL()+"/v1/codeq/tasks/first", "dev-token", nil, nil)
 			return status == http.StatusOK
 		})
@@ -109,7 +109,7 @@ func TestRaftTopicPolicyIsCurrentOnEveryNode(t *testing.T) {
 	if err := leader.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	next, _ := suite.WaitForLeader(t, followers, wait.DefaultTimeout)
+	next, _ := suite.WaitForLeader(t, followers, suite.Patience)
 	onNext := policyNode{t: t, url: next.URL()}
 	onNext.create(http.StatusBadRequest, "over-ten-minutes", 30*time.Minute)
 	onNext.create(http.StatusAccepted, "within-ten-minutes", 5*time.Minute)

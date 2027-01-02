@@ -166,7 +166,7 @@ func retentionFollowsTheTopic(c suite.FinishedClient) {
 	}
 	gone := []string{"brief-done", "forgetful-failed"}
 	deleted := 0
-	wait.Until(c.T, wait.DefaultTimeout, "both tasks to have been kept long enough", func() bool {
+	wait.Until(c.T, suite.Patience, "both tasks to have been kept long enough", func() bool {
 		var answer struct{ Deleted int }
 		c.Call(http.StatusOK, http.MethodPost, "/admin/tasks/cleanup", `{}`, &answer)
 		deleted += answer.Deleted
@@ -347,7 +347,7 @@ func TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange(t *testing.T) {
 			continue
 		}
 		on := c.At(node)
-		wait.Until(t, wait.DefaultTimeout, node.ID+" to have every copy", func() bool { return len(origins(on)) >= len(want) })
+		wait.Until(t, suite.Patience, node.ID+" to have every copy", func() bool { return len(origins(on)) >= len(want) })
 		if got := origins(on); !slices.Equal(got, want) {
 			t.Errorf("%s has copies of %q, want one of each of %q", node.ID, got, want)
 		}

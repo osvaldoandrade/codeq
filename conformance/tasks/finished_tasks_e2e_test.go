@@ -126,7 +126,7 @@ func TestRaftFinishedTasksSurviveALeaderChange(t *testing.T) {
 
 	for _, node := range cluster.Nodes {
 		on := c.At(node)
-		wait.Until(t, wait.DefaultTimeout, node.ID+" to know both tasks", func() bool {
+		wait.Until(t, suite.Patience, node.ID+" to know both tasks", func() bool {
 			return len(on.List(command, "completed")) == 1 && len(on.List(command, "inProgress")) == 1
 		})
 		on.ExpectList(command, "completed", "done")

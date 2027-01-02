@@ -104,7 +104,7 @@ func (w *heldWorker) takes(producer *producerclient.Client) (id string) {
 		if got != id {
 			w.t.Fatalf("the worker has got %s, want %s", got, id)
 		}
-	case <-time.After(wait.DefaultTimeout):
+	case <-time.After(suite.Patience):
 		w.t.Fatalf("the worker has not got %s", id)
 	}
 	return id

@@ -11,7 +11,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -40,7 +39,7 @@ func TestAWorkerHearsThatItLostItsLease(t *testing.T) {
 	const first, second = "renderer-1", "renderer-2"
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
 	c.WaitFormed()
-	leader := c.WaitLeaderOfAll(wait.DefaultTimeout)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	follower := c.Others(leader)[0]
 
 	id := c.Create(follower, "dev-token", "GENERATE_MASTER")

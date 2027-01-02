@@ -23,7 +23,7 @@ func controlOn(c *suite.Trio, node int, action string) suite.FwdResp {
 // pause, or as not paused when that is empty.
 func waitPaused(c *suite.Trio, node int, pause map[string]any) {
 	c.T.Helper()
-	wait.Until(c.T, wait.DefaultTimeout, c.Nodes[node].ID+" to show the state of the queue", func() bool {
+	wait.Until(c.T, suite.Patience, c.Nodes[node].ID+" to show the state of the queue", func() bool {
 		r := c.Call(node, http.MethodGet, pathQueue, "dev-token", nil, nil)
 		c.Expect(r, http.StatusOK, "", "read the queue")
 		return r.Body["paused"] == (pause != nil) && r.Body["pausedAt"] == pause["pausedAt"]
@@ -36,7 +36,7 @@ func TestPauseThroughAFollowerSurvivesALeaderChange(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
 	c.WaitFormed()
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	id := c.Create(leader, "dev-token", "GENERATE_MASTER")
 
 	paused := controlOn(c, c.Others(leader)[0], "pause")

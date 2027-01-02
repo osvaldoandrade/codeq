@@ -8,7 +8,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/adminclient"
 )
 
@@ -51,7 +50,7 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 		}
 	})
 
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	created := putTopic(t, leader.Node, topicTestPolicy(20), http.StatusCreated)
 	if created.Version != 1 || created.TopicID != "dev-tenant.events" {
 		t.Fatalf("created = %#v", created)
@@ -86,7 +85,7 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := suite.WaitForLeader(t, survivors, wait.DefaultTimeout)
+	newLeader, _ := suite.WaitForLeader(t, survivors, suite.Patience)
 	waitTopicStatus(t, newLeader, http.StatusOK, 2)
 	postTransfer := putTopic(t, newLeader.Node, topicTestPolicy(60), http.StatusOK)
 	if postTransfer.Version != 3 {

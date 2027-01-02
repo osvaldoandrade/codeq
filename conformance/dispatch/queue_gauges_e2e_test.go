@@ -70,7 +70,7 @@ func (all scraped) age(command string) float64 {
 func expectGauges(t *testing.T, when string, want map[string]queueState, nodes ...suite.FinishedClient) {
 	t.Helper()
 	var wrong []string
-	if !wait.Poll(wait.DefaultTimeout, func() bool {
+	if !wait.Poll(suite.Patience, func() bool {
 		wrong = nil
 		all := scrapeAll(t, nodes...)
 		for _, command := range slices.Sorted(maps.Keys(want)) {
@@ -216,7 +216,7 @@ func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
 	age := 0.0
 	for range 2 {
 		before := age
-		wait.Until(t, wait.DefaultTimeout, "the oldest task to get older", func() bool {
+		wait.Until(t, suite.Patience, "the oldest task to get older", func() bool {
 			age = scrapeAll(t, c).age(command)
 			return age > before
 		})
@@ -231,7 +231,7 @@ func TestTheAgeOfAQueueRisesAsItBacksUpAndFallsAsItDrains(t *testing.T) {
 	if n, sum := waits("count")-countBefore, waits("sum")-sumBefore; n != 4 || sum < age {
 		t.Errorf("%v waits took %v seconds together, want 4 of which one took %v", n, sum, age)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the queue to be empty and without an age", func() bool {
+	wait.Until(t, suite.Patience, "the queue to be empty and without an age", func() bool {
 		all := scrapeAll(t, c)
 		return all.age(command) == 0 && all.state(command) == queueState{}
 	})
@@ -270,7 +270,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	want := map[string]queueState{command: {ready: tasks}, paused: {ready: 1, paused: true}}
 	expectGauges(t, "with three nodes", want, running()...)
 	var age float64
-	wait.Until(t, wait.DefaultTimeout, "the tasks to wait for a second", func() bool {
+	wait.Until(t, suite.Patience, "the tasks to wait for a second", func() bool {
 		age = scrapeAll(t, running()...).age(command)
 		return age >= 1
 	})

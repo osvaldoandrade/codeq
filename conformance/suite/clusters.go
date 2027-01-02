@@ -215,7 +215,13 @@ func (c *Trio) StopLeaderOfAll(first int) (left, leads []int) {
 	return left, leads
 }
 
-const electionTimeout = 30 * time.Second
+// Patience is how long a test waits for what has to come, and electionTimeout for a leader. A
+// wait that goes well costs nothing of it. Ten seconds are too short: a leader may wait that
+// long before it tries again to reach a node that was away.
+const (
+	Patience        = 30 * time.Second
+	electionTimeout = Patience
+)
 
 // Member is a node of a Cluster. Its addresses and its data directory survive a restart.
 type Member struct {

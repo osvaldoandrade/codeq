@@ -11,7 +11,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
@@ -138,8 +137,8 @@ func (s *workerSession) next(what string) *workerv1.ServerEvent {
 			s.w.T.Fatalf("the worker stream ended while waiting for %s", what)
 		}
 		return ev
-	case <-time.After(wait.DefaultTimeout):
-		s.w.T.Fatalf("timed out after %s waiting for %s", wait.DefaultTimeout, what)
+	case <-time.After(suite.Patience):
+		s.w.T.Fatalf("timed out after %s waiting for %s", suite.Patience, what)
 		return nil
 	}
 }
@@ -294,7 +293,7 @@ func (w *isolationWorld) producerSession() (producerv1.ProducerStream_StreamClie
 
 func (w *isolationWorld) producerSessionOf(token string) (producerv1.ProducerStream_StreamClient, *producerv1.HelloAck) {
 	w.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	w.T.Cleanup(cancel)
 	stream, err := producerv1.NewProducerStreamClient(w.ProducerStreams()).Stream(ctx)
 	if err != nil {

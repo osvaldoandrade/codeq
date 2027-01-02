@@ -255,7 +255,7 @@ func (n *Node) Start() {
 	if err := n.Begin(); err != nil {
 		n.tb.Fatal(err)
 	}
-	wait.Until(n.tb, wait.DefaultTimeout, "the server to be ready", func() bool {
+	wait.Until(n.tb, startTimeout, "the server to be ready", func() bool {
 		if !n.Running() {
 			n.tb.Fatal(n.failure())
 		}

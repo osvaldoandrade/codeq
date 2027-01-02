@@ -175,7 +175,7 @@ func TestBackupOfANodeWithoutRaft(t *testing.T) {
 		cfg.Raft = node.RaftSettings{}
 	})
 	l := startProducers(t, n)
-	wait.Until(t, wait.DefaultTimeout, "some tasks", func() bool { return len(l.before(time.Now())) >= 50 })
+	wait.Until(t, suite.Patience, "some tasks", func() bool { return len(l.before(time.Now())) >= 50 })
 	got := readArchive(t, askForBackup(t, n).body)
 	if got.NumShards != 3 || got.ClusterID != n.Report().ClusterID || got.Shards[0].AppliedIndex != 0 {
 		t.Fatalf("manifest %+v", got.manifest)
@@ -243,7 +243,7 @@ func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
 	expect(backupRecords(t, leader), 0, second, "refused", domain.ErrBackupInProgress.Code)
 	_ = left.body.Close()
 	var records []adminclient.AuditRecord
-	wait.Until(t, wait.DefaultTimeout, "the record of the backup whose client left to have an end", func() bool {
+	wait.Until(t, suite.Patience, "the record of the backup whose client left to have an end", func() bool {
 		records = backupRecords(t, leader)
 		return len(records) == 2 && records[1].Outcome != "unknown"
 	})
@@ -255,7 +255,7 @@ func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
 	whole := askForBackup(t, follower)
 	counted := &countingReader{r: whole.body}
 	got := readArchive(t, counted)
-	wait.Until(t, wait.DefaultTimeout, "every node to have the record of the whole backup", func() bool {
+	wait.Until(t, suite.Patience, "every node to have the record of the whole backup", func() bool {
 		for _, n := range c.Nodes {
 			if records = backupRecords(t, n); len(records) != 3 || records[0].Outcome == "unknown" {
 				return false
@@ -319,13 +319,13 @@ func TestABackupNobodyReads(t *testing.T) {
 				}
 			}
 			_ = resp.body.Close()
-			wait.Until(t, wait.DefaultTimeout, "the next backup to begin", func() bool {
+			wait.Until(t, suite.Patience, "the next backup to begin", func() bool {
 				next := askForBackup(t, asked)
 				defer func() { _ = next.body.Close() }()
 				return next.status == http.StatusOK
 			})
 			// The one that began is let go as well.
-			wait.Until(t, wait.DefaultTimeout, "a whole backup", func() bool {
+			wait.Until(t, suite.Patience, "a whole backup", func() bool {
 				next := askForBackup(t, asked)
 				if next.status != http.StatusOK {
 					return false
@@ -345,7 +345,7 @@ func (c *memberCluster) split() {
 	for range 20 {
 		first := c.leaderOf(0, c.Nodes...)
 		if first != c.leaderOf(1, c.Nodes...) {
-			wait.Until(c.T, wait.DefaultTimeout, "every node to know both leaders", func() bool {
+			wait.Until(c.T, suite.Patience, "every node to know both leaders", func() bool {
 				return !slices.ContainsFunc(c.Nodes, func(n *suite.Member) bool {
 					groups := n.Status().Groups
 					return len(groups) != c.shards || slices.ContainsFunc(groups, func(g node.Standing) bool { return !g.HasLeader })

@@ -41,7 +41,7 @@ func TestACancelThroughAnyNode(t *testing.T) {
 	claim := func(id string) {
 		t.Helper()
 		// A node hands out the tasks of the groups it leads.
-		wait.Until(t, wait.DefaultTimeout, "a node to hand out "+id, func() bool {
+		wait.Until(t, suite.Patience, "a node to hand out "+id, func() bool {
 			return slices.ContainsFunc(live, func(node int) bool {
 				r := c.Claim(node, "dev-token", 0)
 				if r.Status == http.StatusOK && r.Body["id"] != id {
@@ -76,7 +76,7 @@ func TestACancelThroughAnyNode(t *testing.T) {
 	}
 	for _, node := range live {
 		for _, id := range ended {
-			wait.Until(t, wait.DefaultTimeout, c.Nodes[node].ID+" to show "+id+" cancelled", func() bool {
+			wait.Until(t, suite.Patience, c.Nodes[node].ID+" to show "+id+" cancelled", func() bool {
 				task := c.Call(node, http.MethodGet, "/v1/codeq/tasks/"+id, "dev-token", nil, nil).Body
 				return task["status"] == "CANCELLED" && task["error"] == "the user closed the export"
 			})
@@ -124,7 +124,7 @@ func TestANewLeaderKeepsCancelRequests(t *testing.T) {
 		}
 		c.End(id, end.how, end.body)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the lease to run out", func() bool { return c.Task("expired").Status != domain.StatusInProgress })
+	wait.Until(t, suite.Patience, "the lease to run out", func() bool { return c.Task("expired").Status != domain.StatusInProgress })
 	for state, ids := range listed {
 		c.ExpectList(command, state, ids...)
 	}

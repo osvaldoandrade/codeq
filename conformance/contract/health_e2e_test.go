@@ -88,11 +88,11 @@ func startHealthCluster(t *testing.T) []*suite.Voter {
 func TestRaftLeaderAndFollowersAreReadyWhileOnlyTheLeaderVerifiesQuorum(t *testing.T) {
 	t.Parallel()
 	nodes := startHealthCluster(t)
-	suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	suite.WaitForLeader(t, nodes, suite.Patience)
 
 	// Leadership may still move right after the first election, so the whole
 	// cluster is observed in one pass until the pass is consistent.
-	wait.Until(t, wait.DefaultTimeout, "three ready nodes, one of them the verified leader", func() bool {
+	wait.Until(t, suite.Patience, "three ready nodes, one of them the verified leader", func() bool {
 		verified := 0
 		for _, n := range nodes {
 			if status, body := suite.HealthGet(t, n.URL(), "/readyz"); status != http.StatusOK || body != "{\"status\":\"ok\",\"checks\":[{\"name\":\"storage\",\"status\":\"ok\"},{\"name\":\"membership\",\"status\":\"ok\"},{\"name\":\"raft\",\"status\":\"ok\"},{\"name\":\"replication\",\"status\":\"ok\"}]}" {
@@ -119,7 +119,7 @@ func TestRaftLeaderAndFollowersAreReadyWhileOnlyTheLeaderVerifiesQuorum(t *testi
 func TestFollowerThatLosesItsLeaderIsNotReadyButLive(t *testing.T) {
 	node.Parallel(t)
 	nodes := startHealthCluster(t)
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	var follower, other *suite.Voter
 	for _, n := range nodes {
 		switch {

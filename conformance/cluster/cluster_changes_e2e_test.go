@@ -337,7 +337,7 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 			if outcome := c.remove(four, four.ID); outcome.ID != four.ID {
 				t.Fatalf("the removal is %+v", outcome)
 			}
-			wait.Until(t, wait.DefaultTimeout, "node-4 to learn that it was removed", func() bool { return unfit(t, four) != "" })
+			wait.Until(t, suite.Patience, "node-4 to learn that it was removed", func() bool { return unfit(t, four) != "" })
 			expectRefusals(t, four, "it was removed")
 			l.goesOn(t)
 			c.expectMembers(one, one, two, three)

@@ -13,7 +13,7 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 	node.Parallel(t)
 	peers := suite.Peers(t)
 	nodes := []*suite.Voter{suite.StartRaftNode(t, "node-1", peers, true), suite.StartRaftNode(t, "node-2", peers, false), suite.StartRaftNode(t, "node-3", peers, false)}
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	response, err := http.Get(leader.URL() + "/readyz/raft")
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 			}
 		}
 	}
-	wait.Until(t, wait.DefaultTimeout, "the leader without quorum to report not ready", func() bool {
+	wait.Until(t, suite.Patience, "the leader without quorum to report not ready", func() bool {
 		probe, err := http.Get(leader.URL() + "/readyz/raft")
 		if err != nil {
 			t.Fatal(err)

@@ -30,6 +30,6 @@ func TestANodeHandsAllItsShardsOverAtOnce(t *testing.T) {
 		leads, known := c.Settled()
 		return known && leads[leader] == 0 && slices.Contains(leads, shards)
 	})
-	wait.Until(t, 5*time.Second, "the metric to count a handover of every shard", func() bool { return handovers(c, "moved") == shards })
+	wait.Until(t, suite.Patience, "the metric to count a handover of every shard", func() bool { return handovers(c, "moved") == shards })
 	stops.WaitLeft()
 }

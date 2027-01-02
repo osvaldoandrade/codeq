@@ -61,7 +61,7 @@ func TestTheHistorySaysWhyASlotIsRefusedE2E(t *testing.T) {
 	s.PutSchedule(command, spec)
 	s.AbsoluteTopic(command)
 	var record suite.ScheduleRecord
-	wait.Until(t, wait.DefaultTimeout, "two slots to be refused", func() bool {
+	wait.Until(t, suite.Patience, "two slots to be refused", func() bool {
 		record = s.GetSchedule(command)
 		return strings.Count(record.Outcomes(), "refused") >= 2
 	})
@@ -73,7 +73,7 @@ func TestTheHistorySaysWhyASlotIsRefusedE2E(t *testing.T) {
 	if !record.NextRunAt.After(*record.RecentRuns[0].Slot) {
 		t.Errorf("the schedule stays at %s after the slot of %s", record.NextRunAt, record.RecentRuns[0].Slot)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the refused slots to be counted", func() bool {
+	wait.Until(t, suite.Patience, "the refused slots to be counted", func() bool {
 		return s.Metric(`codeq_schedule_fires_total{outcome="refused"}`) >= 2
 	})
 }
@@ -91,7 +91,7 @@ func TestScheduleJitterE2E(t *testing.T) {
 		name := fmt.Sprintf("jitter-%d", i)
 		// It skips each slot while the task of the first one waits.
 		s.PutSchedule(name, map[string]any{"cron": "@every 1s", "command": name, "jitterSeconds": 3600, "overlap": "skip"})
-		wait.Until(t, wait.DefaultTimeout, name+" to fire", func() bool { return s.GetSchedule(name).LastTaskID != "" })
+		wait.Until(t, suite.Patience, name+" to fire", func() bool { return s.GetSchedule(name).LastTaskID != "" })
 		ready, delayed := s.Queued(name)
 		if ready+delayed != 1 {
 			t.Fatalf("%s: %d ready and %d delayed tasks, want one in all", name, ready, delayed)
@@ -115,7 +115,7 @@ func TestScheduleOverlapSkipE2E(t *testing.T) {
 		t.Helper()
 		before := s.GetSchedule(name)
 		var record suite.ScheduleRecord
-		wait.Until(t, 2*wait.DefaultTimeout, fmt.Sprintf("%d slots to be skipped while the task %s", more, state), func() bool {
+		wait.Until(t, suite.Patience, fmt.Sprintf("%d slots to be skipped while the task %s", more, state), func() bool {
 			record = s.GetSchedule(name)
 			return record.LastTaskID != "" && !record.NextRunAt.Before(before.NextRunAt.Add(time.Duration(more)*time.Second)) &&
 				strings.HasPrefix(record.Outcomes(), "skipped_overlap skipped_overlap")
@@ -138,7 +138,7 @@ func TestScheduleOverlapSkipE2E(t *testing.T) {
 		t.Fatalf("%d more tasks while the first one runs", ready)
 	}
 	s.Expect(s.Call(http.MethodPost, "/v1/codeq/tasks/"+first+"/result", suite.StaticWorker, map[string]any{"status": "COMPLETED", "result": suite.OkResult}), http.StatusOK, "", "finish the task")
-	wait.Until(t, wait.DefaultTimeout, "a slot to fire after the task has finished", func() bool { return s.GetSchedule(name).LastTaskID != first })
+	wait.Until(t, suite.Patience, "a slot to fire after the task has finished", func() bool { return s.GetSchedule(name).LastTaskID != first })
 	if ready, _ := s.Queued(name); ready != 1 {
 		t.Fatalf("%d tasks after the first one finished, want 1", ready)
 	}

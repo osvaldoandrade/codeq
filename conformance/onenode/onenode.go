@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -111,7 +112,7 @@ func (s *Server) Task(id string) domain.Task {
 func (s *Server) Becomes(id string, status domain.TaskStatus) domain.Task {
 	s.t.Helper()
 	var task domain.Task
-	wait.Until(s.t, wait.DefaultTimeout, fmt.Sprintf("task %s to become %s", id, status), func() bool {
+	wait.Until(s.t, suite.Patience, fmt.Sprintf("task %s to become %s", id, status), func() bool {
 		task = s.Task(id)
 		return task.Status == status
 	})

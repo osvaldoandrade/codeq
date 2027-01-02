@@ -172,7 +172,7 @@ func TestTheClaimsOfATenantShareOneRateE2E(t *testing.T) {
 
 	before := rateLimitHits(s, "worker", "claim")
 	stream.ready(command)
-	wait.Until(t, 10*time.Second, "the Ready to wait for its token", func() bool { return rateLimitHits(s, "worker", "claim") > before })
+	wait.Until(t, suite.Patience, "the Ready to wait for its token", func() bool { return rateLimitHits(s, "worker", "claim") > before })
 	expectRateLimited(s, s.Call(http.MethodPost, "/v1/codeq/tasks/claim", second, claim), "worker", "claim", "claim over the rate")
 	expectRateLimited(s, s.Call(http.MethodPost, "/v1/codeq/tasks/claim/batch", first, batch), "worker", "claim", "batch claim over the rate")
 
@@ -283,13 +283,13 @@ func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
 		})
 	}()
 
-	wait.Until(t, wait.DefaultTimeout, "the Readys of the other slots to be refused", func() bool {
+	wait.Until(t, suite.Patience, "the Readys of the other slots to be refused", func() bool {
 		return rateLimitHits(s, "worker", "open_ready")-before >= slots-1
 	})
 	for range slots {
 		s.CreateTask(s.ProducerToken("tenant-a"), command)
 	}
-	wait.Until(t, wait.DefaultTimeout, "a task for every slot at once", func() bool { return gate.Waiting() == slots })
+	wait.Until(t, suite.Patience, "a task for every slot at once", func() bool { return gate.Waiting() == slots })
 	gate.Open()
 	stop()
 	if err := <-ended; err != nil {
@@ -309,7 +309,7 @@ func TestAForwardedRequestTakesOneTokenOfTheLeader(t *testing.T) {
 		cfg.RateLimit.Producer = oneAMinute(burst)
 		return cfg
 	}})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	followers := c.Others(leader)
 	for _, node := range []int{followers[0], followers[0], followers[1], leader} {
 		c.Create(node, "dev-token", "GENERATE_MASTER")

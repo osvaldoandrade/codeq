@@ -194,7 +194,7 @@ func (c *callbackReceiver) next(t *testing.T, id string) receivedCallback {
 			t.Fatalf("callback %+v, want the one of task %s", got, id)
 		}
 		return got
-	case <-time.After(wait.DefaultTimeout):
+	case <-time.After(suite.Patience):
 		t.Fatalf("no callback for task %s", id)
 		return receivedCallback{}
 	}
@@ -378,7 +378,7 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 			var got handled
 			select {
 			case got = <-seen:
-			case <-time.After(wait.DefaultTimeout):
+			case <-time.After(suite.Patience):
 				t.Fatal("the handler never ran")
 			}
 			one, above := producer.SpanContext().TraceID(), producer.SpanContext()
@@ -413,7 +413,7 @@ func TestLeaderForward_LabelsThroughFollower(t *testing.T) {
 	t.Parallel()
 	spans.Discard(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	follower := c.Others(leader)[0]
 	labels := map[string]string{"owner": "billing"}
 	headers := map[string]string{headerTraceParent: spans.TraceParent, headerTraceState: spans.TraceState}
@@ -431,7 +431,7 @@ func TestLeaderForward_LabelsThroughFollower(t *testing.T) {
 		c.Expect(r, http.StatusAccepted, "", "create via follower")
 		id, _ := r.Body["id"].(string)
 		for i, node := range c.Nodes {
-			wait.Until(t, wait.DefaultTimeout, node.ID+" to hold the task with its labels ("+name+")", func() bool {
+			wait.Until(t, suite.Patience, node.ID+" to hold the task with its labels ("+name+")", func() bool {
 				task := c.Call(i, http.MethodGet, "/v1/codeq/tasks/"+id, "dev-token", nil, nil).Body
 				return maps.Equal(metadataOf(task), labels) && task[keyTraceParent] == tc.parent && task[keyTraceState] == tc.state
 			})
@@ -449,7 +449,7 @@ func TestLeaderForward_LabelsThroughFollower(t *testing.T) {
 		tasks, _ := list.Body["tasks"].([]any)
 		return len(tasks)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the follower to list both claimed tasks", func() bool { return listed("billing") == 2 })
+	wait.Until(t, suite.Patience, "the follower to list both claimed tasks", func() bool { return listed("billing") == 2 })
 	if got := listed("shipping"); got != 0 {
 		t.Fatalf("the follower lists %d tasks for an owner without any", got)
 	}

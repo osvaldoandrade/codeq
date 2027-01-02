@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -584,7 +585,7 @@ func TestClose(t *testing.T) {
 					t.Errorf("WaitResult returned %v", err)
 				}
 			})
-			wait.Until(t, wait.DefaultTimeout, "the producers to begin", func() bool { return len(created) > 100 })
+			wait.Until(t, suite.Patience, "the producers to begin", func() bool { return len(created) > 100 })
 			var closing sync.WaitGroup
 			for range 3 {
 				closing.Go(func() {

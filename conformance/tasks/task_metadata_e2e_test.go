@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
@@ -102,7 +101,7 @@ func metadataOverHTTP(s *suite.Suite) {
 // count tasks of command and returns the first assignment.
 func streamAssignment(s *suite.Suite, command string, count int32) []*workerv1.Task {
 	s.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	defer cancel()
 	stream, err := workerv1.NewWorkerStreamClient(s.WorkerStreams()).Stream(ctx)
 	if err != nil {

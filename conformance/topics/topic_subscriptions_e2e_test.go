@@ -230,7 +230,7 @@ func TestSubscriptionsThroughAFollower(t *testing.T) {
 	eachShows := func(nodes []int, status int, raw string) {
 		t.Helper()
 		for _, node := range nodes {
-			wait.Until(t, wait.DefaultTimeout, c.Nodes[node].ID+" to show the change", func() bool {
+			wait.Until(t, suite.Patience, c.Nodes[node].ID+" to show the change", func() bool {
 				r := c.Call(node, http.MethodGet, path, "dev-token", nil, nil)
 				return r.Status == status && (raw == "" || r.Raw == raw)
 			})

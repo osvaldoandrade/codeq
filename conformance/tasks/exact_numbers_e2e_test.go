@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // exactResult is exactNumbers as a Go worker has it when it decoded a payload
@@ -106,7 +105,7 @@ func TestNumbersKeepTheirDigitsE2E(t *testing.T) {
 			select {
 			case body := <-callbacks:
 				expectExact(t, body, name+": the callback")
-			case <-time.After(wait.DefaultTimeout):
+			case <-time.After(suite.Patience):
 				t.Fatalf("%s: no callback", name)
 			}
 		}

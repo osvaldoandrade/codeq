@@ -31,7 +31,7 @@ func completeOnStream(s *suite.Suite, command string, ids []string, result map[s
 		_ = worker.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(result) })
 	}()
 	defer func() { stop(); <-ended }()
-	wait.Until(s.T, wait.DefaultTimeout, "the worker client to complete its tasks", func() bool {
+	wait.Until(s.T, suite.Patience, "the worker client to complete its tasks", func() bool {
 		for _, id := range ids {
 			if read(s, id)["status"] != "COMPLETED" {
 				return false
@@ -45,7 +45,7 @@ func completeOnStream(s *suite.Suite, command string, ids []string, result map[s
 // one batch of results. Each has the payload result, or none when it is empty.
 func completeInOneMessage(s *suite.Suite, command string, ids []string, result string) {
 	s.T.Helper()
-	ctx, stop := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+	ctx, stop := context.WithTimeout(context.Background(), suite.Patience)
 	defer stop()
 	worker := s.WorkerV1(ctx, suite.StaticWorker)
 	claim := &workerv1.Ready{Commands: []string{command}, Count: int32(len(ids))}
@@ -103,7 +103,7 @@ func TestCompletionWithoutAPayloadE2E(t *testing.T) {
 		}
 		complete(command, ids)
 		for _, id := range ids {
-			expectNoPayload(s, name, id, sink.Wait(t, id, wait.DefaultTimeout))
+			expectNoPayload(s, name, id, sink.Wait(t, id, suite.Patience))
 		}
 	}
 }

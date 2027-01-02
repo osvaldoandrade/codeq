@@ -10,7 +10,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaft3NodeFailover spins up three in-process codeq instances
@@ -44,7 +43,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 
 	// 3. Wait for a leader to emerge. A single-shard cluster should
 	//    elect one within two seconds (steadyTimeouts).
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	t.Logf("first leader elected: %s", leader.ID)
 
 	// 4. Submit tasks against the current leader. Each create call
@@ -81,7 +80,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 		}
 	}
 
-	newLeader, _ := suite.WaitForLeader(t, survivors, wait.DefaultTimeout)
+	newLeader, _ := suite.WaitForLeader(t, survivors, suite.Patience)
 	if newLeader.ID == leader.ID {
 		t.Fatalf("election returned the dead leader %s", leader.ID)
 	}

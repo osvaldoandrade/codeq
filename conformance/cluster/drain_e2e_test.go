@@ -119,9 +119,9 @@ func TestANodeThatStopsServesUntilLoadBalancersHaveNoticed(t *testing.T) {
 	if status := <-waiting; status != http.StatusNoContent {
 		t.Errorf("a claim that was waiting is answered %d, want 204", status)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the node to lead no shard", func() bool { return shardsLed(leader) == 0 })
+	wait.Until(t, suite.Patience, "the node to lead no shard", func() bool { return shardsLed(leader) == 0 })
 	heir := c.Nodes[slices.IndexFunc(c.Nodes, func(n *suite.Member) bool { return n != leader && shardsLed(n) > 0 })]
-	wait.Until(t, wait.DefaultTimeout, "one node to have all shards", func() bool { return shardsLed(heir) == shards })
+	wait.Until(t, suite.Patience, "one node to have all shards", func() bool { return shardsLed(heir) == shards })
 
 	req, err := http.NewRequest(http.MethodPost, "http://"+leader.Address+"/v1/codeq/tasks", strings.NewReader(`{"command":"RENDER","payload":{}}`))
 	if err != nil {
@@ -201,7 +201,7 @@ func TestAStopBreaksABackupOff(t *testing.T) {
 				t.Error("the client takes a part of the backup for all of it")
 			}
 			var records []adminclient.AuditRecord
-			if !wait.Poll(wait.DefaultTimeout, func() bool {
+			if !wait.Poll(suite.Patience, func() bool {
 				records = backupRecords(t, other)
 				return len(records) > 0 && records[0].RequestID == resp.requestID && records[0].Outcome == "partial"
 			}) {

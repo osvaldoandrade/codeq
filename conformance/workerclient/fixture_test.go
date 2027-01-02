@@ -10,6 +10,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/onenode"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
@@ -99,7 +100,7 @@ func (w *worker) stop() error {
 func (w *worker) settledAs(t *testing.T, id string) error {
 	t.Helper()
 	var told []error
-	wait.Until(t, wait.DefaultTimeout, "OnSettled to be called for "+id, func() bool {
+	wait.Until(t, suite.Patience, "OnSettled to be called for "+id, func() bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		told = w.settled[id]

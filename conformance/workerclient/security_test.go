@@ -17,6 +17,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/onenode"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -104,7 +105,7 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 			// The server refuses a claim for no command, and says that only to a client
 			// that it has let in. The others go on trying.
 			connected := false
-			wait.Until(t, wait.DefaultTimeout, "the worker to get an answer or none", func() bool {
+			wait.Until(t, suite.Patience, "the worker to get an answer or none", func() bool {
 				select {
 				case err = <-ended:
 					connected = errors.Is(err, domain.ErrInvalidRequest)

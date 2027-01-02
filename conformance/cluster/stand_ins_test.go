@@ -52,7 +52,7 @@ func voter(t *testing.T) *node.Settings {
 func formed(t *testing.T, settings *node.Settings) (report node.Report) {
 	t.Helper()
 	n := suite.StartWith(t, settings)
-	wait.Until(t, wait.DefaultTimeout, "the cluster to get its record", func() bool {
+	wait.Until(t, suite.Patience, "the cluster to get its record", func() bool {
 		report = n.Report()
 		return report.Formed && report.ClusterID != ""
 	})
@@ -227,7 +227,7 @@ func TestANodeWithoutAddressesStartsWithAWarning(t *testing.T) {
 			}
 			// A node that asks says so, and one that does not begins on its own.
 			member := &suite.Member{Node: n, ID: "node-1"}
-			wait.Until(t, wait.DefaultTimeout, fmt.Sprintf("the node to ask the others: %t", tc.asks), func() bool {
+			wait.Until(t, suite.Patience, fmt.Sprintf("the node to ask the others: %t", tc.asks), func() bool {
 				why := unfit(t, member)
 				return strings.Contains(why, "asks the others whether it was a member before") == tc.asks && (tc.asks || n.Report().Formed || why == "")
 			})

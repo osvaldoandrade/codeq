@@ -15,6 +15,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/onenode"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -221,7 +222,7 @@ func TestADeferredTaskComesAgain(t *testing.T) {
 							if task.Attempts != 1 || task.MaxAttempts != 1 || task.Deferrals != i || task.MaxDeferrals != 9 {
 								t.Fatalf("delivery %d: %+v; want attempt 1 of 1 and %d deferrals of 9", i+1, task, i)
 							}
-						case <-time.After(wait.DefaultTimeout):
+						case <-time.After(suite.Patience):
 							t.Fatalf("delivery %d never came", i+1)
 						}
 					}
@@ -472,7 +473,7 @@ func TestRunEndsWhenTheServerRefusesTheClaim(t *testing.T) {
 					})
 					select {
 					case <-w.done:
-					case <-time.After(wait.DefaultTimeout):
+					case <-time.After(suite.Patience):
 						t.Fatal("Run goes on")
 					}
 					if !errors.Is(w.err, c.want) || !strings.Contains(w.err.Error(), c.text) {
@@ -537,7 +538,7 @@ func TestAWorkerWhoseTokenHasNoEventTypes(t *testing.T) {
 				if !errors.Is(nameless.err, domain.ErrInvalidRequest) {
 					t.Errorf("Run without Commands returned %v, want %v", nameless.err, domain.ErrInvalidRequest)
 				}
-			case <-time.After(wait.DefaultTimeout):
+			case <-time.After(suite.Patience):
 				t.Fatal("Run without Commands goes on")
 			}
 		})
@@ -599,7 +600,7 @@ func TestTheConnectionBreaksWhileHandlersRun(t *testing.T) {
 			})
 			for _, d := range []time.Duration{0, 200 * time.Millisecond, 0} {
 				before := runs.Load()
-				wait.Until(t, wait.DefaultTimeout, "more handlers to run", func() bool { return runs.Load() > before+8 })
+				wait.Until(t, suite.Patience, "more handlers to run", func() bool { return runs.Load() > before+8 })
 				s.Net.Interrupt(d)
 			}
 			for i := range tasks {

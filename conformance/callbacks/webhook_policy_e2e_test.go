@@ -92,7 +92,7 @@ func TestWebhookPrivateNetworksAllowedE2E(t *testing.T) {
 	s.Expect(r, http.StatusAccepted, "", "create with a loopback webhook")
 	id, _ := r.Body["id"].(string)
 	completeE2E(s, command, id)
-	wait.Until(t, wait.DefaultTimeout, "the result callback", func() bool { return hook.hits.Load() == 1 })
+	wait.Until(t, suite.Patience, "the result callback", func() bool { return hook.hits.Load() == 1 })
 }
 
 // TestWebhookPrivateNetworksDeniedE2E: without a webhooks block a private
@@ -144,7 +144,7 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 	failed := failedCallbacks(s, command)
 	completeE2E(s, command, otherID)
 	completeE2E(s, command, id)
-	wait.Until(t, wait.DefaultTimeout, "the refused result callback to be dropped", func() bool {
+	wait.Until(t, suite.Patience, "the refused result callback to be dropped", func() bool {
 		return failedCallbacks(s, command) == failed+1
 	})
 	if hook.hits.Load() != 0 {
@@ -193,5 +193,5 @@ func TestWebhookAllowedHostsE2E(t *testing.T) {
 	worker := s.WorkerToken("tenant-a", "worker-1")
 	s.Expect(s.Call(http.MethodPost, "/v1/codeq/tasks/claim", worker, map[string]any{"commands": []string{command}}), http.StatusOK, "", "claim the first task")
 	completeE2E(s, command, id)
-	wait.Until(t, wait.DefaultTimeout, "the result callback to the named receiver", func() bool { return hook.hits.Load() == 1 })
+	wait.Until(t, suite.Patience, "the result callback to the named receiver", func() bool { return hook.hits.Load() == 1 })
 }

@@ -1151,7 +1151,7 @@ func (w *isolationWorld) requeueQueueCase() {
 // removes the task, which shows the others had something to leave alone.
 func (w *isolationWorld) cleanupCase() {
 	sweep := map[string]any{"limit": 100000}
-	wait.Until(w.T, wait.DefaultTimeout, "the end of a retention", func() bool { return time.Now().After(w.retained) })
+	wait.Until(w.T, suite.Patience, "the end of a retention", func() bool { return time.Now().After(w.retained) })
 	for _, admin := range []string{w.adminB, w.adminC} {
 		r := w.call(http.MethodPost, "/v1/codeq/admin/tasks/cleanup", admin, sweep)
 		w.Expect(r, http.StatusOK, "", "cleanup by another tenant")

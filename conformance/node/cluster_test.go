@@ -18,7 +18,7 @@ func create(t *testing.T, c *Cluster, n *Node) (id string) {
 // has waits until a node has a task: a follower reads its own store, which can be behind.
 func has(t *testing.T, n *Node, id string) {
 	t.Helper()
-	wait.Until(t, wait.DefaultTimeout, n.Settings.Raft.SelfID+" to have the task", func() bool {
+	wait.Until(t, electionTimeout, n.Settings.Raft.SelfID+" to have the task", func() bool {
 		return n.Call(http.MethodGet, "/tasks/"+id, "", nil) == http.StatusOK
 	})
 }

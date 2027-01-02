@@ -8,7 +8,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaftClaimAfterLeaderLoss is the dispatch contract for a 3-voter
@@ -29,7 +28,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 		}
 	})
 
-	leader, probeID := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, probeID := suite.WaitForLeader(t, nodes, suite.Patience)
 	taskID := createTaskOnLeader(t, leader, `{"k":"before-failover"}`)
 	for _, n := range nodes {
 		if n == leader {
@@ -50,7 +49,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 			survivors = append(survivors, n)
 		}
 	}
-	newLeader, freshID := suite.WaitForLeader(t, survivors, wait.DefaultTimeout)
+	newLeader, freshID := suite.WaitForLeader(t, survivors, suite.Patience)
 	if newLeader.ID == leader.ID {
 		t.Fatalf("election returned the dead leader %s", leader.ID)
 	}

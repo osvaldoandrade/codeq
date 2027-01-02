@@ -125,7 +125,7 @@ func TestAScheduleMissesItsSlotsWhileItsQueueIsFullE2E(t *testing.T) {
 	first := s.CreateTask(suite.StaticProducer, command)
 	s.PutSchedule(name, map[string]any{"cron": "@every 1s", "command": command})
 	var record suite.ScheduleRecord
-	wait.Until(t, wait.DefaultTimeout, "two slots to pass", func() bool {
+	wait.Until(t, suite.Patience, "two slots to pass", func() bool {
 		record = s.GetSchedule(name)
 		return len(record.RecentRuns) >= 2
 	})
@@ -141,7 +141,7 @@ func TestAScheduleMissesItsSlotsWhileItsQueueIsFullE2E(t *testing.T) {
 	if got := claim(); got != first {
 		t.Fatalf("claimed %s, want the task that filled the queue, %s", got, first)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the schedule to fire", func() bool { return s.GetSchedule(name).LastTaskID != "" })
+	wait.Until(t, suite.Patience, "the schedule to fire", func() bool { return s.GetSchedule(name).LastTaskID != "" })
 	if ready, delayed := s.Queued(command); ready != 1 || delayed != 0 {
 		t.Fatalf("%d ready and %d delayed tasks, want the one of the first slot with room", ready, delayed)
 	}
@@ -194,7 +194,7 @@ func TestTheNextLeaderAppliesTheQuotas(t *testing.T) {
 		return c.Call(node, http.MethodPut, "/v1/codeq/admin/schedules/"+name, "dev-token", map[string]any{"cron": "@yearly", "command": "x"}, nil)
 	}
 	c.WaitFormed()
-	old := c.WaitLeaderOfAll(10 * time.Second)
+	old := c.WaitLeaderOfAll(suite.Patience)
 	c.Create(old, "dev-token", "GENERATE_MASTER")
 	c.Create(c.Others(old)[0], "dev-token", "GENERATE_MASTER")
 	c.Expect(putSchedule(old, "first"), http.StatusCreated, "", "the first schedule")

@@ -75,7 +75,7 @@ func waitNoMember(t *testing.T, baseURL string, reason string, leader bool) {
 	}
 	var status int
 	var body string
-	if !wait.Poll(wait.DefaultTimeout, func() bool {
+	if !wait.Poll(suite.Patience, func() bool {
 		status, body = suite.HealthGet(t, baseURL, "/readyz")
 		got := checks(body)
 		return status == http.StatusServiceUnavailable && len(got) == 4 && slices.Equal(got[:3], want)
@@ -129,7 +129,7 @@ func leadsEvery(n *suite.Member) bool {
 // awaitEnd waits until a node ends by itself, and returns what it said last.
 func awaitEnd(t *testing.T, n *suite.Member) string {
 	t.Helper()
-	if !wait.Poll(wait.DefaultTimeout, func() bool { return !n.Running() }) {
+	if !wait.Poll(suite.Patience, func() bool { return !n.Running() }) {
 		t.Fatalf("%s goes on, and says %q", n.ID, unfit(t, n))
 	}
 	if status := n.Wait(); status == 0 {

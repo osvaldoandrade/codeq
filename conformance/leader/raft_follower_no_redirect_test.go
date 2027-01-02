@@ -21,7 +21,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 	// Two nodes are enough to confirm a write, so this one may not have heard of its
 	// cluster yet. Until then it refuses requests.
 	follower := c.Nodes[c.Others(leader)[0]]
-	wait.Until(t, wait.DefaultTimeout, follower.ID+" to be a member", follower.Ready)
+	wait.Until(t, suite.Patience, follower.ID+" to be a member", follower.Ready)
 
 	// Send a write to the follower WITHOUT following redirects. Since
 	// platform ADR-0022 C1.5 the follower forwards in-process, so the

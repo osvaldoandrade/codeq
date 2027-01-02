@@ -80,7 +80,7 @@ func TestWorkersAcrossLeaderChanges(t *testing.T) {
 	create := func() {
 		t.Helper()
 		for range tasks {
-			wait.Until(t, wait.DefaultTimeout, "the leader to take a task", func() bool {
+			wait.Until(t, suite.Patience, "the leader to take a task", func() bool {
 				r := c.Call(first, http.MethodPost, "/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": 1}, nil)
 				if r.Status != http.StatusAccepted {
 					return false
@@ -105,7 +105,7 @@ func TestWorkersAcrossLeaderChanges(t *testing.T) {
 	for _, next := range []int{second, first} {
 		gate.Close()
 		create()
-		wait.Until(t, wait.DefaultTimeout, "a task for every slot", func() bool { return gate.Waiting() == slots*len(ran) })
+		wait.Until(t, suite.Patience, "a task for every slot", func() bool { return gate.Waiting() == slots*len(ran) })
 		links.Lead(c, next)
 		gate.Open()
 		create()

@@ -16,6 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/onenode"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/adminclient"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -385,7 +386,7 @@ func TestCallbacks(t *testing.T) {
 		must(c.CancelTask(ctx, id, ""))(t)
 	}
 	var failed []*adminclient.Callback
-	wait.Until(t, wait.DefaultTimeout, "the server to give the callbacks up", func() bool {
+	wait.Until(t, suite.Patience, "the server to give the callbacks up", func() bool {
 		failed = all(t, c.Callbacks(ctx, adminclient.CallbackQuery{State: "failed", Limit: 2}))
 		return len(failed) == 3
 	})
@@ -403,7 +404,7 @@ func TestCallbacks(t *testing.T) {
 	if err := c.RedeliverCallback(ctx, failed[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	wait.Until(t, wait.DefaultTimeout, "the callback to arrive", func() bool {
+	wait.Until(t, suite.Patience, "the callback to arrive", func() bool {
 		return errors.Is(c.RedeliverCallback(ctx, failed[0].ID), domain.ErrNotFound)
 	})
 	expectNames(t, c.Callbacks(ctx, adminclient.CallbackQuery{State: "failed"}), func(callback *adminclient.Callback) string { return callback.TaskID }, failed[1].TaskID, failed[2].TaskID)

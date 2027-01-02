@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -101,7 +102,7 @@ func startChrome(t *testing.T) *chrome {
 		b.close(t)
 		// The last processes of the browser may still write to the profile, and
 		// removing the directory of a test does not wait for them.
-		wait.Until(t, wait.DefaultTimeout, "the profile of the browser to be removed", func() bool { return os.RemoveAll(profile) == nil })
+		wait.Until(t, suite.Patience, "the profile of the browser to be removed", func() bool { return os.RemoveAll(profile) == nil })
 	})
 	return b
 }
@@ -128,7 +129,7 @@ func (b *chrome) close(t *testing.T) {
 	}()
 	select {
 	case <-ended:
-	case <-time.After(wait.DefaultTimeout):
+	case <-time.After(suite.Patience):
 		_ = b.process.Process.Kill()
 		<-ended
 	}

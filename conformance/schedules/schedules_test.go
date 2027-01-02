@@ -9,7 +9,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 const (
@@ -80,7 +79,7 @@ func TestSchedulesFireOverHTTP(t *testing.T) {
 		t.Fatalf("invalid cron: status %d, want 422", status)
 	}
 
-	waitReady(t, srv.URL(), 2, 10*time.Second)
+	waitReady(t, srv.URL(), 2, suite.Patience)
 	var got scheduleView
 	if status, raw := suite.DoJSON(t, ctx, http.MethodGet, srv.URL()+scheduleEndpoint, "dev-token", nil, &got); status != http.StatusOK || got.LastTaskID == "" {
 		t.Fatalf("get after firing: %d %s", status, raw)
@@ -149,13 +148,13 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	start := time.Now()
 	var created scheduleView
 	if status, raw := suite.DoJSON(t, ctx, http.MethodPut, leader.URL()+scheduleEndpoint, "dev-token", map[string]any{"cron": "@every 1s", "command": scheduleCommand}, &created); status != http.StatusCreated {
 		t.Fatalf("create: %d %s", status, raw)
 	}
-	before := waitReady(t, leader.URL(), 2, 10*time.Second)
+	before := waitReady(t, leader.URL(), 2, suite.Patience)
 
 	if err := leader.Shutdown(); err != nil {
 		t.Fatalf("leader shutdown: %v", err)
@@ -166,7 +165,7 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := suite.WaitForLeader(t, survivors, wait.DefaultTimeout)
+	newLeader, _ := suite.WaitForLeader(t, survivors, suite.Patience)
 	after := waitReady(t, newLeader.URL(), before+2, 15*time.Second)
 
 	var final scheduleView

@@ -97,7 +97,7 @@ func (w *auditWorld) old() (cutoff string) {
 	w.Expect(w.Call(http.MethodPost, "/v1/codeq/tasks/"+id+"/result", w.worker, map[string]any{"status": "COMPLETED", "result": suite.OkResult}), http.StatusOK, "", "finish")
 	w.GivenUp(w.admin, id)
 	after := time.Now().Add(3 * time.Second).Truncate(time.Second)
-	wait.Until(w.T, wait.DefaultTimeout, "the end of a retention", func() bool { return time.Now().After(after) })
+	wait.Until(w.T, suite.Patience, "the end of a retention", func() bool { return time.Now().After(after) })
 	return after.UTC().Format(time.RFC3339)
 }
 
@@ -424,7 +424,7 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	trail := func(node, n int) string {
 		t.Helper()
 		var r suite.FwdResp
-		wait.Until(t, wait.DefaultTimeout, "the records on "+c.Nodes[node].ID, func() bool {
+		wait.Until(t, suite.Patience, "the records on "+c.Nodes[node].ID, func() bool {
 			r = c.Call(node, http.MethodGet, "/v1/codeq/admin/audit", "dev-token", nil, nil)
 			return r.Status == http.StatusOK && len(suite.RecordsOf(t, r.Raw)) >= n
 		})
@@ -460,7 +460,7 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 
 	c.Nodes[leader].Close()
 	next := c.WaitLeaderOfAll(30 * time.Second)
-	wait.Until(t, wait.DefaultTimeout, "the next leader to take a write", func() bool {
+	wait.Until(t, suite.Patience, "the next leader to take a write", func() bool {
 		return c.Call(next, http.MethodPut, topic, "dev-token", suite.TopicBody(30), map[string]string{"X-Request-Id": "change"}).Status == http.StatusOK
 	})
 	for _, node := range append(c.Others(next), next) {

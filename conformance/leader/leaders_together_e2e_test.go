@@ -35,7 +35,7 @@ const gatherTime = 15 * time.Second
 func leaderOf(c *suite.Trio, shard int) int {
 	c.T.Helper()
 	leader := -1
-	wait.Until(c.T, wait.DefaultTimeout, "a leader", func() bool {
+	wait.Until(c.T, suite.Patience, "a leader", func() bool {
 		leader = slices.IndexFunc(c.Nodes, func(n *suite.TrioNode) bool { return n.Running() && n.Leads(shard) })
 		return leader >= 0
 	})
@@ -80,7 +80,7 @@ func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
 	// The node with the first shard gets the others.
 	c.WaitTogether(leaderOf(c, 0))
 	// The node that has given a shard away counts it once the other one leads.
-	if !wait.Poll(5*time.Second, func() bool { return moved(left) > already }) {
+	if !wait.Poll(suite.Patience, func() bool { return moved(left) > already }) {
 		t.Error("the metric has not counted a handover")
 	}
 	for _, node := range left {

@@ -29,7 +29,7 @@ func expectEnd(s *suite.Suite, hooks *suite.CaptureSink, id, status, text string
 	result := s.Call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result", suite.StaticProducer, nil)
 	s.Expect(result, http.StatusOK, "", "read the result")
 	record, _ := result.Body["result"].(map[string]any)
-	task, told := read(s, id), hooks.Wait(s.T, id, wait.DefaultTimeout)
+	task, told := read(s, id), hooks.Wait(s.T, id, suite.Patience)
 	for what, got := range map[string]struct{ status, text any }{
 		"task":     {task["status"], task["error"]},
 		"result":   {record["status"], record["error"]},
@@ -238,7 +238,7 @@ func cancelledBatchEvent(id string) *workerv1.WorkerEvent {
 func letLeaseEnd(s *suite.Suite, id string) {
 	s.T.Helper()
 	s.Expect(s.Call(http.MethodPost, "/v1/codeq/tasks/"+id+"/heartbeat", suite.StaticWorker, map[string]any{"extendSeconds": 1}), http.StatusOK, "", "a short lease")
-	wait.Until(s.T, wait.DefaultTimeout, "the end of the lease", func() bool { return read(s, id)["status"] != "IN_PROGRESS" })
+	wait.Until(s.T, suite.Patience, "the end of the lease", func() bool { return read(s, id)["status"] != "IN_PROGRESS" })
 }
 
 // TestHowACancelledDeliveryEnds is the table of ADR 0019. A worker holds the task
@@ -576,7 +576,7 @@ func TestACancelledTaskWithADeadlineLeavesNothing(t *testing.T) {
 		if end != nil {
 			end()
 		}
-		if got := hooks.Wait(t, id, wait.DefaultTimeout); suite.TaskTold(got)["status"] != "CANCELLED" || got["error"] != "the user closed the export" {
+		if got := hooks.Wait(t, id, suite.Patience); suite.TaskTold(got)["status"] != "CANCELLED" || got["error"] != "the user closed the export" {
 			t.Errorf("%s: the callback says %v", name, got)
 		}
 		s.Expect(s.Call(http.MethodGet, "/v1/codeq/tasks/"+id, producer, nil), http.StatusNotFound, domain.ErrTaskNotFound.Code, name+", read")

@@ -225,7 +225,7 @@ func expectNoMember(t *testing.T, n *suite.Member, standing, why, reason string)
 	// The node stops serving when the first of its groups knows. Each group
 	// learns it from its own log, so the others follow a moment later.
 	var last string
-	settled := wait.Poll(wait.DefaultTimeout, func() bool {
+	settled := wait.Poll(suite.Patience, func() bool {
 		view := suite.GetStatus(t, n.URL())
 		last = fmt.Sprintf("%+v", view)
 		for _, g := range view.Groups {
@@ -365,7 +365,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	serves := func() {
 		t.Helper()
 		suite.WaitReadiness(t, n.URL(), "/readyz", http.StatusOK, allWell)
-		wait.Until(t, wait.DefaultTimeout, "the task on node-4", func() bool {
+		wait.Until(t, suite.Patience, "the task on node-4", func() bool {
 			code, _ := suite.DoJSON(t, t.Context(), http.MethodGet, n.URL()+"/v1/codeq/tasks/"+task, "dev-token", nil, nil)
 			return code == http.StatusOK
 		})
@@ -424,7 +424,7 @@ func TestARemovedNodeSendsItsClientsAway(t *testing.T) {
 	c.remove(c.Nodes[0], removed.ID)
 	kept := false
 	var before []string
-	wait.Until(t, wait.DefaultTimeout, "the removed node to refuse requests", func() bool {
+	wait.Until(t, suite.Patience, "the removed node to refuse requests", func() bool {
 		var answer string
 		answer, kept = ask()
 		before = append(before, fmt.Sprintf("kept=%v %.160s", kept, answer))

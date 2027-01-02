@@ -48,12 +48,12 @@ func TestRunServesARaftVoterAndClosesIt(t *testing.T) {
 	}
 
 	r.begin(t)
-	wait.Until(t, wait.DefaultTimeout, "the voter to lead its group", leads)
+	wait.Until(t, suite.Patience, "the voter to lead its group", leads)
 	id := r.createTask(t, producerToken)
 	r.Stop()
 
 	r.begin(t)
-	wait.Until(t, wait.DefaultTimeout, "the restarted voter to lead its group", leads)
+	wait.Until(t, suite.Patience, "the restarted voter to lead its group", leads)
 	if status, body := r.call(t, http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, ""); status != http.StatusOK {
 		t.Fatalf("task %s after a restart: status %d, body %s", id, status, body)
 	}
@@ -346,7 +346,7 @@ func TestASecondSignalEndsEveryWait(t *testing.T) {
 	r := start(t, basic(t))
 	answered := r.stuckRequest(t)
 	r.Send(syscall.SIGTERM)
-	wait.Until(t, wait.DefaultTimeout, "the server to accept no more connections", func() bool { return refusesConnections(r.Address) })
+	wait.Until(t, suite.Patience, "the server to accept no more connections", func() bool { return refusesConnections(r.Address) })
 	if !r.Running() {
 		t.Fatalf("the server has ended with %d and a request in flight", r.Wait())
 	}

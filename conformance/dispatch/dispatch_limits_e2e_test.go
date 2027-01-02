@@ -160,7 +160,7 @@ func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
 	node.Parallel(t)
 	// One shard, because the leaders of two could end up on different nodes.
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	old := c.WaitLeaderOfAll(10 * time.Second)
+	old := c.WaitLeaderOfAll(suite.Patience)
 	c.WaitFormed()
 	limitQueue(c, old, "limited", map[string]any{"maxConsumers": 3})
 	for range 8 {

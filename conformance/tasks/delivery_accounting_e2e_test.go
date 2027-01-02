@@ -401,7 +401,7 @@ func TestNackBackoffE2E(t *testing.T) {
 func TestLeaderForward_DeferThroughFollower(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	f := c.Others(leader)
 
 	r := c.Call(f[0], http.MethodPost, "/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": 1, "maxAttempts": 1, keyMaxDeferrals: 2}, nil)
@@ -429,7 +429,7 @@ func TestLeaderForward_DeferThroughFollower(t *testing.T) {
 	c.Expect(c.Call(f[0], http.MethodPost, path+"/defer", "dev-token", map[string]any{}, nil), http.StatusConflict, "task_not_in_progress", "defer of the dead-lettered task via follower")
 
 	for i, node := range c.Nodes {
-		wait.Until(t, wait.DefaultTimeout, node.ID+" to hold the dead-lettered task with 2 deferrals and 1 attempt", func() bool {
+		wait.Until(t, suite.Patience, node.ID+" to hold the dead-lettered task with 2 deferrals and 1 attempt", func() bool {
 			task := c.Call(i, http.MethodGet, path, "dev-token", nil, nil).Body
 			return task["status"] == "FAILED" && task["error"] == "MAX_DEFERRALS" && task["deferrals"] == float64(2) && task["attempts"] == float64(1)
 		})

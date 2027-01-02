@@ -153,7 +153,7 @@ func (c FinishedClient) Expect(what string, want []string, shown func() []string
 		got = shown()
 		return slices.Equal(got, want)
 	}
-	if !equal() && (!c.Follows || !wait.Poll(wait.DefaultTimeout, equal)) {
+	if !equal() && (!c.Follows || !wait.Poll(Patience, equal)) {
 		c.T.Fatalf("%s is %q, want %q", what, got, want)
 	}
 }

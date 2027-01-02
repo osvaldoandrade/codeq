@@ -98,7 +98,7 @@ func TestASingleVoterKeepsTheClusterOfItsDirectory(t *testing.T) {
 		HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
 	}
 	voter := suite.Launched(t, cfg)
-	wait.Until(t, 10*time.Second, "the record to go through the log", func() bool { return voter.Report().Formed })
+	wait.Until(t, suite.Patience, "the record to go through the log", func() bool { return voter.Report().Formed })
 	if r := voter.Report(); r.ClusterID != before.ClusterID || r.NodeID != "node-1" {
 		t.Fatalf("as a voter it reports %+v, want cluster %s", r, before.ClusterID)
 	}

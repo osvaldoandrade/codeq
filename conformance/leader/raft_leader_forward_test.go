@@ -152,7 +152,7 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 		// A body at the limit passes. Replicating it can cost the leader its
 		// lease on a busy machine; the 5xx of that moment is an answer a client
 		// repeats.
-		wait.Until(t, wait.DefaultTimeout, "a body at the limit to pass through a follower", func() bool {
+		wait.Until(t, suite.Patience, "a body at the limit to pass through a follower", func() bool {
 			r := c.Call(f[0], http.MethodPost, "/v1/codeq/tasks", "dev-token", []byte(suite.Sized(t, limit, task)), nil)
 			if r.Status >= http.StatusInternalServerError {
 				return false
@@ -224,7 +224,7 @@ func TestLeaderForward_LeaderLossMidRequestIsAmbiguous(t *testing.T) {
 
 	// The survivors elect a new leader; a client retry through either
 	// survivor then succeeds, still without any 307.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(suite.Patience)
 	for attempt := 0; time.Now().Before(deadline); attempt++ {
 		node := f[attempt%len(f)]
 		r = c.Call(node, http.MethodPost, "/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": attempt}, nil)

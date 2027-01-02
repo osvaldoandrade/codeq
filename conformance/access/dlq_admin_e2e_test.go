@@ -3,7 +3,6 @@ package access
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 )
@@ -115,7 +114,7 @@ func dlqAccess(s *suite.Suite) {
 func TestLeaderForward_DLQAdminThroughFollower(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	f := c.Others(leader)
 
 	deadLetter := func() string {

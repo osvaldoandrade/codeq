@@ -33,7 +33,7 @@ func readScheduleRecord(t *testing.T, url string) suite.ScheduleRecord {
 func expectOneTaskPerSlot(t *testing.T, url string, first time.Time, atLeast int) {
 	t.Helper()
 	slots, tasks := 0, 0
-	settled := wait.Poll(2*wait.DefaultTimeout, func() bool {
+	settled := wait.Poll(suite.Patience, func() bool {
 		before := readScheduleRecord(t, url)
 		tasks = readyTasks(t, url)
 		slots = int(before.LastRunAt.Sub(first)/time.Second) + 1
@@ -59,7 +59,7 @@ func startScheduleCluster(t *testing.T) (*suite.Trio, int) {
 	t.Helper()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
 	c.WaitFormed()
-	return c, c.WaitLeaderOfAll(wait.DefaultTimeout)
+	return c, c.WaitLeaderOfAll(suite.Patience)
 }
 
 // TestRaftCatchUpAllAcrossALeaderChange: the leader dies while a schedule fires
@@ -76,9 +76,9 @@ func TestRaftCatchUpAllAcrossALeaderChange(t *testing.T) {
 	expectOneTaskPerSlot(t, url, created.NextRunAt, 2)
 
 	// On a busy machine another node may lead by now.
-	c.Nodes[c.WaitLeaderOfAll(wait.DefaultTimeout)].Close()
+	c.Nodes[c.WaitLeaderOfAll(suite.Patience)].Close()
 	fired := int(time.Since(created.NextRunAt)/time.Second) + 1
-	next := c.WaitLeaderOfAll(wait.DefaultTimeout)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	expectOneTaskPerSlot(t, c.Nodes[next].URL(), created.NextRunAt, fired+3)
 }
 
@@ -110,7 +110,7 @@ func TestCatchUpAllAcrossARestart(t *testing.T) {
 
 	// Three slots pass while the server is down.
 	missed := last.Add(4 * time.Second)
-	wait.Until(t, wait.DefaultTimeout, "slots to pass while the server is down", func() bool { return time.Now().After(missed) })
+	wait.Until(t, suite.Patience, "slots to pass while the server is down", func() bool { return time.Now().After(missed) })
 	url, _ = startAlone(t, path)
 	expectOneTaskPerSlot(t, url, created.NextRunAt, int(missed.Sub(created.NextRunAt)/time.Second)+1)
 }

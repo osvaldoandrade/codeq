@@ -53,7 +53,7 @@ func (c *memberCluster) expectUndecided(n *suite.Member, silent ...string) {
 // awaitOutside waits until a node knows that it has to be added.
 func (c *memberCluster) awaitOutside(n *suite.Member) {
 	c.T.Helper()
-	wait.Until(c.T, wait.DefaultTimeout, n.ID+" to wait until it is added", func() bool {
+	wait.Until(c.T, suite.Patience, n.ID+" to wait until it is added", func() bool {
 		return unfit(c.T, n) == notAdded && !c.view(n).Undecided
 	})
 }
@@ -161,7 +161,7 @@ func TestANodeThatFoundOutKnowsItAfterARestart(t *testing.T) {
 		c.add(one, lost)
 	}()
 	<-welcomed
-	wait.Until(t, wait.DefaultTimeout, "node-3 to get the log", func() bool {
+	wait.Until(t, suite.Patience, "node-3 to get the log", func() bool {
 		return !slices.ContainsFunc(c.view(lost).Groups, func(g groupView) bool { return g.AppliedIndex == 0 })
 	})
 

@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 const dedupeRaftCommand = "SYNC_CHANNEL"
@@ -30,7 +29,7 @@ func TestRaftDeduplicationSurvivesLeaderTransfer(t *testing.T) {
 		}
 	})
 
-	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	first := createDeduplicated(t, leader, "channel-7")
 	if again := createDeduplicated(t, leader, "channel-7"); again != first {
 		t.Fatalf("create on the leader returned %s, want waiting task %s", again, first)
@@ -45,7 +44,7 @@ func TestRaftDeduplicationSurvivesLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := suite.WaitForLeader(t, survivors, wait.DefaultTimeout)
+	newLeader, _ := suite.WaitForLeader(t, survivors, suite.Patience)
 	if got := createDeduplicated(t, newLeader, "channel-7"); got != first {
 		t.Fatalf("create on the new leader returned %s, want replicated waiting task %s", got, first)
 	}

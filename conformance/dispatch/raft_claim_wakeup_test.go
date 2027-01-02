@@ -14,7 +14,7 @@ import (
 func TestLongPollThroughAFollowerWaitsOnTheLeader(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	followers := c.Others(leader)
 
 	start := time.Now()
@@ -44,7 +44,7 @@ func TestLongPollThroughAFollowerWaitsOnTheLeader(t *testing.T) {
 func TestLeaderWithoutQuorumAnswersItsWaitingClaims(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 
 	before := c.ClaimAttempts(t)
 	const claims = 3
