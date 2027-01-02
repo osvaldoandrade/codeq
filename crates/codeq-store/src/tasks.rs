@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use codeq_domain::{Attempt, Location, ResultRecord, Task, TaskStatus};
+use codeq_domain::{Attempt, Location, Priority, ResultRecord, Task, TaskStatus};
 use codeq_encoding::WallTime;
 use codeq_engine::{Batch, Store};
 use codeq_keys as keys;
@@ -17,16 +17,59 @@ use uuid::Uuid;
 use crate::error::{Result, StoreError};
 use crate::stripes::Stripes;
 
-const PRIORITIES: usize = 10;
-
 /// A place in a queue that may lead to a ready task.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Hint {
     sequence: u64,
     id: String,
 }
 
-type Lanes = [VecDeque<Hint>; PRIORITIES];
+/// A command in lower case, and a tenant.
+type Queue = (String, String);
+
+/// The hints of a queue, by priority.
+#[derive(Debug, Default)]
+struct Lanes([VecDeque<Hint>; Priority::COUNT]);
+
+impl Lanes {
+    fn of(&mut self, priority: Priority) -> &mut VecDeque<Hint> {
+        &mut self.0[usize::from(priority.get())]
+    }
+
+    /// Takes the first hint of the highest priority that has one.
+    fn pop(&mut self) -> Option<(Priority, Hint)> {
+        Priority::from_the_highest().find_map(|p| Some((p, self.of(p).pop_front()?)))
+    }
+}
+
+/// A hint that a claim has taken from its queue. Nobody looks for the task in the store while
+/// the server runs, so the hint goes back to the front unless the claim has found out where it
+/// leads: after an error, after a panic, and when nobody waits for the claim any more.
+#[derive(Debug)]
+struct Taken<'a> {
+    tasks: &'a Tasks,
+    queue: &'a Queue,
+    priority: Priority,
+    hint: Hint,
+    is_spent: bool,
+}
+
+impl Taken<'_> {
+    fn spend(mut self) {
+        self.is_spent = true;
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        if !self.is_spent {
+            let hint = std::mem::take(&mut self.hint);
+            let mut ready = self.tasks.ready();
+            let lanes = ready.entry(self.queue.clone()).or_default();
+            lanes.of(self.priority).push_front(hint);
+        }
+    }
+}
 
 /// The tasks of one store.
 ///
@@ -39,14 +82,14 @@ pub struct Tasks {
     stripes: Stripes,
     sequence: AtomicU64,
     /// The ready tasks of each command and tenant, the first one first.
-    ready: Mutex<HashMap<(String, String), Lanes>>,
+    ready: Mutex<HashMap<Queue, Lanes>>,
     zone: TimeZone,
 }
 
 impl Tasks {
     /// Reads from the store which tasks are ready.
     pub fn open(store: Arc<Store>, zone: TimeZone) -> Result<Self> {
-        let mut ready: HashMap<(String, String), Lanes> = HashMap::new();
+        let mut ready: HashMap<Queue, Lanes> = HashMap::new();
         let mut last = 0;
         let (start, end) = keys::all_queues();
         for (key, _) in store.entries(&start, &end)? {
@@ -54,13 +97,14 @@ impl Tasks {
                 continue;
             };
             last = last.max(entry.sequence);
+            let Some(priority) = Priority::new(entry.priority) else {
+                continue;
+            };
             let lanes = ready.entry((entry.command, entry.tenant)).or_default();
-            if let Some(lane) = lanes.get_mut(usize::from(entry.priority)) {
-                lane.push_back(Hint {
-                    sequence: entry.sequence,
-                    id: entry.id,
-                });
-            }
+            lanes.of(priority).push_back(Hint {
+                sequence: entry.sequence,
+                id: entry.id,
+            });
         }
         let sequence = AtomicU64::new(last);
         Ok(Self {
@@ -84,7 +128,7 @@ impl Tasks {
             id: Uuid::now_v7().to_string(),
             command: new.command,
             payload: new.payload,
-            priority: u32::from(new.priority),
+            priority: u32::from(new.priority.get()),
             webhook: String::new(),
             metadata: Default::default(),
             status: TaskStatus::Pending,
@@ -109,17 +153,18 @@ impl Tasks {
         let entry = keys::pending(
             &task.command,
             &task.tenant_id,
-            new.priority,
+            new.priority.get(),
             sequence,
             &task.id,
         );
         batch.set(&entry, b"")?;
         self.store.commit(batch).await?;
         let queue = (task.command.to_lowercase(), task.tenant_id.clone());
-        self.ready().entry(queue).or_default()[usize::from(new.priority)].push_back(Hint {
-            sequence,
-            id: task.id.clone(),
-        });
+        let id = task.id.clone();
+        let mut ready = self.ready();
+        let lanes = ready.entry(queue).or_default();
+        lanes.of(new.priority).push_back(Hint { sequence, id });
+        drop(ready);
         Ok(task)
     }
 
@@ -132,14 +177,11 @@ impl Tasks {
     ) -> Result<Option<Task>> {
         for command in commands {
             let queue = (command.to_lowercase(), tenant.to_owned());
-            while let Some((priority, hint)) = self.next(&queue) {
-                let taken = self.lease(worker, &queue, priority, &hint, lease).await;
-                if taken.is_err() {
-                    // The task is still ready.
-                    self.ready().entry(queue.clone()).or_default()[priority].push_front(hint);
-                }
-                if let Some(task) = taken? {
-                    return Ok(Some(task));
+            while let Some(taken) = self.take(&queue) {
+                let task = self.lease(worker, &taken, lease).await?;
+                taken.spend();
+                if task.is_some() {
+                    return Ok(task);
                 }
             }
         }
@@ -198,45 +240,47 @@ impl Tasks {
         Ok(record)
     }
 
-    /// Takes the first hint of the highest priority that has one.
-    fn next(&self, queue: &(String, String)) -> Option<(usize, Hint)> {
-        let mut ready = self.ready();
-        let lanes = ready.get_mut(queue)?;
-        (0..PRIORITIES)
-            .rev()
-            .find_map(|p| lanes[p].pop_front().map(|hint| (p, hint)))
+    /// Takes the hint that comes next in a queue.
+    fn take<'a>(&'a self, queue: &'a Queue) -> Option<Taken<'a>> {
+        let (priority, hint) = self.ready().get_mut(queue)?.pop()?;
+        let tasks = self;
+        Some(Taken {
+            tasks,
+            queue,
+            priority,
+            hint,
+            is_spent: false,
+        })
     }
 
     /// Leases the task of a hint, or returns none if the hint leads nowhere.
     async fn lease(
         &self,
         worker: &str,
-        (command, tenant): &(String, String),
-        priority: usize,
-        hint: &Hint,
+        taken: &Taken<'_>,
         lease: SignedDuration,
     ) -> Result<Option<Task>> {
-        let _stripe = self.stripes.lock(&hint.id).await;
-        let priority = u8::try_from(priority).unwrap_or_default();
-        let entry = keys::pending(command, tenant, priority, hint.sequence, &hint.id);
+        let Hint { sequence, id } = &taken.hint;
+        let (command, tenant) = taken.queue;
+        let _stripe = self.stripes.lock(id).await;
+        let entry = keys::pending(command, tenant, taken.priority.get(), *sequence, id);
         // The task of the hint may be gone, and another one may have its ID.
         if !self.store.has(&entry)? {
             return Ok(None);
         }
-        let Some(mut task) = self
-            .read(&hint.id)?
-            .filter(|t| t.status == TaskStatus::Pending)
-        else {
+        let Some(mut task) = self.claimable(id, taken.queue)? else {
             let mut batch = Batch::new();
             batch.delete(&entry)?;
             self.store.commit(batch).await?;
             return Ok(None);
         };
         let now = self.now();
+        let end = now.instant().saturating_add(lease);
+        let end = whole_second(end.unwrap_or(Timestamp::MAX));
         task.status = TaskStatus::InProgress;
         task.last_known_location = Some(Location::InProgress);
         task.worker_id = worker.into();
-        task.lease_until = WallTime::utc(whole_second(now.instant() + lease)).to_string();
+        task.lease_until = WallTime::utc(end).to_string();
         task.attempts += 1;
         (task.updated_at, task.claimed_at) = (now, Some(now));
         let mut batch = Batch::new();
@@ -247,6 +291,20 @@ impl Tasks {
         // The log is not for the worker.
         task.attempt_log.clear();
         Ok(Some(task))
+    }
+
+    /// Returns the task behind a ready entry of a queue, or none if the entry is stale. An entry
+    /// whose task cannot be decoded is stale too: it would fail every claim of its queue.
+    fn claimable(&self, id: &str, (command, tenant): &Queue) -> Result<Option<Task>> {
+        let task = match self.read(id) {
+            Err(StoreError::Record { .. }) => None,
+            read => read?,
+        };
+        Ok(task.filter(|task| {
+            task.status == TaskStatus::Pending
+                && task.command.to_lowercase() == *command
+                && task.tenant_id == *tenant
+        }))
     }
 
     fn read(&self, id: &str) -> Result<Option<Task>> {
@@ -305,3 +363,6 @@ fn malformed(id: &str, source: serde_json::Error) -> StoreError {
         source: Arc::new(source),
     }
 }
+
+#[cfg(test)]
+mod tests;
