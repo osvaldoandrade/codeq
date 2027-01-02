@@ -128,24 +128,23 @@ impl Store {
     }
 
     /// Commits what is in line, writes it to the disk, and closes the store. Later operations
-    /// fail with [`EngineError::Closed`]. Blocks until the engine has come to rest.
+    /// fail with [`EngineError::Closed`]. Does nothing the second time, and then says only
+    /// whether the log was lost.
+    ///
+    /// Blocks until the engine has come to rest. The commits in line have to go on meanwhile, so
+    /// call it where blocking is allowed, and not on the only thread of a runtime.
     pub fn close(&self) -> Result<()> {
         self.commits.close();
         self.writer.close();
         // Held until the end, so that a second caller returns no sooner than the first.
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
-        let ended = threads
-            .drain(..)
-            .map(JoinHandle::join)
-            .filter(std::result::Result::is_err);
-        let panicked = ended.count() > 0;
+        for thread in threads.drain(..) {
+            // The writer knows of a panic already.
+            thread.join().ok();
+        }
         let synced = self.writer.sync();
         let closed = self.db.close();
-        if panicked {
-            Err(EngineError::Panicked)
-        } else {
-            synced.and(closed)
-        }
+        synced.and(closed)
     }
 }
 

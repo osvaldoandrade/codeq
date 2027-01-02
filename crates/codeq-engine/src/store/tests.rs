@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eben::ErrorKind;
@@ -19,6 +19,7 @@ struct Bench {
     broken: Arc<Toggle<Box<dyn Injector>>>,
     losses: Arc<AtomicUsize>,
     options: StoreOptions,
+    mem_table_size: usize,
 }
 
 impl Bench {
@@ -43,12 +44,14 @@ impl Bench {
             broken,
             losses,
             options,
+            mem_table_size: 1 << 20,
         }
     }
 
     fn open(&self) -> Store {
         let files: Arc<dyn FileSystem> = Arc::new(self.memory.clone());
         let mut engine = engine_options(&self.options);
+        engine.mem_table_size = self.mem_table_size;
         engine.file_system = Some(inject(files, Arc::clone(&self.broken)));
         Store::open_with(Path::new("store"), &self.options, engine).unwrap()
     }
@@ -183,8 +186,102 @@ async fn a_close_that_cannot_sync_the_last_commits_fails_and_is_reported() {
     });
     store.commit(one("second")).await.unwrap();
     bench.broken.set_enabled(true);
-    store.close().unwrap_err();
+    for _ in 0..2 {
+        store.close().unwrap_err();
+    }
     assert_eq!(bench.losses(), 1);
+}
+
+#[tokio::test]
+async fn after_a_loss_nothing_is_committed_even_if_the_disk_works_again() {
+    let bench = Bench::new(Durability::Within(SOON));
+    let store = bench.open();
+    bench.broken.set_enabled(true);
+    store.commit(one("k")).await.unwrap();
+    eventually("the loss is reported", || bench.losses() > 0);
+    bench.broken.set_enabled(false);
+    store.commit(one("later")).await.unwrap_err();
+    assert!(!store.has(b"later").unwrap());
+    assert_eq!(bench.losses(), 1);
+}
+
+#[tokio::test]
+async fn without_the_thread_that_syncs_nothing_is_committed() {
+    let bench = Bench::new(Durability::Within(NEVER));
+    let store = bench.open();
+    let thread = spawn("codeq-sync", &store.writer, |_| panic!("in a sync"));
+    thread.unwrap().join().unwrap_err();
+    assert_eq!(bench.losses(), 1);
+    // The engine itself is as good as before, and would take it.
+    let outcome = store.commit(one("k")).await;
+    assert!(matches!(outcome, Err(EngineError::Panicked)), "{outcome:?}");
+    assert!(!store.has(b"k").unwrap());
+}
+
+#[tokio::test]
+async fn a_log_of_the_engine_that_panics_is_reported() {
+    for durability in [Durability::EachCommit, Durability::Within(SOON)] {
+        let mut bench = Bench::new(durability);
+        bench.broken = failing(Box::new(from_fn(|operation| {
+            let is_log = operation.path.extension().is_some_and(|e| e == "log");
+            assert!(!is_log, "in the thread of the log");
+            Ok(())
+        })));
+        let store = bench.open();
+        store.commit(one("before")).await.unwrap();
+        bench.broken.set_enabled(true);
+        let outcome = store.commit(one("k")).await;
+        assert!(durability != Durability::EachCommit || outcome.is_err());
+        eventually("the loss is reported", || bench.losses() == 1);
+        store.commit(one("later")).await.unwrap_err();
+    }
+}
+
+/// The engine stops all writes when its tables fall behind, and the record of a sync waits too.
+/// That time is not the disk's, and must not keep the next commits from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_that_the_engine_has_held_back_does_not_delay_the_next_one() {
+    const STALL: Duration = Duration::from_millis(600);
+    let held = Arc::new(AtomicBool::new(true));
+    let is_held = Arc::clone(&held);
+    let mut bench = Bench::new(Durability::Within(SOON));
+    bench.mem_table_size = 256 << 10;
+    bench.broken = failing(Box::new(from_fn(move |operation| {
+        let is_table = operation.path.extension().is_some_and(|e| e == "sst");
+        while is_table && is_held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    })));
+    let store = Arc::new(bench.open());
+    bench.broken.set_enabled(true);
+    let writing = Arc::clone(&store);
+    let count = Arc::new(AtomicUsize::new(0));
+    let written = Arc::clone(&count);
+    let writer = tokio::spawn(async move {
+        for n in 0..64 {
+            let mut batch = Batch::new();
+            batch
+                .set(format!("large{n}").as_bytes(), &[7; 32 << 10])
+                .unwrap();
+            writing.commit(batch).await.unwrap();
+            written.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    tokio::time::sleep(STALL).await;
+    assert!(
+        count.load(Ordering::SeqCst) < 64,
+        "the engine has not stopped the writes"
+    );
+    held.store(false, Ordering::SeqCst);
+    writer.await.unwrap();
+
+    store.commit(one("after")).await.unwrap();
+    let began = Instant::now();
+    eventually("the commit after the stall is on the disk", || {
+        bench.after_a_crash().has(b"after").unwrap()
+    });
+    assert!(began.elapsed() < STALL * 4, "{:?}", began.elapsed());
 }
 
 #[tokio::test]
@@ -214,7 +311,6 @@ async fn a_disk_that_takes_no_writes_is_reported() {
 #[tokio::test]
 async fn a_batch_that_is_refused_does_not_mean_that_the_log_is_lost() {
     for refusal in [
-        EngineError::Closed,
         EngineError::from(eben::Error::new(ErrorKind::InvalidBatch, "too many")),
         EngineError::from(eben::Error::new(ErrorKind::ResourceExhausted, "too large")),
     ] {
@@ -222,6 +318,8 @@ async fn a_batch_that_is_refused_does_not_mean_that_the_log_is_lost() {
     }
     for loss in [
         EngineError::Panicked,
+        // What the engine says when its log has ended before a record was on the disk.
+        EngineError::from(eben::Error::new(ErrorKind::Closed, "abandoned")),
         EngineError::from(eben::Error::io("write", io::ErrorKind::StorageFull.into())),
         EngineError::from(eben::Error::new(ErrorKind::Background, "flush")),
         EngineError::from(eben::Error::internal("sequence")),

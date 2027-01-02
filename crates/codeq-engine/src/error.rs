@@ -37,7 +37,6 @@ impl EngineError {
     /// of the store is as good as before. After any other error it is lost.
     pub(crate) fn is_refusal(&self) -> bool {
         match self {
-            Self::Closed => true,
             Self::Storage(error) => match error.kind() {
                 ErrorKind::InvalidArgument | ErrorKind::InvalidBatch => true,
                 // A batch that is too large. With an error of the system below it, the disk is full.
@@ -52,7 +51,6 @@ impl EngineError {
 impl From<eben::Error> for EngineError {
     fn from(error: eben::Error) -> Self {
         match error.kind() {
-            ErrorKind::Closed => Self::Closed,
             ErrorKind::UnsupportedFormat => Self::UnsupportedFormat(Arc::new(error)),
             _ => Self::Storage(Arc::new(error)),
         }

@@ -31,7 +31,7 @@ pub enum Durability {
     Within(Duration),
 }
 
-/// Is told that the log of a store is lost. It has to end the process: the store would
+/// Is told once that the log of a store is lost. It has to end the process: the store would
 /// acknowledge writes that it cannot keep.
 pub type OnLoss = Arc<dyn Fn(&EngineError) + Send + Sync>;
 
@@ -51,6 +51,8 @@ struct State {
     /// cleared before the sync: a commit whose mark was cleared is in the log by then.
     unsynced: bool,
     closing: bool,
+    /// Why the log is lost.
+    lost: Option<EngineError>,
 }
 
 impl fmt::Debug for Writer {
@@ -72,8 +74,12 @@ impl Writer {
         }
     }
 
-    /// Commits a batch, and waits for the disk if each commit has to be on it.
+    /// Commits a batch, and waits for the disk if each commit has to be on it. Refuses everything
+    /// once the log is lost.
     pub(crate) fn commit(&self, batch: &mut Batch) -> Result<()> {
+        if let Some(loss) = &self.lock().lost {
+            return Err(loss.clone());
+        }
         let is_durable = self.durability == Durability::EachCommit;
         let options = if is_durable {
             WriteOptions::SYNC
@@ -91,18 +97,29 @@ impl Writer {
         })
     }
 
-    /// Writes everything committed so far to the disk. Any failure means that the log is lost:
-    /// the engine cannot tell what of it has reached the disk.
-    pub(crate) fn sync(&self) -> Result<()> {
-        if !std::mem::take(&mut self.lock().unsynced) {
-            return Ok(());
+    /// Writes everything committed so far to the disk, and returns how long the disk took. Any
+    /// failure means that the log is lost: the engine cannot tell what of it has reached the disk.
+    pub(crate) fn sync(&self) -> Result<Duration> {
+        let mut state = self.lock();
+        if let Some(loss) = &state.lost {
+            return Err(loss.clone());
         }
-        // An empty record changes no key, and the engine syncs its log only for a write.
-        let outcome = self
-            .db
-            .with(|db| db.log_data(&[], WriteOptions::SYNC))
-            .map(drop);
-        outcome.inspect_err(|error| self.lose(error))
+        if !std::mem::take(&mut state.unsynced) {
+            return Ok(Duration::ZERO);
+        }
+        drop(state);
+        let took = self.db.with(|db| {
+            // An empty record changes no key, and the engine syncs its log only for a write.
+            let mut record = eben::Batch::new();
+            record.log_data(&[])?;
+            let pending = db.apply_no_sync_wait(&mut record)?;
+            // The engine may have held the record back until its tables had caught up, for as long
+            // as that takes. Only what comes now is the disk at work for the log.
+            let began = Instant::now();
+            pending.wait()?;
+            Ok(began.elapsed())
+        });
+        took.inspect_err(|error| self.lose(error))
     }
 
     /// Syncs unsynced commits until the writer closes or a sync fails.
@@ -113,11 +130,9 @@ impl Writer {
             if state.unwrap_or_else(PoisonError::into_inner).closing {
                 return;
             }
-            let began = Instant::now();
-            if self.sync().is_err() {
+            let Ok(took) = self.sync() else {
                 return;
-            }
-            let took = began.elapsed();
+            };
             let pause = interval.max(took * PERIOD_FACTOR).saturating_sub(took);
             let open = |state: &mut State| !state.closing;
             // It ends early when the writer closes, which the next round sees.
@@ -131,13 +146,19 @@ impl Writer {
         self.changed.notify_all();
     }
 
-    /// Tells the owner that the log is lost.
+    /// Takes no more commits, and tells the owner once that the log is lost.
     pub(crate) fn lose(&self, error: &EngineError) {
-        (self.on_loss)(error);
+        let mut state = self.lock();
+        let is_known = state.lost.is_some();
+        state.lost.get_or_insert_with(|| error.clone());
+        drop(state);
+        if !is_known {
+            (self.on_loss)(error);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Two flags that are set on their own: a panic leaves nothing half done.
+        // Each field is set on its own: a panic leaves nothing half done.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
