@@ -316,7 +316,7 @@ name = "server"
 wave = 5
 crates = ["codeq-server"]
 also = [
-  "The process ends after a lost log even if nobody reads its standard error: the message about it must not block. It does not panic any more.",
+  "The process ends after a lost log even if nobody reads its standard error: neither the message about it nor that of a panic in a thread of the store may block.",
   "The reserve file is freed before the first store opens (application_pebble.go).",
 ]
 # The benchmarks start a whole server.

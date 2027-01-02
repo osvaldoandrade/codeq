@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,10 +36,9 @@ impl Server {
     fn try_start(dir: &Path) -> Option<Self> {
         let port = free_port();
         let said = NamedTempFile::new().unwrap();
-        let process = command(dir, port)
-            .stderr(said.reopen().unwrap())
-            .spawn()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_codeq-server"));
+        settings(&mut command, dir, port);
+        let process = command.stderr(said.reopen().unwrap()).spawn().unwrap();
         let mut server = Self {
             process,
             port,
@@ -97,8 +96,7 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn command(dir: &Path, port: u16) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_codeq-server"));
+fn settings(command: &mut Command, dir: &Path, port: u16) {
     command
         .env("PORT", port.to_string())
         .env(
@@ -107,7 +105,6 @@ fn command(dir: &Path, port: u16) -> Command {
         )
         .env("PRODUCER_AUTH_CONFIG", PRODUCER)
         .env("WORKER_AUTH_CONFIG", WORKER);
-    command
 }
 
 /// One connection to the server.
@@ -230,38 +227,67 @@ fn an_acknowledged_task_survives_a_kill() {
     );
 }
 
-/// A panic while it says something would end the server with 101, or keep it after a lost log.
+/// A message that nobody hears must not become a panic, which would end a process with 101.
 #[test]
-fn a_server_that_nobody_hears_still_starts() {
+fn a_server_that_nobody_hears_does_not_panic() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_codeq-server"))
+        .env_remove("PERSISTENCE_CONFIG")
+        .stderr(writer)
+        .status()
+        .unwrap();
+    // It complains that it has no settings, and ends.
+    assert_eq!(status.code(), Some(1));
+}
+
+/// A limit on the size of a file stands for a disk that fails.
+#[test]
+fn a_server_that_loses_its_log_ends_even_if_nobody_hears() {
     let dir = tempfile::tempdir().unwrap();
-    let answers = (0..5).any(|_| {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let port = free_port();
-        let mut process = command(dir.path(), port).stderr(writer).spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let ended = loop {
-            if let Some(status) = process.try_wait().unwrap() {
-                break Some(status);
+    let (mut server, said) = (0..5)
+        .find_map(|_| {
+            let port = free_port();
+            let mut limited = Command::new("sh");
+            limited.args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 4096; exec \"$0\"",
+                env!("CARGO_BIN_EXE_codeq-server"),
+            ]);
+            settings(&mut limited, dir.path(), port);
+            let mut process = limited.stderr(Stdio::piped()).spawn().unwrap();
+            let mut said = BufReader::new(process.stderr.take().unwrap());
+            let server = Server {
+                process,
+                port,
+                said: NamedTempFile::new().unwrap(),
+            };
+            let mut text = String::new();
+            while !text.contains("the server listens on") {
+                if said.read_line(&mut text).unwrap() == 0 {
+                    assert!(text.contains("Address already in use"), "{text}");
+                    return None;
+                }
             }
-            // It says that it listens before it answers the first request.
-            let answer = TcpStream::connect(("127.0.0.1", port)).and_then(|connection| {
-                Client(BufReader::new(connection)).try_post("produce", "", &json!({}))
-            });
-            if answer.is_ok() {
-                break None;
-            }
-            assert!(Instant::now() < deadline, "the server does not answer");
-            thread::sleep(Duration::from_millis(5));
-        };
-        process.kill().ok();
-        process.wait().unwrap();
-        // It ends with 1 if somebody has taken its port.
+            Some((server, said))
+        })
+        .expect("five ports in a row were taken");
+    // Nobody reads from here on.
+    drop(said);
+    let body = json!({"command": "FILL", "payload": "x".repeat(100_000)});
+    let mut client = server.client();
+    let refused = (0..200).any(|_| !matches!(client.try_post("produce", "", &body), Ok((202, _))));
+    assert!(refused, "the limit was never reached");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = server.process.try_wait().unwrap() {
+            break status;
+        }
         assert!(
-            ended.is_none_or(|status| status.code() == Some(1)),
-            "{ended:?}"
+            Instant::now() < deadline,
+            "the server goes on without a log"
         );
-        ended.is_none()
-    });
-    assert!(answers, "five ports in a row were taken");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(status.code(), Some(1));
 }
