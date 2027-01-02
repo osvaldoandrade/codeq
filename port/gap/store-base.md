@@ -58,3 +58,5 @@ Everything in this unit has at least one rule; `task_repository.go` has few, bec
 - [size] The IDs that the server makes begin with the time of their creation (UUID version 7), so tasks of one age lie next to each other in the store and removing old ones touches few files. The shard is chosen by a hash of the whole ID, so they spread evenly all the same. `internal/core/task/id.go::NewID`, `internal/storage/adapter/pebble/ordered_ids_test.go::TestTasksLieInTheOrderOfTheirCreation`, `internal/storage/adapter/pebble/ordered_ids_test.go::TestNewTasksSpreadOverTheShards`
 
 Left out: 76 functions and branches, most of them the builders of single keys and ranges, which their format shows, then errors that are passed on, the variants of a method for a store with several shards, the constructor's defaults, and the list of tasks of a queue page by page, which a test from the outside sees.
+
+Rules: 41.

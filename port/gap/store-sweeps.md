@@ -52,3 +52,5 @@ The unit has what moves or removes tasks without a worker: the reaper (one for e
 - [leader] The number that says how far the retention is behind is zero on a node that does not lead and, in a new leadership, until the first look. Queues that have no finished tasks any more are forgotten at the beginning of a round, also when a tenant has cleaned up himself. Otherwise an old leader reports a growing backlog for ever. `internal/storage/adapter/pebble/retention_walk.go::DB.RetentionBehind`, `internal/storage/adapter/pebble/retention_walk.go::retentionBehind.begin`, `internal/storage/adapter/pebble/retention_walk_test.go::TestOnlyTheLeaderIsBehind`, `internal/storage/adapter/pebble/retention_walk_test.go::TestAnotherOneRemovesWhatTheWalkCouldNot`
 
 Left out: 55 of the 100 functions, which are constructors with their default values, labels of metrics, wrappers that choose a shard or a loop, lookups of one key, the cleanup that a tenant asks for (the retention above with a limit) and the hourly warning about a dead-letter topic without effect, and about 30 branches inside the others, which hand an error up or check an argument.
+
+Rules: 37.

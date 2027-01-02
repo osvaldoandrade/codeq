@@ -76,3 +76,5 @@ The unit stands between the transports (HTTP, gRPC) and the store: it checks cre
 - [inside] A task keeps the trace context of the request that created it, not that of the span of the create, also when this server records no spans. Only a create that came without one gets the span of the create. Otherwise the trace of a client breaks off at every server that has tracing switched off. `internal/services/scheduler_service.go::keepTrace`, `internal/services/task_trace_test.go::TestCreateKeepsTheTraceOfItsRequest`, `internal/application/topics/publish_test.go::TestPublishKeepsTheTrace`
 
 Left out: 111 functions and branches, which are constructors and options, the stores that stand in where a feature is not available, sizes of pages and of purges, checks of names and lengths, calls that are only passed on to the store, cursors, and the adding up of metrics.
+
+Rules: 61.

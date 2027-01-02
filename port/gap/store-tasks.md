@@ -67,3 +67,5 @@ This unit writes every change in the life of a task: create, claim, lease, resul
 - [outside] An idempotency key or a deduplication key counts only within the concurrency key of its create, also in a store with one shard. Otherwise the same two creates make one task on a small server and two on a large one. `internal/storage/adapter/pebble/task_enqueue.go::keysOf`, `internal/storage/adapter/pebble/key_create_test.go::TestCreateKeysCountWithinTheConcurrencyKey`
 
 Left out: 41 functions that no entry names, and the plain error returns of the others: thin variants with one item or one shard, the building of keys and log texts, counting of metrics, reads for the API, the refusal of two keys in one create, what a second cancel answers.
+
+Rules: 52.

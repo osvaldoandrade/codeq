@@ -84,3 +84,5 @@ The unit puts the server together: it opens the stores, Raft, the loops and the 
 - [order] Spans are sent out after the streams have ended and before Raft and the stores close, with 5 seconds at most, so those of the last requests are there and a collector that is down does not hold the stop up. Nor does it stop a start. The start without a collector has a test, the order in the stop has no test. `internal/bootstrap/server/application_pebble.go::pebbleRuntime.flushTracing`, `internal/bootstrap/server/application_pebble.go::pebbleRuntime.startTracing`, `internal/bootstrap/server/tracing_wiring_test.go::TestTracingEnabledInstallsAnExportingProvider`
 
 Left out: 127 functions and branches, mostly wiring (which address, port or setting goes where), log lines and their wording, adapters that only pass a call on, the checks of the command line and of `--validate` (every user sees them), settings of the process (memory, processors, profiling), and what belongs to the units of Raft, the backup, the callbacks and the members service.
+
+Rules: 69.

@@ -60,3 +60,5 @@ The unit keeps the small lists that govern the server, all in the first shard (t
 - [outside] Under the name of a subscription's queue, "<topic>:<name>", the store gives the policy of that subscription to whoever asks what governs a queue, and "not found" to whoever wants a topic to publish or to subscribe to. Mixed up, either the queue of a subscription runs without its limits, or a client publishes to it as if it were a topic. `internal/storage/adapter/pebble/topic_store.go::TopicStore.Get`, `internal/storage/adapter/pebble/topic_subscriptions.go::TopicStore.readGoverned`, `internal/storage/adapter/pebble/topic_subscriptions.go::TopicStore.topic`, `internal/storage/adapter/pebble/topic_subscriptions_test.go::TestPolicyOfASubscription`, `internal/storage/adapter/pebble/topic_subscriptions_test.go::TestSubscriptionLifecycle`
 
 Left out: 38 of the 98 functions (constructors, setters, the spelling of keys, plain reads and small helpers of the functions above) and about 100 branches that only pass an error on; the validation of names and the refusal of a topic that still has subscriptions, which every caller sees.
+
+Rules: 45.

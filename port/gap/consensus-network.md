@@ -58,3 +58,5 @@ The unit is how one node takes part in the Raft group of a shard: it hands write
 - [size] At the opening of a shard the highest order number of a ready task is looked up in the queue index. The search jumps over all finished tasks of a queue at once: there can be millions, and the shard does not open before it has ended. `internal/raft/db.go::DB.recoverSeq`, `internal/raft/db.go::highestSeq`, `internal/raft/db_test.go::TestRecoverSeqStepsOverFinishedTasks`, `internal/raft/db_test.go::TestDB_SeqRecoveryOnReopen`
 
 Left out: 143 functions (of 214 in 16 files) and 87 branches on an error: defaults of settings, constructors, plain reads and single writes of the store, error texts, wrappers that only pass on, and the form of the log lines.
+
+Rules: 43.

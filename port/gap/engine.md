@@ -69,3 +69,5 @@ These files have no rule of their own: `internal/archive/errors.go`, `internal/a
 - [size] The tables of every level but the last have bloom filters of 10 bits for each key. A create looks for keys that do not exist (its idempotency key, its ID), and without filters each look reads a block in every level. `internal/storage/storeopen/storeopen.go::levels`, `internal/storage/storeopen/storeopen_test.go::TestTheLevelsHaveFilters`, `internal/storage/adapter/pebble/filters_test.go::TestALookupAsksTheFilters`
 
 Left out: 126 functions and branches, about half of them errors that are passed on or put into words, the rest getters, defaults and option checks, metrics and their log lines, the layout of the archive and of the stream as the format constants show it, and sizes that only tune the engine (cache, memtable, files of a level, batches of 1024 entries or 1 MiB when a state is loaded).
+
+Rules: 52.

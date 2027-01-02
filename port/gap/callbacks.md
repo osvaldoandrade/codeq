@@ -53,3 +53,5 @@ The unit sends the callback (webhook) that a task owes after its end. The callba
 - [inside] A mistake in the list of schemes or hosts (a URL, a port, `*`, an empty entry) stops the server at its start. Ignored, it allows everything or refuses every callback, and nobody notices before the first one is given up. `internal/webhookpolicy/policy.go::New`, `internal/webhookpolicy/policy.go::Policy.addHost`, `internal/webhookpolicy/policy_test.go::TestNewRejectsSettingsThatCouldNeverWork`
 
 Left out: 24 functions and branches, which build values, pass calls on (the whole of `service.go`), keep the two linked lists, parse addresses, or set tracing headers and default options.
+
+Rules: 38.

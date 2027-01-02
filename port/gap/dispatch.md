@@ -78,3 +78,5 @@ This unit is the memory that stands between the ready entries in the store and t
 - [inside] The sizes that the metrics show are kept beside the memory of the hints and are read without its lock. A scan after an election can hold that lock for long, and the monitor would be blind exactly then. `internal/storage/adapter/pebble/dispatch_recovery.go::TaskRepository.DispatchFootprint`, `internal/storage/adapter/pebble/dispatch_overflow_test.go::TestDispatchFootprintDoesNotWaitForDispatchLock`
 
 Left out: 159 functions that no entry names, and the plain error returns of the others: getters for statistics and metrics, constructors and setters, the heap and the sorted list behind the lines, small steps of a rule that is listed under its main function, the texts and the rate of the warning about a failed scan.
+
+Rules: 63.

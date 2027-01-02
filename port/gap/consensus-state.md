@@ -54,3 +54,5 @@ The unit is what one node keeps on its disk for a shard that is replicated with 
 - [race] The room that the snapshots take is measured while they come and go. A folder or a file that vanishes between the listing and the look counts as nothing and is no error, and a folder that ends in `.tmp` counts for the room but is never taken for the newest snapshot. The newest one is the highest by term, then index, then time, as the library orders them. An error at this place would leave the watch over the free disk without a number, in the minute after each snapshot. `internal/raft/snapshot_footprint.go::MeasureSnapshotDir`, `internal/raft/snapshot_footprint.go::dirFileBytes`, `internal/raft/snapshot_footprint_test.go::TestMeasureSnapshotDir`, `internal/raft/snapshot_footprint_test.go::TestMeasureSnapshotDirMatchesFileSnapshotStore`
 
 Left out: 59 functions (of 114 in 16 files) and 110 branches on an error: encoding of keys and values, constructors, error texts, errors that are only passed on, and the measuring of the snapshot folder.
+
+Rules: 42.

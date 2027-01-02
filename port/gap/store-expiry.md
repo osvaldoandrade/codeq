@@ -54,3 +54,5 @@ Two things share this unit: tasks with an absolute deadline (topics with `absolu
 - [memory] Two accidents of Pebble. Writing to a batch makes a reader over the same batch invalid, because its memory can move; so the list entries are first collected as copies and then added. And a batch that was handed to replication is never emptied and filled again, because the replicator may still point at its bytes: the next 256 tasks get a new batch. Otherwise the log holds other bytes than were committed. `internal/storage/adapter/pebble/absolute_expiry.go::DB.absoluteBatchReferences`, `internal/storage/adapter/pebble/absolute_expiry.go::absoluteRetirement.replicate`, no test
 
 Left out: 50 of the 102 functions, which are key building, decoding, constructors, metrics, the paging of the listing and thin wrappers around an entry above, and about 25 branches inside the others, which hand an error up, check an argument or refuse a create with a message that every client sees.
+
+Rules: 39.

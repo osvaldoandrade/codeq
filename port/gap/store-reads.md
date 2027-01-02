@@ -60,3 +60,5 @@ The unit spreads the tasks over the shards of a node and reads across them: it r
 - [inside] Only the shard with the pause records tells the set of pauses about writes that arrive through the Raft log. The set is one for all shards of the node, so a key of the same name in another shard must not change it. `internal/storage/adapter/pebble/queue_pause.go::DB.pausedHere`, `internal/storage/adapter/pebble/queue_pause_test.go::TestOnlyTheShardWithTheRecordsLooksAtAppliedWrites`
 
 Left out: 70 of the 134 functions (calls that only go to the shard of a task, constructors, the spelling and the order of keys and cursors, small helpers of the functions above, and two operations over all shards that the server never calls) and about 90 branches that only pass an error on; the refusals that every caller sees, such as two keys that exclude each other in one create.
+
+Rules: 45.

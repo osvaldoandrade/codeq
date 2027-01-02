@@ -10,6 +10,8 @@ there, as in the matrix, or says why there is nothing to test:
   ... `file_test.go::Test` Rust: `crates/name/src/file/tests.rs::test`
   ... `file_test.go::Test` Rust: none -- the reason
 
+The last line of a list says how many rules it has, `Rules: 12.`, so that none goes unnoticed.
+
 This program finds the places, and keeps the lists true:
 
   gap.py --inside PACKAGE...   run every test of a package by itself, and note what it reaches
@@ -17,8 +19,9 @@ This program finds the places, and keeps the lists true:
                                which tests of the inside do; needs the profile of measure.sh
   gap.py --reached [UNIT]      the rules whose code such a suite reaches by now, as the named
                                tests do. It says that the code ran, not that somebody looked
-  gap.py --check               every place and every test that a list names exists, and a unit with
-                               `done = true` in units.toml has a test in Rust for every rule
+  gap.py --check               every place and every test that a list names exists, the list has as
+                               many rules as it says, and a unit with `done = true` in units.toml
+                               has a test in Rust for every rule
   gap.py --compiled            as --check, and Cargo runs every test in Rust that a list names
   gap.py --status              how many rules each list has, by heading
 
@@ -47,10 +50,13 @@ import matrix  # noqa: E402
 
 FUNCTION = re.compile(r"^func (?:\((?:\w+ )?\*?(\w+)(?:\[[^\]]*\])?\) )?(\w+)")
 BLOCK = re.compile(r"^(\S+?\.go):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)$")
+# What `go test` runs: a helper in a file of tests protects nothing by itself.
+TEST = re.compile(r"(?:Test(?!Main$)|Fuzz|Example|Benchmark)(?![a-z])")
 ANCHOR = re.compile(r"`([\w/.-]+\.go)::([\w.]+)`")
 RUST = re.compile(r"`([\w/.-]+\.rs::\w+)`")
 # A file of Go or Rust, in whatever form. Shown defects are no Go for the compiler.
 FILE = re.compile(r"[\w/.-]*\.(?:go|rs)\b(?!\.txt)[:\w.]*")
+COUNT = re.compile(r"Rules: (\d+)\.")
 # What looks like a rule to a reader, and not to rules().
 ALMOST = re.compile(r"\s+[-*+] |[*+] |-\S|\s*\d+[.)] ")
 # What only passes an error on, as it is or with words around it.
@@ -245,10 +251,16 @@ def check(targets=None):
                 found.append(f"{where}: {file} does not exist")
             elif name not in names(file):
                 found.append(f"{where}: {file} has no {'test' if file in tests else 'function'} {name}")
+            elif file in tests and not TEST.match(name):
+                found.append(f"{where}: {name} in {file} is no test")
         done = units.get(path.stem, {}).get("done")
         found += [f"{where}: {problem}" for problem in missing_in_rust(rust, done, look)]
     for path in sorted(HERE.glob("*.md")):
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        lines, here = path.read_text().splitlines(), sum(path == of for of, _ in numbers)
+        says = COUNT.fullmatch(lines[-1]) if lines else None
+        if not says or int(says[1]) != here:
+            found.append(f"{path.name}: has {here} rules, and its last line {'says ' + says[1] if says else 'does not say so'}")
+        for number, line in enumerate(lines, 1):
             if (path, number) not in numbers and (ALMOST.match(line) or any(":" in file for file in FILE.findall(line))):
                 found.append(f"{path.name}:{number}: a rule is one line that begins with '- '")
     return found

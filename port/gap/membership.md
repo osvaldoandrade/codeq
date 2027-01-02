@@ -47,3 +47,5 @@ The unit changes which nodes belong to the cluster while it serves (add, remove,
 - [outside] A handover that ends because its caller has given up is neither counted nor logged, because it says nothing about the other node; one whose time has run out is, because the other node did not answer in time. `internal/application/membership/handover.go::Handover.Give`, `internal/application/membership/handover_test.go::TestAHandoverThatIsGivenUp`
 
 Left out: 39 functions and branches, which are constructors, the loops that call a step at an interval, texts of errors, the lock in `turn.go`, small helpers that find addresses, members and reports, and the reading of the answers of other nodes.
+
+Rules: 32.

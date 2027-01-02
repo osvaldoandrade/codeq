@@ -15,6 +15,24 @@ name = "store"
 files = ["internal/store/"]
 """
 GO = "package store\n\nfunc Claim() {\n}\n\nfunc (s *Store[K]) Close() {}\n"
+GO_TEST = """package store
+
+func TestClaim(t *testing.T) {}
+
+func claimAll(t *testing.T) {}
+
+func Testify() {}
+
+func TestMain(m *testing.M) {}
+
+func (s *suite) TestClaim() {}
+
+func FuzzClaim(f *testing.F) {}
+
+func BenchmarkClaim(b *testing.B) {}
+
+func Example() {}
+"""
 PLACE, TEST, UNTESTED = "`internal/store/claim.go::Claim`", "`internal/store/claim_test.go::TestClaim`", "no test"
 RULE = f"- [race] A claim looks twice. {PLACE}, {TEST}"
 RUST = "`crates/store/src/claim/tests.rs::claims`"
@@ -30,7 +48,7 @@ class Lists(unittest.TestCase):
         self.move(root, root / "port/gap", root / "target/gap", root, root / "port")
         self.write("port/units.toml", UNITS)
         self.write("internal/store/claim.go", GO)
-        self.write("internal/store/claim_test.go", "package store\n\nfunc TestClaim(t *testing.T) {}\n")
+        self.write("internal/store/claim_test.go", GO_TEST)
         self.write("crates/store/src/claim/tests.rs", "#[test]\nfn claims() {}\n\n#[test]\n#[ignore]\nfn later() {}\n")
 
     def move(self, *places):
@@ -41,8 +59,10 @@ class Lists(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def found(self, *lines, targets=None, name="store"):
-        self.write(f"port/gap/{name}.md", "# store\n\nThe file `claim.go` has the most.\n\n## The rest\n\n" + "\n".join(lines) + "\n")
+    def found(self, *lines, targets=None, name="store", end=None):
+        """Checks a list of these lines. Its end says how many rules it has, if not told otherwise."""
+        end = f"Rules: {sum(line.startswith('- ') for line in lines)}." if end is None else end
+        self.write(f"port/gap/{name}.md", "\n".join(["# store\n\nThe file `claim.go` has the most.\n\n## The rest\n", *lines, "", end, ""]))
         return gap.check(targets)
 
     def done(self):
@@ -63,6 +83,29 @@ class Lists(unittest.TestCase):
                 found = self.found(line)
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(problem, found[0])
+
+    def test_a_helper_is_no_test(self):
+        for name in ("claimAll", "Testify", "TestMain", "suite.TestClaim"):
+            with self.subTest(name):
+                helper = f"`internal/store/claim_test.go::{name}`"
+                self.assertEqual(self.found(f"- Nobody tests it. {PLACE}, {helper}"), [f"store.md:7: {name} in internal/store/claim_test.go is no test"])
+                self.assertEqual(len(self.found(f"{RULE}, {helper}")), 1)
+        for name in ("FuzzClaim", "BenchmarkClaim", "Example"):
+            with self.subTest(name):
+                self.assertEqual(self.found(f"- Somebody tests it. {PLACE}, `internal/store/claim_test.go::{name}`"), [])
+
+    def test_a_rule_that_has_gone(self):
+        prose = "A claim looks twice, as `claim.go` says."
+        for lines, end, problem in (
+            ([RULE], "Rules: 2.", "has 1 rules, and its last line says 2"),
+            ([RULE, prose], "Rules: 2.", "has 1 rules, and its last line says 2"),
+            ([RULE, RULE, RULE], "Rules: 2.", "has 3 rules, and its last line says 2"),
+            ([], "Rules: 1.", "has 0 rules, and its last line says 1"),
+            ([RULE], "", "has 1 rules, and its last line does not say so"),
+            ([RULE], "Rules: 1.\n\nMore words.", "has 1 rules, and its last line does not say so"),
+        ):
+            with self.subTest(lines=len(lines), end=end):
+                self.assertEqual(self.found(*lines, end=end), [f"store.md: {problem}"])
 
     def test_a_place_in_another_form(self):
         for place in (

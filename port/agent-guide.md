@@ -28,7 +28,8 @@ Read [conventions.md](conventions.md) first.
 - Write the test behind the rule that it protects, at the end of the line in `port/gap/<unit>.md`:
   `` Rust: `crates/<crate>/src/<file>/tests.rs::<test>` ``. It has to fail when the rule is broken.
   Where there is nothing to test, the line ends with `Rust: none -- ` and the reason. A rule that is
-  wrong is corrected there, and the pull request says so.
+  wrong is corrected there, and the pull request says so. The last line has the number of the rules:
+  whoever adds or removes one changes it, and says why.
 
 ## Go
 
