@@ -260,6 +260,9 @@ type Op struct {
 	// CancelRequested is what the server told the worker with the answer to a
 	// heartbeat: somebody has asked to cancel the task.
 	CancelRequested bool `json:"cancelRequested,omitempty"`
+	// LeaseUntil is when the lease ends after a heartbeat, if the server has said so
+	// and the client has told the harness. Only the clients on a stream do.
+	LeaseUntil time.Time `json:"leaseUntil,omitzero"`
 
 	// Task is the task the server returned for a create, a claim or a cancel.
 	Task *Task `json:"task,omitempty"`

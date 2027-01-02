@@ -530,7 +530,7 @@ func (s *scenario) fanOut() error {
 
 // queues returns the commands of all queues that the run has put tasks into.
 func (s *scenario) queues() []string {
-	return append(slices.Clone(workloadCommands), s.work.fan.queues(true)...)
+	return slices.Concat(workloadCommands, s.work.fan.queues(true), s.more)
 }
 
 // completeMessages sends every message again that has a name and no answer, now

@@ -101,6 +101,8 @@ type scenario struct {
 	installed, refused int
 	// loss is set when the cluster was lost and restored from a backup.
 	loss *Loss
+	// more are the queues of this scenario that the workload does not have.
+	more []string
 }
 
 // scenarioDir creates the working directory of a scenario: under the
@@ -539,9 +541,11 @@ func (s *scenario) resumeQueues() {
 
 var unfinishedStates = []string{"ready", "delayed", "inProgress"}
 
-func (s *scenario) nothingListed() bool {
+func (s *scenario) nothingListed() bool { return s.nothingListedIn(s.queues()) }
+
+func (s *scenario) nothingListedIn(queues []string) bool {
 	for _, node := range s.cluster.ids {
-		for _, cmd := range s.queues() {
+		for _, cmd := range queues {
 			for _, state := range unfinishedStates {
 				if tasks, err := s.api.ListTasks(node, cmd, state); err != nil || len(tasks) > 0 {
 					return false

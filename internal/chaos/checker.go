@@ -279,7 +279,8 @@ func (c *checker) releasedBefore(delivery string, t time.Time) bool {
 // whole of [from, to]: its claim was acknowledged before from, its lease
 // cannot have expired by to, and its worker gave nothing back before to.
 func (c *checker) heldThrough(claim *Op, from, to time.Time) bool {
-	return !claim.End.After(from) && !to.After(c.leaseFloor(claim)) && !c.releasedBefore(claim.Delivery, to)
+	until := later(c.leaseFloor(claim), c.renewedUntil(claim.Delivery, from))
+	return !claim.End.After(from) && !to.After(until) && !c.releasedBefore(claim.Delivery, to)
 }
 
 func terminal(status string) bool {
