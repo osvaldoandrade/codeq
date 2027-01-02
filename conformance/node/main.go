@@ -3,7 +3,6 @@ package node
 import (
 	"flag"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"testing"
@@ -20,7 +19,7 @@ const (
 	clustersAtOnce = 6
 )
 
-// Main runs the tests of a package, from its TestMain, and removes the server that was built
+// Main runs the tests of a package, from its TestMain, and removes the programs that were built
 // for them.
 func Main(m *testing.M) {
 	// The flags are not parsed yet, so this is the default and -parallel wins.
@@ -28,11 +27,8 @@ func Main(m *testing.M) {
 		panic(err)
 	}
 	status := m.Run()
-	if os.Getenv(BinaryVariable) == "" {
-		if path, err := binary(); err == nil {
-			_ = os.RemoveAll(filepath.Dir(path))
-		}
-	}
+	server.remove()
+	commandLine.remove()
 	os.Exit(status)
 }
 

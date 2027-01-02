@@ -39,6 +39,8 @@ const (
 	Tenant = "dev-tenant"
 	// BinaryVariable names the environment variable with the path of the server.
 	BinaryVariable = "CODEQ_SERVER_BIN"
+	// CommandLineVariable names the one with the path of the command line.
+	CommandLineVariable = "CODEQ_CLI_BIN"
 
 	// stopTimeout is longer than a server takes to drain by default.
 	stopTimeout = time.Minute
@@ -79,31 +81,65 @@ type Node struct {
 // Binary returns the path of the server to test.
 func Binary(tb testing.TB) string {
 	tb.Helper()
-	path, err := binary()
-	if err != nil {
-		tb.Fatal(err)
-	}
-	return path
+	return server.path(tb)
 }
 
-var binary = sync.OnceValues(func() (string, error) {
-	if path := os.Getenv(BinaryVariable); path != "" {
+// CommandLine returns the path of the command line to test.
+func CommandLine(tb testing.TB) string {
+	tb.Helper()
+	return commandLine.path(tb)
+}
+
+var (
+	server      = &program{variable: BinaryVariable, name: "codeq-server", source: "./cmd/server"}
+	commandLine = &program{variable: CommandLineVariable, name: "codeq", source: "./cmd/codeq"}
+)
+
+// program is one that the tests run. The one of this repository is built when the
+// environment names no other.
+type program struct {
+	variable, name, source string
+
+	once sync.Once
+	file string
+	err  error
+	// dir is the new directory of a program that was built.
+	dir string
+}
+
+func (p *program) path(tb testing.TB) string {
+	tb.Helper()
+	p.once.Do(func() { p.file, p.err = p.find() })
+	if p.err != nil {
+		tb.Fatal(p.err)
+	}
+	return p.file
+}
+
+func (p *program) find() (path string, err error) {
+	if path := os.Getenv(p.variable); path != "" {
 		return filepath.Abs(path)
 	}
-	// It stays until the system cleans up: nobody knows which test is the last one.
-	dir, err := os.MkdirTemp("", "codeq-conformance-")
-	if err != nil {
+	// Main removes it: no single test knows that it is the last one.
+	if p.dir, err = os.MkdirTemp("", "codeq-conformance-"); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "codeq-server")
+	path = filepath.Join(p.dir, p.name)
 	// #nosec G204 -- path is a new directory and a fixed name.
-	build := exec.CommandContext(context.Background(), "go", "build", "-o", path, "./cmd/server")
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", path, p.source)
 	build.Dir = shipped.Path()
 	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build the server: %w\n%s", err, out)
+		return "", fmt.Errorf("build %s: %w\n%s", p.name, err, out)
 	}
 	return path, nil
-})
+}
+
+// remove ends what find has begun.
+func (p *program) remove() {
+	if p.dir != "" {
+		_ = os.RemoveAll(p.dir)
+	}
+}
 
 // Start runs a server without Raft until the end of the test, and returns when it is ready.
 // The changes are made to its environment before that.
