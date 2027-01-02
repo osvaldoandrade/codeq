@@ -68,7 +68,7 @@ func TestWorkersAcrossLeaderChanges(t *testing.T) {
 		Raft: func(cfg *node.RaftSettings) { links.Join(t, cfg) },
 	})
 	const slots, tasks = 3, 10
-	first := c.WaitLeaderOfAll(20 * time.Second)
+	first := c.WaitLeaderOfAll(suite.Patience)
 	second := c.Others(first)[0]
 	var gate hold.Gate
 	t.Cleanup(gate.Open)

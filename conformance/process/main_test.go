@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -42,7 +43,7 @@ const (
 // client keeps its connections open between requests: a test polls and calls many times, and
 // one connection per request would use up local ports on a machine that runs many suites.
 var client = &http.Client{
-	Timeout:   15 * time.Second,
+	Timeout:   suite.Patience,
 	Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second},
 }
 

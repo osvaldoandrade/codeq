@@ -129,7 +129,7 @@ func createTaskOnLeader(t *testing.T, leader *suite.Voter, payload string) strin
 
 func getTask(t *testing.T, n *suite.Voter, id string) string {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(suite.Patience)
 	for time.Now().Before(deadline) {
 		req, _ := http.NewRequest(http.MethodGet, n.URL()+"/v1/codeq/tasks/"+id, nil)
 		req.Header.Set("Authorization", "Bearer dev-token")

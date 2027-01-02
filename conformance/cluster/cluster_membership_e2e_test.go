@@ -119,7 +119,7 @@ func (c *memberCluster) createTask() (id string) {
 	var task struct {
 		ID string `json:"id"`
 	}
-	wait.Until(c.T, 20*time.Second, "a task", func() bool {
+	wait.Until(c.T, suite.Patience, "a task", func() bool {
 		status, _ := suite.DoJSON(c.T, c.T.Context(), http.MethodPost, c.Nodes[0].URL()+"/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": 1}, &task)
 		return status == http.StatusAccepted
 	})

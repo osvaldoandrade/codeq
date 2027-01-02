@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -36,7 +35,7 @@ func itemCodes(s *suite.Suite, r suite.Answered) []string {
 // each command, and returns the codes of the acks, "" for a task.
 func streamCreateBatch(s *suite.Suite, token string, commands ...string) []string {
 	s.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	defer cancel()
 	stream, err := producerv1.NewProducerStreamClient(s.ProducerStreams()).Stream(ctx)
 	if err != nil {
@@ -200,7 +199,7 @@ func TestTheNextLeaderAppliesTheQuotas(t *testing.T) {
 	c.Expect(putSchedule(old, "first"), http.StatusCreated, "", "the first schedule")
 	c.Nodes[old].Close()
 
-	next := c.WaitLeaderOfAll(20 * time.Second)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	follower := c.Others(next)[0]
 	c.Create(follower, "dev-token", "GENERATE_MASTER")
 	for _, node := range []int{follower, next} {

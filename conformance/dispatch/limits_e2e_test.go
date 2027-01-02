@@ -202,7 +202,7 @@ func TestProducerStreamLimitsE2E(t *testing.T) {
 	t.Parallel()
 	s := newLimitedSuite(t)
 	const command = "limits-stream"
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	defer cancel()
 	stream, err := producerv1.NewProducerStreamClient(s.ProducerStreams()).Stream(ctx)
 	if err != nil {
@@ -279,7 +279,7 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 	for range 2 {
 		s.CreateTask(suite.StaticProducer, command)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	defer cancel()
 	stream, err := workerv1.NewWorkerStreamClient(s.WorkerStreams()).Stream(ctx)
 	if err != nil {

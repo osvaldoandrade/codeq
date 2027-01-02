@@ -173,7 +173,7 @@ func TestCatalogListingsWhileTheCatalogsChange(t *testing.T) {
 	}
 	for _, l := range catalogListings {
 		for i, name := range kept {
-			wait.Until(t, 20*time.Second, "a leader for "+name, func() bool {
+			wait.Until(t, suite.Patience, "a leader for "+name, func() bool {
 				return c.Call(i%len(c.Nodes), http.MethodPut, l.path()+"/"+name, "dev-token", l.body(1), nil).Status < 300
 			})
 		}

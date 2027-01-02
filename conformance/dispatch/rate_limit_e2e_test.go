@@ -49,7 +49,7 @@ type ratedStream struct {
 
 func openRatedStream(s *suite.Suite, token string) *ratedStream {
 	s.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	s.T.Cleanup(cancel)
 	stream, err := workerv1.NewWorkerStreamClient(s.WorkerStreams()).Stream(ctx)
 	if err != nil {
@@ -324,7 +324,7 @@ func TestAForwardedRequestTakesOneTokenOfTheLeader(t *testing.T) {
 	// A follower has counted nothing of what it only sent on. The next leader
 	// serves the tenant at its full rate.
 	c.Nodes[leader].Close()
-	next := c.WaitLeaderOfAll(20 * time.Second)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	created := 0
 	for c.Call(next, http.MethodPost, "/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": 1}, nil).Status == http.StatusAccepted {
 		created++

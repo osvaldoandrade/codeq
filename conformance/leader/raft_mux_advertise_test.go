@@ -3,7 +3,6 @@ package leader
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -30,7 +29,7 @@ func TestRaft_Mux_WildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
 		}
 	})
 
-	wait.Until(t, 15*time.Second, "voters to agree on one leader per shard", func() bool {
+	wait.Until(t, suite.Patience, "voters to agree on one leader per shard", func() bool {
 		agreed := true
 		for shard := 0; shard < numShards && agreed; shard++ {
 			leader := ""

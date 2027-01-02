@@ -267,7 +267,7 @@ func (c *memberCluster) leaderOf(group int, among ...*suite.Member) *suite.Membe
 func (c *memberCluster) trail(on *suite.Member, action string, target string, outcome string) []adminclient.AuditRecord {
 	c.T.Helper()
 	var page auditPage
-	wait.Until(c.T, 20*time.Second, fmt.Sprintf("the record of %s %s on %s", action, target, on.ID), func() bool {
+	wait.Until(c.T, suite.Patience, fmt.Sprintf("the record of %s %s on %s", action, target, on.ID), func() bool {
 		page = auditPage{}
 		status, _ := c.operate(on, http.MethodGet, "/v1/codeq/admin/audit?limit=500", nil, &page)
 		if status != http.StatusOK || len(page.Records) == 0 {
@@ -496,7 +496,7 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 		return status == http.StatusAccepted
 	}
 	for _, n := range c.Nodes {
-		wait.Until(t, 20*time.Second, n.ID+" to reach the leader", func() bool { return creates(n) })
+		wait.Until(t, suite.Patience, n.ID+" to reach the leader", func() bool { return creates(n) })
 	}
 	if creates(four) && !leads(four) {
 		t.Error("node-4 reaches the leader at an address that nobody has told it")
@@ -511,7 +511,7 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 	if outcome := c.add(one, four); outcome.Changed {
 		t.Errorf("node-4 is a member already: %+v", outcome)
 	}
-	wait.Until(t, 20*time.Second, "node-4 to reach the leader", func() bool { return creates(four) })
+	wait.Until(t, suite.Patience, "node-4 to reach the leader", func() bool { return creates(four) })
 }
 
 // Nodes that do not fit are refused before anything changes.

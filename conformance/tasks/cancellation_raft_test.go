@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -24,13 +23,13 @@ func TestACancelThroughAnyNode(t *testing.T) {
 	c.WaitFormed()
 	// The first node leads every group, and a request for any task goes there
 	// before it is looked at. The two others share the groups.
-	live, _ := c.StopLeaderOfAll(c.WaitLeaderOfAll(20 * time.Second))
+	live, _ := c.StopLeaderOfAll(c.WaitLeaderOfAll(suite.Patience))
 
 	// post repeats a request that no leader took: nothing was written.
 	post := func(node, want int, path string, body map[string]any) suite.FwdResp {
 		t.Helper()
 		var r suite.FwdResp
-		wait.Until(t, 20*time.Second, "a leader for "+path, func() bool {
+		wait.Until(t, suite.Patience, "a leader for "+path, func() bool {
 			r = c.Call(node, http.MethodPost, path, "dev-token", body, nil)
 			return r.Body["error"] != "leader_unavailable"
 		})

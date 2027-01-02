@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -300,7 +299,7 @@ func TestATenantGoesOnAfterARestore(t *testing.T) {
 // waitLead waits until the node leads every shard it has in a Raft group.
 func waitLead(t *testing.T, n *suite.Member) {
 	t.Helper()
-	wait.Until(t, 20*time.Second, n.ID+" to lead", func() bool {
+	wait.Until(t, suite.Patience, n.ID+" to lead", func() bool {
 		return shardsLed(n) == len(n.Status().Groups)
 	})
 }

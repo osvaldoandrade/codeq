@@ -55,7 +55,7 @@ func (l RaftLinks) Lead(c *Trio, node int) {
 			return true
 		})
 		l.Each(func(_ string, link *chaos.Proxy) { link.Heal() })
-		if c.WaitLeaderOfAll(20*time.Second) == node {
+		if c.WaitLeaderOfAll(Patience) == node {
 			return
 		}
 	}

@@ -18,7 +18,7 @@ import (
 
 const (
 	// WakeupTimeout is for what happens at once on a machine that is not busy.
-	WakeupTimeout = 20 * time.Second
+	WakeupTimeout = Patience
 	// WakeupFallback is the claimFallback of the storage adapter: how often a
 	// waiting claim looks again although nothing happened.
 	WakeupFallback = 5 * time.Second

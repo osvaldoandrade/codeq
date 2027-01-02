@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -60,8 +59,8 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		c1 := sink.Wait(t, t1, 3*time.Second)
-		c2 := sink.Wait(t, t2, 3*time.Second)
+		c1 := sink.Wait(t, t1, suite.Patience)
+		c2 := sink.Wait(t, t2, suite.Patience)
 		if status := suite.TaskTold(c1)["status"]; status != "COMPLETED" {
 			t.Errorf("t1 status: want COMPLETED, got %v", status)
 		}
@@ -87,7 +86,7 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		c := sink.Wait(t, id, 3*time.Second)
+		c := sink.Wait(t, id, suite.Patience)
 		if status := suite.TaskTold(c)["status"]; status != "FAILED" {
 			t.Errorf("status: want FAILED, got %v", status)
 		}
@@ -113,7 +112,7 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		}
 		claimResp.Body.Close()
 		// Don't submit; let the lease expire and the reaper take over.
-		c := sink.Wait(t, id, 8*time.Second)
+		c := sink.Wait(t, id, suite.Patience)
 		if status := suite.TaskTold(c)["status"]; status != "FAILED" {
 			t.Errorf("status: want FAILED, got %v", status)
 		}

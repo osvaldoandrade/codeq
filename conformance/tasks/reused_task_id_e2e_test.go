@@ -27,7 +27,7 @@ func clusterLeader(t *testing.T) *suite.Server {
 			return cfg
 		},
 	})
-	leader := c.Nodes[c.WaitLeaderOfAll(20*time.Second)]
+	leader := c.Nodes[c.WaitLeaderOfAll(suite.Patience)]
 	wait.Listening(t, leader.Settings.WorkerStreamAddr)
 	return &suite.Server{URL: leader.URL(), Client: suite.NoRedirectClient, StreamAddr: leader.Settings.WorkerStreamAddr, Node: leader.Node}
 }

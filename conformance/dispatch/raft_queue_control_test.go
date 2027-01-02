@@ -46,7 +46,7 @@ func TestPauseThroughAFollowerSurvivesALeaderChange(t *testing.T) {
 	}
 
 	c.Nodes[leader].Close()
-	next := c.WaitLeaderOfAll(20 * time.Second)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	follower := c.Others(next)[0]
 	for _, node := range []int{next, follower} {
 		c.Expect(c.Claim(node, "dev-token", 0), http.StatusNoContent, "", "claim after the change of the leader")
@@ -79,7 +79,7 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 	node.Parallel(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 4, HTTPPeers: true, Base: suite.OneToken})
 	c.WaitFormed()
-	first := c.WaitLeaderOfAll(15 * time.Second)
+	first := c.WaitLeaderOfAll(suite.Patience)
 	waiting := map[string]bool{}
 	for range 16 {
 		waiting[c.Create(first, "dev-token", "GENERATE_MASTER")] = true

@@ -41,7 +41,7 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 	// Give raft a moment to elect (single-node bootstrap usually elects
 	// within ~50ms with our tightened timeouts). Poll the API until
 	// writes succeed.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(suite.Patience)
 	var lastErr string
 	for time.Now().Before(deadline) {
 		req, _ := http.NewRequest(http.MethodPost, server.URL()+"/v1/codeq/tasks",

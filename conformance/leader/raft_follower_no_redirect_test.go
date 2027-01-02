@@ -30,7 +30,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Timeout: 3 * time.Second,
+		Timeout: suite.Patience,
 	}
 	body := `{"command":"GENERATE_MASTER","payload":{"k":"v"},"priority":5}`
 	req, _ := http.NewRequest(http.MethodPost, follower.URL()+"/v1/codeq/tasks", strings.NewReader(body))

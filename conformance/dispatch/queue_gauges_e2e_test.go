@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -280,7 +279,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 			n.Stop()
 		}
 	}
-	wait.Until(t, 20*time.Second, "the node that is left to give up the lead", func() bool {
+	wait.Until(t, suite.Patience, "the node that is left to give up the lead", func() bool {
 		return !slices.ContainsFunc(old.Groups(), func(g *node.Group) bool { return g.IsLeader() })
 	})
 	alone := scrapeAll(t, c)
@@ -299,7 +298,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	}
 	// The first sample of a leader has the age: it is in the store and does not begin
 	// with the lead.
-	wait.Until(t, 20*time.Second, "a leader to look at its queues", func() bool {
+	wait.Until(t, suite.Patience, "a leader to look at its queues", func() bool {
 		all := scrapeAll(t, running()...)
 		since := all.age(command)
 		if since > 0 && since < age {

@@ -26,7 +26,7 @@ func TestANodeHandsAllItsShardsOverAtOnce(t *testing.T) {
 	// The node that stops hands them over, and then serves until load balancers have noticed.
 	stops := c.Nodes[leader]
 	stops.Send(syscall.SIGTERM)
-	wait.Until(t, 20*time.Second, "another node to lead every shard", func() bool {
+	wait.Until(t, suite.Patience, "another node to lead every shard", func() bool {
 		leads, known := c.Settled()
 		return known && leads[leader] == 0 && slices.Contains(leads, shards)
 	})

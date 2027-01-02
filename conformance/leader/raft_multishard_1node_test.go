@@ -45,7 +45,7 @@ func TestRaft_MultiShard_1Node(t *testing.T) {
 	srv := suite.StartWith(t, cfg)
 
 	// Wait for all shards to elect (single-voter, sub-100ms each).
-	if !waitWritesAccepted(t, srv, 3*time.Second) {
+	if !waitWritesAccepted(t, srv, suite.Patience) {
 		t.Fatal("never reached a state where writes succeed across all 4 shards")
 	}
 
@@ -58,7 +58,7 @@ func TestRaft_MultiShard_1Node(t *testing.T) {
 	ids := make([]string, 0, 40)
 	for i := range 40 {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
-		id, err := createTaskWithRetry(t, srv.URL(), body, 3*time.Second)
+		id, err := createTaskWithRetry(t, srv.URL(), body, suite.Patience)
 		if err != nil {
 			t.Fatalf("create %d: %v", i, err)
 		}

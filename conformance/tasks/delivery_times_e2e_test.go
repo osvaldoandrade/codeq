@@ -59,7 +59,7 @@ func TestDeliveryTimesCoverLeaderChanges(t *testing.T) {
 	cluster.WritableLeader()
 	beforeClaims := time.Now()
 	var claimed []string
-	wait.Until(t, 20*time.Second, "every task to be claimed", func() bool {
+	wait.Until(t, suite.Patience, "every task to be claimed", func() bool {
 		for _, n := range cluster.Running() { // each one delivers the tasks of the shards it leads
 			status, raw := c.At(n).Send(http.MethodPost, "/tasks/claim", fmt.Sprintf(`{"commands":[%q],"leaseSeconds":600}`, command))
 			var task domain.Task

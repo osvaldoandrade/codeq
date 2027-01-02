@@ -126,7 +126,7 @@ func putTopic(t *testing.T, node *node.Node, policy adminclient.TopicPolicy, wan
 
 func waitTopicStatus(t *testing.T, node *suite.Voter, wantStatus int, wantVersion int64) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(suite.Patience)
 	for time.Now().Before(deadline) {
 		var topic adminclient.Topic
 		status, _ := suite.DoJSON(t, context.Background(), http.MethodGet, node.URL()+topicAdminEndpoint, "dev-token", nil, &topic)

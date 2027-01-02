@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -366,7 +365,7 @@ func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
 	}
 
 	c.Nodes[old].Close()
-	next := c.WaitLeaderOfAll(20 * time.Second)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	if id := c.Take(next, "limited"); id != "" {
 		t.Fatalf("the new leader handed out %s, and the keys are taken", id)
 	}

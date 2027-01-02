@@ -138,7 +138,7 @@ func TestStreamsFindTheLeader(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer stop()
 	s := streamsOfCluster{c, ctx}
-	first := c.WaitLeaderOfAll(20 * time.Second)
+	first := c.WaitLeaderOfAll(suite.Patience)
 	second := c.Others(first)[0]
 	workersAt := func(node int) string { return c.Nodes[node].Settings.WorkerStreamAdvertiseAddr }
 	producersAt := func(node int) string { return c.Nodes[node].Settings.ProducerStreamAddr }

@@ -63,7 +63,7 @@ func (r *clusterCerts) expire(n *suite.Member, listener string) {
 		r.issue(n, r.ca, pki.Valid(time.Now().Add(-time.Hour), until))
 		taken = wait.Poll(time.Until(until), func() bool { return certificateExpiry(n, listener).Equal(until) })
 	}
-	wait.Until(r.t, 20*time.Second, "the certificate to expire", func() bool { return time.Now().After(certificateExpiry(n, listener)) })
+	wait.Until(r.t, suite.Patience, "the certificate to expire", func() bool { return time.Now().After(certificateExpiry(n, listener)) })
 }
 
 // renew gives a running node a certificate that is valid again.
@@ -71,7 +71,7 @@ func (r *clusterCerts) renew(n *suite.Member, listener string) {
 	r.t.Helper()
 	until := time.Now().Add(24 * time.Hour).Truncate(time.Second)
 	r.issue(n, r.ca, pki.Valid(time.Now().Add(-time.Hour), until))
-	wait.Until(r.t, 20*time.Second, "the new certificate in the metric", func() bool { return certificateExpiry(n, listener).Equal(until) })
+	wait.Until(r.t, suite.Patience, "the new certificate in the metric", func() bool { return certificateExpiry(n, listener).Equal(until) })
 }
 
 // mode returns the change that makes a node use its certificate for Raft.
@@ -117,7 +117,7 @@ func tryCreate(client *http.Client, n *suite.Member) (id string, status int) {
 // create waits until one of the nodes acknowledges a task and returns its ID.
 func create(t *testing.T, what string, nodes ...*suite.Member) (id string) {
 	t.Helper()
-	wait.Until(t, 20*time.Second, "a write "+what, func() bool {
+	wait.Until(t, suite.Patience, "a write "+what, func() bool {
 		for _, n := range nodes {
 			if id, _ = tryCreate(http.DefaultClient, n); id != "" {
 				return true
@@ -138,7 +138,7 @@ func has(t *testing.T, n *suite.Member, id string) bool {
 func waitHas(t *testing.T, id string, nodes ...*suite.Member) {
 	t.Helper()
 	for _, n := range nodes {
-		wait.Until(t, 20*time.Second, n.ID+" to have task "+id, func() bool { return has(t, n, id) })
+		wait.Until(t, suite.Patience, n.ID+" to have task "+id, func() bool { return has(t, n, id) })
 	}
 }
 
@@ -233,7 +233,7 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 			label := step.name + " on " + n.ID
 			n.Stop()
 			before := traffic.count()
-			wait.Until(t, 20*time.Second, "writes while it restarts to "+label, func() bool { return traffic.count() >= before+3 })
+			wait.Until(t, suite.Patience, "writes while it restarts to "+label, func() bool { return traffic.count() >= before+3 })
 			c.Start(n, certs.mode(n, step.mode, step.dialTLS))
 			// What an operator waits for before the next node: this one follows.
 			waitHas(t, create(t, "after the restart to "+label, c.Nodes...), n)
@@ -293,7 +293,7 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 
 			// The node that leads the first shard goes away and comes back.
 			var leader *suite.Member
-			wait.Until(t, 20*time.Second, "a leader of the first shard", func() bool {
+			wait.Until(t, suite.Patience, "a leader of the first shard", func() bool {
 				i := slices.IndexFunc(c.Nodes, func(n *suite.Member) bool { return n.Running() && n.Leads(0) })
 				if i >= 0 {
 					leader = c.Nodes[i]
@@ -320,7 +320,7 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 				outsider.Stop()
 				refused := raftConnections("accepted", "failed", left...)
 				c.Start(outsider, change)
-				wait.Until(t, 20*time.Second, "a node "+who+" to be refused", func() bool { return raftConnections("accepted", "failed", left...) >= refused+5 })
+				wait.Until(t, suite.Patience, "a node "+who+" to be refused", func() bool { return raftConnections("accepted", "failed", left...) >= refused+5 })
 				id := create(t, "next to a node "+who, left...)
 				waitHas(t, id, left...)
 				if _, leaderAddr := outsider.Groups()[0].LeaderInfo(); leaderAddr != "" || has(t, outsider, id) {
@@ -356,7 +356,7 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 		return raftConnections("accepted", "failed", second, expiring) + raftConnections("dialed", "failed", second, expiring)
 	}
 	failed := fails()
-	wait.Until(t, 20*time.Second, "connections that fail", func() bool { return fails() >= failed+5 })
+	wait.Until(t, suite.Patience, "connections that fail", func() bool { return fails() >= failed+5 })
 	if id, _ := tryCreate(http.DefaultClient, second); id != "" {
 		t.Fatalf("two nodes that cannot connect acknowledged task %s", id)
 	}
@@ -452,7 +452,7 @@ func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
 	c.WaitFormed()
 
 	var leader *suite.Member
-	wait.Until(t, 20*time.Second, "a leader", func() bool {
+	wait.Until(t, suite.Patience, "a leader", func() bool {
 		i := slices.IndexFunc(c.Nodes, func(n *suite.Member) bool { return n.Leads(0) })
 		if i >= 0 {
 			leader = c.Nodes[i]

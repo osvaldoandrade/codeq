@@ -183,7 +183,7 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 			after := *before
 			after.FinishedClient = suite.NewFinishedClient(t, second.URL())
 			held := "/admin/queues/" + queueHeld
-			wait.Until(t, 20*time.Second, "the new leader to know what the workers hold", func() bool {
+			wait.Until(t, suite.Patience, "the new leader to know what the workers hold", func() bool {
 				return after.Call(http.StatusOK, http.MethodGet, held, "", nil) == saw[held]
 			})
 			after.requireSame(saw)

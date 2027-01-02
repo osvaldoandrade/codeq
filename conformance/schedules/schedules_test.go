@@ -166,7 +166,7 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 		}
 	}
 	newLeader, _ := suite.WaitForLeader(t, survivors, suite.Patience)
-	after := waitReady(t, newLeader.URL(), before+2, 15*time.Second)
+	after := waitReady(t, newLeader.URL(), before+2, suite.Patience)
 
 	var final scheduleView
 	if status, raw := suite.DoJSON(t, ctx, http.MethodGet, newLeader.URL()+scheduleEndpoint, "dev-token", nil, &final); status != http.StatusOK || final.LastTaskID == "" {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -65,7 +64,7 @@ func (p StreamPort) Health(service string) (healthgrpc.HealthCheckResponse_Servi
 // ready for a moment when a check of it takes too long.
 func (p StreamPort) Becomes(service string, want healthgrpc.HealthCheckResponse_ServingStatus) {
 	p.T.Helper()
-	wait.Until(p.T, 20*time.Second, fmt.Sprintf("the health of %q at %s to be %v", service, p.Conn.Target(), want), func() bool {
+	wait.Until(p.T, Patience, fmt.Sprintf("the health of %q at %s to be %v", service, p.Conn.Target(), want), func() bool {
 		got, err := p.Health(service)
 		return err == nil && got == want
 	})

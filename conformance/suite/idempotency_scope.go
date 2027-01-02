@@ -2,7 +2,6 @@ package suite
 
 import (
 	"context"
-	"time"
 
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 )
@@ -11,7 +10,7 @@ import (
 // returns its ack.
 func (s *Suite) StreamCreateTask(token string, create *producerv1.CreateTask) *producerv1.CreateAck {
 	s.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), Patience)
 	defer cancel()
 	stream, err := producerv1.NewProducerStreamClient(s.ProducerStreams()).Stream(ctx)
 	if err != nil {

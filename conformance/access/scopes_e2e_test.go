@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -196,7 +195,7 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 // and returns it, or the error the stream ended with.
 func streamClaim(s *suite.Suite, token, command string) (*workerv1.Task, error) {
 	s.T.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suite.Patience)
 	defer cancel()
 	stream, err := workerv1.NewWorkerStreamClient(s.WorkerStreams()).Stream(ctx)
 	if err != nil {

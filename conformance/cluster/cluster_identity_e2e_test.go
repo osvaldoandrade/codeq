@@ -3,7 +3,6 @@ package cluster
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -16,7 +15,7 @@ import (
 func waitRounds(c *suite.Cluster, n *suite.Member) {
 	c.T.Helper()
 	target := n.Asked.Load() + 5
-	wait.Until(c.T, 20*time.Second, "the others to ask "+n.ID+" who it is", func() bool { return n.Asked.Load() >= target })
+	wait.Until(c.T, suite.Patience, "the others to ask "+n.ID+" who it is", func() bool { return n.Asked.Load() >= target })
 }
 
 // requireUnformed fails if a running node holds the record of the cluster.

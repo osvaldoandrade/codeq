@@ -140,7 +140,7 @@ func heal(l suite.RaftLinks) {
 func TestTheNextLeaderDeliversWhatIsOwed(t *testing.T) {
 	t.Parallel()
 	c := startCallbackCluster(t, 2, suite.NoLimit)
-	leader := c.WaitLeaderOfAll(20 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	refused := c.owe(leader, 8, "event-of-a-lost-leader")
 
 	left := c.crash(leader)
@@ -159,14 +159,14 @@ func TestCallbacksFollowTheLeadership(t *testing.T) {
 	t.Parallel()
 	const command = "event-of-two-leaders"
 	c := startCallbackCluster(t, 1, suite.NoLimit)
-	first := c.WaitLeaderOfAll(20 * time.Second)
+	first := c.WaitLeaderOfAll(suite.Patience)
 	refused := c.owe(first, 6, command)
 
 	cut(c.links, c.Nodes[first].ID)
 	c.hook.Answer(http.StatusNoContent)
 	c.expectAccepted(refused)
 	second := -1
-	wait.Until(t, 20*time.Second, "another node to lead alone", func() bool {
+	wait.Until(t, suite.Patience, "another node to lead alone", func() bool {
 		for _, node := range c.Others(first) {
 			if c.Nodes[node].Groups()[0].IsLeader() {
 				second = node
@@ -179,7 +179,7 @@ func TestCallbacksFollowTheLeadership(t *testing.T) {
 	c.expectNoneLeft(first)
 
 	c.hook.Answer(http.StatusServiceUnavailable)
-	more := c.owe(c.WaitLeaderOfAll(20*time.Second), 6, command)
+	more := c.owe(c.WaitLeaderOfAll(suite.Patience), 6, command)
 	c.links.Lead(c.Trio, first)
 	c.hook.Answer(http.StatusNoContent)
 	c.expectAccepted(more)
@@ -199,7 +199,7 @@ func TestAStopWithCallbacksOnTheirWay(t *testing.T) {
 	t.Parallel()
 	const command = "event-of-a-node-that-stops"
 	c := startCallbackCluster(t, 1, suite.NoLimit)
-	leader := c.WaitLeaderOfAll(20 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	var signaled atomic.Bool
 	c.hook.Answer(http.StatusNoContent)
 	var asked sync.Map
@@ -231,7 +231,7 @@ func TestAStopWithCallbacksOnTheirWay(t *testing.T) {
 	if first, again := calls[0], calls[1]; eventID(again) != eventID(first) || again.Raw != first.Raw || attempt(again) != 1 {
 		t.Errorf("the next leader sent %s as attempt %d:\n%s\nand the one before %s:\n%s", eventID(again), attempt(again), again.Raw, eventID(first), first.Raw)
 	}
-	next := c.WaitLeaderOfAll(20 * time.Second)
+	next := c.WaitLeaderOfAll(suite.Patience)
 	for _, node := range c.Others(leader) {
 		c.expectNoneLeft(node)
 	}
@@ -252,7 +252,7 @@ func TestAStopWithCallbacksOnTheirWay(t *testing.T) {
 func TestRedeliverThroughAFollower(t *testing.T) {
 	t.Parallel()
 	c := startCallbackCluster(t, 1, 1)
-	leader := c.WaitLeaderOfAll(20 * time.Second)
+	leader := c.WaitLeaderOfAll(suite.Patience)
 	refused := c.owe(leader, 2, "event-through-a-follower")
 	follower := c.Others(leader)[0]
 	wait.Until(t, suite.WakeupTimeout, "a follower to know what was given up", func() bool {

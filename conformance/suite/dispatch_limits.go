@@ -121,7 +121,7 @@ func RequireDelivered(t *testing.T, got <-chan Delivery, ids ...string) string {
 // WaitFormed waits until every node holds the record of the cluster.
 func (c *Trio) WaitFormed() {
 	c.T.Helper()
-	wait.Until(c.T, 20*time.Second, "every node to hold the record of the cluster", func() bool {
+	wait.Until(c.T, Patience, "every node to hold the record of the cluster", func() bool {
 		for _, n := range c.Nodes {
 			if !n.Report().Formed {
 				return false

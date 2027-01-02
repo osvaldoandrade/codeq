@@ -30,7 +30,7 @@ func TestRaftStatusEndpoint_SingleShard_Leader(t *testing.T) {
 	d := openSingleNodeRaftApp(t)
 
 	// Wait for the lone node to elect.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(suite.Patience)
 	var resp suite.RaftStatusResp
 	for time.Now().Before(deadline) {
 		resp = suite.GetStatus(t, d.URL())

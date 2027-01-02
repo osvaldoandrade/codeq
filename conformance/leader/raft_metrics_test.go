@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
@@ -41,7 +40,7 @@ func scrapeLeader(c *suite.Cluster, shard int) (*suite.Member, raftScrape) {
 	c.T.Helper()
 	var leader *suite.Member
 	var got raftScrape
-	wait.Until(c.T, 20*time.Second, fmt.Sprintf("a leader of shard %d", shard), func() bool {
+	wait.Until(c.T, suite.Patience, fmt.Sprintf("a leader of shard %d", shard), func() bool {
 		for _, n := range c.Running() {
 			group := n.Groups()[shard]
 			if !group.IsLeader() {
@@ -61,7 +60,7 @@ func scrapeLeader(c *suite.Cluster, shard int) (*suite.Member, raftScrape) {
 // leader in the whole cluster, all members, and nothing left to apply.
 func waitCaughtUp(c *suite.Cluster, shards int) {
 	c.T.Helper()
-	wait.Until(c.T, 20*time.Second, "every node to follow the leader of every shard", func() bool {
+	wait.Until(c.T, suite.Patience, "every node to follow the leader of every shard", func() bool {
 		for shard := range shards {
 			leaders, commits := 0.0, map[float64]bool{}
 			for _, n := range c.Running() {

@@ -134,7 +134,7 @@ func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
 			_ = node.Shutdown()
 		}
 	})
-	leader, _ := suite.WaitForLeader(t, nodes, 20*time.Second)
+	leader, _ := suite.WaitForLeader(t, nodes, suite.Patience)
 	ctx := context.Background()
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 100, "deadLetterTopicRef": logsTestDLQ, "retentionSeconds": 3600, "absoluteExpiry": true}
 	if status, raw := suite.DoJSON(t, ctx, http.MethodPut, leader.URL()+"/v1/codeq/admin/topics/cf-logs", "dev-token", policy, nil); status != http.StatusCreated {
@@ -154,7 +154,7 @@ func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	next, _ := suite.WaitForLeader(t, survivors, 20*time.Second)
+	next, _ := suite.WaitForLeader(t, survivors, suite.Patience)
 	body["expiresAt"] = time.Now().Add(35 * time.Minute).UTC().Format(time.RFC3339Nano)
 	var replay map[string]any
 	if status, raw := suite.DoJSON(t, ctx, http.MethodPost, next.URL()+"/v1/codeq/tasks", "dev-token", body, &replay); status != http.StatusAccepted {
