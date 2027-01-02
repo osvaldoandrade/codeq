@@ -21,7 +21,7 @@ const gatherShards = 4
 
 func startGatheringCluster(t *testing.T, change func(*suite.TrioOptions)) *suite.Trio {
 	t.Helper()
-	opts := suite.TrioOptions{Shards: gatherShards, HTTPPeers: true, Base: suite.OneToken}
+	opts := suite.TrioOptions{Shards: gatherShards, HTTPPeers: true, Base: suite.OneOperator}
 	if change != nil {
 		change(&opts)
 	}
@@ -66,7 +66,7 @@ func createNamed(c *suite.Trio, node int, id string) {
 // After a failover the new leaders are often on different nodes. A worker that stays
 // with one node gets the tasks of every shard again once one node leads them all.
 func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := startGatheringCluster(t, nil)
 	first := c.WaitLeaderOfAll(30 * time.Second)
 	left := c.Scatter(first)
@@ -97,7 +97,7 @@ func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
 // hands over its last shard. The new leader answers it, in the time that is left of its
 // wait.
 func TestAWaitingClaimFollowsItsShards(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := startGatheringCluster(t, nil)
 	first := c.WaitLeaderOfAll(30 * time.Second)
 	next := c.Others(first)[0]
@@ -149,7 +149,7 @@ func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 // without a write. When the shard moves before the answer is out, nothing was written
 // and the client has to hear so, not that nobody knows.
 func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	const repeats = 5
 	c := startGatheringCluster(t, nil)
 	leader := c.WaitLeaderOfAll(30 * time.Second)
@@ -245,7 +245,7 @@ func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
 // A cluster without the HTTP addresses of its nodes keeps its leaders together too.
 // With the setting off they stay where they are.
 func TestKeepLeadersTogetherIsASetting(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	t.Run("without HTTP addresses", func(t *testing.T) {
 		c := startGatheringCluster(t, func(opts *suite.TrioOptions) { opts.HTTPPeers = false })
 		first := c.WaitLeaderOfAll(30 * time.Second)

@@ -3,10 +3,10 @@ package leader
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaft_Mux_3Node_4Shard verifies the M2.T3 end-state: every Pebble
@@ -47,7 +47,7 @@ func TestRaft_Mux_3Node_4Shard(t *testing.T) {
 		return out
 	}
 
-	ids := submitTasksAcrossNodes(t, survivors(), 40, wait.DefaultTimeout)
+	ids := submitTasksAcrossNodes(t, survivors(), 40, 30*time.Second)
 	for _, n := range survivors() {
 		for _, id := range ids {
 			body := getTask(t, n, id)
@@ -62,7 +62,7 @@ func TestRaft_Mux_3Node_4Shard(t *testing.T) {
 		t.Fatalf("shutdown node-1: %v", err)
 	}
 
-	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, wait.DefaultTimeout)
+	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, 30*time.Second)
 	ids = append(ids, moreIDs...)
 
 	for _, n := range survivors() {

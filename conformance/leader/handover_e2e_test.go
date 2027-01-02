@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 )
 
@@ -13,9 +14,9 @@ func handovers(c *suite.Trio, outcome string) float64 {
 }
 
 func TestANodeHandsAllItsShardsOverAtOnce(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	const shards = 4
-	c := suite.StartTrio(t, suite.TrioOptions{Shards: shards, HTTPPeers: true, Base: suite.OneToken})
+	c := suite.StartTrio(t, suite.TrioOptions{Shards: shards, HTTPPeers: true, Base: suite.OneOperator})
 	leader := c.WaitLeaderOfAll(20 * time.Second)
 	next := c.Others(leader)[0]
 	before := handovers(c, "moved")

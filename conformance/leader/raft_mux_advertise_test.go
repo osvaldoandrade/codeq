@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -16,7 +17,7 @@ import (
 // production), hashicorp/raft took competing candidates for one and granted
 // a second vote in the same term, and one term could elect two leaders.
 func TestRaft_Mux_WildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	const numShards = 2
 	ids, peers := []string{"node-1", "node-2", "node-3"}, suite.Peers(t)
 	nodes := make([]*suite.Voter, len(ids))

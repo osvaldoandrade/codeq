@@ -4,12 +4,13 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	peers := suite.Peers(t)
 	nodes := []*suite.Voter{suite.StartRaftNode(t, "node-1", peers, true), suite.StartRaftNode(t, "node-2", peers, false), suite.StartRaftNode(t, "node-3", peers, false)}
 	leader, _ := suite.WaitForLeader(t, nodes, wait.DefaultTimeout)

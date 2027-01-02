@@ -123,7 +123,7 @@ func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
 
 // What the process counts about Raft has no shard, and is there all the same.
 func TestNoRaftMetricsWithoutRaft(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	s := suite.New(t)
 	got := metric.Scrape(t, s.Base)
 	if len(got) == 0 {

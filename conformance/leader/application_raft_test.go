@@ -19,7 +19,7 @@ import (
 //
 // Single-node bootstrap; multi-node failover lives in T9.
 func TestNewApplication_RaftEnabled(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	dir := t.TempDir()
 	pcfg := suite.Storage(dir+"/pebble", 1, false)
 

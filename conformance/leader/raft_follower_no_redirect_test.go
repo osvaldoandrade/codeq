@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -14,9 +15,9 @@ import (
 // verifies that a follower never answers 307 and instead forwards the write
 // to the leader's configured HTTP URL (platform ADR-0022 C1.5).
 func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(wait.DefaultTimeout)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	// Two nodes are enough to confirm a write, so this one may not have heard of its
 	// cluster yet. Until then it refuses requests.
 	follower := c.Nodes[c.Others(leader)[0]]

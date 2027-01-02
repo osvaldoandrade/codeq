@@ -119,7 +119,7 @@ func (s streamsOfCluster) expectHealth(leader int) {
 // is sent to the leader. When the leadership moves, the streams that are open there end
 // and name the next leader, and the client goes on with the lease that it had.
 func TestStreamsFindTheLeader(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	links := suite.RaftLinks{}
 	c := suite.StartTrio(t, suite.TrioOptions{
 		Shards: 1, HTTPPeers: true,

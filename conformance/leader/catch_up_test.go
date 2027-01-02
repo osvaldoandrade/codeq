@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -57,7 +58,7 @@ func lengthen(n *suite.Voter, t *testing.T, entries int) {
 // A cluster whose nodes all start at once does not wait for itself, however much
 // they have to apply.
 func TestAClusterThatStartsAtOnceBecomesReady(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	s := startNewLeaderSuite(t)
 	leader, _ := s.leader(t)
 	lengthen(leader, t, 1000+200)

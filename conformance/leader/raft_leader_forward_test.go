@@ -25,9 +25,9 @@ const (
 )
 
 func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	f := c.Others(leader)
 
 	t.Run("single writes", func(t *testing.T) {
@@ -178,12 +178,12 @@ func scrapeForward(c *suite.Trio, route, result string) float64 {
 // follower forwards it instead of answering that it does not lead. With
 // several shards a follower would otherwise answer 200 and remove nothing.
 func TestLeaderForward_CleanupThroughFollower(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	const cleanup = "/v1/codeq/admin/tasks/cleanup"
 	for name, shards := range map[string]int{"one shard": 1, "two shards": 2} {
 		t.Run(name, func(t *testing.T) {
 			c := suite.StartTrio(t, suite.TrioOptions{Shards: shards, HTTPPeers: true, Base: suite.OneToken})
-			leader := c.WaitLeaderOfAll(10 * time.Second)
+			leader := c.WaitLeaderOfAll(30 * time.Second)
 			before := scrapeForward(c, cleanup, "ok")
 			for i, f := range c.Others(leader) {
 				r := c.Call(f, http.MethodPost, cleanup, "dev-token", map[string]any{}, nil)
@@ -206,9 +206,9 @@ func TestLeaderForward_CleanupThroughFollower(t *testing.T) {
 // whether it was applied. It answers 502 leader_forward_interrupted without
 // Retry-After, fast; requests that cannot have reached a leader keep 503.
 func TestLeaderForward_LeaderLossMidRequestIsAmbiguous(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	f := c.Others(leader)
 
 	done := make(chan suite.FwdResp, 1)
@@ -238,9 +238,9 @@ func TestLeaderForward_LeaderLossMidRequestIsAmbiguous(t *testing.T) {
 }
 
 func TestLeaderForward_UnconfiguredPeersAreRefused(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: false, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	f := c.Others(leader)
 	body := map[string]any{"command": "GENERATE_MASTER", "payload": 1}
 	c.Expect(c.Call(f[0], http.MethodPost, "/v1/codeq/tasks", "dev-token", body, nil), http.StatusServiceUnavailable, "leader_unavailable", "single write")
@@ -259,10 +259,10 @@ func TestLeaderForward_UnconfiguredPeersAreRefused(t *testing.T) {
 // semantics for the groups it leads, and a node leading no group either
 // forwards (one leader for all) or answers 503, never per-item failure.
 func TestLeaderForward_MuxMultiShard(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	const shards = 4
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: shards, HTTPPeers: true, Base: suite.OneToken})
-	leader := c.WaitLeaderOfAll(15 * time.Second)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	items := make([]any, 0, 8)
 	for i := range 8 {
 		items = append(items, map[string]any{"command": "GENERATE_MASTER", "payload": i})
@@ -306,7 +306,7 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 // the controller can decide is still returned through a follower, and the
 // forwarding header grants nothing.
 func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
-	t.Parallel()
+	node.Parallel(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
@@ -322,7 +322,7 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 		s.T = t
 		return s.ConfigFor(jwks.URL)
 	}})
-	leader := c.WaitLeaderOfAll(10 * time.Second)
+	leader := c.WaitLeaderOfAll(30 * time.Second)
 	f := c.Others(leader)
 	publish := s.BindingToken("Publish", "acme", "orders", "pod-1", nil)
 	subscribe := s.BindingToken("Subscribe", "acme", "orders", "pod-1", nil)

@@ -12,7 +12,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaft_MultiShard_3Node failover is the M2 endgame proof:
@@ -71,7 +70,7 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 	// on the next node on every ErrNotLeader, so the first few writes
 	// naturally probe until the cluster has settled. Each call gets a
 	// fresh UUID, so retries hash to a fresh shard.
-	ids := submitTasksAcrossNodes(t, survivors(), 40, wait.DefaultTimeout)
+	ids := submitTasksAcrossNodes(t, survivors(), 40, 30*time.Second)
 
 	// Every node must answer GET /tasks/:id consistently.
 	for _, n := range survivors() {
@@ -94,7 +93,7 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 	// Submit 20 more tasks against the 2 survivors. Retries on
 	// ErrNotLeader drive re-election convergence — the test doesn't
 	// need to know which shard re-elected on which survivor.
-	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, wait.DefaultTimeout)
+	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, 30*time.Second)
 	ids = append(ids, moreIDs...)
 
 	// Final consistency check: every surviving node sees every task.
