@@ -317,7 +317,7 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 	}))
 	t.Cleanup(jwks.Close)
 	s := &suite.Suite{T: t, Key: key}
-	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: func(t *testing.T) *node.Settings {
+	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Token: suite.StaticProducer, Base: func(t *testing.T) *node.Settings {
 		t.Helper()
 		s.T = t
 		return s.ConfigFor(jwks.URL)

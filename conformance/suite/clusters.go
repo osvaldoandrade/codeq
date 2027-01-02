@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -76,6 +77,8 @@ type TrioOptions struct {
 	// HTTPPeers tells every node where the others have their HTTP API.
 	HTTPPeers bool
 	Base      func(t *testing.T) *node.Settings
+	// Token, when set, is what the test asks a node for its state with.
+	Token string
 	// Raft, when set, changes the Raft settings of every node.
 	Raft func(raft *node.RaftSettings)
 }
@@ -103,6 +106,7 @@ func StartTrio(t *testing.T, options TrioOptions) *Trio {
 			options.Raft(&settings.Raft)
 		}
 		n := &TrioNode{Node: node.Configured(t, settings), ID: id, trio: c}
+		n.Token = cmp.Or(options.Token, n.Token)
 		httpPeers[id] = n.URL()
 		c.Nodes = append(c.Nodes, n)
 	}

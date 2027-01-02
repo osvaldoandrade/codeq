@@ -1,11 +1,14 @@
 package leader
 
 import (
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // handovers returns how many handovers of any shard had an outcome.
@@ -17,11 +20,16 @@ func TestANodeHandsAllItsShardsOverAtOnce(t *testing.T) {
 	node.Parallel(t)
 	const shards = 4
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: shards, HTTPPeers: true, Base: suite.OneOperator})
-	leader := c.WaitLeaderOfAll(20 * time.Second)
-	next := c.Others(leader)[0]
-	before := handovers(c, "moved")
-	c.Transfer(leader, next)
-	if n := handovers(c, "moved") - before; n != shards {
+	leader := c.WaitLeaderOfAll(30 * time.Second)
+	// The node that stops hands them over, and then serves until load balancers have noticed.
+	stops := c.Nodes[leader]
+	stops.Send(syscall.SIGTERM)
+	wait.Until(t, 20*time.Second, "another node to lead every shard", func() bool {
+		leads, known := c.Settled()
+		return known && leads[leader] == 0 && slices.Contains(leads, shards)
+	})
+	if n := handovers(c, "moved"); n != shards {
 		t.Errorf("the metric has counted %v handovers, want %d", n, shards)
 	}
+	stops.WaitLeft()
 }

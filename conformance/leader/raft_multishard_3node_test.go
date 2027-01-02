@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -165,8 +166,8 @@ func createOnAny(t *testing.T, nodes []*suite.Voter, body string, timeout time.D
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		req = req.WithContext(ctx)
 		resp, err := http.DefaultClient.Do(req)
-		cancel()
 		if err != nil {
+			cancel()
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
@@ -175,12 +176,13 @@ func createOnAny(t *testing.T, nodes []*suite.Voter, body string, timeout time.D
 			_ = json.NewDecoder(resp.Body).Decode(&out)
 			resp.Body.Close()
 			id, _ := out["id"].(string)
+			cancel()
 			return id, nil
 		}
-		b := make([]byte, 512)
-		nn, _ := resp.Body.Read(b)
+		answer, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
-		lastBody = string(b[:nn])
+		cancel()
+		lastBody = string(answer)
 		if !retryableLeaderBody(lastBody) {
 			return "", fmt.Errorf("status %d body=%s", resp.StatusCode, lastBody)
 		}

@@ -16,7 +16,7 @@ func TestPublishWithSeveralLeaders(t *testing.T) {
 	// The hash that spreads the tasks never puts the ones for billing and search on
 	// the same of two shards, whatever the message is called.
 	together := false // two leaders stay two
-	c := suite.StartTrio(t, suite.TrioOptions{Shards: 2, HTTPPeers: true, Base: suite.OneToken, Raft: func(cfg *node.RaftSettings) {
+	c := suite.StartTrio(t, suite.TrioOptions{Shards: 2, HTTPPeers: true, Base: suite.OneOperator, Raft: func(cfg *node.RaftSettings) {
 		cfg.KeepLeadersTogether = &together
 	}})
 	c.WaitFormed()
