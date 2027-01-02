@@ -84,3 +84,7 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0029](0029-a-release-stands-alone.md) | A release stands alone | Accepted |
 | [0030](0030-the-scopes-of-a-worker-token-decide.md) | The scopes of a worker token decide | Accepted |
 | [0031](0031-a-topic-for-any-queue.md) | A topic may have the name of any queue | Accepted |
+| [0032](0032-codeq-is-written-in-rust.md) | codeQ is written in Rust | Accepted |
+| [0033](0033-eben-stores-the-data.md) | eben stores the data | Accepted |
+| [0034](0034-a-raft-of-our-own.md) | A Raft of our own, after hashicorp/raft | Accepted |
+| [0035](0035-crates-and-layers.md) | Crates, layers and dependencies | Accepted |
