@@ -57,10 +57,49 @@ func (n *Node) Report() (report Report) {
 // Ready reports whether the node says that it is ready.
 func (n *Node) Ready() bool { return n.look("/readyz", nil) == nil }
 
+// Group is one Raft group as a node sees it. Each question asks the node again.
+type Group struct {
+	node  *Node
+	index int
+}
+
+// Groups returns the Raft groups of the node, one for each shard.
+func (n *Node) Groups() []*Group {
+	groups := make([]*Group, n.Status().NumGroups)
+	for i := range groups {
+		groups[i] = &Group{node: n, index: i}
+	}
+	return groups
+}
+
+// Now returns what the node says about the group. A node that does not answer says nothing.
+func (g *Group) Now() Standing {
+	if groups := g.node.Status().Groups; g.index < len(groups) {
+		return groups[g.index]
+	}
+	return Standing{}
+}
+
+// IsLeader reports whether the node leads the group.
+func (g *Group) IsLeader() bool { return g.Now().IsLeader }
+
+// LeaderInfo returns the leader that the node knows, with the address of its Raft port.
+func (g *Group) LeaderInfo() (id, address string) {
+	now := g.Now()
+	return now.LeaderID, now.LeaderAddr
+}
+
+// LeaderHTTPAddr returns where the node sends what only the leader can do.
+func (g *Group) LeaderHTTPAddr() string { return g.Now().LeaderHTTPAddr }
+
 // Metrics reads the series of some metrics.
 func (n *Node) Metrics(names ...string) metric.Samples {
 	n.tb.Helper()
-	return metric.Scrape(n.tb, n.direct(), names...)
+	from := n.direct()
+	if n.Client != nil {
+		from = n.URL()
+	}
+	return metric.Scrape(n.tb, from, names...)
 }
 
 // direct is the address of the server itself, for what no client of the test asks.

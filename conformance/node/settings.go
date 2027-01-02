@@ -6,7 +6,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The names, the keys and the defaults of these settings are those of docs/configuration.md.
+// The names, the keys and the defaults of these settings are those of the configuration file of the server.
 // This is a list of its own because pkg/config goes with the server in Go (ADR 0032).
 
 // Settings is the configuration of a server, as its YAML file has it.

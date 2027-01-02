@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -30,17 +31,30 @@ type front struct {
 	server *httptest.Server
 }
 
+// roundTrip is a function that sends requests.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // Middleware answers a request in the place of a server, or passes it on to next.
 type Middleware func(w http.ResponseWriter, r *http.Request, next http.Handler)
 
 func newFront(n *Node, address string) *front {
 	f := &front{node: n, address: address}
-	target := &url.URL{Scheme: "http", Host: n.Address}
 	transport := &http.Transport{MaxIdleConnsPerHost: 64, DisableCompression: true}
 	n.tb.Cleanup(transport.CloseIdleConnections)
 	proxy := &httputil.ReverseProxy{
-		Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = r.In.Host },
-		Transport:     transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(&url.URL{Scheme: n.scheme(), Host: n.Address})
+			// A query that is wrong is for the server to refuse.
+			r.Out.Host, r.Out.URL.RawQuery = r.In.Host, r.In.URL.RawQuery
+		},
+		Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if n.Client != nil {
+				return n.Client.Transport.RoundTrip(r)
+			}
+			return transport.RoundTrip(r)
+		}),
 		FlushInterval: -1,
 		// Every HTTP server adds the date below the handlers, where the checker does not see
 		// it in Go. Here it does, and the document is right to say nothing about it.
@@ -53,8 +67,10 @@ func newFront(n *Node, address string) *front {
 		},
 		// The server can be down on purpose. Whoever asked sees a connection that breaks.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if down := f.down.Load(); down != nil && errors.Is(err, syscall.ECONNREFUSED) {
-				(*down).ServeHTTP(w, r)
+			stand, known := r.Context().Value(standInKey{}).(*standIn)
+			if down := f.down.Load(); known && down != nil && errors.Is(err, syscall.ECONNREFUSED) {
+				stand.unchecked()
+				(*down).ServeHTTP(stand.client, r)
 				return
 			}
 			panic(http.ErrAbortHandler)
@@ -66,10 +82,26 @@ func newFront(n *Node, address string) *front {
 
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if meddle := f.meddle.Load(); meddle != nil {
-		(*meddle)(w, r, f.checked)
+		(*meddle)(w, r, http.HandlerFunc(f.check))
 		return
 	}
-	f.checked.ServeHTTP(w, r)
+	f.check(w, r)
+}
+
+func (f *front) check(w http.ResponseWriter, r *http.Request) {
+	ctx, unchecked := context.WithCancel(r.Context())
+	defer unchecked()
+	f.checked.ServeHTTP(w, r.WithContext(context.WithValue(ctx, standInKey{}, &standIn{client: w, unchecked: unchecked})))
+}
+
+// standInKey finds the standIn of a request in its context.
+type standInKey struct{}
+
+// standIn lets somebody else answer a request whose server is down. No server has said it, so
+// the document need not know it: the checker passes over a request that has ended.
+type standIn struct {
+	client    http.ResponseWriter
+	unchecked context.CancelFunc
 }
 
 // open has the front listen, unless it does already.
@@ -117,6 +149,17 @@ func (f *front) end() {
 // started again. While the server is down nobody listens there, as at its own address.
 func (n *Node) URL() string { return "http://" + n.front.address }
 
+// Move gives the server another URL. Its old one breaks the connections it has, and nobody
+// listens there any more.
+func (n *Node) Move() {
+	n.tb.Helper()
+	n.front.end()
+	n.front.address = Addresses(n.tb, 1)[0]
+	if n.Running() || n.front.down.Load() != nil {
+		n.front.open()
+	}
+}
+
 // Allow lets the requests have parameters and fields with these names, which the document
 // does not mention.
 func (n *Node) Allow(names ...string) { n.front.checked.Allow(names...) }
@@ -139,6 +182,10 @@ func (n *Node) WhileDown(answer http.Handler) {
 	n.front.down.Store(&answer)
 	n.front.open()
 }
+
+// Unplug breaks the connections of everybody who came through URL, and refuses new ones. It
+// lasts until the server is started again.
+func (n *Node) Unplug() { n.front.end() }
 
 // Unavailable is how a node answers that knows no leader. A follower that still takes this
 // node for the leader passes it on, so it is an answer that a client may get.

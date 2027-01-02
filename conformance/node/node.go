@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -71,6 +72,8 @@ type Node struct {
 	log     *log
 	front   *front
 	ending  sync.Once
+	// asked counts the SIGTERM signals that this process got.
+	asked atomic.Int32
 }
 
 // Binary returns the path of the server to test.
@@ -243,6 +246,7 @@ func (n *Node) Launch() {
 	}
 	process, ended := n.process, make(chan struct{})
 	n.ended = ended
+	n.asked.Store(0)
 	go func() {
 		_ = process.Wait() // its state says how it has ended
 		n.front.close()
@@ -295,13 +299,21 @@ func (n *Node) Kill() {
 }
 
 // Halt is Stop for a test that has nothing to do with how a node leaves. The second signal
-// ends every wait: for load balancers, for workers, and for the node that takes over.
+// ends every wait: for load balancers, for workers, and for the node that takes over. On a busy
+// machine the server may give up closing its stores as well, and say so with the code 1.
 func (n *Node) Halt() {
 	n.tb.Helper()
-	n.Send(syscall.SIGTERM)
-	// Two signals at once are one to the process.
+	if n.asked.Load() == 0 {
+		n.Send(syscall.SIGTERM)
+	}
+	// Two signals at once are one to the process, and a third one would kill it.
 	wait.Poll(time.Second, func() bool { return !n.Running() || n.draining() })
-	n.Stop()
+	if n.asked.Load() == 1 {
+		n.Send(syscall.SIGTERM)
+	}
+	if status := n.Wait(); status != 0 && status != 1 {
+		n.tb.Errorf("the server ends with %d after the second signal\n%s", status, n.log)
+	}
 }
 
 // draining reports whether the node says that it stops. One that no longer answers does.
@@ -320,6 +332,9 @@ func (n *Node) Signal(signal syscall.Signal) (status int) {
 // Send sends a signal and does not wait for what the server makes of it.
 func (n *Node) Send(signal syscall.Signal) {
 	n.tb.Helper()
+	if signal == syscall.SIGTERM {
+		n.asked.Add(1)
+	}
 	if err := n.process.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		n.tb.Fatal(err)
 	}
