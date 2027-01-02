@@ -15,8 +15,10 @@
 //
 // # Long runs
 //
-// A number of sequences from SequencesVariable makes the run longer, and another seed in
-// SeedVariable gives other sequences, so that parts of a run can go to several machines.
+// A run without variables is short. It leaves out the servers that sync every write, whose
+// first seed is 100. A number of sequences from SequencesVariable makes the run longer, and
+// another seed in SeedVariable gives other sequences, so that parts of a run can go to several
+// machines.
 // Ten thousand sequences take ten to twenty minutes with the two pairs of servers, two
 // thousand over shards or over streams two to six, and sixty timed ones about ten:
 //
