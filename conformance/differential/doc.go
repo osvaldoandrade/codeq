@@ -63,20 +63,41 @@
 // # Several shards
 //
 // TestShards has servers with two shards and with four. They have to agree on the shard of every
-// task, because it is part of the format of a store. Most of what goes over the shards is the
-// same every time. Lists, cursors, purges and requeues go through them in their order, a claim
-// that begins at one goes on with the next, and a limit of a queue or a tenant counts over all
-// of them. All of this is compared. The Go server leaves four things to chance:
+// task, because it is part of the format of a store.
+//
+// The Go server leaves these things to chance, so the test does not compare them, and no client
+// can rely on them:
 //
 //   - The shard at which a claim begins. One counter for all callers moves it on by one with
-//     every look for a task, and a claim that waits looks more than once.
-//   - The shard of a task or a message whose ID the server makes, if no idempotency key,
-//     deduplication key or concurrency key chooses it. Its place in claims, lists, purges and
-//     requeues follows from that.
-//   - The order of two tasks on different shards. Each shard has its own sequence numbers, and
-//     no priority counts from one shard to the next. Only lists of finished tasks are in the
-//     order of their times over all shards.
-//   - Which shard stores its part of a batch first. They do it side by side.
+//     every look for a task, and a claim that waits looks more than once. So chance also decides
+//     which tasks get the last places that a limit of the queue leaves. The test brings the
+//     reference to the shard at which the server under test has found its first task.
+//   - The shard of a task or a message whose ID the server makes, if no concurrency key,
+//     idempotency key or deduplication key chooses it. (A message cannot have a concurrency key
+//     here.) The place in claims, lists, purges and requeues follows from the shard. The
+//     sequences give such a task or message an ID.
+//   - The order of two tasks on different shards, as far as it is more than the order of the
+//     shards. Each shard has its own sequence numbers, and a priority counts only within one: a
+//     claim can hand out priority 0 from one shard and leave priority 9 on the next. The test
+//     compares the sequence numbers of each shard by themselves.
+//   - Which shard stores its part of a batch first. They do it side by side, for creates and
+//     for results. The test sends nothing else until the batch is answered.
+//   - Which shard first brings back a delayed task that is due, or one whose lease has ended.
+//     Each has its own loop for that. No timed sequence runs on several shards.
+//
+// All the rest is the same every time, and is compared:
+//
+//   - A claim goes on from the shard where it began to the next one, in a circle, until it has
+//     as many tasks as it wants. In each shard it looks into all its queues.
+//   - Lists of waiting, delayed and claimed tasks and of dead letters, and their cursors, go
+//     through the shards from the first to the last. So do purges and requeues, which stop in the
+//     middle of a shard when they have reached their limit.
+//   - Lists of finished tasks are one list over all shards: the last second first, and within a
+//     second the IDs backwards.
+//   - The limits of a queue and of a tenant count over all shards, and so do the numbers of a
+//     queue and its pause.
+//   - A dead letter stays on the shard of the task that it is made of.
+//   - The tasks of schedules go to the first shard.
 //
 // # Streams
 //
