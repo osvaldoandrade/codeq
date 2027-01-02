@@ -264,13 +264,19 @@ func TestACertificateIsReplacedWhileTheServerRuns(t *testing.T) {
 	}
 
 	until := time.Now().Add(72 * time.Hour).Truncate(time.Second)
-	expiry := func(listener string) string {
-		return `codeq_tls_certificate_expiry_timestamp_seconds{setting="tls.` + listener + `.certFile"} ` +
-			strconv.FormatFloat(float64(until.Unix()), 'g', -1, 64) + "\n"
+	// A number has several forms in the text of the metrics, and all of them are right.
+	isIn := func(text, listener string) bool {
+		for line := range strings.Lines(text) {
+			if number, found := strings.CutPrefix(line, `codeq_tls_certificate_expiry_timestamp_seconds{setting="tls.`+listener+`.certFile"} `); found {
+				at, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+				return err == nil && at == float64(until.Unix())
+			}
+		}
+		return false
 	}
 	pki.Write(t, dir, ca.Issue(t, "second", pki.Valid(time.Now().Add(-time.Hour), until)), ca)
 	for _, listener := range []string{httpListener, workerListener, producerListener} {
-		wait.Until(t, runTimeout, "the new certificate of "+listener+" in the metrics", func() bool { return strings.Contains(metrics(), expiry(listener)) })
+		wait.Until(t, runTimeout, "the new certificate of "+listener+" in the metrics", func() bool { return isIn(metrics(), listener) })
 		after := newCaller(t, ca, nil)
 		if err := after.reach(t, r, cfg, listener); err != nil || after.seen.Load().Subject.CommonName != "second" {
 			t.Errorf("%s presents %v (%v), want the new certificate", listener, after.seen.Load(), err)
@@ -297,13 +303,14 @@ func TestACertificateThatCannotBeUsedStopsTheStart(t *testing.T) {
 	cfg := tlsConfig(t, node.TLSListener{CertFile: files.Cert, KeyFile: files.Key})
 	cfg.TLS.Default.CertFile = filepath.Join(t.TempDir(), "missing.crt")
 	said := refused(t, cfg)
-	for _, want := range []string{
-		"tls.http.certFile: " + files.Cert + " with the key " + files.Key + ": ",
-		"tls.workerStream.certFile: open " + cfg.TLS.Default.CertFile,
-		"tls.producerStream.certFile: open " + cfg.TLS.Default.CertFile,
+	for setting, file := range map[string]string{
+		"tls.http.certFile: ":           files.Cert + " with the key " + files.Key + ": ",
+		"tls.workerStream.certFile: ":   cfg.TLS.Default.CertFile,
+		"tls.producerStream.certFile: ": cfg.TLS.Default.CertFile,
 	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("the server says %s, want %q in it", said, want)
+		_, rest, named := strings.Cut(said, setting)
+		if line, _, _ := strings.Cut(rest, "\n"); !named || !strings.Contains(line, file) {
+			t.Errorf("the server says %s, want a line with %q and then %q", said, setting, file)
 		}
 	}
 	expectNotOpened(t, suite.PathOf(t, cfg))
@@ -334,9 +341,13 @@ func TestValidateReadsTheCertificates(t *testing.T) {
 	cfg.TLS.Default = block(ca.Issue(t, "codeq", pki.Valid(time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))))
 	stdout, stderr, status := validate(t, cfg)
 	lines := strings.Split(stderr, "\n")
-	for i, want := range []string{"[WARN] tls.http.keyFile: open ", "[WARN] tls.workerStream.certFile: ", "[WARN] tls.producerStream.certFile: "} {
-		if status != 0 || len(lines) != 4 || !strings.HasPrefix(lines[i], want) {
-			t.Fatalf("a missing file and an expired certificate: exit status %d, errors:\n%s\nwant 0 and a line %q", status, stderr, want)
+	for i, want := range []struct{ setting, file string }{
+		{"[WARN] tls.http.keyFile: ", cfg.TLS.HTTP.KeyFile},
+		{"[WARN] tls.workerStream.certFile: ", cfg.TLS.Default.CertFile},
+		{"[WARN] tls.producerStream.certFile: ", cfg.TLS.Default.CertFile},
+	} {
+		if status != 0 || len(lines) != 4 || !strings.HasPrefix(lines[i], want.setting) || !strings.Contains(lines[i], want.file) {
+			t.Fatalf("a missing file and an expired certificate: exit status %d, errors:\n%s\nwant 0 and a line %q with %s", status, stderr, want.setting, want.file)
 		}
 	}
 	if got := settings(t, stdout)["tls"].(map[string]any)["workerStream"].(map[string]any)["certFile"]; got != cfg.TLS.Default.CertFile {

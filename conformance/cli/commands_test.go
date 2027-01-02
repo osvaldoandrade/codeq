@@ -178,8 +178,8 @@ func (b *block) fold(first int) {
 var (
 	// broken is what a client says about a connection, up to the words of the system.
 	broken = regexp.MustCompile(`(?im)(` + regexp.QuoteMeta(home) + `: ).*(connection reset by peer|connection refused).*$`)
-	// noJSON is what it says about an answer, up to the words of its JSON library.
-	noJSON = regexp.MustCompile(`(?m)(the answer is not the JSON that was expected): .*$`)
+	// noJSON is what it says about an answer or a payload, up to the words of its JSON library.
+	noJSON = regexp.MustCompile(`(?m)(the answer is not the JSON that was expected|invalid payload JSON): .+$`)
 )
 
 // spinner is what turns at a terminal while the command waits for the server: from where the
@@ -188,5 +188,9 @@ var spinner = regexp.MustCompile(`\x1b\[\?25l[^\n]*?\x1b\[\?25h\r?\x1b\[K`)
 
 // plain returns text without the words that are not for codeQ to say.
 func plain(text string) string {
-	return noJSON.ReplaceAllString(broken.ReplaceAllString(text, "$1$2"), "$1")
+	text = broken.ReplaceAllStringFunc(text, func(line string) string {
+		said := broken.FindStringSubmatch(line)
+		return said[1] + strings.ToLower(said[2])
+	})
+	return noJSON.ReplaceAllString(text, "$1: no JSON")
 }

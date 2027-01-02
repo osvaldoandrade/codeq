@@ -513,7 +513,7 @@ pkg/server/cluster_test.go::TestRunRefusesADataDirectoryItCannotServe,open,
 pkg/server/cluster_test.go::TestRunStopsWhenTheNodeCannotStayInItsCluster,open,
 pkg/server/kill_unix_test.go::TestAClusterKeepsWhatItAcknowledges,blackbox,conformance/process/kill_test.go::TestAClusterKeepsWhatItAcknowledges
 pkg/server/kill_unix_test.go::TestAnAcknowledgedTaskSurvivesAKill,blackbox,conformance/process/kill_test.go::TestAnAcknowledgedTaskSurvivesAKill
-pkg/server/kill_unix_test.go::TestWithoutTheSyncAKillLosesAnAcknowledgedTask,blackbox,conformance/process/kill_test.go::TestWithoutTheSyncAKillLosesAnAcknowledgedTask
+pkg/server/kill_unix_test.go::TestWithoutTheSyncAKillLosesAnAcknowledgedTask,blackbox,conformance/process/kill_test.go::TestWithoutTheSyncAKillLosesAnAcknowledgedTask -- only the server in Go has to lose the task: another one may hand each write to the system at once
 pkg/server/logging_unix_test.go::TestDebugAndTextTakeEffect,blackbox,conformance/process/logging_test.go::TestDebugAndTextTakeEffect
 pkg/server/logging_unix_test.go::TestRaftFollowsTheLogSettings,blackbox,conformance/process/logging_test.go::TestRaftFollowsTheLogSettings
 pkg/server/logging_unix_test.go::TestTheAccessLogIsThereWhenItIsAskedFor,blackbox,conformance/process/logging_test.go::TestTheAccessLogIsThereWhenItIsAskedFor

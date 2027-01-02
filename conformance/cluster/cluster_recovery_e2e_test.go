@@ -283,7 +283,7 @@ type shardCopy struct{ shard, copied string }
 // copyShard keeps a shard of a node that is stopped.
 func copyShard(t *testing.T, n *suite.Member, shard int) shardCopy {
 	t.Helper()
-	c := shardCopy{shard: filepath.Join(n.Dir, fmt.Sprintf("shard%d", shard)), copied: filepath.Join(t.TempDir(), "copy")}
+	c := shardCopy{shard: suite.ShardDir(t, n.Dir, shard), copied: filepath.Join(t.TempDir(), "copy")}
 	if err := os.CopyFS(c.copied, os.DirFS(c.shard)); err != nil {
 		t.Fatal(err)
 	}

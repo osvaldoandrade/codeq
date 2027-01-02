@@ -1,17 +1,14 @@
 package process
 
 import (
-	"bytes"
 	"fmt"
-	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -82,21 +79,29 @@ func kill9(t *testing.T, servers ...*killable) {
 	}
 }
 
-// inFiles reports whether the files of the store hold the text, that is
-// whether the write that carried it has left the memory of the process.
-func (k *killable) inFiles(t *testing.T, text string) bool {
+const (
+	syncs    = "codeq_storage_sync_total"
+	syncTime = "codeq_storage_sync_duration_seconds"
+)
+
+// synced counts the syncs that the server has done in the background.
+func (k *killable) synced() float64 { return k.Metrics(syncs).Total(syncs, nil) }
+
+// awaitSync waits until the server has synced again since it had done that many syncs, and has
+// nothing left to sync. While there is something, the next sync starts a tenth of a second
+// after the last one, or ten times as long after it as that one took (docs/storage-safety.md).
+// So one that stays away for longer has nothing to do.
+func (k *killable) awaitSync(t *testing.T, before float64) {
 	t.Helper()
-	found := false
-	err := filepath.WalkDir(k.dir, func(path string, _ fs.DirEntry, _ error) error {
-		// A directory, and a file that Pebble removes meanwhile, hold nothing.
-		data, _ := os.ReadFile(path)
-		found = found || bytes.Contains(data, []byte(text))
-		return nil
+	done, spent, since, atMost := before, 0.0, time.Now(), time.Duration(0)
+	wait.Until(t, runTimeout, "the server to have synced everything", func() bool {
+		got := k.Metrics(syncs, syncTime)
+		if now := got.Total(syncs, nil); now != done {
+			took := got.Total(syncTime+"_sum", nil) - spent
+			done, spent, since, atMost = now, spent+took, time.Now(), time.Second+time.Duration(10*took*float64(time.Second))
+		}
+		return done > before && time.Since(since) > atMost
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return found
 }
 
 // create has whichever server accepts it create the task.
@@ -177,16 +182,18 @@ func TestAnAcknowledgedTaskSurvivesAKill(t *testing.T) {
 			node.Parallel(t)
 			servers := newKillable(t, l.nodes, l.settings)
 			startAll(t, servers...)
+			before := make([]float64, len(servers))
+			for i, s := range servers {
+				before[i] = s.synced()
+			}
 			// Four for each of four shards.
 			ids := make([]string, 16)
 			for i := range ids {
 				ids[i] = fmt.Sprintf("acknowledged-%02d", i)
 				create(t, ids[i], servers...)
 			}
-			for _, s := range servers {
-				for _, id := range ids {
-					wait.Until(t, runTimeout, id+" to leave the memory of the process", func() bool { return s.inFiles(t, id) })
-				}
+			for i, s := range servers {
+				s.awaitSync(t, before[i])
 			}
 			kill9(t, servers...)
 			startAll(t, servers...)
@@ -196,9 +203,13 @@ func TestAnAcknowledgedTaskSurvivesAKill(t *testing.T) {
 	}
 }
 
-// Without the sync the same kill takes the task along, from every node of a
-// cluster at once. So the test above can see a loss in every layout, and
-// syncIntervalMs: 0 is what it is documented to be. A clean stop loses nothing.
+// syncIntervalMs: 0 turns the sync off, and the server warns about it. A clean stop
+// loses nothing all the same.
+//
+// The server in Go keeps what it has not synced in its own memory, so the same kill takes
+// the task along, from every node of a cluster at once. That is the control for the test
+// above: it can see a loss in every layout. A server that hands each write to the
+// system at once loses nothing with its process, and that is right as well.
 func TestWithoutTheSyncAKillLosesAnAcknowledgedTask(t *testing.T) {
 	t.Parallel()
 	for _, l := range layouts {
@@ -212,9 +223,9 @@ func TestWithoutTheSyncAKillLosesAnAcknowledgedTask(t *testing.T) {
 			startAll(t, servers...)
 			awaitTasks(t, servers, "stopped")
 			create(t, "killed", servers...)
-			for _, s := range servers {
-				if s.inFiles(t, "killed") {
-					t.Fatal("the task left the memory of the process without a sync; the test proves nothing")
+			for i, s := range servers {
+				if n, counted := s.Metrics(syncTime)[syncTime+"_count"]; !counted || n != 0 {
+					t.Errorf("server %d counts its syncs: %t, and has done %v in the background", i+1, counted, n)
 				}
 			}
 			kill9(t, servers...)
@@ -224,8 +235,8 @@ func TestWithoutTheSyncAKillLosesAnAcknowledgedTask(t *testing.T) {
 			create(t, "later", servers...)
 			awaitTasks(t, servers, "later", "stopped")
 			for i, s := range servers {
-				if status := s.task("killed"); status != http.StatusNotFound {
-					t.Errorf("server %d answers %d for the task that was only in memory, want 404", i+1, status)
+				if status := s.task("killed"); status != http.StatusNotFound && (status != http.StatusOK || s.InGo()) {
+					t.Errorf("server %d answers %d for the task that it has not synced", i+1, status)
 				}
 				if !s.warned(t, "codeq_storage_unsynced") {
 					t.Errorf("server %d does not warn at its start that it syncs nothing", i+1)

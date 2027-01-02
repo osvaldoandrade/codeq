@@ -56,9 +56,14 @@ func TestVersionEndpointAndMetricReportTheSameBuild(t *testing.T) {
 			t.Errorf("version[%q] = %v, want a text", key, got[key])
 		}
 	}
+	// The server in Rust has a data format of its own (ADR 0033).
+	format := 4
+	if server.InGo() {
+		format = 3
+	}
 	// A node without Raft is a cluster of its own.
-	if got["dataFormatVersion"] != float64(3) || got["formed"] != true {
-		t.Errorf("GET /version = %s, want the data format 3 and formed", body)
+	if got["dataFormatVersion"] != float64(format) || got["formed"] != true {
+		t.Errorf("GET /version = %s, want the data format %d and formed", body, format)
 	}
 	const info = "codeq_build_info"
 	labels := map[string]string{"version": fmt.Sprint(got["version"]), "commit": fmt.Sprint(got["commit"])}

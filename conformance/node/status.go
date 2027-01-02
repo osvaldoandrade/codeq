@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 )
@@ -33,6 +34,7 @@ type Standing struct {
 
 // Report is what a node says about its cluster.
 type Report struct {
+	GoVersion  string   `json:"goVersion"`
 	DataFormat int      `json:"dataFormatVersion"`
 	Formed     bool     `json:"formed"`
 	ClusterID  string   `json:"clusterId"`
@@ -52,6 +54,17 @@ func (n *Node) Status() (status Status) {
 func (n *Node) Report() (report Report) {
 	_ = n.look("/version", &report)
 	return report
+}
+
+// InGo reports whether the server is the one in Go. ADR 0032 says what is different in the one
+// in Rust, and a test asks for nothing else.
+func (n *Node) InGo() bool {
+	n.tb.Helper()
+	version := n.Report().GoVersion
+	if version == "" {
+		n.tb.Fatal("the server does not say what it was built with")
+	}
+	return strings.HasPrefix(version, "go")
 }
 
 // Ready reports whether the node says that it is ready.

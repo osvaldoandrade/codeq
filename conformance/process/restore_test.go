@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,7 +151,8 @@ func TestARestoredDirectoryIsServed(t *testing.T) {
 func refuse(t *testing.T, why string, args ...string) {
 	t.Helper()
 	stdout, stderr, status := run(t, nil, append([]string{"restore"}, args...)...)
-	if status != 1 || !strings.HasPrefix(stderr, "[ERROR] ") || !strings.Contains(stderr, why) ||
+	// How the system writes its errors, with a capital or without one, is up to the language.
+	if status != 1 || !strings.HasPrefix(stderr, "[ERROR] ") || !strings.Contains(strings.ToLower(stderr), strings.ToLower(why)) ||
 		strings.Count(stderr, "\n") != 1 || strings.Contains(stdout, "restored") {
 		t.Errorf("exit status %d, output:\n%serrors:\n%swant 1 and %q", status, stdout, stderr, why)
 	}
@@ -165,6 +167,20 @@ func TestARestoreOfWhatIsNoBackupIsRefused(t *testing.T) {
 	if _, err := os.Stat(into); !os.IsNotExist(err) {
 		t.Errorf("a refused restore made the directory (stat: %v)", err)
 	}
+}
+
+// namesIn lists what is in a directory, without what is further down.
+func namesIn(t *testing.T, directory string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	return names
 }
 
 // A restore that is killed leaves a directory that no server starts with. The
@@ -205,9 +221,12 @@ func TestAKilledRestoreIsRunAgain(t *testing.T) {
 	if stdout, stderr, status := run(t, nil, "restore", "--from", from, "--data-dir", into); status != 0 || stderr != "" {
 		t.Fatalf("the same command again: exit status %d, output:\n%serrors:\n%s", status, stdout, stderr)
 	}
-	left, err := filepath.Glob(filepath.Join(into, "codeq-restore*"))
-	if err != nil || len(left) != 0 {
-		t.Errorf("the restore left %v (%v)", left, err)
+	undisturbed := filepath.Join(t.TempDir(), "undisturbed")
+	if _, stderr, status := run(t, nil, "restore", "--from", from, "--data-dir", undisturbed); status != 0 {
+		t.Fatalf("a restore that nobody kills: exit status %d, errors:\n%s", status, stderr)
+	}
+	if got, want := namesIn(t, into), namesIn(t, undisturbed); !slices.Equal(got, want) {
+		t.Errorf("the restore that was killed once leaves %q, and one that was not %q", got, want)
 	}
 	restored := start(t, inDirectory(t, into, shards))
 	if status, body := restored.call(t, http.MethodGet, "/v1/codeq/tasks/"+id, operatorToken, ""); status != http.StatusOK {

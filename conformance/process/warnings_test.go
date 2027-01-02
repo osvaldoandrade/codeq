@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -187,11 +188,11 @@ func TestStoresOfDifferentClustersAreRefused(t *testing.T) {
 		clusters[i] = clusterOf(t, r)
 		r.Stop()
 	}
-	mixed := filepath.Join(paths[0], "shard1")
+	mixed := suite.ShardDir(t, paths[0], 1)
 	if err := os.RemoveAll(mixed); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(mixed, os.DirFS(filepath.Join(paths[1], "shard1"))); err != nil {
+	if err := os.CopyFS(mixed, os.DirFS(suite.ShardDir(t, paths[1], 1))); err != nil {
 		t.Fatal(err)
 	}
 	if said, want := refused(t, inDirectory(t, paths[0], shards)), "different clusters, shard 1 to "+clusters[1]; !strings.Contains(said, want) {

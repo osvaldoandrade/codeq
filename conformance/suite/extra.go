@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"sync"
@@ -142,4 +143,15 @@ func (s *Suite) BeginStop(ctx context.Context) {
 	}
 	s.Node.Send(syscall.SIGTERM)
 	wait.Until(s.T, WakeupTimeout, "the server to say that it stops", func() bool { return !s.Node.Ready() })
+}
+
+// ShardDir returns the directory in which a server with several shards keeps one of them. What
+// it is called, but for the number at the end, and what is in it is for the server to say.
+func ShardDir(t *testing.T, path string, shard int) string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(path, "*"+strconv.Itoa(shard)))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("which of %q in %s has shard %d? (%v)", found, path, shard, err)
+	}
+	return found[0]
 }
