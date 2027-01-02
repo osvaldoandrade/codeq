@@ -31,7 +31,8 @@ so can judge both. `conformance/node` runs the server. `CODEQ_SERVER_BIN` says w
 need Chrome and the build tag `browser`. Lint with the Go version of the repository:
 
 ```sh
-CODEQ_SERVER_BIN=target/release/codeq-server go test -count=1 -p 4 ./conformance/...
+# The package with the clusters takes longest, so it comes first.
+CODEQ_SERVER_BIN=target/release/codeq-server go test -count=1 -p 4 ./conformance/cluster ./conformance/...
 make tools-lint
 GOTOOLCHAIN=go$(cat .go-version) bin/tools/golangci-lint run --timeout=5m ./conformance/...
 ```

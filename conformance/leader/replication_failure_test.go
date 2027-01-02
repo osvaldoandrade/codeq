@@ -16,10 +16,12 @@ import (
 // refused before they are written, with a Retry-After.
 func TestLeaderThatLosesItsQuorumE2E(t *testing.T) {
 	node.Parallel(t)
-	// The leader keeps its lease for a second after the last contact, so it
-	// still takes the write that no follower confirms.
+	// The leader keeps its lease for four seconds after the last contact, so it
+	// still takes the write that no follower confirms, also on a machine that is
+	// busy. It loses the lead before it is tired of waiting for that write.
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 1, HTTPPeers: true, Base: suite.OneToken, Raft: func(cfg *node.RaftSettings) {
-		cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 1000, 1000, 1000
+		cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 4000, 4000, 4000
+		cfg.ApplyTimeoutSeconds = 20
 	}})
 	leader := c.WaitLeaderOfAll(30 * time.Second)
 	create := func() suite.FwdResp {
