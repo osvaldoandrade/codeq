@@ -1,6 +1,7 @@
 //! The codeQ server.
 
 use std::error::Error;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -115,7 +116,8 @@ fn setting<T: for<'de> Deserialize<'de>>(name: &str) -> Result<T, Box<dyn Error>
     serde_json::from_str(&text).map_err(|error| format!("{name}: {error}").into())
 }
 
-#[expect(clippy::print_stderr, reason = "there is no log yet")]
+/// Says something on the standard error. Nobody may be there to hear it: that must neither stop the
+/// server nor keep it from ending.
 fn complain(message: &str) {
-    eprintln!("{message}");
+    writeln!(std::io::stderr(), "{message}").ok();
 }
