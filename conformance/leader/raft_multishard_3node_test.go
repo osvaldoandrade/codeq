@@ -1,0 +1,199 @@
+package leader
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
+)
+
+// TestRaft_MultiShard_3Node failover is the M2 endgame proof:
+// 3 codeq processes × 4 Pebble shards = 12 independent raft groups.
+// Each shard's quorum is 2/3; failover survives any single-node loss.
+// Writes hash to a shard via fnv64a (taskID), then to that shard's
+// leader (whichever node currently holds it).
+func TestRaft_MultiShard_3Node(t *testing.T) {
+	node.Parallel(t)
+	const numShards = 4
+	const numNodes = 3
+
+	// Pre-grab numNodes × numShards contiguous ports, then split into
+	// per-node blocks of numShards consecutive ports each.
+	base := pickContiguousFreePorts(t, numNodes*numShards)
+	nodeBases := make([]int, numNodes)
+	for i := range nodeBases {
+		nodeBases[i] = base + i*numShards
+	}
+
+	peers := map[string]string{
+		"node-1": fmt.Sprintf("127.0.0.1:%d", nodeBases[0]),
+		"node-2": fmt.Sprintf("127.0.0.1:%d", nodeBases[1]),
+		"node-3": fmt.Sprintf("127.0.0.1:%d", nodeBases[2]),
+	}
+
+	// Start followers FIRST so their transports are listening before
+	// node-1 bootstraps and starts dialing peers. Otherwise node-1's
+	// initial election rounds hit connection-refused on every peer
+	// and the cluster takes much longer to settle (or never does
+	// within the test timeout).
+	nodes := make([]*suite.Voter, numNodes)
+	for i, id := range []string{"node-2", "node-3"} {
+		nodes[i+1] = startMultiShardRaftNode(t, id, peers, numShards, false /* bootstrap */)
+	}
+	nodes[0] = startMultiShardRaftNode(t, "node-1", peers, numShards, true /* bootstrap */)
+	t.Cleanup(func() {
+		for _, n := range nodes {
+			if n != nil && !n.Closed.Load() {
+				_ = n.Shutdown()
+			}
+		}
+	})
+
+	survivors := func() []*suite.Voter {
+		out := make([]*suite.Voter, 0, len(nodes))
+		for _, n := range nodes {
+			if !n.Closed.Load() {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+
+	// No explicit "wait for ready" — submitTasksAcrossNodes retries
+	// on the next node on every ErrNotLeader, so the first few writes
+	// naturally probe until the cluster has settled. Each call gets a
+	// fresh UUID, so retries hash to a fresh shard.
+	ids := submitTasksAcrossNodes(t, survivors(), 40, 30*time.Second)
+
+	// Every node must answer GET /tasks/:id consistently.
+	for _, n := range survivors() {
+		for _, id := range ids {
+			body := getTask(t, n, id)
+			if !strings.Contains(body, id) {
+				t.Fatalf("node %s missing task %s after initial writes", n.ID, id)
+			}
+		}
+	}
+
+	// Kill the first node. Each of its 4 raft groups had ~1/3 chance
+	// of being leader; the other 2 nodes' groups for those shards will
+	// trigger elections.
+	t.Logf("killing %s", nodes[0].ID)
+	if err := nodes[0].Shutdown(); err != nil {
+		t.Fatalf("shutdown node-1: %v", err)
+	}
+
+	// Submit 20 more tasks against the 2 survivors. Retries on
+	// ErrNotLeader drive re-election convergence — the test doesn't
+	// need to know which shard re-elected on which survivor.
+	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, 30*time.Second)
+	ids = append(ids, moreIDs...)
+
+	// Final consistency check: every surviving node sees every task.
+	for _, n := range survivors() {
+		for _, id := range ids {
+			body := getTask(t, n, id)
+			if !strings.Contains(body, id) {
+				t.Errorf("survivor %s missing task %s after failover", n.ID, id)
+			}
+		}
+	}
+}
+
+// startMultiShardRaftNode starts one node with a Raft group per shard. raft, when
+// given, changes its Raft settings.
+func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, numShards int, bootstrap bool, raft ...func(*node.RaftSettings)) *suite.Voter {
+	t.Helper()
+	pcfg := suite.Storage(t.TempDir()+"/pebble", numShards, false)
+	cfg := node.Basic(t.TempDir() + "/pebble")
+	cfg.PersistenceConfig = pcfg
+	cfg.Raft = node.RaftSettings{
+		Enabled:             true,
+		SelfID:              id,
+		BindAddr:            peers[id],
+		Bootstrap:           bootstrap,
+		Peers:               peers,
+		CommitMS:            10,
+		ApplyTimeoutSeconds: 3,
+	}
+	suite.SteadyTimeouts(&cfg.Raft)
+	for _, change := range raft {
+		change(&cfg.Raft)
+	}
+	return &suite.Voter{Node: suite.Launched(t, cfg), ID: id, BindAddr: peers[id]}
+}
+
+// submitTasksAcrossNodes creates n tasks, rotating across the provided
+// nodes on every attempt. On ErrNotLeader the next attempt picks the
+// next node + generates a new UUID, so retries hash to fresh shards
+// and converge on leaders within a few election timeouts.
+func submitTasksAcrossNodes(t *testing.T, nodes []*suite.Voter, n int, timeout time.Duration) []string {
+	t.Helper()
+	if len(nodes) == 0 {
+		t.Fatalf("submitTasksAcrossNodes: no nodes")
+	}
+	out := make([]string, 0, n)
+	var counter atomic.Int64
+	for i := range n {
+		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
+		id, err := createOnAny(t, nodes, body, timeout, &counter)
+		if err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func createOnAny(t *testing.T, nodes []*suite.Voter, body string, timeout time.Duration, counter *atomic.Int64) (string, error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var lastBody string
+	for time.Now().Before(deadline) {
+		node := nodes[int(counter.Add(1))%len(nodes)]
+		req, _ := http.NewRequest(http.MethodPost, node.URL()+"/v1/codeq/tasks", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer dev-token")
+		req.Header.Set("Content-Type", "application/json")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		req = req.WithContext(ctx)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode == http.StatusAccepted {
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			id, _ := out["id"].(string)
+			cancel()
+			return id, nil
+		}
+		answer, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		cancel()
+		lastBody = string(answer)
+		if !retryableLeaderBody(lastBody) {
+			return "", fmt.Errorf("status %d body=%s", resp.StatusCode, lastBody)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return "", fmt.Errorf("timeout waiting for leader across %d nodes (last=%s)", len(nodes), lastBody)
+}
+
+// retryableLeaderBody reports whether a failed create is a transient
+// leadership answer: the per-item "not leader" text, or the follower's
+// 503 leader_unavailable (platform ADR-0022 C1.5) while groups elect or
+// when no single peer leads the group a fresh task ID hashed to.
+func retryableLeaderBody(body string) bool {
+	return strings.Contains(body, "not leader") || strings.Contains(body, "leader_unavailable")
+}

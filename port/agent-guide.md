@@ -23,6 +23,20 @@ Read [conventions.md](conventions.md) first.
 
 - Never change a Go file to make a comparison pass.
 
+## Go
+
+What the port adds in Go lies in `conformance/`: tests that talk to a server from the outside, and
+so can judge both. `conformance/node` runs the server. `CODEQ_SERVER_BIN` says which one, and
+`CODEQ_CLI_BIN` which command line, from the root of the repository. The tests of the web console
+need Chrome and the build tag `browser`. Lint with the Go version of the repository:
+
+```sh
+# The package with the clusters takes longest, so it comes first.
+CODEQ_SERVER_BIN=target/release/codeq-server go test -count=1 -p 4 ./conformance/cluster ./conformance/...
+make tools-lint
+GOTOOLCHAIN=go$(cat .go-version) bin/tools/golangci-lint run --timeout=5m ./conformance/...
+```
+
 ## Before the pull request
 
 ```sh

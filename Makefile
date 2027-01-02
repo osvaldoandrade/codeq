@@ -322,11 +322,12 @@ test-alerts: ## Test when each Prometheus alert fires and when it does not (need
 
 # These tests open the web console in a headless browser, so they are behind this
 # tag. CODEQ_BROWSER names the program if it is not found by itself, and
-# CODEQ_PICTURES a directory for a picture of every view.
+# CODEQ_PICTURES a directory for a picture of every view. The packages do not share
+# the machine, because a page is late when too many others are open.
 BROWSER_TAG  := browser
 # Extra flags for the tests, e.g. BROWSER_ARGS='-run FitsTheScreen'.
 BROWSER_ARGS ?=
 
 .PHONY: test-browser
 test-browser: ## Open the web console in a headless browser (needs Chrome or Chromium; docs/console.md).
-	$(GO) test -tags=$(BROWSER_TAG) -count=1 -timeout=15m -v -run '^TestConsole' ./internal/bootstrap/server/ $(BROWSER_ARGS)
+	$(GO) test -tags=$(BROWSER_TAG) -count=1 -timeout=15m -v -p 1 -run '^TestConsole' ./internal/bootstrap/server/ ./conformance/console/ $(BROWSER_ARGS)

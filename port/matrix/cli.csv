@@ -118,7 +118,7 @@ internal/cli/tls_test.go::TestAProfileKeepsItsTLSSettings,open,
 internal/cli/tls_test.go::TestTheFlagsForAServerWithTLS,open,
 internal/cli/tls_test.go::TestTheReasonOfARefusedConnection,open,
 internal/cli/topic.go,open,
-internal/cli/transcript_test.go::TestEveryCommand,open,
+internal/cli/transcript_test.go::TestEveryCommand,blackbox,conformance/cli/commands_test.go::TestEveryCommand
 internal/cli/transcript_test.go::TestEveryCommandHasATest,open,
 internal/cli/transcript_test.go::TestEveryRouteHasACommand,open,
 internal/cli/transcript_test.go::TestTheAnswerIsPrintedAsItIs,open,

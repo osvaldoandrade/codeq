@@ -394,16 +394,16 @@ pkg/adminclient/routes_test.go::TestTypesHaveTheFieldsOfTheDocument,n/a,"stays i
 pkg/adminclient/schedules.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/adminclient/server.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/adminclient/subscriptions.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestAllQueues,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestAudit,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestCallbacks,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestCleanup,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestQueues,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestSchedules,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestSubscriptions,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestTasks,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestTheServerItself,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/adminclient/suite_test.go::TestTopics,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
+pkg/adminclient/suite_test.go::TestAllQueues,blackbox,conformance/adminclient/suite_test.go::TestAllQueues -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestAudit,blackbox,conformance/adminclient/suite_test.go::TestAudit -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestCallbacks,blackbox,conformance/adminclient/suite_test.go::TestCallbacks -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestCleanup,blackbox,conformance/adminclient/suite_test.go::TestCleanup -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestQueues,blackbox,conformance/adminclient/suite_test.go::TestQueues -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestSchedules,blackbox,conformance/adminclient/suite_test.go::TestSchedules -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestSubscriptions,blackbox,conformance/adminclient/suite_test.go::TestSubscriptions -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestTasks,blackbox,conformance/adminclient/suite_test.go::TestTasks -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestTheServerItself,blackbox,conformance/adminclient/suite_test.go::TestTheServerItself -- the test of the client stays in Go as well
+pkg/adminclient/suite_test.go::TestTopics,blackbox,conformance/adminclient/suite_test.go::TestTopics -- the test of the client stays in Go as well
 pkg/adminclient/tasks.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/adminclient/topics.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/adminclient/walk_test.go::TestIterators,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
@@ -518,7 +518,7 @@ pkg/producerclient/publish_test.go::TestAMessageOverHTTP,n/a,"stays in Go: the S
 pkg/producerclient/publish_test.go::TestAMessageThatIsNotSent,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/publish_test.go::TestAMessageWithAStrangeAnswer,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/publish_test.go::TestWhetherAMessageMayExist,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/security_test.go::TestHowTheConnectionIsSecured,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
+pkg/producerclient/security_test.go::TestHowTheConnectionIsSecured,blackbox,conformance/producerclient/security_test.go::TestHowTheConnectionIsSecured -- over TLS of the server itself; the test of the client stays in Go as well
 pkg/producerclient/stream.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/stream_test.go::TestABatchOnAStream,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/stream_test.go::TestACreateWithoutALeader,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
@@ -530,21 +530,21 @@ pkg/producerclient/stream_test.go::TestCreatesOnAStream,n/a,"stays in Go: the SD
 pkg/producerclient/stream_test.go::TestEventsThatNobodyWaitsFor,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/stream_test.go::TestTheClientFollowsTheLeader,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/stream_test.go::TestWhetherATaskMayExist,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestABatch,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestACallWithoutAServer,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestAClientWithOnlyAStream,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestAMessageThatIsRefused,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestAServerThatComesBack,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestATaskThatEndsWithoutAResult,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestCancel,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestClose,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestEachMessageArrivesOnce,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestEachTaskIsCreatedOnce,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestResults,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestTokens,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestWhatAMessageBecomes,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestWhatATaskIs,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/producerclient/suite_test.go::TestWhatTheServerRefuses,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
+pkg/producerclient/suite_test.go::TestABatch,blackbox,conformance/producerclient/suite_test.go::TestABatch -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestACallWithoutAServer,blackbox,conformance/producerclient/suite_test.go::TestACallWithoutAServer -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestAClientWithOnlyAStream,blackbox,conformance/producerclient/suite_test.go::TestAClientWithOnlyAStream -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestAMessageThatIsRefused,blackbox,conformance/producerclient/suite_test.go::TestAMessageThatIsRefused -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestAServerThatComesBack,blackbox,conformance/producerclient/suite_test.go::TestAServerThatComesBack -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestATaskThatEndsWithoutAResult,blackbox,conformance/producerclient/suite_test.go::TestATaskThatEndsWithoutAResult -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestCancel,blackbox,conformance/producerclient/suite_test.go::TestCancel -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestClose,blackbox,conformance/producerclient/suite_test.go::TestClose -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestEachMessageArrivesOnce,blackbox,conformance/producerclient/suite_test.go::TestEachMessageArrivesOnce -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestEachTaskIsCreatedOnce,blackbox,conformance/producerclient/suite_test.go::TestEachTaskIsCreatedOnce -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestResults,blackbox,conformance/producerclient/suite_test.go::TestResults -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestTokens,blackbox,conformance/producerclient/suite_test.go::TestTokens -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestWhatAMessageBecomes,blackbox,conformance/producerclient/suite_test.go::TestWhatAMessageBecomes -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestWhatATaskIs,blackbox,conformance/producerclient/suite_test.go::TestWhatATaskIs -- the test of the client stays in Go as well
+pkg/producerclient/suite_test.go::TestWhatTheServerRefuses,blackbox,conformance/producerclient/suite_test.go::TestWhatTheServerRefuses -- the test of the client stays in Go as well
 pkg/producerclient/task.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/wire.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/producerclient/wire_test.go::TestWireInt32SaturatesInsteadOfWrapping,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
@@ -648,7 +648,7 @@ pkg/workerclient/run_test.go::TestTheEndOfRunGivesBackWhatWaits,n/a,"stays in Go
 pkg/workerclient/run_test.go::TestTheEndOfRunWithoutAServer,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/run_test.go::TestTheHandlersOfAWorker,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/run_test.go::TestTheTasksOfABatchRunInTurn,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/security_test.go::TestHowTheConnectionIsSecured,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
+pkg/workerclient/security_test.go::TestHowTheConnectionIsSecured,blackbox,conformance/workerclient/security_test.go::TestHowTheConnectionIsSecured -- over TLS of the server itself; the test of the client stays in Go as well
 pkg/workerclient/settle.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/settle_test.go::TestAResultSurvivesAnOutage,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/settle_test.go::TestAServerThatFailsToStoreAResult,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
@@ -672,23 +672,23 @@ pkg/workerclient/stream_test.go::TestTheDeadlineOfADelivery,n/a,"stays in Go: th
 pkg/workerclient/stream_test.go::TestTheLeaseOfADelivery,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/stream_test.go::TestTogether,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/stream_test.go::TestWhatTheServerSaysBesides,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestADeferredTaskComesAgain,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestAHandlerIsToldOfACancel,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestAHandlerIsToldThatItsLeaseIsLost,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestAHandlerThatTakesLongerThanItsLease,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestATokenThatTheServerRefusesIsReplaced,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestAWorkerWhoseTokenHasNoEventTypes,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestAWorkerWithoutCommands,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestManyTasks,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestProgressReachesTheServer,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestRunEndsWhenTheServerRefusesTheClaim,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestRunStopsAtAnyTime,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestRunWaitsForItsHandlers,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestTheConnectionBreaksWhileHandlersRun,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestTheResultsOfAHandler,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestTheServerRestarts,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestTheTasksOfAMessage,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
-pkg/workerclient/suite_test.go::TestWhatAHandlerIsTold,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
+pkg/workerclient/suite_test.go::TestADeferredTaskComesAgain,blackbox,conformance/workerclient/suite_test.go::TestADeferredTaskComesAgain -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestAHandlerIsToldOfACancel,blackbox,conformance/workerclient/suite_test.go::TestAHandlerIsToldOfACancel -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestAHandlerIsToldThatItsLeaseIsLost,blackbox,conformance/workerclient/suite_test.go::TestAHandlerIsToldThatItsLeaseIsLost -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestAHandlerThatTakesLongerThanItsLease,blackbox,conformance/workerclient/suite_test.go::TestAHandlerThatTakesLongerThanItsLease -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestATokenThatTheServerRefusesIsReplaced,blackbox,conformance/workerclient/suite_test.go::TestATokenThatTheServerRefusesIsReplaced -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestAWorkerWhoseTokenHasNoEventTypes,blackbox,conformance/workerclient/suite_test.go::TestAWorkerWhoseTokenHasNoEventTypes -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestAWorkerWithoutCommands,blackbox,conformance/workerclient/suite_test.go::TestAWorkerWithoutCommands -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestManyTasks,blackbox,conformance/workerclient/suite_test.go::TestManyTasks -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestProgressReachesTheServer,blackbox,conformance/workerclient/suite_test.go::TestProgressReachesTheServer -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestRunEndsWhenTheServerRefusesTheClaim,blackbox,conformance/workerclient/suite_test.go::TestRunEndsWhenTheServerRefusesTheClaim -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestRunStopsAtAnyTime,blackbox,conformance/workerclient/suite_test.go::TestRunStopsAtAnyTime -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestRunWaitsForItsHandlers,blackbox,conformance/workerclient/suite_test.go::TestRunWaitsForItsHandlers -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestTheConnectionBreaksWhileHandlersRun,blackbox,conformance/workerclient/suite_test.go::TestTheConnectionBreaksWhileHandlersRun -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestTheResultsOfAHandler,blackbox,conformance/workerclient/suite_test.go::TestTheResultsOfAHandler -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestTheServerRestarts,blackbox,conformance/workerclient/suite_test.go::TestTheServerRestarts -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestTheTasksOfAMessage,blackbox,conformance/workerclient/suite_test.go::TestTheTasksOfAMessage -- the test of the client stays in Go as well
+pkg/workerclient/suite_test.go::TestWhatAHandlerIsTold,blackbox,conformance/workerclient/suite_test.go::TestWhatAHandlerIsTold -- the test of the client stays in Go as well
 pkg/workerclient/task.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/tracing.go,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
 pkg/workerclient/tracing_test.go::TestAHandlerGetsTheTraceWithoutAProvider,n/a,"stays in Go: the SDK, its tests, the tools and the test programs"
