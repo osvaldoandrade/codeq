@@ -10,11 +10,18 @@ what was done about it.
 | store-sweeps | A delayed task is past its deadline, and its identity cannot be decoded | The move of the delayed tasks fails, and with it every claim of the queue | Corrected: one record never stops a queue |
 | store-expiry | One identity cannot be decoded | The sweep of the deadlines stops at it for good, and the payloads behind it stay | Corrected: the sweep goes on behind it |
 | consensus-state | A power cut without `fsyncOnCommit` takes entries that a node has applied, and a regular snapshot comes before its next start | The state with the lost writes becomes a valid snapshot, so the nodes differ | Corrected: a state in doubt is not written to a snapshot |
+| consensus-state | An entry cannot be applied, and a regular snapshot comes before the next start | The record stops, so that the next start applies the entry again. The snapshot is newer than the record: the start trusts it, and the write is gone from this node for good | Corrected: no snapshot while the record has stopped |
+| consensus-state | The newest snapshot cannot be read at a start, and the library loads the one before it | The node takes the place of the newest for that of its state. If the log has no write behind it, the node answers reads at once, from a state that lacks what it has answered from before, until the log is applied | Corrected: what was loaded says how far the state is |
 | server | The port for producers is taken, and a worker connects to its own port at that moment | The start neither succeeds nor fails: nobody tells the stream of the worker to end | Corrected: a start that fails ends the streams |
 | core-schedules | The timezone `Local` of a schedule | It is accepted and is the zone of the machine that leads | Kept |
 | core-schedules | `@every -5m`, `@every 0s` and `@every 500ms` | They are accepted and fire every second | Kept |
 
-`port/gap/defects/run.sh` shows these seven (not the first one) on the Go server.
+`port/gap/defects/run.sh` shows these nine (not the first one) on the Go server.
+
+Three of them begin with a record that cannot be decoded: the task of an idempotency key, the
+identity of a delayed task, and an identity that the sweep of the deadlines meets. Nothing in
+normal operation writes such a record. It takes a damaged disk, a tool that writes into the store,
+or a later version with another form.
 
 Reading the code suggests the following. Nobody has shown them on a server:
 
