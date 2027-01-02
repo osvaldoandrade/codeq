@@ -35,7 +35,7 @@ var notGenerated = map[string]string{
 func TestTheSequencesHaveEveryOperation(t *testing.T) {
 	t.Parallel()
 	generated := map[string]int{}
-	for seed := range uint64(2000) {
+	for seed := range uint64(600) {
 		sequence := SequenceOf(seed)
 		for i := range sequence.Ops {
 			generated[sequence.Ops[i].Route()]++
@@ -63,13 +63,14 @@ func TestNoStepWaits(t *testing.T) {
 	waits := regexp.MustCompile(`(?i)"waitSeconds":[1-9]\d{0,3}[,}]|waitSeconds=[1-9]`)
 	// The jitter of a schedule may be short, because its slots are far away.
 	ends := regexp.MustCompile(`(?i)"(?:lease|extend|delay|retention|dlqRetention|base|max)Seconds":[1-9]\d?[,}]`)
-	for seed := range uint64(5000) {
-		sequence := SequenceOf(seed)
-		for i := range sequence.Ops {
-			if text := sequence.Ops[i].Path + sequence.Ops[i].Body; waits.MatchString(text) {
-				t.Errorf("seed %d waits: %s", seed, text)
-			} else if ends.MatchString(text) {
-				t.Errorf("seed %d has a time that ends while the servers run: %s", seed, text)
+	for seed := range uint64(300) {
+		for _, sequence := range []*Sequence{SequenceOf(seed), generateSharded(seed), generateStreamed(seed)} {
+			for i := range sequence.Ops {
+				if text := sequence.Ops[i].Path + sequence.Ops[i].Body; waits.MatchString(text) {
+					t.Errorf("seed %d of %s waits: %s", seed, sequence.Profile, text)
+				} else if ends.MatchString(text) {
+					t.Errorf("seed %d of %s has a time that ends while the servers run: %s", seed, sequence.Profile, text)
+				}
 			}
 		}
 	}

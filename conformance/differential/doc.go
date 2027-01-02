@@ -15,11 +15,14 @@
 //
 // # Long runs
 //
-// A run without variables is short. It leaves out the servers that sync every write, whose
-// first seed is 100. A number of sequences from SequencesVariable makes the run longer, and
-// another seed in SeedVariable gives other sequences, so that parts of a run can go to several
-// machines.
-// Ten thousand sequences take ten to twenty minutes with the two pairs of servers, two
+// A run without variables is for every change, and has to end within two minutes in CI. So it
+// has one block of twenty sequences for each setting, two timed ones, and nothing with the
+// servers that sync every write, whose first seed is 100. All the rest belongs into a run that
+// somebody starts, or that runs at night. A number of sequences from SequencesVariable makes a
+// run longer, and another seed in SeedVariable gives other sequences, so that parts of a run can
+// go to several machines.
+//
+// Ten thousand sequences take ten to twenty-five minutes with the two pairs of servers, two
 // thousand over shards or over streams two to six, and sixty timed ones about ten:
 //
 //	CODEQ_DIFFERENTIAL_SEQUENCES=10000 CODEQ_DIFFERENTIAL_SHARDED=2000 \

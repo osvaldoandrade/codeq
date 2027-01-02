@@ -16,10 +16,11 @@ import (
 const pairs = 2
 
 // TestSequences runs sequences in which nothing happens by itself: those of the seeds from
-// SeedVariable on, as many as SequencesVariable says. The first hundred do without the durable
-// servers, which would take most of the time.
+// SeedVariable on, as many as SequencesVariable says. Like the other tests it runs one block
+// of seeds for each of its settings by default, except for the durable servers, which would
+// take most of the time.
 func TestSequences(t *testing.T) {
-	compare(t, number(t, SequencesVariable, 100), SequenceOf, time.Minute)
+	compare(t, number(t, SequencesVariable, 3*blockSize), SequenceOf, time.Minute)
 }
 
 // TestTimed runs sequences in which time passes, as many as TimedVariable says. Each of them
@@ -31,13 +32,13 @@ func TestTimed(t *testing.T) {
 // TestShards runs sequences on servers with two and with four shards, as many as
 // ShardedVariable says.
 func TestShards(t *testing.T) {
-	compare(t, number(t, ShardedVariable, 40), generateSharded, time.Minute)
+	compare(t, number(t, ShardedVariable, 2*blockSize), generateSharded, time.Minute)
 }
 
 // TestStreams runs sequences whose producers and workers use the gRPC streams, as many as
 // StreamedVariable says.
 func TestStreams(t *testing.T) {
-	compare(t, number(t, StreamedVariable, 40), generateStreamed, time.Minute)
+	compare(t, number(t, StreamedVariable, 2*blockSize), generateStreamed, time.Minute)
 }
 
 // compare runs the sequences of some seeds on a few pairs of servers.
