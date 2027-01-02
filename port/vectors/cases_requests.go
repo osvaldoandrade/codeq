@@ -17,6 +17,8 @@ const (
 	// #nosec G101 -- the claims of a token that nobody signed
 	adminToken = `{"sub":"root","tid":"acme","role":"ADMIN"}`
 	strangers  = `{"sub":"w9","tid":"other"}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	otherAdmin = `{"sub":"root","tid":"other","role":"ADMIN"}`
 	reserved   = `{"sub":"w1","tid":"acme","eventTypes":["cf-build"]}`
 	// #nosec G101 -- the claims of a token that nobody signed
 	otherWorker = `{"sub":"w2","tid":"acme","eventTypes":["*"],"scope":"codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result"}`
@@ -285,6 +287,10 @@ func listRequests() []question {
 	}
 	for _, path := range []string{"/queues?", "/queues?allTenants=true&", "/queues/render/tasks?state=ready&", "/queues/render/tasks?state=dlq&", "/queues/render/tasks?state=delayed&", "/queues/render/tasks?state=completed&", "/queues/render/tasks?state=inProgress&", "/callbacks?state=failed&", "/callbacks?state=pending&", "/audit?", "/audit?action=queue.purge&", "/audit?allTenants=true&", "/topics?", "/schedules?", "/topics/orders/subscriptions?"} {
 		questions = append(questions, pages(operatorToken, path)...)
+	}
+	// A tenant that has one task and nothing else.
+	for _, path := range []string{"/topics", "/topics/orders", "/topics/orders/subscriptions", "/topics/orders/subscriptions/mail", "/schedules", "/schedules/nightly", "/queues", "/queues/parse", "/queues/parse/tasks?state=ready", "/queues/render/tasks?state=ready", "/callbacks?state=failed", "/audit"} {
+		questions = append(questions, ask("http.request", "GET", "/v1/codeq/admin"+path, otherAdmin, ""))
 	}
 	return append(questions, strangeRoutes()...)
 }
