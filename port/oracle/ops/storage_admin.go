@@ -262,6 +262,12 @@ func (a *asked) audited(ctx context.Context, before, after int64) {
 // Append leaves out the ID of the record, which is a new one each time.
 func (a askedTrail) Append(record audit.Record) error {
 	record.ID = ""
+	if a.writes != nil {
+		if err := a.writes(); err != nil {
+			a.record("AppendAudit", "record", record, "refused", true)
+			return err
+		}
+	}
 	a.record("AppendAudit", "record", record)
 	return nil
 }

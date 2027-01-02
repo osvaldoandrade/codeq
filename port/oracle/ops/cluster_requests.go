@@ -6,89 +6,68 @@ import (
 	"net/http"
 	"time"
 
+	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
 var clusterRequestOps = []Op{{
-	Name: "http.cluster", In: "method path claims body", Out: "status body calls",
-	From: "the same as http.request, on the leader n1 of a cluster of two nodes; its service checks what it is asked as internal/application/membership.Service does before it asks another node, writes it down and has done it",
+	Name: "http.cluster", In: "node method path claims body", Out: "status body calls",
+	From: "the same as http.request, on a node of a cluster with one Raft group; the node is alone, which is n1 as the only member, or n1, which leads the cluster of n1 and n2, or n2, or n3, which waits to be added to them. Every node has the service internal/application/membership.Service, over a group that takes each change at once and by the rules of github.com/hashicorp/raft. calls are what the handler asks of the service, what the service asks of the group, of the records and of the other nodes, and what is written into the trail; one that another node makes has its name as node",
 	Do: func(in Args) Answer {
-		claims, storage := says{in.claims(2), nil, new(string)}, &asked{calls: []call{}}
-		app := newApplication(validators{claims, claims}, storage)
-		app.Members = askedMembers{storage}
-		return ask(app, storage, newRequest(in.Text(0), in.Text(1), http.Header{"Authorization": {"Bearer t"}}, in.Bytes(3))).brief()
+		claims := says{in.claims(3), nil, new(string)}
+		w := newWorld(validators{claims, claims}, in.Text(0))
+		request := newRequest(in.Text(1), in.Text(2), http.Header{"Authorization": {"Bearer t"}}, in.Bytes(4))
+		return answered(w.asked.http, w.calls, request).brief()
 	},
 }}
 
-// askedMembers is the service for the members of the cluster c1, whose one group n1 leads.
-type askedMembers struct{ *asked }
-
-var theNode = membership.Node{ID: "n1", Cluster: "c1", Groups: []membership.Group{theGroup}}
-
-var theGroup = membership.Group{
-	Leader: "n1", Address: "n1:7000", Term: 3, LastIndex: 7, AppliedIndex: 7,
-	Servers: []membership.Server{{ID: "n1", RaftAddr: "n1:7000", Voter: true}, {ID: "n2", RaftAddr: "n2:7000", Voter: true}},
+// askedMembers writes down what the service for the members is asked for, and lets it answer.
+type askedMembers struct {
+	*membersapp.Service
+	*asked
 }
 
-func (askedMembers) Available() error { return nil }
-
-func (a askedMembers) changed(id string) membership.Outcome {
-	return membership.Outcome{ID: id, Groups: len(theNode.Groups), Changed: true}
-}
-
-func (a askedMembers) Members(context.Context) (membership.Overview, error) {
+func (a askedMembers) Members(ctx context.Context) (membership.Overview, error) {
 	a.record("Members")
-	records := map[string]membership.Member{"n1": {ID: "n1", RaftAddr: "n1:7000", HTTPAddr: "http://n1:8080"}, "n2": {ID: "n2", RaftAddr: "n2:7000", HTTPAddr: "http://n2:8080"}}
-	return membership.NewOverview(theNode, map[string]membership.Report{}, func(id string) string { return records[id].HTTPAddr }, records), nil
+	return a.Service.Members(ctx)
 }
 
-func (a askedMembers) Add(_ context.Context, m membership.Member, by string, within time.Duration) (membership.Outcome, error) {
-	m = m.Normalized()
-	if err := m.Validate(); err != nil {
-		return membership.Outcome{}, err
-	}
+func (a askedMembers) Add(ctx context.Context, m membership.Member, by string, within time.Duration) (membership.Outcome, error) {
 	a.record("AddMember", "member", m, "by", by, "within", within)
-	return a.changed(m.ID), nil
+	return a.Service.Add(ctx, m, by, within)
 }
 
-func (a askedMembers) Remove(_ context.Context, id, by string, force bool) (membership.Outcome, error) {
+func (a askedMembers) Remove(ctx context.Context, id, by string, force bool) (membership.Outcome, error) {
 	a.record("RemoveMember", "id", id, "by", by, "force", force)
-	return a.changed(id), nil
+	return a.Service.Remove(ctx, id, by, force)
 }
 
-// RemoveLost has nothing to do while there is a leader.
-func (a askedMembers) RemoveLost(_ context.Context, id, by string) (membership.Outcome, bool, error) {
+func (a askedMembers) RemoveLost(ctx context.Context, id, by string) (membership.Outcome, bool, error) {
 	a.record("RemoveLostMember", "id", id, "by", by)
-	return membership.Outcome{}, false, nil
+	return a.Service.RemoveLost(ctx, id, by)
 }
 
-func (a askedMembers) Transfer(_ context.Context, to, by string) (membership.Outcome, error) {
+func (a askedMembers) Transfer(ctx context.Context, to, by string) (membership.Outcome, error) {
 	a.record("Transfer", "to", to, "by", by)
-	return a.changed("n2"), nil
+	return a.Service.Transfer(ctx, to, by)
 }
 
-func (a askedMembers) View(context.Context) (membership.Node, error) {
+func (a askedMembers) View(ctx context.Context) (membership.Node, error) {
 	a.record("View")
-	return theNode, nil
+	return a.Service.View(ctx)
 }
 
-func (a askedMembers) Welcome(_ context.Context, w membership.Welcome) (membership.Node, error) {
-	if err := w.Validate(); err != nil {
-		return membership.Node{}, err
-	}
+func (a askedMembers) Welcome(ctx context.Context, w membership.Welcome) (membership.Node, error) {
 	a.record("Welcome", "welcome", w)
-	return theNode, w.CheckLayout(len(theNode.Groups))
+	return a.Service.Welcome(ctx, w)
 }
 
-func (a askedMembers) Take(_ context.Context, group int, step membership.Step) (membership.Group, error) {
-	if err := step.Validate(); err != nil {
-		return membership.Group{}, err
-	}
+func (a askedMembers) Take(ctx context.Context, group int, step membership.Step) (membership.Group, error) {
 	a.record("Take", "group", group, "step", step)
-	return theGroup, nil
+	return a.Service.Take(ctx, group, step)
 }
 
-func (a askedMembers) Transferred(_ context.Context, t membership.Transferred) (membership.Outcome, error) {
+func (a askedMembers) Transferred(ctx context.Context, t membership.Transferred) (membership.Outcome, error) {
 	a.record("Transferred", "transferred", t)
-	return a.changed(theNode.ID), t.Check(theNode.Cluster, len(theNode.Groups))
+	return a.Service.Transferred(ctx, t)
 }

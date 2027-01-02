@@ -172,38 +172,85 @@ func historyCases(groups [][]membership.Stalled, told []membership.Recovery) []q
 	return questions
 }
 
+// The nodes that a request to a cluster is for.
+const (
+	alone  = "alone" // n1, which is the only member
+	leads  = "n1"
+	votes  = "n2"
+	joiner = "n3"
+)
+
 // memberRequests are about the routes that only a node with other nodes has.
 func memberRequests() []question {
-	to := func(method, path, body string) question {
-		return ask("http.cluster", method, "/v1/codeq/admin/cluster"+path, operatorToken, body)
+	var questions []question
+	for _, node := range []string{alone, leads} {
+		questions = append(questions, operatorRequests(node)...)
 	}
+	for _, node := range []string{alone, leads, votes, joiner} {
+		questions = append(questions, nodeRequests(node)...)
+	}
+	for _, claims := range []string{adminToken, tenantToken} {
+		questions = append(questions, ask("http.cluster", leads, "GET", "/v1/codeq/admin/cluster/members", claims, ""), ask("http.cluster", leads, "POST", "/v1/codeq/admin/cluster/node/groups/0", claims, `{"action":"fence","clusterId":"c1"}`))
+	}
+	return questions
+}
+
+func inCluster(node, method, path, body string) question {
+	return ask("http.cluster", node, method, "/v1/codeq/admin/cluster"+path, operatorToken, body)
+}
+
+// operatorRequests are what an operator asks of the node that leads.
+func operatorRequests(node string) []question {
+	to := func(method, path, body string) question { return inCluster(node, method, path, body) }
 	const member = `{"id":"n3","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`
-	questions := []question{to("GET", "/members", ""), to("GET", "/node", ""), to("DELETE", "/members/n2", ""), to("DELETE", "/members/a%20b", "")}
-	for _, query := range []string{"", "?timeoutSeconds=1", "?timeoutSeconds=3600", "?timeoutSeconds=0", "?timeoutSeconds=3601", "?timeoutSeconds=", "?timeoutSeconds=x", "?timeoutSeconds=+5", "?timeoutSeconds=1.0"} {
-		questions = append(questions, to("POST", "/members"+query, member))
+	questions := []question{to("GET", "/members", "")}
+	for _, id := range []string{"n1", "n2", "n3", "n9", "a%20b", "N2"} {
+		questions = append(questions, to("DELETE", "/members/"+id, ""), to("DELETE", "/members/"+id+"?force=true", ""))
 	}
-	for _, query := range []string{"?force=true", "?force=false", "?force=", "?force=1", "?force=True", "?Force=true"} {
+	for _, query := range []string{"?force=false", "?force=", "?force=1", "?force=True", "?Force=true"} {
 		questions = append(questions, to("DELETE", "/members/n2"+query, ""))
 	}
-	members := []string{``, `null`, `{}`, `[]`, `{"id":"n3"}`, member + ` x`, member + member, `{"id":"n3","raftAddr":"n3:7000","httpAddr":"http://n3:8080/","more":1}`, `{"ID":" n3 ","raftAddr":" n3:7000 ","httpAddr":" http://n3:8080/ "}`, `{"id":"n 3","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`, `{"id":5}`}
+	for _, query := range []string{"", "?timeoutSeconds=3600", "?timeoutSeconds=0", "?timeoutSeconds=3601", "?timeoutSeconds=", "?timeoutSeconds=x", "?timeoutSeconds=+5", "?timeoutSeconds=1.0"} {
+		questions = append(questions, to("POST", "/members"+query, member))
+	}
+	members := []string{
+		``, `null`, `{}`, `[]`, `{"id":"n3"}`, member + ` x`, member + member, `{"id":"n3","raftAddr":"n3:7000","httpAddr":"http://n3:8080/","more":1}`, `{"ID":" n3 ","raftAddr":" n3:7000 ","httpAddr":" http://n3:8080/ "}`, `{"id":"n 3","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`, `{"id":5}`,
+		`{"ID":"n3","raftaddr":"n3:7000","httpAddr":"http://n3:8080//"}`, `{"id":"n4","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`, `{"id":"n3","raftAddr":"n4:7000","httpAddr":"http://n3:8080"}`, `{"id":"n3","raftAddr":"n1:7000","httpAddr":"http://n3:8080"}`,
+		`{"id":"n1","raftAddr":"n1:7000","httpAddr":"http://n1:8080"}`, `{"id":"n2","raftAddr":"n2:7000","httpAddr":"http://n2:8080"}`, `{"id":"n2","raftAddr":"n2:7000","httpAddr":"http://n3:8080"}`, `{"id":"n9","raftAddr":"n9:7000","httpAddr":"http://n2:8080"}`, `{"id":"n9","raftAddr":"[::]:7000","httpAddr":"http://n9:8080"}`,
+	}
 	for _, body := range members {
 		questions = append(questions, to("POST", "/members", body))
 	}
-	for _, body := range []string{``, `{}`, `{"to":"n2"}`, `{"to":" n2 "}`, `{"to":5}`, `{"to":"n2","more":1}`, `{"to":"n2"} x`, `null`, `[]`} {
+	for _, body := range []string{``, `{}`, `{"to":"n1"}`, `{"to":"n2"}`, `{"to":"n3"}`, `{"to":"n9"}`, `{"to":" n2 "}`, `{"to":5}`, `{"to":"n2","more":1}`, `{"to":"n2"} x`, `null`, `[]`} {
 		questions = append(questions, to("POST", "/transfer", body))
 	}
-	for _, body := range []string{``, `{}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","began":0,"terms":[3,3],"entries":[7,7]}`, `{"clusterId":"c1","began":0,"terms":[3],"entries":[]}`, `{"clusterId":"c1","began":-1,"terms":[3],"entries":[7]}`} {
+	return questions
+}
+
+// nodeRequests are what the node that leads asks of every one. The last change of the members is
+// entry 5 of the log.
+func nodeRequests(node string) []question {
+	to := func(method, path, body string) question { return inCluster(node, method, path, body) }
+	questions := []question{to("GET", "/node", "")}
+	for _, body := range []string{``, `{}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3],"entries":[0]}`, `{"clusterId":"c2","began":0,"losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3,3],"entries":[7,7]}`, `{"clusterId":"c1","began":0,"terms":[3],"entries":[7]}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3],"entries":[]}`, `{"clusterId":"c1","began":-1,"losses":[],"terms":[3],"entries":[7]}`} {
 		questions = append(questions, to("POST", "/node/welcome", body))
 	}
-	const step = `{"action":"demote","clusterId":"c1","id":"n2","after":7}`
-	for _, group := range []string{"0", "1", "-1", "x", "", "0x1", "%30"} {
+	const step = `{"action":"demote","clusterId":"c1","id":"n2","after":5}`
+	for _, group := range []string{"0", "1", "-1", "x", "", "0x1", "%30", "+0"} {
 		questions = append(questions, to("POST", "/node/groups/"+group, step))
 	}
-	for _, body := range []string{``, `{}`, `{"action":"none","clusterId":"c1","id":"n2"}`, `{"action":"demote","clusterId":"c1"}`, `{"action":"learn","clusterId":"c1","id":"n3"}`, `{"action":"demote","clusterId":"c1","id":"n2","after":1.5}`} {
+	for _, body := range []string{
+		``, `{}`, `{"action":"none","clusterId":"c1","id":"n2"}`, `{"action":"demote","clusterId":"c1"}`, `{"action":"demote","clusterId":"c1","id":"n2"}`, `{"action":"learn","clusterId":"c1","id":"n3"}`, `{"action":"demote","clusterId":"c1","id":"n2","after":1.5}`,
+		`{"action":"fence","clusterId":"c1"}`, `{"action":"fence","clusterId":"c2"}`, `{"action":"fence","clusterId":"c1","for":"transfer","id":"n2"}`, `{"action":"demote","clusterId":"c1","id":"n2","after":4}`, `{"action":"demote","clusterId":"c1","id":"n1","after":5}`, `{"action":"demote","clusterId":"c1","id":"n9","after":5}`, `{"action":"remove","clusterId":"c1","id":"n2","after":5}`, `{"action":"remove","clusterId":"c1","id":"n1","after":5}`,
+		`{"action":"remove","clusterId":"c1","id":"n9","after":5}`, `{"action":"learn","clusterId":"c1","id":"n2","raftAddr":"n2:7000","after":5}`, `{"action":"transfer","clusterId":"c1","id":"n1"}`, `{"action":"transfer","clusterId":"c1","id":"n2"}`, `{"action":"transfer","clusterId":"c1","id":"n3"}`, `{"action":"transfer","clusterId":"c1","id":""}`,
+	} {
 		questions = append(questions, to("POST", "/node/groups/0", body))
 	}
-	for _, body := range []string{``, `{}`, `{"clusterId":"c1","groups":1}`, `{"clusterId":"c2","groups":1}`, `{"clusterId":"c1","groups":2}`, `{"clusterId":"c1","groups":-1}`} {
+	if node != alone { // where n2 does not answer, its vote would end the leadership
+		questions = append(questions, to("POST", "/node/groups/0", `{"action":"promote","clusterId":"c1","id":"n2","raftAddr":"n2:7000","after":5}`), to("POST", "/node/groups/0", `{"action":"promote","clusterId":"c1","id":"n1","raftAddr":"n1:7000","after":4}`))
+	}
+	for _, body := range []string{``, `{}`, `{"clusterId":"c1","groups":1}`, `{"clusterId":"c2","groups":1}`, `{"clusterId":"c1","groups":2}`, `{"clusterId":"c1","groups":0}`, `{"clusterId":"c1","groups":-1}`} {
 		questions = append(questions, to("POST", "/node/transferred", body))
 	}
-	return append(questions, ask("http.cluster", "GET", "/v1/codeq/admin/cluster/members", adminToken, ""), ask("http.cluster", "GET", "/v1/codeq/admin/cluster/members", tenantToken, ""))
+	return questions
 }

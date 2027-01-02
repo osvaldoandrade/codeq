@@ -116,8 +116,12 @@ type response struct {
 }
 
 func ask(app *server.Application, storage *asked, request *http.Request) response {
+	return answered(newServer(app), storage, request)
+}
+
+func answered(api http.Handler, storage *asked, request *http.Request) response {
 	recorder := httptest.NewRecorder()
-	newServer(app).ServeHTTP(recorder, request)
+	api.ServeHTTP(recorder, request)
 	r := response{recorder, storage, ""}
 	if id := recorder.Header().Get(idHeader); id != request.Header.Get(idHeader) {
 		r.madeUp = id

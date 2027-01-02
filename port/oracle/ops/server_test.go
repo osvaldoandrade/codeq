@@ -242,26 +242,27 @@ func (n *node) last() audit.Record {
 	return page.Records[0]
 }
 
-// sameRecord compares what a request has left in the trail. filled is what was there before it.
-func (n *node) sameRecord(v vector, filled audit.Record) {
-	n.t.Helper()
+// sameRecords compares what a request has left in the trail. before and got are the last records
+// before and after it.
+func sameRecords(t *testing.T, v vector, before, got audit.Record) {
+	t.Helper()
 	var calls []struct {
 		Call string `json:"call"`
 		With struct {
-			Record audit.Record `json:"record"`
+			Record  audit.Record `json:"record"`
+			Refused bool         `json:"refused"`
 		} `json:"with"`
 	}
 	if err := json.Unmarshal(v.Out[len(v.Out)-1], &calls); err != nil {
-		n.t.Fatal(err)
+		t.Fatal(err)
 	}
 	var want audit.Record
 	for _, c := range calls {
-		if c.Call == "AppendAudit" {
+		if c.Call == "AppendAudit" && !c.With.Refused {
 			want = c.With.Record
 		}
 	}
-	got := n.last()
-	if got.ID == filled.ID {
+	if got.ID == before.ID {
 		got = audit.Record{}
 	}
 	for _, r := range []*audit.Record{&got, &want} {
@@ -276,7 +277,7 @@ func (n *node) sameRecord(v vector, filled audit.Record) {
 		got.RequestID = want.RequestID
 	}
 	if !reflect.DeepEqual(got, want) {
-		n.t.Errorf("%s %.300q leaves another record\n  node   %+v\n  vector %+v", v.Op, v.In, got, want)
+		t.Errorf("%s %.300q leaves another record\n  node   %+v\n  vector %+v", v.Op, v.In, got, want)
 	}
 }
 
@@ -309,7 +310,7 @@ func TestARealServerAnswersTheSame(t *testing.T) {
 		if strings.Contains(want[1], `"before":"now"`) {
 			answer = before.ReplaceAllString(answer, `"before":"now"`)
 		}
-		real.sameRecord(v, filled)
+		sameRecords(t, v, filled, real.last())
 		if got := [3]string{status, own.ReplaceAllString(answer, `"$1":"*"`), headers}; got != [3]string{want[0], own.ReplaceAllString(want[1], `"$1":"*"`), want[2]} {
 			t.Errorf("%s %.300q\n  node   %q\n  vector %q", v.Op, v.In, got, want)
 		}

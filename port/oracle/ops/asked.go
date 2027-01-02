@@ -25,6 +25,12 @@ type asked struct {
 	// now is the text of the time at which the request came, when a handler has asked
 	// with it. The oracle answers "now" in its place.
 	now string
+	// all, when it is there, gets what the node asks for in a cluster in which another one got
+	// the question.
+	all  *asked
+	node string
+	// writes, when it is there, says why the storage takes no record.
+	writes func() error
 }
 
 // call is one call: its name, and its arguments by theirs.
@@ -36,6 +42,10 @@ type call struct {
 // with is a list of names and values. A text that is no UTF-8 is written down like a field of a
 // vector, because JSON has no way to say it.
 func (a *asked) record(name string, with ...any) {
+	if a.all != nil {
+		a.all.record(name, append(with, "node", a.node)...)
+		return
+	}
 	values := make(map[string]any, len(with)/2)
 	for pair := range slices.Chunk(with, 2) {
 		value := pair[1]
