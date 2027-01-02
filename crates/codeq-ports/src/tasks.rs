@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeq_domain::{ResultRecord, Task, TaskStatus};
+use codeq_domain::{Priority, ResultRecord, Task, TaskStatus};
 use jiff::SignedDuration;
 use serde_json::value::RawValue;
 
@@ -34,7 +34,7 @@ pub struct NewTask {
     /// The canonical payload.
     pub payload: String,
     /// The priority.
-    pub priority: u8,
+    pub priority: Priority,
     /// How often the task is delivered at most.
     pub max_attempts: u32,
     /// The tenant.
@@ -67,7 +67,8 @@ pub trait TaskStore: Debug + Send + Sync {
     /// Stores a new task and makes it ready.
     async fn create(&self, new: NewTask) -> Result<Task, TaskError>;
 
-    /// Leases the next ready task of the commands to a worker.
+    /// Leases the next ready task of the commands to a worker. A lease that would end after the
+    /// calendar does, ends with it.
     async fn claim(
         &self,
         worker: &str,

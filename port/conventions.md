@@ -23,6 +23,8 @@ They hold for every change under `crates/`. The decisions behind them are in ADR
 | Go | In Rust |
 |---|---|
 | A handler runs on when its client goes away | The future is dropped at its next `await`. Run a change in a task of its own (ADR 0035) |
+| A panic that nobody recovers ends the process | It ends one thread or one task, and the rest runs on without it. Whoever owns a thread has to hear of it (`codeq-engine`, `store.rs`) |
+| `defer` gives back what was taken | A guard gives it back in its `Drop`, also when the future is dropped (`codeq-store`, `Taken`) |
 | `encoding/json` finds a field in any case, and takes the last of two | `serde` does neither by itself |
 | `json.Marshal` writes `<`, `>`, `&`, U+2028 and U+2029 as `\u003c` and so on, and sorts the keys of a map | `codeq_encoding::json` |
 | Bytes that are not UTF-8 become U+FFFD in JSON | They are an error for `serde_json` |

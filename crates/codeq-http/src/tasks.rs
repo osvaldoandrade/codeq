@@ -1,10 +1,12 @@
 //! `/v1/codeq/tasks`
 
+use std::borrow::Cow;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use codeq_domain::TaskStatus;
+use codeq_domain::{Priority, TaskStatus};
 use codeq_encoding::json;
 use codeq_ports::{NewTask, Submission};
 use jiff::SignedDuration;
@@ -15,6 +17,7 @@ use crate::Api;
 use crate::answer::{Refusal, with_json};
 
 const DEFAULT_LEASE_SECONDS: i64 = 300;
+const MAX_LEASE_SECONDS: i64 = 12 * 60 * 60;
 const DEFAULT_MAX_ATTEMPTS: u32 = 5;
 
 #[derive(Deserialize)]
@@ -37,11 +40,11 @@ pub(crate) async fn create(
     let producer = api.access.producer(&headers)?;
     let request: Create<'_> = read(&body)?;
     let payload = json::canonical(request.payload.get())
-        .map_err(|_| Refusal::Invalid("invalid 'payload' (must be a JSON value)"))?;
+        .map_err(|_| Refusal::Invalid("invalid 'payload' (must be a JSON value)".into()))?;
     let new = NewTask {
         command: request.command,
         payload,
-        priority: u8::try_from(request.priority.clamp(0, 9)).unwrap_or_default(),
+        priority: Priority::nearest(request.priority),
         max_attempts: match request.max_attempts {
             0 => DEFAULT_MAX_ATTEMPTS,
             n => n,
@@ -71,7 +74,12 @@ pub(crate) async fn claim(
     let request: Claim = read(&body)?;
     let lease = SignedDuration::from_secs(match request.lease_seconds {
         ..=0 => DEFAULT_LEASE_SECONDS,
-        seconds => seconds,
+        seconds @ ..=MAX_LEASE_SECONDS => seconds,
+        seconds => {
+            let limit = format!("over the limit of {MAX_LEASE_SECONDS} (limits.maxLeaseSeconds)");
+            let message = format!("'leaseSeconds' is {seconds}, {limit}");
+            return Err(Refusal::Invalid(message.into()));
+        }
     });
     let tasks = api.tasks;
     let claimed = to_its_end(async move {
@@ -112,7 +120,7 @@ pub(crate) async fn submit(
         TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
     ) {
         return Err(Refusal::Invalid(
-            "invalid 'status' (use COMPLETED, FAILED or CANCELLED)",
+            "invalid 'status' (use COMPLETED, FAILED or CANCELLED)".into(),
         ));
     }
     let (worker, tenant) = (worker.subject, worker.tenant);
@@ -131,7 +139,8 @@ pub(crate) async fn submit(
 
 /// Returns the result of a worker as it is stored: an object in canonical form.
 fn stored_result(given: &RawValue) -> Result<Box<RawValue>, Refusal> {
-    const INVALID: Refusal = Refusal::Invalid("invalid body: 'result' must be an object");
+    const INVALID: Refusal =
+        Refusal::Invalid(Cow::Borrowed("invalid body: 'result' must be an object"));
     if !given.get().starts_with('{') {
         return Err(INVALID);
     }
@@ -148,5 +157,5 @@ async fn to_its_end<T: Send + 'static>(
 }
 
 fn read<'a, T: Deserialize<'a>>(body: &'a Bytes) -> Result<T, Refusal> {
-    serde_json::from_slice(body).map_err(|_| Refusal::Invalid("invalid request body"))
+    serde_json::from_slice(body).map_err(|_| Refusal::Invalid("invalid request body".into()))
 }

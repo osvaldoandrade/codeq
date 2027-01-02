@@ -1,5 +1,7 @@
 //! Answers of the API.
 
+use std::borrow::Cow;
+
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
@@ -11,7 +13,7 @@ use serde::Serialize;
 #[derive(Clone, Debug)]
 pub(crate) enum Refusal {
     Unauthorized,
-    Invalid(&'static str),
+    Invalid(Cow<'static, str>),
     Task(TaskError),
     /// The task that served the request was lost.
     Lost,
@@ -31,9 +33,9 @@ struct Problem<'a> {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        let (status, error, message) = match self {
+        let (status, error, message) = match &self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", "unauthorized"),
-            Self::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid_request", message),
+            Self::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid_request", &**message),
             Self::Task(TaskError::NotFound) => {
                 (StatusCode::NOT_FOUND, "task_not_found", "no such task")
             }

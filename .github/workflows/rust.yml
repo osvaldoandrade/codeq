@@ -31,6 +31,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/rust
         with:
           eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
@@ -48,10 +50,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/rust
         with:
           eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - name: Cargo runs every test that the matrix names
+        run: python3 port/matrix.py --compiled
 
   dependencies:
     name: rust-dependencies
@@ -61,6 +67,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/rust
         with:
           eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
@@ -74,4 +82,4 @@ jobs:
         run: cargo install --locked cargo-deny@0.21.0
       - run: cargo deny check
       - name: Every rule of the Go server has a place
-        run: python3 port/matrix.py --check
+        run: python3 port/matrix_test.py && python3 port/matrix.py --check
