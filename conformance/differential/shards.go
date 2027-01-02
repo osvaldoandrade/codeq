@@ -149,7 +149,8 @@ func (r *run) claimNothing(ctx context.Context, s side, times int) error {
 
 // parked is how many tasks of a queue a server has laid aside because their concurrency key has
 // no room. It lays a task aside when a claim comes by, so the number says which shards the
-// claims have looked into. It is compared on servers with one shard.
+// claims have looked into, and over a stream also how often a worker with a free place has
+// looked again. It is compared where neither plays a part: one shard, and claims over HTTP.
 var parked = regexp.MustCompile(`,"parked":\d+`)
 
 // misplaced says which tasks are not on the shard that their ID leads to. Such a task is lost

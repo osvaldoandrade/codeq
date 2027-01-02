@@ -49,8 +49,11 @@ func compare(t *testing.T, count uint64, sequenceOf func(seed uint64) *Sequence,
 		took := time.Since(start)
 		t.Logf("%d sequences with %d steps in %s: %.1f sequences in a second. %d could not be compared, with the seeds %d",
 			work.done, work.steps, took.Round(time.Millisecond), float64(work.done)/took.Seconds(), len(work.torn), work.torn)
-		if work.streamed > 0 {
+		if ProfileNamed(sequenceOf(first).Profile).streams {
 			t.Logf("%d steps went over a stream", work.streamed)
+			if work.streamed == 0 && work.done > 0 {
+				t.Error("no step has gone over a stream")
+			}
 		}
 		if len(work.torn) > max(1, work.done/20) {
 			t.Errorf("this machine is too busy: %d of %d sequences took too long in each of %d runs", len(work.torn), work.done, tries)

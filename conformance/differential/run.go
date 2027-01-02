@@ -263,7 +263,7 @@ func (r *run) judge(op *Op, requests [2]*request, answers [2]*answer) error {
 
 // take keeps what an answer of a server says.
 func (r *run) take(op *Op, s side, sent *request, a *answer) {
-	if r.pair.profile.shards > 1 {
+	if r.pair.profile.shards > 1 || r.pair.profile.streams {
 		a.body = parked.ReplaceAll(a.body, nil)
 	}
 	r.match.during(op.N, s, a)

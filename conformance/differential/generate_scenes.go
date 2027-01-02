@@ -84,6 +84,10 @@ func (g *generator) divert() {
 		g.add(Op{As: worker, Method: http.MethodPost, Path: fmt.Sprintf("%s/tasks/{{id:%d:0}}/result", base, claim), Body: failed})
 		g.add(Op{As: reader, Method: http.MethodGet, Path: base + "/admin/queues/" + next + "/tasks?state=ready"})
 	}
+	if g.profile.streams {
+		// Only this copy says through which queues it has come.
+		g.add(Op{As: worker, Method: http.MethodPost, Path: base + claimPath, Body: fmt.Sprintf(`{"commands":[%q]}`, crypt)})
+	}
 }
 
 // reuse has a second task take a deduplication key while the first one is with a worker, and

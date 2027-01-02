@@ -17,11 +17,12 @@
 //
 // A number of sequences from SequencesVariable makes the run longer, and another seed in
 // SeedVariable gives other sequences, so that parts of a run can go to several machines.
-// Ten thousand sequences take ten to twenty minutes with the two pairs of servers, and sixty
-// timed ones about ten more:
+// Ten thousand sequences take ten to twenty minutes with the two pairs of servers, two
+// thousand over shards or over streams two to six, and sixty timed ones about ten:
 //
-//	CODEQ_DIFFERENTIAL_SEQUENCES=10000 CODEQ_DIFFERENTIAL_TIMED=60 \
-//	    go test -timeout 60m ./conformance/differential/
+//	CODEQ_DIFFERENTIAL_SEQUENCES=10000 CODEQ_DIFFERENTIAL_SHARDED=2000 \
+//	    CODEQ_DIFFERENTIAL_STREAMED=2000 CODEQ_DIFFERENTIAL_TIMED=60 \
+//	    go test -timeout 90m ./conformance/differential/
 //
 // Everything that a run writes is in one directory for temporary files, with the number of its
 // process in the name. It may have at most 1 GiB there. The data of a pair goes when its servers
@@ -57,6 +58,31 @@
 // A server that ends without being asked is an error, and no server outlives the test, also
 // when that is killed.
 //
+// # Several shards
+//
+// TestShards has servers with two shards and with four. They have to agree on the shard of every
+// task, because it is part of the format of a store. Most of what goes over the shards is the
+// same every time. Lists, cursors, purges and requeues go through them in their order, a claim
+// that begins at one goes on with the next, and a limit of a queue or a tenant counts over all
+// of them. All of this is compared. The Go server leaves four things to chance:
+//
+//   - The shard at which a claim begins. One counter for all callers moves it on by one with
+//     every look for a task, and a claim that waits looks more than once.
+//   - The shard of a task or a message whose ID the server makes, if no idempotency key,
+//     deduplication key or concurrency key chooses it. Its place in claims, lists, purges and
+//     requeues follows from that.
+//   - The order of two tasks on different shards. Each shard has its own sequence numbers, and
+//     no priority counts from one shard to the next. Only lists of finished tasks are in the
+//     order of their times over all shards.
+//   - Which shard stores its part of a batch first. They do it side by side.
+//
+// # Streams
+//
+// In TestStreams producers and workers use the gRPC streams, through the Go clients as they are.
+// The sequences are of the same kind as the others. What a client has no call for goes over
+// HTTP, and so do claims on servers with several shards. Each claim is a worker client with
+// as many handlers as the claim wants tasks. The handlers return when the sequence says so.
+//
 // # What is not compared
 //
 // Two right servers differ in what they choose by themselves. These rules let that pass, and
@@ -73,8 +99,17 @@
 //   - Times in whole seconds. They have to be equal, except in TestTimed, where three seconds
 //     may lie between them if no step has caused them. Hidden there: a timer that is up to
 //     three seconds late.
-//   - Sequence numbers of the queues. They have to put the tasks in the same order. Hidden:
-//     gaps.
+//   - Sequence numbers of the queues. They have to put the tasks of a shard in the same order.
+//     Hidden: gaps.
+//   - The shard at which a claim begins, if there are several. The reference is moved on to the
+//     shard that the first task of the server under test is from, and then the whole answer
+//     has to be the same. Hidden: a server whose claims always begin at the same shard.
+//   - The number of parked tasks of a queue, with several shards or over streams, because it
+//     depends on how often and where the claims before have looked. Hidden: a wrong number
+//     there. On one shard and over HTTP it is compared.
+//   - The order in which the tasks of one claim reach their handlers over a stream. Hidden: a
+//     server that sends them in another order than that of their priorities. That it takes the
+//     right ones is compared.
 //   - Cursors. Two cursors are compared by the key in them. Hidden: nothing, as long as a
 //     cursor has a key of the store in it, which both servers need to go on after a change
 //     from one to the other.
@@ -99,8 +134,10 @@
 //
 // # What the sequences leave out
 //
-// The gRPC streams, servers with several shards, a cluster, tokens that are bound to one
-// topic, and the other settings than those in profile.go are not compared. Nor is the walk
+// A cluster, tokens that are bound to one topic, and the other settings than those in profile.go
+// are not compared. With several shards there are no tasks that go to a random one, and with
+// shards or streams no timed sequences. Over the streams the clients leave before a restart, so
+// that nobody sees how they come back after a lost connection. Nor is the walk
 // over the store that a server does every thirty seconds, in which it applies the retention
 // and forgets idempotency keys: a pair of servers is replaced before it comes. The refusal of
 // new tasks on a full disk is off, because the disk is that of the machine. Where the Go server

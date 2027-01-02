@@ -111,7 +111,13 @@ func (g *generator) policy(topic string) fields {
 	g.some(&f, 15, "dlqRetentionSeconds", "600", "86400", beyond, "0", "-1")
 	g.some(&f, 15, "maxConsumers", "1", "2", "2", "10000", beyond, "0", "10001", "-1")
 	// The slowest rate there is gives back less than a tenth of a task while the servers live.
-	g.some(&f, 12, "maxDispatchPerSecond", "0.001", "0.001", "100000", beyond, "0", "0.0001", "100001", "-1")
+	// The fastest one gives back a task in ten microseconds. Where a claim looks more than
+	// once, as into each shard, it depends on the time between two looks what it gets.
+	fast := "100000"
+	if g.profile.named() {
+		fast = "0.001"
+	}
+	g.some(&f, 12, "maxDispatchPerSecond", "0.001", "0.001", fast, beyond, "0", "0.0001", "100001", "-1")
 	if g.wild || slices.ContainsFunc(f, func(one field) bool { return one.name == "maxDispatchPerSecond" }) {
 		g.some(&f, 50, "dispatchBurst", "1", "2", "3", beyond, "0", "100001")
 	}
