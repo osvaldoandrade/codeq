@@ -416,7 +416,9 @@ func TestACallWithoutAServer(t *testing.T) {
 			s := startServer(t)
 			c := s.client(connect, producerclient.Config{})
 			s.Net.Down(true)
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			// Long enough for the client to be waiting for its next try when the time is over,
+			// and not in the middle of one: it could not say then that nothing was sent.
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			id, err := c.Produce(ctx, producerclient.CreateRequest{Command: command})
 			if id != "" || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, domain.ErrOutcomeUnknown) || !strings.Contains(err.Error(), "the network is down") {
