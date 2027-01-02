@@ -4,6 +4,8 @@ package ops
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -166,3 +168,5 @@ func keysOfDocument(in Args) Answer {
 	}
 	return ok(out...)
 }
+
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

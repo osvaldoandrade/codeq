@@ -3,6 +3,9 @@ package ops
 import (
 	"encoding/hex"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -138,6 +141,34 @@ func TestNoQuestionIsTooBad(t *testing.T) {
 		}
 		if _, err := Ask(op.Name, make([][]byte, count+1)); err == nil {
 			t.Errorf("%s takes a field too many", op.Name)
+		}
+	}
+}
+
+// TestLinksAreOnTheirOwn: see the description of the package.
+func TestLinksAreOnTheirOwn(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links, others := 0, 0
+		for _, declared := range file.Decls {
+			function, isFunction := declared.(*ast.FuncDecl)
+			switch {
+			case !isFunction:
+			case function.Body == nil:
+				links++
+			default:
+				others++
+			}
+		}
+		if links > 0 && others > 0 {
+			t.Errorf("%s has %d links and %d functions with a body", path, links, others)
 		}
 	}
 }
