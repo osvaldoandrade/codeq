@@ -1,6 +1,6 @@
 # store-expiry
 
-Two things share this unit: tasks with an absolute deadline (topics with `absoluteExpiry`), and the outbox with the callbacks that the server still owes. Words used below: the "identity" is a small record that every task with a deadline has (tenant, topic, a hash of command and payload, times, no payload) and that stays for 48 hours after the task as a tombstone; "retiring" is the removal of such a task; the "deadline lock" is one lock for each shard, which every commit that writes the body of such a task takes, and every retirement; the "stripe" of a task is one of 65,536 locks, chosen by the hash of its ID. `outboxes.go` only finds the shard of an event and has no entry.
+Two things share this unit: tasks with an absolute deadline (topics with `absoluteExpiry`), and the outbox with the callbacks that the server still owes. Words used below: the "identity" is a small record that every task with a deadline has (tenant, topic, a hash of command and payload, times, no payload) and that stays for 48 hours as a tombstone when the deadline has retired the task, while a task that is completed or cancelled takes it along; "retiring" is the removal of such a task; the "deadline lock" is one lock for each shard, which every commit that writes the body of such a task takes, and every retirement; the "stripe" of a task is one of 65,536 locks, chosen by the hash of its ID. `outboxes.go` only finds the shard of an event and has no entry.
 
 ## Tasks lost or done twice
 
