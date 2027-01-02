@@ -1,0 +1,202 @@
+package leader
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
+)
+
+// TestRaft_MultiShard_1Node boots one codeq with numShards=4 +
+// raft.enabled=true. Each shard bootstraps its own 1-voter raft group
+// on BindAddr+shardIdx. Tasks distribute across shards via ShardedTask-
+// Repository's fnv64a routing; each shard's writes replicate through
+// its own raft group.
+//
+// This is the M2.T4 smoke: verify the multi-shard raft topology comes
+// up cleanly and the standard create → claim → submit cycle works.
+func TestRaft_MultiShard_1Node(t *testing.T) {
+	t.Parallel()
+	numShards := 4
+	basePort := pickContiguousFreePorts(t, numShards)
+	pebbleDir := t.TempDir() + "/pebble"
+	pcfg := suite.Storage(pebbleDir, numShards, false)
+
+	cfg := node.Basic(t.TempDir() + "/pebble")
+	cfg.PersistenceConfig = pcfg
+	cfg.Raft = node.RaftSettings{
+		Enabled:             true,
+		SelfID:              "node-1",
+		BindAddr:            fmt.Sprintf("127.0.0.1:%d", basePort),
+		Bootstrap:           true,
+		HeartbeatMS:         50,
+		ElectionMS:          50,
+		LeaderLeaseMS:       50,
+		CommitMS:            10,
+		ApplyTimeoutSeconds: 3,
+	}
+	srv := suite.StartWith(t, cfg)
+
+	// Wait for all shards to elect (single-voter, sub-100ms each).
+	if !waitWritesAccepted(t, srv, suite.Patience) {
+		t.Fatal("never reached a state where writes succeed across all 4 shards")
+	}
+
+	// Submit 40 tasks. With fnv64a routing on uuid task IDs, the
+	// distribution should be roughly even across 4 shards. Retry on
+	// transient "not leader" — shards elect independently within a few
+	// election timeouts, so the first writes may land on a still-
+	// settling shard until every group has a leader. This matches the
+	// expected client behavior.
+	ids := make([]string, 0, 40)
+	for i := range 40 {
+		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
+		id, err := createTaskWithRetry(t, srv.URL(), body, suite.Patience)
+		if err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+		ids = append(ids, id)
+	}
+
+	// Each task readable via GET — confirms the local read path works
+	// after multi-shard raft writes.
+	for _, id := range ids {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/v1/codeq/tasks/"+id, nil)
+		req.Header.Set("Authorization", "Bearer dev-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", id, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status %d", id, resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
+
+	// Claim everything (round-robin across shards inside ShardedTask-
+	// Repository) and submit results. Each cycle exercises that
+	// shard's raft pipeline.
+	for range ids {
+		claimReq, _ := http.NewRequest(http.MethodPost, srv.URL()+"/v1/codeq/tasks/claim",
+			strings.NewReader(`{"commands":["GENERATE_MASTER"],"leaseSeconds":60,"waitSeconds":0}`))
+		claimReq.Header.Set("Authorization", "Bearer dev-token")
+		claimReq.Header.Set("Content-Type", "application/json")
+		claimResp, err := http.DefaultClient.Do(claimReq)
+		if err != nil || claimResp.StatusCode != http.StatusOK {
+			if claimResp != nil {
+				claimResp.Body.Close()
+			}
+			t.Fatalf("claim: err=%v status=%d", err, statusOf(claimResp))
+		}
+		var out map[string]any
+		_ = json.NewDecoder(claimResp.Body).Decode(&out)
+		claimResp.Body.Close()
+		claimedID, _ := out["id"].(string)
+		if claimedID == "" {
+			t.Fatalf("claim returned no id (queue empty before draining all 40 tasks)")
+		}
+
+		submitReq, _ := http.NewRequest(http.MethodPost, srv.URL()+"/v1/codeq/tasks/"+claimedID+"/result",
+			strings.NewReader(`{"status":"COMPLETED","result":{"ok":true}}`))
+		submitReq.Header.Set("Authorization", "Bearer dev-token")
+		submitReq.Header.Set("Content-Type", "application/json")
+		submitResp, err := http.DefaultClient.Do(submitReq)
+		if err != nil || submitResp.StatusCode != http.StatusOK {
+			if submitResp != nil {
+				submitResp.Body.Close()
+			}
+			t.Fatalf("submit %s: err=%v status=%d", claimedID, err, statusOf(submitResp))
+		}
+		submitResp.Body.Close()
+	}
+}
+
+func statusOf(r *http.Response) int {
+	if r == nil {
+		return 0
+	}
+	return r.StatusCode
+}
+
+// createTaskWithRetry posts a create and retries on transient "not
+// leader" errors. Each task ID is fresh per attempt — fnv64a hash on
+// a new UUID reshuffles which shard the write targets, so retrying
+// after the slow-elector finishes electing succeeds quickly.
+func createTaskWithRetry(t *testing.T, baseURL, body string, timeout time.Duration) (string, error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var lastBody string
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/codeq/tasks", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer dev-token")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			time.Sleep(30 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode == http.StatusAccepted {
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			id, _ := out["id"].(string)
+			return id, nil
+		}
+		// Capture the body for diagnostics; on "not leader" retry.
+		b := make([]byte, 512)
+		n, _ := resp.Body.Read(b)
+		resp.Body.Close()
+		lastBody = string(b[:n])
+		if !retryableLeaderBody(lastBody) {
+			return "", fmt.Errorf("status %d body=%s", resp.StatusCode, lastBody)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	return "", fmt.Errorf("timeout waiting for leader (last=%s)", lastBody)
+}
+
+// waitWritesAccepted polls POST /v1/codeq/tasks until a write succeeds.
+// With multi-shard raft, every shard's leader has to be elected before
+// we can guarantee every routed write lands; the helper waits until at
+// least one write returns 202 (sentinel that the cluster has settled
+// for the shard that uuid happens to hash to).
+func waitWritesAccepted(t *testing.T, srv *node.Node, timeout time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	body := `{"command":"GENERATE_MASTER","payload":{"probe":true},"priority":5}`
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL()+"/v1/codeq/tasks", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer dev-token")
+		req.Header.Set("Content-Type", "application/json")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		req = req.WithContext(ctx)
+		resp, err := http.DefaultClient.Do(req)
+		cancel()
+		if err == nil && resp != nil && resp.StatusCode == http.StatusAccepted {
+			resp.Body.Close()
+			return true
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	return false
+}
+
+// pickContiguousFreePorts returns a port that is free together with the n-1 after it.
+func pickContiguousFreePorts(t *testing.T, n int) int {
+	t.Helper()
+	first, err := ports.Row(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return first
+}
