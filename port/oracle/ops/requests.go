@@ -1,3 +1,4 @@
+//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
@@ -150,6 +151,7 @@ func (r response) whole(token *string) Answer {
 // refuses is a rate limiter that lets nobody through.
 type refuses struct{ wait time.Duration }
 
+// Allow refuses, and says how long to wait.
 func (l refuses) Allow(context.Context, string, string, ratelimit.Bucket) (ratelimit.Decision, error) {
 	return ratelimit.Decision{RetryAfter: l.wait}, nil
 }
@@ -162,6 +164,7 @@ type says struct {
 	asked *string
 }
 
+// Validate looks at no token.
 func (v says) Validate(token string) (*auth.Claims, error) {
 	*v.asked = token
 	return v.claims, v.reason

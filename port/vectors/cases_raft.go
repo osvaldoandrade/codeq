@@ -12,12 +12,14 @@ import (
 )
 
 // answerOf is the first result of a question, for a case that goes on from it.
-func answerOf(q question) []byte {
+func answerOf(q question) []byte { return answersOf(q)[0] }
+
+func answersOf(q question) [][]byte {
 	answer := must(ops.Ask(q.op, q.in))
 	if answer.Refusal != nil || answer.Panic != "" {
 		panic(q.op + ": " + answer.Panic)
 	}
-	return answer.Fields[0]
+	return answer.Fields
 }
 
 // damaged are a record with one thing wrong in it.
@@ -58,7 +60,7 @@ func raftCases() []question {
 	questions = append(questions, each("raft.read_log_key", "", "raft/log/", "raft/log/1234567", "raft/log/12345678", "raft/log/123456789", "raft/stable/CurrentTerm")...)
 	questions = append(questions, each("raft.stable_key", "", "CurrentTerm", "LastVoteTerm", "LastVoteCand", "\xff")...)
 	questions = append(questions, each("raft.greeting", 0, 1, 2, 3, 256, math.MaxUint32)...)
-	return append(questions, batchCases()...)
+	return concat(questions, batchCases(), snapshotCases(), raftMessageCases())
 }
 
 func batchCases() []question {

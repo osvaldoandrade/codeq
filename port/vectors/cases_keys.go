@@ -188,7 +188,7 @@ func cursorCases() []question {
 			questions = append(questions, ask("cursor.audit", bounds[0], bounds[1], seen))
 		}
 	}
-	return concat(questions, each("cursor.of_key", idsOfRecords()...))
+	return concat(questions, each("cursor.of_key", idsOfRecords()...), pagesOverShards())
 }
 
 func hashCases() []question {
@@ -266,4 +266,26 @@ func webhooks() []string {
 		"http://a b/", "http://a%20b/", "http://a%zz/", "http://[::1", "http://::1/", "http://[::1]x/", " https://hooks.example", "https://hooks.example ", "https://hooks.example/a b", "https://hooks.example/%zz", "https://hooks.example/\x00", "https://hooks.example/\x7f", "https://hooks.example\n",
 		"https://é.example/", "https://xn--9ca.example/", "https://hooks_1.example/", "https://a..b/", "https://hooks.example#frag", "https://hooks.example?q", "https:hooks.example/x", "https://user@/x", "https://@hooks.example/", "https://a@b@c/", "ht!tp://x/", "1http://x/", "https://hooks.example\\@evil.example/", "javascript:alert(1)", "http://10.0.0.1", "http://169.254.169.254/latest", "http://192.168.1.1.", "https://\xff/",
 	}
+}
+
+// pagesOverShards follow listings over several shards to their ends, and begin with cursors that
+// no listing gave.
+func pagesOverShards() []question {
+	var questions []question
+	for _, shards := range []string{`[]`, `[0]`, `[3]`, `[3,2]`, `[0,0,2]`, `[2,0,0]`, `[2,0,3,1]`, `[1,1,1,1,1,1,1,1,1,1,1]`} {
+		for _, limit := range []int{0, 1, 2, 3, 5, 100} {
+			cursor := ""
+			for page := 0; page == 0 || cursor != "" && page < 12; page++ {
+				question := ask("cursor.shards", shards, limit, cursor)
+				questions = append(questions, question)
+				fields := answersOf(question)
+				cursor = string(fields[1])
+			}
+		}
+	}
+	code := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
+	for _, cursor := range []string{"!", "e30", code(`{"p":"1"}`) + "=", code(`{"p":"1"}`), code(`{"p":"1","c":""}`), code(`{"p":"1","c":"1"}`), code(`{"P":"1","C":"1"}`), code(`{"p":"1","c":"1","x":5}`), code(`{"p":"1"} x`), code(`{"p":1}`), code(`{"p":"01"}`), code(`{"p":"9"}`), code(`{"p":"-1"}`), code(`{"p":"1","c":"x"}`), code(`{"p":"1","c":null}`), code(`null`), code(``), code("{\"p\":\"1\",\"c\":\"\xff\"}")} {
+		questions = append(questions, ask("cursor.shards", `[2,3]`, 2, cursor))
+	}
+	return questions
 }

@@ -42,6 +42,7 @@ var subjects = []subject{
 	{"requests", "How a request is read, what the services and the storage are asked for, and the answer.", requestCases},
 	{"rules", "The rules about metadata, states, results and sizes, and the limits of an operator.", ruleCases},
 	{"schedules", "How a schedule is made, what it does when it is late, and how it is read from storage.", scheduleCases},
+	{"stores", "What a node writes into a store besides the state of the queues: its marker, its part in the cluster, its vote, and the count of the tasks with a deadline.", storeCases},
 	{"streams", "What a producer and a worker can say over gRPC, what the server makes of it, and how it answers.", streamCases},
 	{"tasks", "What happens to the record of a task: attempts, cancels, results and replays.", taskCases},
 	{"times", "How times are read, written and rounded.", timeCases},

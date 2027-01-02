@@ -1,10 +1,10 @@
-//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	dto "github.com/prometheus/client_model/go"
-	"github.com/prometheus/common/expfmt"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 )
@@ -25,8 +25,8 @@ var metricOps = []Op{
 		Do:   func(in Args) Answer { return ok(encoded(describeAll(in.Bool(0)))) },
 	},
 	{
-		Name: "metric.text", In: "help label value", Out: "text",
-		From: "github.com/prometheus/common/expfmt, which writes GET /metrics, for a gauge and for a histogram that has seen the value",
+		Name: "metric.text", In: "help label value", Out: "type text",
+		From: "github.com/prometheus/client_golang/prometheus/promhttp, which answers GET /metrics, for a gauge and for a histogram that has seen the value",
 		Do:   metricText,
 	},
 	{
@@ -172,15 +172,7 @@ func metricText(in Args) Answer {
 	registry.MustRegister(gauge, histogram)
 	gauge.WithLabelValues(in.Text(1)).Set(in.Float(2))
 	histogram.Observe(in.Float(2))
-	families, err := registry.Gather()
-	if err != nil {
-		return refused(err)
-	}
-	var text bytes.Buffer
-	for _, family := range families {
-		if _, err := expfmt.MetricFamilyToText(&text, family); err != nil {
-			return refused(err)
-		}
-	}
-	return ok(text.Bytes())
+	scrape := httptest.NewRecorder()
+	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return ok(scrape.Header().Get("Content-Type"), scrape.Body.Bytes())
 }

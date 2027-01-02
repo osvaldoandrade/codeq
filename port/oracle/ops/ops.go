@@ -35,7 +35,7 @@ type Op struct {
 // groups are the operations, in the order in which List returns them.
 var groups = [][]Op{
 	jsonOps, timeOps, recordKeyOps, outboxKeyOps, queueKeyOps, stateKeyOps, cursorOps, hashOps, idempotencyOps,
-	nameOps, ruleOps, taskOps, deadLetterOps, messageOps, backoffOps, scheduleOps, topicOps, callbackOps, webhookOps, claimsOps, tokenOps, rateOps, forwardOps, requestOps, metricOps, clusterRequestOps, memberOps, stepOps, recoveryOps, recordOps, auditOps, configOps, memoryOps, archiveOps, raftOps, streamOps,
+	nameOps, ruleOps, taskOps, deadLetterOps, messageOps, backoffOps, scheduleOps, topicOps, callbackOps, webhookOps, claimsOps, tokenOps, rateOps, forwardOps, requestOps, metricOps, clusterRequestOps, memberOps, stepOps, recoveryOps, recordOps, auditOps, configOps, memoryOps, archiveOps, raftOps, raftMessageOps, storeOps, streamOps,
 }
 
 var byName = index(groups)

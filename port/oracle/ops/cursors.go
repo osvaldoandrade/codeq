@@ -2,9 +2,12 @@
 package ops
 
 import (
+	"context"
 	"encoding/base64"
+	"strconv"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -58,4 +61,35 @@ var cursorOps = []Op{
 			return ok(span.lower, span.upper)
 		},
 	},
+	{
+		Name: "cursor.shards", In: "shards limit cursor", Out: "items next", From: "internal/repository.AcrossPartitions over the shards of a server; shards lists how many items each one has, an item is its shard and its number in it, and the number behind a page is the cursor of a shard",
+		Do: acrossShards,
+	},
+}
+
+func acrossShards(in Args) Answer {
+	shards := decoded[[]int](in, 0)
+	items, next, err := repository.AcrossPartitions(context.Background(), shardNames(len(shards)), in.Int(1), in.Text(2), func(_ context.Context, shard string, limit int, cursor string) (items []string, next string, err error) {
+		index, err := strconv.Atoi(shard)
+		if err != nil {
+			return nil, "", err
+		}
+		first := 0
+		if cursor != "" {
+			if first, err = strconv.Atoi(cursor); err != nil {
+				return nil, "", domain.ErrInvalidCursor
+			}
+		}
+		for i := first; i < shards[index] && len(items) < limit; i++ {
+			items = append(items, shard+"/"+strconv.Itoa(i))
+		}
+		if first+len(items) < shards[index] {
+			next = strconv.Itoa(first + len(items))
+		}
+		return items, next, nil
+	})
+	if err != nil {
+		return refused(err)
+	}
+	return ok(encoded(items), next)
 }

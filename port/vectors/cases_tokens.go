@@ -9,6 +9,7 @@ import (
 	_ "crypto/sha256" // for the signatures
 	_ "crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -30,9 +31,9 @@ var tokenTime = time.Unix(1_792_411_200, 0).UTC()
 func keyOf(seed uint64) *rsa.PrivateKey {
 	d := seeded(seed)
 	prime := func() *big.Int {
-		digits := make([]byte, 128)
-		for i := range digits {
-			digits[i] = byte(d.Uint32())
+		var digits []byte
+		for range 16 {
+			digits = binary.BigEndian.AppendUint64(digits, d.Uint64())
 		}
 		digits[0] |= 0xc0
 		digits[127] |= 1

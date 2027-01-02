@@ -138,7 +138,7 @@ func sameStream[Out any, M interface {
 }](t *testing.T, v vector, got, want Answer) {
 	t.Helper()
 	read := func(a Answer) string {
-		text := fmt.Sprintf("%s %q %q %q %s", a.Fields[1], a.Fields[2], a.Fields[3], a.Fields[4], a.Fields[5])
+		parts := []string{fmt.Sprintf("%s %q %q %q %s", a.Fields[1], a.Fields[2], a.Fields[3], a.Fields[4], a.Fields[5])}
 		for _, field := range a.Fields[6:] {
 			var message Out
 			if err := proto.Unmarshal(field, M(&message)); err != nil {
@@ -152,9 +152,9 @@ func sameStream[Out any, M interface {
 			if err := json.Unmarshal(printed, &content); err != nil {
 				t.Fatal(err)
 			}
-			text += " " + own.ReplaceAllString(string(encoded(content)), `"$1":"*"`)
+			parts = append(parts, own.ReplaceAllString(string(encoded(content)), `"$1":"*"`))
 		}
-		return text
+		return strings.Join(parts, " ")
 	}
 	if g, w := read(got), read(want); g != w {
 		t.Errorf("%s %.400q\n  node   %s\n  vector %s", v.Op, v.In, g, w)

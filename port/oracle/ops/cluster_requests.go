@@ -1,4 +1,4 @@
-//nolint:revive // the interface of the handlers says what the methods do.
+//nolint:revive,goconst // the interface of the handlers says what the methods do, and the fields of an operation are a table.
 package ops
 
 import (

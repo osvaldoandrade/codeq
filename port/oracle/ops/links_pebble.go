@@ -6,6 +6,7 @@ import (
 	_ "unsafe" // for go:linkname
 
 	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
@@ -230,3 +231,12 @@ var errExpiryNeedsPolicy *domain.Error
 
 //go:linkname errNoResult github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.errNoResult
 var errNoResult *domain.Error
+
+//go:linkname absoluteCount github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.(*DB).absoluteCount
+func absoluteCount(db *pebble.DB) (int64, error)
+
+//go:linkname stageAbsoluteReservation github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.(*DB).stageAbsoluteReservation
+func stageAbsoluteReservation(db *pebble.DB, b *pebbledb.Batch, count, added int64) error
+
+//go:linkname shardNames github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.shardNames
+func shardNames(shards int) []string
