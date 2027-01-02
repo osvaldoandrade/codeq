@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -158,6 +159,19 @@ func (c *Cluster) Leader(shard int) *Node {
 func (n *Node) Leads(shard int) bool {
 	groups := n.Status().Groups
 	return shard < len(groups) && groups[shard].IsLeader
+}
+
+// KnowsMembers reports whether the node knows who votes in each of its groups. The leader of a
+// new group is elected before the others know that, and without it they cannot elect another one:
+// a test that ends the first leader has to wait for it.
+func (n *Node) KnowsMembers() bool {
+	n.tb.Helper()
+	const peers = "codeq_raft_peers"
+	groups := n.Status().Groups
+	known := n.Metrics(peers)
+	return len(groups) > 0 && !slices.ContainsFunc(groups, func(g Standing) bool {
+		return known.Total(peers, map[string]string{"shard": strconv.Itoa(g.ShardIdx)}) == 0
+	})
 }
 
 // Others returns the nodes that run, but for one.

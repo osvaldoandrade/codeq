@@ -147,7 +147,7 @@ func (c *Trio) Settled() (leads []int, ok bool) {
 }
 
 // WaitLeaderOfAll waits until one live node leads every group and every live follower agrees,
-// and returns that node.
+// and could take its place. It returns that node.
 func (c *Trio) WaitLeaderOfAll(timeout time.Duration) (leader int) {
 	c.T.Helper()
 	leader = -1
@@ -170,6 +170,9 @@ func (c *Trio) WaitLeaderOfAll(timeout time.Duration) (leader int) {
 func (c *Trio) followersAgree(leader int) bool {
 	want := c.Nodes[leader].URL()
 	for _, i := range c.Others(leader) {
+		if !c.Nodes[i].KnowsMembers() {
+			return false
+		}
 		if c.Nodes[i].Settings.Raft.PeerHTTPAddrs == nil {
 			continue
 		}
@@ -326,12 +329,12 @@ func (c *Cluster) WaitWrites() {
 	})
 }
 
-// WaitFormed waits until every node holds the record of the cluster and returns the ID of the
-// cluster, which all of them name.
+// WaitFormed waits until every node holds the record of the cluster and knows the members of
+// every group. It returns the ID of the cluster, which all of them name.
 func (c *Cluster) WaitFormed() string {
 	c.T.Helper()
 	wait.Until(c.T, electionTimeout, "every node to hold the record of the cluster", func() bool {
-		return !slices.ContainsFunc(c.Nodes, func(n *Member) bool { return !n.Report().Formed })
+		return !slices.ContainsFunc(c.Nodes, func(n *Member) bool { return !n.Report().Formed || !n.KnowsMembers() })
 	})
 	id := c.Nodes[0].Report().ClusterID
 	for _, n := range c.Nodes {
