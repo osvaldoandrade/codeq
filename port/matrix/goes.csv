@@ -1,0 +1,6 @@
+go,disposition,evidence
+examples/custom-auth/apikey.go,n/a,goes without a replacement: a server in the process of a Go program (ADR 0032)
+examples/custom-auth/main.go,n/a,goes without a replacement: a server in the process of a Go program (ADR 0032)
+examples/custom-auth/main_test.go::TestTheExampleChecksItsConfiguration,n/a,goes without a replacement: a server in the process of a Go program (ADR 0032)
+examples/custom-auth/main_test.go::TestTheExampleServesAndAuthenticatesWithItsProvider,n/a,goes without a replacement: a server in the process of a Go program (ADR 0032)
+examples/custom-auth/main_test.go::TestTheProviderRefusesAConfigurationItCannotServe,n/a,goes without a replacement: a server in the process of a Go program (ADR 0032)

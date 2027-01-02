@@ -1,0 +1,312 @@
+# The units of the port, and the Go files that each one owns.
+#
+# A file belongs to the unit that names it in `files`, or else to the first one that names its
+# directory, with a slash at the end. A test file belongs to the unit whose `tests` match it, or
+# else to that of the file it is named after: foo_bar_test.go goes with foo_bar.go or foo.go.
+# `stays` is for what is still Go after the port, and `goes` for what nothing replaces.
+
+[[unit]]
+name = "stays"
+reason = "stays in Go: the SDK, its tests, the tools and the test programs"
+files = [
+  "pkg/producerclient/", "pkg/workerclient/", "pkg/adminclient/", "pkg/api/", "pkg/internal/remote/",
+  "internal/tools/", "internal/testutil/", "internal/chaos/", "internal/charttest/",
+  "examples/admin/", "examples/fanout/", "examples/internal/", "examples/producer/", "examples/worker/",
+]
+
+[[unit]]
+name = "goes"
+reason = "goes without a replacement: a server in the process of a Go program (ADR 0032)"
+files = ["examples/custom-auth/"]
+
+# --- wave 1
+
+[[unit]]
+name = "domain"
+wave = 1
+crates = ["codeq-encoding", "codeq-domain"]
+files = ["pkg/domain/", "internal/safeint/", "internal/server/http/tasks/util_json.go"]
+
+[[unit]]
+name = "config"
+wave = 1
+crates = ["codeq-config"]
+files = ["pkg/config/", "internal/memlimit/", "internal/cgroup/", "internal/memberaddr/"]
+
+[[unit]]
+name = "engine"
+wave = 1
+crates = ["codeq-engine"]
+tests = [
+  "internal/storage/adapter/pebble/broken_write_test.go",
+  "internal/storage/adapter/pebble/close_test.go",
+  "internal/storage/adapter/pebble/filters_test.go",
+  "internal/storage/adapter/pebble/lifecycle_test.go",
+  "internal/storage/adapter/pebble/replaced_state_test.go",
+  "internal/storage/adapter/pebble/storage_admission_test.go",
+  "internal/storage/adapter/pebble/constructors_test.go",
+  "internal/storage/adapter/pebble/task_helpers_test.go",
+  "internal/storage/adapter/pebble/walk_bench_test.go",
+]
+files = [
+  "internal/storage/datadir/", "internal/storage/diskguard/", "internal/storage/statecopy/",
+  "internal/storage/statestream/", "internal/storage/storeopen/", "internal/storage/walsync/",
+  "internal/archive/", "internal/restore/",
+  "internal/storage/adapter/pebble/db.go", "internal/storage/adapter/pebble/durability.go",
+  "internal/storage/adapter/pebble/engine_metrics.go", "internal/storage/adapter/pebble/pace.go",
+]
+
+[[unit]]
+name = "raft"
+wave = 1
+crates = ["codeq-raft"]
+# A module that Cargo does not build from: its files are listed once, and not compared again.
+upstream = "github.com/hashicorp/raft@v1.8.0"
+files = []
+
+[[unit]]
+name = "platform"
+wave = 1
+crates = ["codeq-telemetry", "codeq-proto", "codeq-tls", "codeq-ratelimit"]
+files = ["internal/observability/", "internal/certs/", "internal/ratelimit/", "internal/buildinfo/"]
+
+# --- wave 2
+
+[[unit]]
+name = "core-tasks"
+wave = 2
+crates = ["codeq-core"]
+files = [
+  "internal/core/task/", "internal/core/queuetopic/", "internal/core/fanout/", "internal/core/limits/",
+  "internal/core/paging/", "internal/backoff/",
+]
+
+[[unit]]
+name = "core-schedules"
+wave = 2
+crates = ["codeq-core"]
+files = ["internal/core/schedule/", "internal/core/callback/", "internal/core/audit/"]
+
+[[unit]]
+name = "cluster"
+wave = 2
+crates = ["codeq-cluster"]
+files = ["internal/core/clusterid/", "internal/core/leadership/", "internal/core/membership/"]
+
+[[unit]]
+name = "auth"
+wave = 2
+crates = ["codeq-authz", "codeq-auth"]
+files = ["internal/authclaims/", "internal/commandgrant/", "pkg/auth/"]
+
+[[unit]]
+name = "store-base"
+wave = 2
+crates = ["codeq-keys", "codeq-store"]
+tests = [
+  "internal/storage/adapter/pebble/idempotency_tenant_test.go",
+  "internal/storage/adapter/pebble/ordered_ids_test.go",
+  "internal/storage/adapter/pebble/queue_names_test.go",
+  "internal/storage/adapter/pebble/replication_error_test.go",
+  "internal/storage/adapter/pebble/confirm_leadership_test.go",
+  "internal/storage/adapter/pebble/tenant_isolation_test.go",
+  "internal/storage/adapter/pebble/dlq_dedupe_test.go",
+]
+files = [
+  "internal/storage/queuekey/",
+  "internal/storage/adapter/pebble/keys.go", "internal/storage/adapter/pebble/entry_note.go",
+  "internal/storage/adapter/pebble/time_score.go", "internal/storage/adapter/pebble/stripes.go",
+  "internal/storage/adapter/pebble/task_stripes.go", "internal/storage/adapter/pebble/cluster_keys.go",
+  "internal/storage/adapter/pebble/outbox_keys.go", "internal/storage/adapter/pebble/dedupe.go",
+  "internal/storage/adapter/pebble/catalog_page.go", "internal/storage/adapter/pebble/idempotency_walk.go",
+  "internal/storage/adapter/pebble/queue_entries.go", "internal/storage/adapter/pebble/leader_gate.go",
+  "internal/storage/adapter/pebble/task_repository.go",
+]
+
+[[unit]]
+name = "cli"
+wave = 2
+crates = ["codeq-client", "codeq-cli"]
+files = ["internal/cli/", "cmd/codeq/"]
+
+# --- wave 3
+
+[[unit]]
+name = "dispatch"
+wave = 3
+crates = ["codeq-dispatch"]
+tests = [
+  "internal/storage/adapter/pebble/dispatch_*_test.go",
+  "internal/storage/adapter/pebble/inflight_hint_test.go",
+  "internal/storage/adapter/pebble/key_*_test.go",
+  "internal/storage/adapter/pebble/ready_priorities_test.go",
+  "internal/storage/adapter/pebble/lease_end_test.go",
+]
+files = [
+  "internal/storage/adapter/pebble/claim_waiter.go", "internal/storage/adapter/pebble/in_flight.go",
+  "internal/storage/adapter/pebble/key_lines.go", "internal/storage/adapter/pebble/key_parking.go",
+  "internal/storage/adapter/pebble/key_rooms.go", "internal/storage/adapter/pebble/lease_table.go",
+  "internal/storage/adapter/pebble/dispatch_limits.go", "internal/storage/adapter/pebble/dispatch_throttle.go",
+  "internal/storage/adapter/pebble/dispatch_recovery.go", "internal/storage/adapter/pebble/waiting_tasks.go",
+  "internal/storage/adapter/pebble/queue_activity.go", "internal/storage/adapter/pebble/queue_policy.go",
+  "internal/storage/adapter/pebble/topic_cache.go",
+]
+
+[[unit]]
+name = "store-catalogs"
+wave = 3
+crates = ["codeq-store"]
+tests = [
+  "internal/storage/adapter/pebble/catalog_quota_test.go",
+]
+files = [
+  "internal/storage/adapter/pebble/audit_store.go", "internal/storage/adapter/pebble/audit_sweep.go",
+  "internal/storage/adapter/pebble/cluster_store.go", "internal/storage/adapter/pebble/member_store.go",
+  "internal/storage/adapter/pebble/schedule_store.go", "internal/storage/adapter/pebble/topic_store.go",
+  "internal/storage/adapter/pebble/topic_subscriptions.go", "internal/storage/adapter/pebble/quota.go",
+  "internal/storage/adapter/pebble/tenant_cleanup.go",
+]
+
+[[unit]]
+name = "store-expiry"
+wave = 3
+crates = ["codeq-store"]
+tests = [
+  "internal/storage/adapter/pebble/absolute_*_test.go",
+]
+files = [
+  "internal/storage/adapter/pebble/absolute_expiry.go", "internal/storage/adapter/pebble/outbox.go",
+  "internal/storage/adapter/pebble/outbox_stage.go", "internal/storage/adapter/pebble/outboxes.go",
+]
+
+[[unit]]
+name = "consensus-state"
+wave = 3
+crates = ["codeq-consensus"]
+files = [
+  "internal/raft/after_snapshot.go", "internal/raft/applied.go", "internal/raft/apply_error.go",
+  "internal/raft/capture.go", "internal/raft/durability.go", "internal/raft/fsm.go",
+  "internal/raft/group_state.go", "internal/raft/log_store.go", "internal/raft/recovery.go",
+  "internal/raft/restored.go", "internal/raft/snapshot.go", "internal/raft/snapshot_footprint.go",
+  "internal/raft/snapshot_reclaim.go", "internal/raft/snapshot_sweep.go", "internal/raft/stable_store.go",
+  "internal/raft/steps.go",
+]
+
+[[unit]]
+name = "consensus-network"
+wave = 3
+crates = ["codeq-consensus"]
+files = ["internal/raft/"]
+
+[[unit]]
+name = "http-middleware"
+wave = 3
+crates = ["codeq-http"]
+files = [
+  "internal/server/middleware/", "internal/server/apierror/", "internal/server/download/", "internal/readiness/",
+]
+
+# --- wave 4
+
+[[unit]]
+name = "store-tasks"
+wave = 4
+crates = ["codeq-store"]
+tests = [
+  "internal/storage/adapter/pebble/backlog_bench_test.go",
+  "internal/storage/adapter/pebble/bench_test.go",
+  "internal/storage/adapter/pebble/claim_*_test.go",
+  "internal/storage/adapter/pebble/defer_test.go",
+  "internal/storage/adapter/pebble/delivery_accounting_test.go",
+  "internal/storage/adapter/pebble/finish_test.go",
+  "internal/storage/adapter/pebble/leader_failover_test.go",
+  "internal/storage/adapter/pebble/named_task_test.go",
+  "internal/storage/adapter/pebble/queue_quota_test.go",
+  "internal/storage/adapter/pebble/race_test.go",
+  "internal/storage/adapter/pebble/release_test.go",
+  "internal/storage/adapter/pebble/repeated_create_test.go",
+  "internal/storage/adapter/pebble/reused_task_id_test.go",
+  "internal/storage/adapter/pebble/task_metadata_test.go",
+  "internal/storage/adapter/pebble/task_progress_test.go",
+  "internal/storage/adapter/pebble/task_wait_test.go",
+]
+files = [
+  "internal/storage/adapter/pebble/task_claim.go", "internal/storage/adapter/pebble/task_enqueue.go",
+  "internal/storage/adapter/pebble/task_enqueue_many.go", "internal/storage/adapter/pebble/task_finish.go",
+  "internal/storage/adapter/pebble/task_lease.go", "internal/storage/adapter/pebble/task_return.go",
+  "internal/storage/adapter/pebble/task_cancel.go", "internal/storage/adapter/pebble/result_repository.go",
+]
+
+[[unit]]
+name = "app"
+wave = 4
+crates = ["codeq-app", "codeq-ports"]
+files = [
+  "internal/services/", "internal/repository/", "internal/processors/", "internal/application/audit/",
+  "internal/application/backup/", "internal/application/queues/", "internal/application/schedules/",
+  "internal/application/topics/",
+]
+
+[[unit]]
+name = "callbacks"
+wave = 4
+crates = ["codeq-callbacks"]
+files = ["internal/application/callbacks/", "internal/webhookpolicy/"]
+
+[[unit]]
+name = "membership"
+wave = 4
+crates = ["codeq-membership"]
+files = ["internal/application/membership/", "internal/application/clusterrecord/", "internal/peerreport/"]
+
+[[unit]]
+name = "http"
+wave = 4
+crates = ["codeq-http"]
+files = ["internal/server/http/"]
+
+[[unit]]
+name = "grpc"
+wave = 4
+crates = ["codeq-grpc"]
+files = ["internal/server/grpc/"]
+
+[[unit]]
+name = "store-reads"
+wave = 4
+crates = ["codeq-store"]
+tests = [
+  "internal/storage/adapter/pebble/all_tenants_test.go",
+  "internal/storage/adapter/pebble/finished_index_test.go",
+  "internal/storage/adapter/pebble/list_filter_test.go",
+  "internal/storage/adapter/pebble/tenant_scope_test.go",
+]
+files = [
+  "internal/storage/adapter/pebble/list_finished.go", "internal/storage/adapter/pebble/list_queues.go",
+  "internal/storage/adapter/pebble/list_tasks.go", "internal/storage/adapter/pebble/publish.go",
+  "internal/storage/adapter/pebble/queue_pause.go", "internal/storage/adapter/pebble/queue_sample.go",
+  "internal/storage/adapter/pebble/shard_reads.go", "internal/storage/adapter/pebble/sharded_result_repository.go",
+  "internal/storage/adapter/pebble/sharded_task_repository.go", "internal/storage/adapter/pebble/task_introspection.go",
+]
+
+[[unit]]
+name = "store-sweeps"
+wave = 4
+crates = ["codeq-store"]
+# What is left: the reaper, the retention, the dead-letter queue and the purge.
+files = ["internal/storage/adapter/pebble/"]
+
+[[unit]]
+name = "forward"
+wave = 4
+crates = ["codeq-forward"]
+files = ["internal/leaderforward/"]
+
+# --- wave 5
+
+[[unit]]
+name = "server"
+wave = 5
+crates = ["codeq-server"]
+# The benchmarks start a whole server.
+files = ["internal/bootstrap/server/", "cmd/server/", "pkg/server/", "internal/bench/"]
