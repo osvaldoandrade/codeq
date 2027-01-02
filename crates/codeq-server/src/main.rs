@@ -1,6 +1,7 @@
 //! The codeQ server.
 
 use std::error::Error;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -81,6 +82,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let host = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = TcpListener::bind(format!("{host}:{port}")).await?;
+    complain(&format!("the server listens on {}", listener.local_addr()?));
     let listener = listener.tap_io(|connection| {
         // Without it small answers wait for each other. A connection works without it too.
         connection.set_nodelay(true).ok();
@@ -114,7 +116,8 @@ fn setting<T: for<'de> Deserialize<'de>>(name: &str) -> Result<T, Box<dyn Error>
     serde_json::from_str(&text).map_err(|error| format!("{name}: {error}").into())
 }
 
-#[expect(clippy::print_stderr, reason = "there is no log yet")]
+/// Says something on the standard error. Nobody may be there to hear it: that must neither stop the
+/// server nor keep it from ending.
 fn complain(message: &str) {
-    eprintln!("{message}");
+    writeln!(std::io::stderr(), "{message}").ok();
 }
