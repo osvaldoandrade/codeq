@@ -24,6 +24,7 @@ files = []
 RAFT = ["example.org/raft@v1/log.go", "example.org/raft@v1/log_test.go::TestLog"]
 GO, GO_TEST = "internal/store/claim.go", "internal/store/claim_test.go::TestClaim"
 RUST = "crates/store/src/claim/tests.rs"
+CLAIMS = "package conformance\n\nfunc TestClaims(t *testing.T) {}\n"
 
 
 class Repository(unittest.TestCase):
@@ -41,7 +42,9 @@ class Repository(unittest.TestCase):
         self.write("port/units.toml", UNITS.format(digest=matrix.digest(RAFT)))
         self.write(GO, "package store\n")
         self.write(GO_TEST.partition("::")[0], "package store\n\nfunc TestClaim(t *testing.T) {}\n")
-        self.write("conformance/claim_test.go", "package conformance\n\nfunc TestClaims(t *testing.T) {}\n")
+        self.write("conformance/claim_test.go", CLAIMS)
+        self.write(".github/workflows/ci.yml", "      - run: |\n          go test -race \\\n            ./...\n")
+        self.write("Makefile", "")
         self.write(RUST, "#[test]\nfn claims() {}\n\n#[test]\n#[ignore]\nfn later() {}\n")
         self.rows("raft", *([row, "open", ""] for row in RAFT))
         self.rows("store", [GO, "open", ""], [GO_TEST, "open", ""])
@@ -132,6 +135,31 @@ class Repository(unittest.TestCase):
             [(pathlib.Path("crates/other/src/lib.rs"), {"claim::tests::claims"}, set())],
         ]:
             self.assertEqual(len(self.with_evidence("ported", f"{RUST}::claims", other)), 1, other)
+
+    def test_a_test_that_no_job_runs_is_no_evidence(self):
+        def problems():
+            return len(self.with_evidence("blackbox", "conformance/console/claim_test.go::TestClaims"))
+
+        def target(command, needs=""):
+            self.write("Makefile", f"TAG := browser\n\nall: test-browser\ntest-browser: {needs}## Opens it.\n\t{command}\n")
+
+        every, whole = self.root / ".github/workflows/ci.yml", "$(GO) test -tags=$(TAG) -run '^TestClaims$$' ./conformance/console/"
+        for condition, runs in [("unix", True), ("windows", False), ("!browser", True), ("linux && (browser || slow)", False)]:
+            self.write("conformance/console/claim_test.go", f"//go:build {condition}\n\n{CLAIMS}")
+            self.assertEqual(problems(), 0 if runs else 1, condition)
+        target(whole)
+        self.assertEqual(problems(), 1, "no workflow makes the target")
+        before = every.read_text()
+        self.write(".github/workflows/ci.yml", before + "      # make test-browser\n")
+        self.assertEqual(problems(), 1, "a remark makes nothing")
+        for made in ("test-browser", "all"):
+            self.write(".github/workflows/ci.yml", before + f"      - run: make {made}\n")
+            self.assertEqual(problems(), 0, made)
+        for changed in [("-tags=$(TAG) ", ""), ("TestClaims", "TestConsole"), ("/console/", "/"), ("$(GO) test", "echo")]:
+            target(whole.replace(*changed))
+            self.assertEqual(problems(), 1, changed)
+        target(whole.replace("/console/", "/..."))
+        self.assertEqual(problems(), 0)
 
     def test_a_row_cannot_get_lost(self):
         self.rows("store", [GO, "open", ""])

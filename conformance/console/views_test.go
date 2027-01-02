@@ -23,11 +23,13 @@ import (
 // -run 'TestConsoleFitsTheScreen/(seed|audit)' takes only some.
 //
 // With CODEQ_PICTURES, which names a directory, it also writes a picture of each view
-// to it, in light and dark, wide and narrow. They are for people.
+// to it, in light and dark, wide and narrow. They are for people. They have a directory of
+// their own there, next to those of the test in the process of the server.
 func TestConsoleFitsTheScreen(t *testing.T) {
 	t.Parallel()
 	directory := os.Getenv("CODEQ_PICTURES")
 	if directory != "" {
+		directory = filepath.Join(directory, "conformance")
 		if err := os.MkdirAll(directory, 0o750); err != nil {
 			t.Fatal(err)
 		}

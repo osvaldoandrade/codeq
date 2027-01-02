@@ -6,7 +6,9 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
   go           the file, or file::Test
   disposition  open        nobody has looked at it yet
                blackbox    a test under conformance/ checks it on a server that runs as a
-                           process; evidence: file::Test
+                           process; evidence: file::Test. A command "go test" of a workflow,
+                           or of a target of the Makefile that a workflow makes, has to run it:
+                           its packages, its build tags and its -run
                ported      a test or a file in Rust does the same; evidence: file, or file::test
                covered-by  a test in Rust checks the rule in another way; evidence: file::test, and why
                n/a         there is nothing to port; evidence: the reason
@@ -47,6 +49,9 @@ DISPOSITIONS = {"open", "blackbox", "ported", "covered-by", "n/a"}
 GO_TEST = re.compile(r"^func ((?:Test|Fuzz|Benchmark|Example)\w*)\(", re.M)
 RUST_TEST = re.compile(r"#\[(?:[\w:]+::)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)")
 RUST_PROPERTY = re.compile(r"^\s*fn\s+(\w+)\s*\([^)]*\bin\b", re.M)
+GO_BUILD = re.compile(r"^//go:build (.+)$", re.M)
+# What is true of a build in the CI without any tag.
+RUNNER = {"linux", "unix", "amd64", "cgo", "gc"}
 
 
 def units():
@@ -174,12 +179,58 @@ def compiled():
     return targets
 
 
+def lines(path):
+    """Returns the lines of a file without remarks. One that ends with a backslash goes on."""
+    text = path.read_text() if path.is_file() else ""
+    joined = re.sub(r"\\\n\s*", " ", text)
+    return [line for line in joined.splitlines() if not line.lstrip().startswith("#")]
+
+
+def go_test_runs():
+    """Returns the packages, the build tags and the -run of each "go test" of the CI."""
+    variables, recipes, target = {"GO": "go"}, collections.defaultdict(list), None
+    for line in lines(ROOT / "Makefile"):
+        if line.startswith("\t"):
+            recipes[target].append(line)
+        elif found := re.match(r"(\w+)\s*[:?]?=\s*(.*)", line):
+            variables[found[1]] = found[2]
+        elif found := re.match(r"([\w-]+):([^#=]*)", line):
+            target = found[1]
+            recipes[target] += [f"make {needed}" for needed in found[2].split()]
+
+    workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+    todo, made, runs = [line for path in workflows for line in lines(path)], set(), []
+    while todo:
+        line = re.sub(r"\$\((\w+)\)", lambda name: variables.get(name[1], ""), todo.pop())
+        for name in set(re.findall(r"\bmake ([\w-]+)", line)) - made:
+            made.add(name)
+            todo += recipes[name]
+        for command in re.findall(r"\bgo test ([^|>;&]*)", line):
+            words = command.replace("$$", "$").replace("'", "").replace('"', "")
+            tags = re.search(r"-tags[= ](\S+)", words)
+            chosen = re.search(r"-run[= ](\S+)", words)
+            packages = re.findall(r"(?<!\S)\./(\S*)", words)
+            runs.append((packages, set(tags[1].split(",")) if tags else set(), chosen[1] if chosen else ""))
+    return runs
+
+
+def builds(text, tags):
+    """Reports whether a Go file is a part of a build with the tags."""
+    condition = GO_BUILD.search(text.partition("\npackage ")[0])
+    if not condition:
+        return True
+    words = re.findall(r"[\w.]+|&&|\|\||[!()]", condition[1])
+    python = {"&&": "and", "||": "or", "!": "not", "(": "(", ")": ")"}
+    return eval(" ".join(python.get(word) or str(word in RUNNER | tags) for word in words))
+
+
 class Evidence:
     """Looks up files and tests, and reads each file once."""
 
     def __init__(self, targets=None):
         self.tests = {}
         self.targets = targets
+        self.go_runs = go_test_runs()
 
     def problem(self, item, disposition):
         path, separator, test = item.partition("::")
@@ -196,9 +247,23 @@ class Evidence:
             return f"{path} does not exist"
         if separator and test not in self.tests[path]:
             return f"{path} has no test {test!r}"
+        if test and path.endswith(".go") and not self.tested(path, test):
+            return f"no job of the CI runs {test} of {path}"
         if test and path.endswith(".rs") and self.targets is not None and not self.runs(path, test):
             return f"cargo test does not run {test} of {path}"
         return None
+
+    def tested(self, path, test):
+        directory, text = path.rpartition("/")[0], (ROOT / path).read_text()
+
+        def has(package):
+            package, below, _ = package.partition("...")
+            return directory == package.rstrip("/") or bool(below) and f"{directory}/".startswith(package)
+
+        return any(
+            any(map(has, packages)) and re.search(chosen.partition("/")[0], test) and builds(text, tags)
+            for packages, tags, chosen in self.go_runs
+        )
 
     def runs(self, path, test):
         def has(names, module):
