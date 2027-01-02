@@ -15,7 +15,8 @@ type Profile struct {
 	durable bool
 	// shards is how many parts a server cuts its store into. Zero is the same as one.
 	shards int
-	// streams says that producers and workers use the gRPC streams where they can.
+	// streams says that producers and workers use the gRPC streams where they can. Among
+	// several shards only producers do, see offerNothing.
 	streams bool
 	// slack is how far two servers may be apart in what they do by themselves.
 	slack time.Duration
@@ -135,6 +136,14 @@ var streamed = &Profile{
 	streams: true, env: quiet,
 }
 
+// streamedHalves has producers on streams, whose batches are spread over two shards.
+var streamedHalves = &Profile{
+	Name:        "streamedhalves",
+	createBatch: 100, resultBatch: 100, claimBatch: 10,
+	bodyBytes: 1 << 20, delaySeconds: 30 * 24 * 3600, leaseSeconds: 12 * 3600,
+	shards: 2, streams: true, env: quiet,
+}
+
 func with(env, more map[string]string) map[string]string {
 	all := maps.Clone(env)
 	maps.Copy(all, more)
@@ -143,7 +152,7 @@ func with(env, more map[string]string) map[string]string {
 
 // ProfileNamed returns the profile with a name, or nil.
 func ProfileNamed(name string) *Profile {
-	for _, p := range []*Profile{ordinary, tight, rated, durable, halves, quarters, streamed, timed, expiring} {
+	for _, p := range []*Profile{ordinary, tight, rated, durable, halves, quarters, streamed, streamedHalves, timed, expiring} {
 		if p.Name == name {
 			return p
 		}

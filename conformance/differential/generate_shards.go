@@ -1,6 +1,7 @@
 package differential
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,6 +20,11 @@ var overShards = []choice{
 // generateSharded turns a seed into a sequence for servers with two or four shards.
 func generateSharded(seed uint64) *Sequence {
 	return Generate(seed, []*Profile{halves, quarters}[seed/blockSize%2])
+}
+
+// generateStreamed turns a seed into a sequence for servers whose streams are used.
+func generateStreamed(seed uint64) *Sequence {
+	return Generate(seed, []*Profile{streamed, streamedHalves}[seed/blockSize%2])
 }
 
 // needsName reports whether a request creates tasks that need a name, see withName. Its body
@@ -44,19 +50,52 @@ func (g *generator) withName(name string, f fields) fields {
 	if !g.profile.named() {
 		return f
 	}
-	const empty = `""`
-	for i := range f {
-		switch f[i].name {
-		case name, idempotencyField, deduplicationField, concurrencyField:
-			// The concurrency key chooses the shard of a task, and nothing for a message, whose
-			// copies are named after it. Only a single shard takes an ID with it.
-			if f[i].value != empty && (f[i].name != concurrencyField || name == taskIDField && g.profile.shards > 1) {
-				return f
-			}
+	has := func(name string) bool {
+		return slices.ContainsFunc(f, func(one field) bool { return one.name == name && one.value != `""` })
+	}
+	if has(name) || has(idempotencyField) || has(deduplicationField) {
+		return f
+	}
+	if name == taskIDField && has(concurrencyField) && g.profile.shards > 1 {
+		// The key chooses the shard of a task, and no ID goes with it. For a message it
+		// chooses nothing: its copies are named after it.
+		if !g.profile.streams {
+			return f
 		}
+		name = idempotencyField
 	}
 	f = slices.DeleteFunc(f, func(one field) bool { return one.name == name })
 	return append(f, field{name, quoted(g.newName())})
+}
+
+// leftToChance reports whether a step creates a task or a message for which nothing says on
+// which shard it goes, so that each server takes another one.
+func leftToChance(op *Op) bool {
+	type item struct {
+		Command, TaskID, MessageID, IdempotencyKey, DeduplicationKey, ConcurrencyKey string
+	}
+	path := strings.TrimPrefix(op.Path, base)
+	message := strings.HasSuffix(path, "/publish")
+	if op.Method != http.MethodPost || !message && path != tasksPath && path != tasksPath+"/batch" {
+		return false
+	}
+	var body struct {
+		item
+		Tasks []item
+	}
+	if json.Unmarshal([]byte(op.Body), &body) != nil {
+		return false // nothing is created
+	}
+	items := body.Tasks
+	if path != tasksPath+"/batch" {
+		items = []item{body.item}
+	}
+	return slices.ContainsFunc(items, func(i item) bool {
+		if message {
+			return i.MessageID == "" && i.DeduplicationKey == ""
+		}
+		return i.Command != "" && i.TaskID+i.IdempotencyKey+i.DeduplicationKey+i.ConcurrencyKey == ""
+	})
 }
 
 // spread puts tasks into a queue with one batch, one or two for each shard and more.

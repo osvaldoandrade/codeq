@@ -79,7 +79,7 @@ func (r *run) overStreams(ctx context.Context, op *Op, requests [2]*request) (an
 			return answers, false, nil
 		}
 	}
-	if count := claimedAtOnce(op, requests[judge]); count > 0 {
+	if count := claimedAtOnce(op, requests[judge]); count > 0 { // there is a call for it
 		if err := r.offerNothing(ctx, op, count); err != nil {
 			return answers, false, err
 		}
@@ -115,6 +115,9 @@ func (c *clients) callFor(op *Op, r *request) call {
 	switch op.As {
 	case worker, second, foreign: // narrow may not claim what offerNothing has
 		if strings.HasPrefix(path, claimPath) {
+			if c.run.pair.profile.shards > 1 {
+				return nil
+			}
 			return c.claimCall(op, r)
 		}
 		return c.reportCall(op.As, path, id, r.body)

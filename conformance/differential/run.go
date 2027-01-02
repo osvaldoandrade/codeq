@@ -115,6 +115,9 @@ func (p *Pair) begin(sequence *Sequence) *run {
 }
 
 func (r *run) steps(ctx context.Context, ops []Op) error {
+	if err := r.inStep(ctx); err != nil {
+		return err
+	}
 	for i := range ops {
 		if err := r.step(ctx, &ops[i]); err != nil {
 			return fmt.Errorf("step %v: %w", &ops[i], err)
@@ -131,11 +134,7 @@ func (r *run) step(ctx context.Context, op *Op) error {
 	case "":
 		return r.request(ctx, op)
 	case StepRestart:
-		r.note("restart")
-		if failures := r.pair.restart(); failures != [2]error{} {
-			return r.onlyOne(failures)
-		}
-		return nil
+		return r.restart(ctx, op)
 	case StepDeliver:
 		return r.deliver(ctx)
 	case StepLeave:
@@ -143,6 +142,22 @@ func (r *run) step(ctx context.Context, op *Op) error {
 	default:
 		return r.passTime(ctx, op)
 	}
+}
+
+// restart ends both servers and starts them again. The clients of a stream do not stay over it:
+// a server that ends waits for the handlers of its workers, and a client that has lost its
+// connection comes back after a pause of random length.
+func (r *run) restart(ctx context.Context, op *Op) error {
+	if err := r.leave(ctx, op); err != nil || !r.outcome.OK() {
+		return err
+	}
+	r.disconnect()
+	r.note("restart")
+	if failures := r.pair.restart(); failures != [2]error{} {
+		return r.onlyOne(failures)
+	}
+	r.connect()
+	return nil
 }
 
 // guard is how long before the end of a second no step starts any more. Most steps take
@@ -228,11 +243,8 @@ func (r *run) judge(op *Op, requests [2]*request, answers [2]*answer) error {
 		r.outcome.Torn = true
 	}
 	for _, s := range sides {
-		a := answers[s]
-		failures[s] = a.failure
-		r.match.during(op.N, s, a)
-		r.mem[s].learn(op, requests[s].path, a)
-		r.lease(op, s)
+		failures[s] = answers[s].failure
+		r.take(op, s, requests[s], answers[s])
 	}
 	if failures[judge] != nil {
 		return fmt.Errorf("the reference does not answer: %w\n%s", failures[judge], r.pair.servers[judge].log)
@@ -247,6 +259,16 @@ func (r *run) judge(op *Op, requests [2]*request, answers [2]*answer) error {
 		r.differs(op.N, op.Route()+": "+why.class, why.detail)
 	}
 	return nil
+}
+
+// take keeps what an answer of a server says.
+func (r *run) take(op *Op, s side, sent *request, a *answer) {
+	if r.pair.profile.shards > 1 {
+		a.body = parked.ReplaceAll(a.body, nil)
+	}
+	r.match.during(op.N, s, a)
+	r.mem[s].learn(op, sent.path, a)
+	r.lease(op, s)
 }
 
 // withinOneSecond reports whether both servers had the same second on their clocks all the

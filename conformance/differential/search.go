@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,13 @@ func (s *Searcher) Explain(ctx context.Context, sequence *Sequence, outcome *Out
 		}
 		return found
 	}
+	shards := ProfileNamed(sequence.Profile).shards
 	small := &shrinker{until: time.Now().Add(s.Shrinking), fails: func(ops []Op) bool {
+		// Without its ID a task goes to a random shard, and then it depends on that whether the
+		// servers differ.
+		if shards > 1 && slices.ContainsFunc(ops, func(op Op) bool { return leftToChance(&op) }) {
+			return false
+		}
 		return with(ops).Class == outcome.Class
 	}}
 	short := &Sequence{Seed: sequence.Seed, Profile: sequence.Profile, Ops: small.shrink(sequence.Ops, outcome)}
@@ -134,7 +141,7 @@ func (s *Searcher) Explain(ctx context.Context, sequence *Sequence, outcome *Out
 		count = TimedVariable
 	case halves.Name, quarters.Name:
 		count = ShardedVariable
-	case streamed.Name:
+	case streamed.Name, streamedHalves.Name:
 		count = StreamedVariable
 	}
 	return fmt.Sprintf(`The servers differ: %s

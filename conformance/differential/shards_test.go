@@ -2,7 +2,7 @@ package differential
 
 import (
 	"fmt"
-	"regexp"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -33,22 +33,27 @@ func TestEveryRunHasItsTasksOnTheSameShards(t *testing.T) {
 // shards.
 func TestNoShardIsLeftToChance(t *testing.T) {
 	t.Parallel()
-	chosen := regexp.MustCompile(`"(?:taskId|messageId|idempotencyKey|deduplicationKey|concurrencyKey)":"[^"]`)
 	for seed := range uint64(200) {
 		for _, op := range generateSharded(seed).Ops {
-			path := strings.TrimPrefix(op.Path, base)
-			items := []string{op.Body}
-			switch {
-			case path == tasksPath+"/batch":
-				items = strings.SplitAfter(op.Body, `{"command":`)[1:]
-			case op.Body == "" || path != tasksPath && !strings.HasSuffix(path, "/publish"):
-				continue
+			if leftToChance(&op) {
+				t.Errorf("seed %d: nothing says where this goes: %v", seed, &op)
 			}
-			for _, item := range items {
-				if !chosen.MatchString(item) {
-					t.Errorf("seed %d: nothing says where this task goes: %v", seed, &op)
-				}
-			}
+		}
+	}
+	for body, want := range map[string]bool{
+		`{"command":"mail"}`:                                       true,
+		`{"command":"mail","taskId":"a"}`:                          false,
+		`{"command":"mail","concurrencyKey":"a"}`:                  false,
+		`{"command":"mail","idempotencyKey":""}`:                   true,
+		`{"tasks":[null,{"command":"mail","idempotencyKey":"b"}]}`: false,
+		`{"tasks":[null,{"command":"mail"}]}`:                      true,
+	} {
+		path := base + tasksPath
+		if strings.HasPrefix(body, `{"tasks"`) {
+			path += "/batch"
+		}
+		if leftToChance(&Op{Method: http.MethodPost, Path: path, Body: body}) != want {
+			t.Errorf("%s: left to chance has to be %v", body, want)
 		}
 	}
 }

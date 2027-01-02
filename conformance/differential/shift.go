@@ -70,6 +70,8 @@ func claimOf(op *Op, r *request) (b claimBody, ok bool) {
 // offerNothing puts tasks into a queue that a claim looks at last. A worker on a stream is not
 // told that there is nothing for it: the server keeps its request until there is. With these a
 // worker gets one of them, and both servers have to agree that the other queues have no more.
+// That needs a server with one shard: a claim goes through all queues in one shard before it
+// looks into the next one.
 func (r *run) offerNothing(ctx context.Context, op *Op, count int) error {
 	as := producer
 	if cast[op.As].tenant == tenantB {

@@ -36,7 +36,7 @@ func TestShards(t *testing.T) {
 // TestStreams runs sequences whose producers and workers use the gRPC streams, as many as
 // StreamedVariable says.
 func TestStreams(t *testing.T) {
-	compare(t, number(t, StreamedVariable, 40), func(seed uint64) *Sequence { return Generate(seed, streamed) }, time.Minute)
+	compare(t, number(t, StreamedVariable, 40), generateStreamed, time.Minute)
 }
 
 // compare runs the sequences of some seeds on a few pairs of servers.
