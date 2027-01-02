@@ -40,7 +40,7 @@ crates = ["codeq-engine"]
 also = [
   "A server whose disk was full starts again: the Go server frees a reserve file for that.",
   "A failure of eben in the background, while nobody commits, reaches the owner of the store at once. Find out first which of them eben repeats by itself.",
-  "The log of eben, which goes to the standard error by default, never blocks: the process has to end after a lost log even if nobody reads it.",
+  "The log of eben, which goes to the standard error by default, neither blocks nor panics: the process has to end after a lost log even if nobody reads it, or if it is closed.",
 ]
 tests = [
   "internal/storage/adapter/pebble/broken_write_test.go",
@@ -316,7 +316,7 @@ name = "server"
 wave = 5
 crates = ["codeq-server"]
 also = [
-  "The process ends after a lost log even if nobody reads its standard error: the message about it must not block.",
+  "The process ends after a lost log even if nobody reads its standard error: the message about it must not block. It does not panic any more.",
   "The reserve file is freed before the first store opens (application_pebble.go).",
 ]
 # The benchmarks start a whole server.

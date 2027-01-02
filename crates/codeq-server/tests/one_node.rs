@@ -19,6 +19,8 @@ const WORKER: &str = r#"{"token":"work","subject":"w-1","raw":{"tenantId":"acme"
 struct Server {
     process: Child,
     port: u16,
+    /// A file, because the server waits for whoever does not read a pipe.
+    said: NamedTempFile,
 }
 
 impl Server {
@@ -32,29 +34,21 @@ impl Server {
     /// Returns none if another process has taken the port since it was found free. Any other end
     /// of the server fails the test.
     fn try_start(dir: &Path) -> Option<Self> {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        // A file, because the server waits for whoever does not read a pipe.
+        let port = free_port();
         let said = NamedTempFile::new().unwrap();
-        let process = Command::new(env!("CARGO_BIN_EXE_codeq-server"))
-            .env("PORT", port.to_string())
-            .env(
-                "PERSISTENCE_CONFIG",
-                json!({"path": dir, "fsyncOnCommit": true}).to_string(),
-            )
-            .env("PRODUCER_AUTH_CONFIG", PRODUCER)
-            .env("WORKER_AUTH_CONFIG", WORKER)
+        let process = command(dir, port)
             .stderr(said.reopen().unwrap())
             .spawn()
             .unwrap();
-        let mut server = Self { process, port };
+        let mut server = Self {
+            process,
+            port,
+            said,
+        };
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let ended = server.process.try_wait().unwrap();
-            let text = std::fs::read_to_string(said.path()).unwrap();
+            let text = server.said();
             // A connection would prove only that somebody listens.
             if text.contains("the server listens on") {
                 return Some(server);
@@ -69,6 +63,10 @@ impl Server {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(self.said.path()).unwrap_or_default()
     }
 
     fn client(&self) -> Client {
@@ -88,7 +86,28 @@ impl Drop for Server {
         // It has ended already if the test killed it.
         self.process.kill().ok();
         self.process.wait().ok();
+        if thread::panicking() {
+            writeln!(std::io::stderr(), "the server said: {}", self.said()).ok();
+        }
     }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn command(dir: &Path, port: u16) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codeq-server"));
+    command
+        .env("PORT", port.to_string())
+        .env(
+            "PERSISTENCE_CONFIG",
+            json!({"path": dir, "fsyncOnCommit": true}).to_string(),
+        )
+        .env("PRODUCER_AUTH_CONFIG", PRODUCER)
+        .env("WORKER_AUTH_CONFIG", WORKER);
+    command
 }
 
 /// One connection to the server.
@@ -209,4 +228,40 @@ fn an_acknowledged_task_survives_a_kill() {
         missing.len(),
         acknowledged.len()
     );
+}
+
+/// A panic while it says something would end the server with 101, or keep it after a lost log.
+#[test]
+fn a_server_that_nobody_hears_still_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = (0..5).any(|_| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let port = free_port();
+        let mut process = command(dir.path(), port).stderr(writer).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let ended = loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                break Some(status);
+            }
+            // It says that it listens before it answers the first request.
+            let answer = TcpStream::connect(("127.0.0.1", port)).and_then(|connection| {
+                Client(BufReader::new(connection)).try_post("produce", "", &json!({}))
+            });
+            if answer.is_ok() {
+                break None;
+            }
+            assert!(Instant::now() < deadline, "the server does not answer");
+            thread::sleep(Duration::from_millis(5));
+        };
+        process.kill().ok();
+        process.wait().unwrap();
+        // It ends with 1 if somebody has taken its port.
+        assert!(
+            ended.is_none_or(|status| status.code() == Some(1)),
+            "{ended:?}"
+        );
+        ended.is_none()
+    });
+    assert!(answers, "five ports in a row were taken");
 }
