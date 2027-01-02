@@ -191,6 +191,18 @@ fn only_the_engine_uses_a_crate_of_eben() {
 }
 
 #[test]
+fn every_dependency_by_path_is_a_crate_of_the_workspace() {
+    let packages = packages();
+    let layers = layers(&packages);
+    for package in &packages {
+        for used in &package.dependencies {
+            let is_known = used.source.is_some() || layers.contains_key(used.name.as_str());
+            assert!(is_known, "{} uses {}", package.name, used.name);
+        }
+    }
+}
+
+#[test]
 fn every_crate_has_the_lints_of_the_workspace() {
     let lints = ["[lints]", "workspace = true"];
     for package in packages() {

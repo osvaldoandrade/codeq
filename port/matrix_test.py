@@ -27,10 +27,14 @@ RUST = "crates/store/src/claim/tests.rs"
 
 
 class Repository(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = pathlib.Path(directory.name).resolve()
+        cls.addClassCleanup(directory.cleanup)
+        cls.root = pathlib.Path(directory.name).resolve()
+        subprocess.run(["git", "init", "-q", "--template="], cwd=cls.root, check=True)
+
+    def setUp(self):
         before = matrix.ROOT, matrix.PORT, matrix.MATRIX
         self.addCleanup(lambda: self.move(*before))
         self.move(self.root, self.root / "port", self.root / "port/matrix")
@@ -41,7 +45,6 @@ class Repository(unittest.TestCase):
         self.write(RUST, "#[test]\nfn claims() {}\n\n#[test]\n#[ignore]\nfn later() {}\n")
         self.rows("raft", *([row, "open", ""] for row in RAFT))
         self.rows("store", [GO, "open", ""], [GO_TEST, "open", ""])
-        subprocess.run(["git", "init", "-q", "--template="], cwd=self.root, check=True)
         self.git_add()
 
     def move(self, *places):
@@ -71,6 +74,18 @@ class Repository(unittest.TestCase):
         self.assertEqual(matrix.check(), [])
         self.assertEqual(len(matrix.check(complete="store")), 2)
         self.assertEqual(len(matrix.check(complete="")), 4)
+
+    def test_a_unit_that_is_done_has_no_open_row(self):
+        units = (self.root / "port/units.toml").read_text()
+        self.write("port/units.toml", units.replace('name = "store"', 'name = "store"\ndone = true'))
+        self.assertEqual(len(matrix.check()), 2)
+
+    def test_a_test_that_many_rows_name_is_listed(self):
+        rows = [[f"{GO_TEST}{n}", "ported", f"{RUST}::claims"] for n in range(6)]
+        self.rows("store", *rows[:5])
+        self.assertEqual(matrix.shared(), [])
+        self.rows("store", *rows)
+        self.assertEqual(len(matrix.shared()), 1)
 
     def test_evidence_that_proves_something(self):
         for disposition, evidence in [
@@ -102,13 +117,14 @@ class Repository(unittest.TestCase):
 
     def test_a_test_that_cargo_does_not_run_is_no_evidence(self):
         library = pathlib.Path("crates/store/src/lib.rs")
-        runs = [(library, {"claim::tests::claims"})]
+        runs = [(library, {"claim::tests::claims"}, {"claim::tests::later"})]
         self.assertEqual(self.with_evidence("ported", f"{RUST}::claims", runs), [])
         self.assertEqual(len(self.with_evidence("ported", f"{RUST}::later", runs)), 1)
         for other in [
             [],
-            [(library, {"finish::tests::claims"})],
-            [(pathlib.Path("crates/other/src/lib.rs"), {"claim::tests::claims"})],
+            [(library, {"finish::tests::claims"}, set())],
+            [(library, {"claim::tests::claims"}, {"claim::tests::slow::claims"})],
+            [(pathlib.Path("crates/other/src/lib.rs"), {"claim::tests::claims"}, set())],
         ]:
             self.assertEqual(len(self.with_evidence("ported", f"{RUST}::claims", other)), 1, other)
 

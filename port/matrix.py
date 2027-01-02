@@ -17,9 +17,13 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
   matrix.py --compiled          as --check, and Cargo runs every test in Rust that is evidence
   matrix.py --complete [UNIT]   as --check, and no row is open
   matrix.py --list UNIT         the open rows of a unit
+  matrix.py --shared            the tests that more than five rows name as evidence
   matrix.py --status            how many rows of each unit are open
+
+A unit with `done = true` in units.toml is merged. --check lets none of its rows be open.
 """
 
+import collections
 import csv
 import fnmatch
 import hashlib
@@ -148,7 +152,7 @@ def update():
 
 
 def compiled():
-    """Returns the tests that Cargo runs, as pairs of the first file of a target and their names."""
+    """Returns for each target its first file, the tests that Cargo runs, and those it ignores."""
     command = ["cargo", "test", "--locked", "--workspace", "--all-features", "--no-run", "--message-format=json"]
     built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
 
@@ -163,7 +167,8 @@ def compiled():
         if message["reason"] == "compiler-artifact" and message["executable"] and message["profile"]["test"]:
             program = message["executable"]
             first = pathlib.Path(message["target"]["src_path"]).relative_to(ROOT)
-            targets.append((first, names(program) - names(program, "--ignored")))
+            ignored = names(program, "--ignored")
+            targets.append((first, names(program) - ignored, ignored))
     return targets
 
 
@@ -194,17 +199,20 @@ class Evidence:
         return None
 
     def runs(self, path, test):
-        for first, names in self.targets:
+        def has(names, module):
+            parts = (name.split("::") for name in names)
+            return any(p[-1] == test and p[: len(module)] == module for p in parts)
+
+        for first, run, ignored in self.targets:
             module = []
             if path != str(first):
                 if first.parent not in (file := pathlib.Path(path)).parents:
                     continue
                 module = list(file.relative_to(first.parent).with_suffix("").parts)
                 module = module[:-1] if module[-1] == "mod" else module
-            for name in names:
-                parts = name.split("::")
-                if parts[-1] == test and parts[: len(module)] == module:
-                    return True
+            # A file can have two tests of one name. Nobody can tell which of them is meant.
+            if has(run, module) and not has(ignored, module):
+                return True
         return False
 
 
@@ -251,10 +259,17 @@ def check(complete=None, targets=None):
         if keys != sorted(set(keys)):
             found.append(f"{name}: the rows are not sorted, or there are two of one")
         found += problems(name, rows, look)
-        if complete is not None and complete in ("", name):
+        if unit.get("done") or complete in ("", name):
             found += [f"{name}: {row[0]} is open" for row in rows if row[1] == "open"]
     extra = {path.stem for path in MATRIX.glob("*.csv")} - set(names)
     return found + [f"matrix/{name}.csv belongs to no unit" for name in sorted(extra)]
+
+
+def shared():
+    """Returns the tests that many rows name. One test seldom checks that much."""
+    rows = [row for unit in units() for row in read(unit["name"]) if row[1] != "n/a"]
+    named = collections.Counter(i for row in rows for i in set(row[2].partition(" -- ")[0].split()) if "::" in i)
+    return [f"{count:4} {test}" for test, count in named.most_common() if count > 5]
 
 
 def status():
@@ -271,6 +286,8 @@ def main(arguments):
     match arguments:
         case ["--update"]:
             return update()
+        case ["--shared"]:
+            print("\n".join(shared()) or "no test is the evidence of more than five rows")
         case ["--status"]:
             status()
         case ["--list", name]:

@@ -23,8 +23,8 @@ The server and the command line are ported to Rust, in this repository, on the b
 2. **A rule is accounted for before its Go code goes.** `port/matrix/` has a row for each
    Go file and each Go test, and says what has taken its place. Evidence that does not
    exist, or a test that Cargo does not run, fails the build (`port/matrix.py --check` and
-   `--compiled`). A unit is merged once it has no open row (`--complete`), and so is the
-   branch.
+   `--compiled`), and so does an open row of a unit that is marked as done. A unit is merged
+   when it is done, and the branch when all are (`--complete`).
 3. **Go stays the judge until the end.** The tests that talk to a server run against both
    servers. A generator sends the same operations to both and compares the answers and
    the state.
