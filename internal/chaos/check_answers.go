@@ -56,26 +56,38 @@ var aboutTheTask = map[string]bool{
 	domain.ErrTaskNotFound.Code: true, domain.ErrCancelNotRequested.Code: true,
 }
 
+// neverDeserved are the answers that are wrong whatever was asked for.
+var neverDeserved = map[int]bool{
+	http.StatusBadRequest: true, http.StatusInternalServerError: true, http.StatusUnauthorized: true,
+	http.StatusGone: true, http.StatusRequestEntityTooLarge: true, http.StatusUnprocessableEntity: true,
+}
+
 // blamesTheClient reports whether an answer is one that no fault explains and that no
 // request of the workload deserves. All of them are well formed and have a token that
 // covers them. No task has a deadline, no create names a task or a key of somebody
 // else, and the workload stays below every limit but that of the volume.
 func blamesTheClient(op *Op) bool {
 	asked := op.Kind
-	if op.Kind == KindRefusal {
+	if asked == KindRefusal {
 		asked = op.Refused
 	}
-	if asked == KindStream {
-		return op.Status != http.StatusServiceUnavailable // it ends because of the node, and never because of the client
+	if asked == KindStream { // it ends because of the node, and never because of the client
+		return op.Status != http.StatusServiceUnavailable
 	}
-	switch op.Status {
-	case http.StatusBadRequest, http.StatusInternalServerError, http.StatusUnauthorized, http.StatusGone,
-		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return true
+	return neverDeserved[op.Status] || refusedForNothing(asked, op.Status, op.Error)
+}
+
+// refusedForNothing reports whether a create, a claim or the word of a worker on a task
+// was refused although nothing that it is about gives a reason.
+func refusedForNothing(asked Kind, status int, code string) bool {
+	if asked != KindCreate && asked != KindClaim && (!settles(asked) || aboutTheTask[code]) {
+		return false
+	}
+	switch status {
 	case http.StatusForbidden, http.StatusNotFound, http.StatusConflict:
-		return asked == KindCreate || asked == KindClaim || settles(asked) && !aboutTheTask[op.Error]
+		return true
 	case http.StatusTooManyRequests:
-		return (asked == KindCreate || asked == KindClaim || settles(asked)) && op.Error != domain.ErrStorageCapacity.Code
+		return code != domain.ErrStorageCapacity.Code
 	default:
 		return false
 	}
