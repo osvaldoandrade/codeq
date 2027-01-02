@@ -22,9 +22,8 @@ import (
 type asked struct {
 	mu    sync.Mutex
 	calls []call
-	// now is the text of the time at which the request came, when a handler has asked
-	// with it. The oracle answers "now" in its place.
-	now string
+	// machineTime is the text of the time of the machine, when a handler has asked with it.
+	machineTime string
 	// all, when it is there, gets what the node asks for in a cluster in which another one got
 	// the question.
 	all  *asked
@@ -40,7 +39,7 @@ type call struct {
 }
 
 // with is a list of names and values. A text that is no UTF-8 is written down like a field of a
-// vector, because JSON has no way to say it.
+// vector, because JSON has no way to say it, and a time that JSON does not have as the text of it.
 func (a *asked) record(name string, with ...any) {
 	if a.all != nil {
 		a.all.record(name, append(with, "node", a.node)...)
@@ -51,6 +50,9 @@ func (a *asked) record(name string, with ...any) {
 		value := pair[1]
 		if text := reflect.ValueOf(value); text.Kind() == reflect.String && !utf8.ValidString(text.String()) {
 			value = map[string]string{"hex": hex.EncodeToString([]byte(text.String()))}
+		}
+		if at, isTime := value.(time.Time); isTime {
+			value = at.Format(time.RFC3339Nano)
 		}
 		values[pair[0].(string)] = value //nolint:forcetypeassert // the names are constants here.
 	}
@@ -172,12 +174,13 @@ func (a askedScheduler) DeleteTask(ctx context.Context, taskID string) error {
 	return a.SchedulerService.DeleteTask(ctx, taskID)
 }
 
+// CleanupExpired gets the time of the machine when the request names none: the handler has no
+// other clock. theNow takes its place.
 func (a askedScheduler) CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
-	shown := before.Format(time.RFC3339Nano)
-	if time.Since(before).Abs() < time.Hour {
-		shown, a.now = "now", before.Format(time.RFC3339)
+	if time.Since(before).Abs() < time.Minute {
+		a.machineTime, before = before.Format(time.RFC3339), theNow
 	}
-	a.record("CleanupExpired", "tenantId", tenantID, "limit", limit, "before", shown)
+	a.record("CleanupExpired", "tenantId", tenantID, "limit", limit, "before", before)
 	return a.SchedulerService.CleanupExpired(ctx, tenantID, limit, before)
 }
 

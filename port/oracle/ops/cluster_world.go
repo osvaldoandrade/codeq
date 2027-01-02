@@ -1,4 +1,4 @@
-//nolint:revive,goconst // the interfaces of the service say what the methods do, and the names of their arguments are a table.
+//nolint:revive // the interfaces of the service say what the methods do, and the names of their arguments are a table.
 package ops
 
 import (
@@ -98,7 +98,7 @@ func newWorld(tokens validators, node string) *world {
 		if !n.joining {
 			w.members.Servers = append(w.members.Servers, hraft.Server{Suffrage: hraft.Voter, ID: hraft.ServerID(id), Address: hraft.ServerAddress(raftAddr(id))})
 		}
-		app := newApplication(tokens, n.calls)
+		app := bareApplication(newConfig(), tokens, askedTrail{n.calls}, func() time.Time { return theNow })
 		app.Members = askedMembers{n.service(app.Logger), n.calls}
 		app.CheckMember = func() error { return membership.CheckServing(n.standing()) }
 		app.CheckServing = app.CheckMember
@@ -235,22 +235,19 @@ func (n *worldNode) Take(_ context.Context, group int, step membership.Step) (me
 	return n.group(0), nil
 }
 
+// commands are what a step asks Raft for.
+var commands = map[membership.Action]hraft.ConfigurationChangeCommand{
+	membership.Learn: hraft.AddNonvoter, membership.Promote: hraft.AddVoter, membership.Demote: hraft.DemoteVoter, membership.Remove: hraft.RemoveServer,
+}
+
 // take changes the group as Raft does when every member answers.
 func (n *worldNode) take(step membership.Step) error {
-	change := configurationChange{id: hraft.ServerID(step.ID), address: hraft.ServerAddress(step.RaftAddr), after: step.After}
-	switch step.Action {
-	case membership.Fence:
-		change = configurationChange{command: hraft.AddNonvoter, id: hraft.ServerID(n.id), address: hraft.ServerAddress(raftAddr(n.id))}
-	case membership.Learn:
-		change.command = hraft.AddNonvoter
-	case membership.Promote:
-		change.command = hraft.AddVoter
-	case membership.Demote:
-		change.command = hraft.DemoteVoter
-	case membership.Remove:
-		change.command = hraft.RemoveServer
-	case membership.Transfer:
+	if step.Action == membership.Transfer {
 		return n.transfer(step.ID)
+	}
+	change := configurationChange{command: commands[step.Action], id: hraft.ServerID(step.ID), address: hraft.ServerAddress(step.RaftAddr), after: step.After}
+	if step.Action == membership.Fence {
+		change = configurationChange{command: hraft.AddNonvoter, id: hraft.ServerID(n.id), address: hraft.ServerAddress(raftAddr(n.id))}
 	}
 	switch {
 	case step.ID == n.id && (step.Action == membership.Demote || step.Action == membership.Remove):
@@ -264,8 +261,15 @@ func (n *worldNode) take(step membership.Step) error {
 	}
 	n.last++
 	n.members, n.changed = next, n.last
+	n.keepsQuorum()
+	return nil
+}
+
+// keepsQuorum refuses a question whose step leaves the group without a quorum. The leader steps
+// down some time later, and until then it may say that it has done this.
+func (n *worldNode) keepsQuorum() {
 	voters, there := 0, 0
-	for _, s := range next.Servers {
+	for _, s := range n.members.Servers {
 		if s.Suffrage == hraft.Voter {
 			voters++
 			if n.follows(string(s.ID)) {
@@ -274,10 +278,8 @@ func (n *worldNode) take(step membership.Step) error {
 		}
 	}
 	if there < membership.Quorum(voters) {
-		// The leader steps down some time later, and until then it may say that it has done this.
 		panic(badQuestion("the step leaves the group without a quorum"))
 	}
-	return nil
 }
 
 func (n *worldNode) transfer(to string) error {

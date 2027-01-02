@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,8 +27,9 @@ import (
 type realCluster struct {
 	t     *testing.T
 	nodes map[string]*clusterMember
-	// tokens is what every node finds in every token.
-	tokens scripted
+	// tokens is what every node finds in every token, and provider the name of it.
+	tokens   scripted
+	provider string
 	// real has the text of the nodes for each one of the world, and told the other way round.
 	real, told *strings.Replacer
 	// fence is the last change of the members of the group.
@@ -42,14 +44,18 @@ type clusterMember struct {
 	handler atomic.Pointer[http.Handler]
 }
 
-const clusterProvider = "port-cluster"
+// clusters counts the clusters of this process. Each one has an auth provider of its own.
+var clusters atomic.Int64
+
+// retryAtOnce makes a node that could not write its record of the cluster try again soon.
+var retryAtOnce = sync.OnceFunc(func() { recordRetry = 20 * time.Millisecond })
 
 // startCluster starts the nodes of the world of a node, and waits until they know each other.
-func startCluster(t *testing.T, node string) *realCluster {
+func startCluster(t *testing.T, node string, change ...func(*config.Config)) *realCluster {
 	t.Helper()
-	recordRetry = 20 * time.Millisecond
-	c := &realCluster{t: t, nodes: map[string]*clusterMember{}}
-	auth.RegisterProvider(clusterProvider, func(json.RawMessage) (auth.Validator, error) { return &c.tokens, nil })
+	retryAtOnce()
+	c := &realCluster{t: t, nodes: map[string]*clusterMember{}, provider: fmt.Sprint("port-cluster-", clusters.Add(1))}
+	auth.RegisterProvider(c.provider, func(json.RawMessage) (auth.Validator, error) { return &c.tokens, nil })
 	there := []string{nodeVotes, nodeWaits, nodeLeads} // the one that forms the cluster comes last
 	if node == nodeAlone {
 		there = there[2:]
@@ -77,7 +83,7 @@ func startCluster(t *testing.T, node string) *realCluster {
 		texts = append(texts, httpAddr(id), httpAt[id], raftAddr(id), raftAt[id])
 	}
 	for _, id := range there {
-		c.start(id, raftAt, httpAt)
+		c.start(id, raftAt, httpAt, change)
 	}
 	leader := c.nodes[nodeLeads]
 	wait.Until(t, time.Minute, "the cluster to have its ID", func() bool {
@@ -91,8 +97,13 @@ func startCluster(t *testing.T, node string) *realCluster {
 	if !leader.App.RaftGroups[0].IsLeader() {
 		c.operates(nodeVotes, "/transfer", `{"to":"n1"}`)
 	}
-	texts = append(texts, theCluster, leader.App.ClusterReport().ClusterID)
-	c.real = strings.NewReplacer(texts...)
+	wait.Until(t, time.Minute, "the leader to have asked every member", func() bool {
+		_, answer := c.send(nodeLeads, http.MethodGet, "/v1/codeq/admin/cluster/node", operatorClaims, "")
+		return strings.Count(answer, `"lastLog"`) == strings.Count(answer, `"voter"`)
+	})
+	id := leader.App.ClusterReport().ClusterID
+	c.real = strings.NewReplacer(append(texts, strconv.Quote(theCluster), strconv.Quote(id))...)
+	texts = append(texts, theCluster, id)
 	for i := 0; i < len(texts); i += 2 {
 		texts[i], texts[i+1] = texts[i+1], texts[i]
 	}
@@ -109,12 +120,12 @@ func (n *clusterMember) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // start starts one node. The first two are the members that the cluster begins with.
-func (c *realCluster) start(id string, raftAt, httpAt map[string]string) {
+func (c *realCluster) start(id string, raftAt, httpAt map[string]string, change []func(*config.Config)) {
 	c.t.Helper()
 	n := c.nodes[id]
-	n.Server = onenode.New(c.t, func(cfg *config.Config) {
+	n.Server = onenode.New(c.t, append([]func(*config.Config){func(cfg *config.Config) {
 		configure(cfg)
-		cfg.ProducerAuthProvider, cfg.WorkerAuthProvider = clusterProvider, clusterProvider
+		cfg.ProducerAuthProvider, cfg.WorkerAuthProvider = c.provider, c.provider
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: id, BindAddr: raftAt[id], Peers: map[string]string{id: raftAt[id]}, MuxEnabled: true,
 			CommitMS: 10, ApplyTimeoutSeconds: 3, HeartbeatMS: 1000, ElectionMS: 1000, LeaderLeaseMS: 1000,
@@ -129,7 +140,7 @@ func (c *realCluster) start(id string, raftAt, httpAt map[string]string) {
 				cfg.Raft.Peers[other], cfg.Raft.PeerHTTPAddrs[other] = raftAt[other], httpAt[other]
 			}
 		}
-	})
+	}}, change...)...)
 	api := http.Handler(n.App.Engine)
 	n.handler.Store(&api)
 }
@@ -231,32 +242,39 @@ func plain(answer string) string {
 // TestARealClusterAnswersTheSame sends the requests of the vectors to nodes with Raft. A
 // request that changes the cluster is the last one that it gets.
 func TestARealClusterAnswersTheSame(t *testing.T) {
+	compareClusters(t, slices.DeleteFunc(stored(t)["cluster"], func(v vector) bool { return v.Op != "http.cluster" }))
+}
+
+// compareClusters sends the requests to clusters, several at a time. Each one is in the same order
+// as before, so its clusters have had the same requests.
+func compareClusters(t *testing.T, all []vector) {
+	t.Helper()
+	const atOnce = 4
 	worlds := map[string][]vector{}
-	for _, v := range stored(t)["cluster"] {
-		if v.Op != "http.cluster" {
-			continue
-		}
+	for i, v := range all {
 		world := nodeLeads
 		if string(v.In[0]) == nodeAlone {
 			world = nodeAlone
 		}
-		worlds[world] = append(worlds[world], v)
+		name := fmt.Sprintf("%s-%d", world, i%atOnce)
+		worlds[name] = append(worlds[name], v)
 	}
-	for world, questions := range worlds {
-		for started, left := 1, 0; len(questions) > 0 && len(questions) != left; started++ {
-			left = len(questions)
-			t.Run(fmt.Sprintf("%s-%d", world, started), func(t *testing.T) {
-				c := startCluster(t, world)
-				for len(questions) > 0 {
-					v := questions[0]
-					questions = questions[1:]
-					if c.sameAnswer(v) {
-						return
-					}
+	t.Run("clusters", func(t *testing.T) {
+		for name, questions := range worlds {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				world, _, _ := strings.Cut(name, "-")
+				for len(questions) > 0 && !t.Failed() {
+					t.Run("cluster", func(t *testing.T) {
+						c := startCluster(t, world)
+						for changed := false; len(questions) > 0 && !changed; questions = questions[1:] {
+							changed = c.sameAnswer(questions[0])
+						}
+					})
 				}
 			})
 		}
-	}
+	})
 }
 
 // sameAnswer compares one answer, and returns whether the cluster is another one now.
@@ -267,7 +285,11 @@ func (c *realCluster) sameAnswer(v vector) (changed bool) {
 	if got, want := fmt.Sprint(status, " ", plain(answer)), v.status()+" "+plain(string(v.Out[1])); got != want {
 		c.t.Errorf("%.400q\n  node   %s\n  vector %s", v.In, got, want)
 	}
-	sameRecords(c.t, v, before, c.last())
+	var left []audit.Record
+	if last := c.last(); last.ID != before.ID {
+		left = append(left, last)
+	}
+	sameRecords(c.t, v, v.Out[len(v.Out)-1], left)
 	// The records of the members show nowhere, so a change that is none of the group counts too.
 	return c.state() != was || strings.Contains(answer, `"changed":true`) && !strings.HasSuffix(string(v.In[2]), "/node/transferred")
 }

@@ -30,24 +30,17 @@ func TestARealServerStreamsTheSame(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		return conn
 	}
-	producers := producerv1.NewProducerStreamClient(connect(real.Config.ProducerStreamAddr))
-	workers := workerv1.NewWorkerStreamClient(connect(real.Config.WorkerStreamAddr))
+	producers := producerv1.NewProducerStreamClient(connect(real.app.Config.ProducerStreamAddr))
+	workers := workerv1.NewWorkerStreamClient(connect(real.app.Config.WorkerStreamAddr))
 	for _, v := range stored(t)["streams"] {
 		in := make(Args, len(v.In))
 		for i := range v.In {
 			in[i] = v.In[i]
 		}
 		tokens := tokenOf{in.claims(0)}
-		// A task for the worker to claim is there when it asks for one.
-		lacks := "/tasks"
-		if v.Op == "grpc.worker" && strings.Contains(string(v.Out[0]), `"call":"Await`) {
-			lacks = "/claim"
-		}
-		real.prepare("POST", lacks)
+		real.prepare()
 		real.changed = true
-		if strings.Contains(string(v.Out[0]), theQueueOfBytes) {
-			real.createBytes(producers)
-		}
+		real.began = time.Now()
 		real.producer.now, real.worker.now = tokens, tokens
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		var got, want Answer
@@ -57,41 +50,16 @@ func TestARealServerStreamsTheSame(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, want = converse[producerv1.ProducerEvent, producerv1.ServerEvent](in, stream), v.answer()
-			sameStream[producerv1.ServerEvent](t, v, got, want)
+			sameStream[producerv1.ServerEvent](real, v, got, want)
 		} else {
 			stream, err := workers.Stream(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got, want = converse[workerv1.WorkerEvent, workerv1.ServerEvent](in, stream), v.answer()
-			sameStream[workerv1.ServerEvent](t, v, got, want)
+			sameStream[workerv1.ServerEvent](real, v, got, want)
 		}
 		cancel()
-	}
-}
-
-// createBytes creates the task whose payload is no UTF-8.
-func (n *node) createBytes(producers producerv1.ProducerStreamClient) {
-	n.t.Helper()
-	claims := tokenOf{Args{[]byte(rootClaims)}.claims(0)}
-	n.producer.now = claims
-	stream, err := producers.Stream(n.t.Context())
-	if err != nil {
-		n.t.Fatal(err)
-	}
-	for _, event := range []*producerv1.ProducerEvent{
-		{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "t"}}},
-		{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{Command: theQueueOfBytes, Payload: []byte("\"\xff\""), TaskId: taskOfBytes, Priority: 5, MaxAttempts: 3}}},
-	} {
-		if err := stream.Send(event); err != nil {
-			n.t.Fatal(err)
-		}
-		if answer, err := stream.Recv(); err != nil || answer.GetCreateAck().GetRefusal() != nil {
-			n.t.Fatalf("%v: %v", err, answer)
-		}
-	}
-	if err := stream.CloseSend(); err != nil {
-		n.t.Fatal(err)
 	}
 }
 
@@ -129,34 +97,34 @@ func converse[In, Out any, M interface {
 	if errors.Is(err, io.EOF) {
 		err = nil
 	}
-	return t.answer(&asked{}, err)
+	return t.answer(&asked{}, in, err)
 }
 
 func sameStream[Out any, M interface {
 	*Out
 	proto.Message
-}](t *testing.T, v vector, got, want Answer) {
-	t.Helper()
-	read := func(a Answer) string {
+}](n *node, v vector, got, want Answer) {
+	n.t.Helper()
+	question := fmt.Sprintf("%s", v.In)
+	node, world := clock{from: nodesBegan, now: n.began, question: question}, clock{from: theTime, now: theNow, question: question}
+	read := func(a Answer, c *clock) string {
 		parts := []string{fmt.Sprintf("%s %q %q %q %s", a.Fields[1], a.Fields[2], a.Fields[3], a.Fields[4], a.Fields[5])}
 		for _, field := range a.Fields[6:] {
 			var message Out
-			if err := proto.Unmarshal(field, M(&message)); err != nil {
-				t.Fatal(err)
-			}
+			n.must(proto.Unmarshal(field, M(&message)))
 			printed, err := protojson.Marshal(M(&message))
-			if err != nil {
-				t.Fatal(err)
-			}
+			n.must(err)
 			var content any
-			if err := json.Unmarshal(printed, &content); err != nil {
-				t.Fatal(err)
-			}
-			parts = append(parts, own.ReplaceAllString(string(encoded(content)), `"$1":"*"`))
+			n.must(json.Unmarshal(printed, &content))
+			parts = append(parts, string(encoded(content)))
 		}
-		return strings.Join(parts, " ")
+		return c.plain(strings.Join(parts, " "))
 	}
-	if g, w := read(got), read(want); g != w {
-		t.Errorf("%s %.400q\n  node   %s\n  vector %s", v.Op, v.In, g, w)
+	g, w := read(got, &node), read(want, &world)
+	if g != w {
+		n.t.Errorf("%s %.400q\n  node   %s\n  vector %s", v.Op, v.In, g, w)
+	} else if other := sameTimes(world, node, n.began.Sub(n.filled), time.Since(n.began)); other != "" {
+		n.t.Errorf("%s %.400q: %s\n  %s", v.Op, v.In, other, g)
 	}
+	sameRecords(n.t, v, v.Out[0], n.left())
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Route is a method and a path of the HTTP API, with its parameters after a colon.
@@ -12,7 +13,7 @@ type Route struct{ Method, Path string }
 // Routes returns the routes whose answers do not depend on the machine: all under
 // /v1/codeq but the backup, which is a copy of the store.
 func Routes() []Route {
-	app := newApplication(validators{}, &asked{})
+	app := bareApplication(newConfig(), validators{}, nil, time.Now)
 	newServer(app)
 	var routes []Route
 	for _, route := range app.Engine.Routes() {

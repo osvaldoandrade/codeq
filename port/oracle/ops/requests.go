@@ -25,29 +25,31 @@ import (
 var requestOps = []Op{
 	{
 		Name: "http.request", In: "method path claims body", Out: "status body calls",
-		From: "internal/bootstrap/server.SetupMappings with the middleware and the services of the server, in front of a storage that answers the same each time and finds a task of the worker w1 under every ID; both validators accept the token and return the claims; a batch has 3 items at most; calls are what the handlers ask of the services for tasks and results, and what the other services ask of the storage",
+		From: "internal/bootstrap/server.SetupMappings with the middleware, the services and the store of the server; the store holds what the requests named filling in port/oracle/ops/storage.go put there, and it is another one for every question; the time is 2026-10-19T12:31:00.123456789Z, and the IDs that the server makes up are 00000000-0000-0000-0000-000000000001 and so on, in the order in which the answer has them; both validators accept the token and return the claims; a batch has 3 items at most; calls are what the handlers ask of the services for tasks and results, what the other services ask of the store, and the records that the trail has afterwards",
 		Do: func(in Args) Answer {
-			claims, storage := says{in.claims(2), nil, new(string)}, &asked{calls: []call{}}
+			claims := says{in.claims(2), nil, new(string)}
 			request := newRequest(in.Text(0), in.Text(1), http.Header{"Authorization": {"Bearer t"}}, in.Bytes(3))
-			return ask(newApplication(validators{claims, claims}, storage), storage, request).brief()
+			return ask(in, validators{claims, claims}, request).brief()
 		},
 	},
 	{
 		Name: "http.access", In: "method path headers producer worker role_header retry_after_ns", Out: "status body headers token calls",
-		From: "the same as http.request, for a request without a body and with these headers, and one whose Content-Length is the one among them; token is what a validator gets to look at; each validator is the claims that it returns, or refused, or unavailable and how long in nanoseconds, or none; role_header is devAllowRoleHeader, and with retry_after_ns no tenant may send more for that long",
+		From: "the same as http.request, for a request without a body and with these headers, and one whose Content-Length is the one among them; token is what a validator gets to look at; each validator is the claims that it returns, or refused, or unavailable and how long in nanoseconds, or for a worker none, because a server always has one for producers; role_header is devAllowRoleHeader, and with retry_after_ns no tenant may send more for that long",
 		Do: func(in Args) Answer {
 			headers := http.Header{}
 			for name, value := range decoded[map[string]string](in, 2) {
 				headers.Set(name, value)
 			}
-			storage := &asked{calls: []call{}}
 			token := ""
-			app := newApplication(validators{in.validator(3, &token), in.validator(4, &token)}, storage)
-			if app.Config.DevAllowRoleHeader = in.Bool(5); in.Int64(6) > 0 {
-				some := ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 1}
-				app.RateLimits = ratelimit.NewAPI(refuses{time.Duration(in.Int64(6))}, some, some, some)
+			tokens := validators{in.validator(3, &token), in.validator(4, &token)}
+			if tokens.producer == nil {
+				panic(badQuestion("every server has a validator for producers"))
 			}
-			return ask(app, storage, newRequest(in.Text(0), in.Text(1), headers, nil)).whole(&token)
+			return ask(in, tokens, newRequest(in.Text(0), in.Text(1), headers, nil), func(app *server.Application) {
+				if app.Config.DevAllowRoleHeader = in.Bool(5); in.Int64(6) > 0 {
+					app.RateLimits = refusing(time.Duration(in.Int64(6)))
+				}
+			}).whole(&token)
 		},
 	},
 	{
@@ -110,33 +112,48 @@ const idHeader = "X-Request-Id"
 // response is what the server answered, and what it asked for.
 type response struct {
 	*httptest.ResponseRecorder
-	storage *asked
+	calls *asked
+	ids   *ids
 	// madeUp is the ID that the server gave a request whose own it does not take.
 	madeUp string
 }
 
-func ask(app *server.Application, storage *asked, request *http.Request) response {
-	return answered(newServer(app), storage, request)
+// ask sends the request of a question to a server with a store of its own.
+func ask(question Args, tokens validators, request *http.Request, change ...func(*server.Application)) response {
+	cfg := newConfig()
+	s := newStorage(cfg)
+	defer s.close()
+	app := newApplication(cfg, tokens, s)
+	for _, apply := range change {
+		apply(app)
+	}
+	r := answered(newServer(app), s.asked, question, request)
+	s.left()
+	return r
 }
 
-func answered(api http.Handler, storage *asked, request *http.Request) response {
+func answered(api http.Handler, calls *asked, question Args, request *http.Request) response {
 	recorder := httptest.NewRecorder()
 	api.ServeHTTP(recorder, request)
-	r := response{recorder, storage, ""}
+	r := response{recorder, calls, newIDs(question), ""}
 	if id := recorder.Header().Get(idHeader); id != request.Header.Get(idHeader) {
 		r.madeUp = id
 	}
 	return r
 }
 
-func (r response) text() string {
-	if r.storage.now == "" {
-		return r.Body.String()
+// plain has nothing of this run in the text: theNow is in the place of the time of the machine,
+// and the IDs are those of every run.
+func (r response) plain(text []byte) []byte {
+	if r.calls.machineTime != "" {
+		text = bytes.ReplaceAll(text, []byte(r.calls.machineTime), []byte(theNow.Format(time.RFC3339)))
 	}
-	return strings.ReplaceAll(r.Body.String(), r.storage.now, "now")
+	return r.ids.plain(text)
 }
 
-func (r response) brief() Answer { return ok(r.Code, r.text(), encoded(r.storage.calls)) }
+func (r response) brief() Answer {
+	return ok(r.Code, r.plain(r.Body.Bytes()), r.plain(encoded(r.calls.calls)))
+}
 
 func (r response) whole(token *string) Answer {
 	headers := make(map[string]string, len(r.Header()))
@@ -149,7 +166,13 @@ func (r response) whole(token *string) Answer {
 		}
 		return bytes.ReplaceAll(text, []byte(r.madeUp), []byte("new"))
 	}
-	return ok(r.Code, r.text(), hide(encoded(headers)), *token, hide(encoded(r.storage.calls)))
+	return ok(r.Code, r.plain(r.Body.Bytes()), hide(encoded(headers)), *token, hide(r.plain(encoded(r.calls.calls))))
+}
+
+// refusing are limits that let nobody through.
+func refusing(wait time.Duration) *ratelimit.API {
+	some := ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 1}
+	return ratelimit.NewAPI(refuses{wait}, some, some, some)
 }
 
 // refuses is a rate limiter that lets nobody through.

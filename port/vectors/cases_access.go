@@ -46,6 +46,9 @@ func validatorCases() []question {
 	var questions []question
 	for _, route := range kindsOfRoutes {
 		for _, producer := range said {
+			if producer == "none" {
+				continue // no server starts like that
+			}
 			for _, worker := range said {
 				_, strange := slices.BinarySearch([]string{"none", "refused"}, worker)
 				if worker == producer || strange || strings.HasPrefix(worker, "unavail") || producer == "refused" {
@@ -104,7 +107,7 @@ var scopes = []string{
 }
 
 // inPath are the names in the paths that stand for a parameter.
-var inPath = strings.NewReplacer(":topicName", "orders", "subscriptions/:name", "subscriptions/mail", "schedules/:name", "schedules/nightly", "callbacks/:id", "callbacks/evt-0011223344556677-t1", "members/:id", "members/n2", "tasks/:id", "tasks/t1", ":command", "render", ":group", "0")
+var inPath = strings.NewReplacer(":topicName", "orders", "subscriptions/:name", "subscriptions/mail", "schedules/:name", "schedules/nightly", "callbacks/:id", "callbacks/evt-0011223344556677-t2", "members/:id", "members/n2", "tasks/:id", "tasks/t1", ":command", "render", ":group", "0")
 
 // routeCases sends a request with every kind of token to every route of the API.
 func routeCases() []question {

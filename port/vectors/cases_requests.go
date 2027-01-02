@@ -2,10 +2,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/port/oracle/ops"
 )
 
 // Tokens of requests.
@@ -52,7 +54,7 @@ var createFields = []string{
 	`"priority":5`, `"priority":5.0`, `"priority":5.5`, `"priority":"5"`, `"priority":null`, `"priority":1e1`, `"priority":9223372036854775808`, `"priority":-1`, `"priority":9`, `"priority":10`, `"priority":99`, `"PRIORITY":7`, `"priority":1,"Priority":2`, `"priority":true`,
 	`"webhook":"https://hooks.example"`, `"webhook":5`, `"maxAttempts":3`, `"maxAttempts":-3`, `"maxDeferrals":2`, `"taskId":"t-1"`, `"taskId":"a b"`, `"taskid":"t-2"`, `"deduplicationKey":"d"`, `"deduplicationKey":"a\u0000b"`,
 	`"idempotencyKey":"k"`, `"idempotencyKey":""`, `"idempotencyKey":"a\nb"`, `"idempotencyKey":"\ud83d"`, `"idempotencyKey":"` + repeated(256) + `"`, `"idempotencyKey":"` + repeated(257) + `"`, "\"idempotencyKey\":\"\xff\"",
-	`"expiresAt":"2999-01-01T00:00:00Z"`, `"expiresAt":"2999-01-01T00:00:00.5+03:00"`, `"expiresAt":"2999-01-01"`, `"expiresAt":5`, `"runAt":"2026-10-19T12:30:59Z"`, `"runAt":"2026-10-19T12:30:59.5-03:00"`, `"runAt":"tomorrow"`, `"runAt":""`, `"runAt":null`, `"delaySeconds":5`, `"delaySeconds":-5`, `"delaySeconds":-5,"runAt":"x"`, `"delaySeconds":5,"runAt":"2026-10-19T12:30:59Z"`,
+	`"expiresAt":"2999-01-01T00:00:00Z"`, `"expiresAt":"2999-01-01T00:00:00.5+03:00"`, `"expiresAt":"2999-01-01"`, `"expiresAt":5`, `"runAt":"2026-10-19T12:30:59Z"`, `"runAt":"2026-10-19T12:30:59.5+03:00"`, `"runAt":"2999-01-01T00:00:00.5-03:00"`, `"runAt":"2026-10-19T12:30:59+24:60"`, `"runAt":"2999-01-01T00:00:00+24:60"`, `"expiresAt":"2999-01-01T00:00:00+24:60"`, `"runAt":"tomorrow"`, `"runAt":""`, `"runAt":null`, `"delaySeconds":5`, `"delaySeconds":-5`, `"delaySeconds":-5,"runAt":"x"`, `"delaySeconds":5,"runAt":"2026-10-19T12:30:59Z"`,
 	`"metadata":{"a":"b"}`, `"metadata":{}`, `"metadata":null`, `"metadata":{"a":5}`, `"metadata":{"a":"b","a":"c"}`, `"metadata":{"A":"b","a":"c"}`, `"metadata":{"":""}`, `"metadata":[]`, `"concurrencyKey":"c"`, `"concurrencyKey":"c","concurrencyLimit":2`, `"concurrencyLimit":2`,
 	`"traceParent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","traceState":"k=v"`, `"traceParent":"x"`, `"traceState":"k=v"`, `"traceParent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"`, `"traceParent":"00-00000000000000000000000000000000-b7ad6b7169203331-01"`, `"traceParent":"00-0AF7651916CD43DD8448EB211C80319C-b7ad6b7169203331-01"`, `"traceParent":"01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more"`, `"command":"parse"`, `"payload":2`,
 }
@@ -147,7 +149,7 @@ func resultRequests() []question {
 		questions = append(questions, work("/tasks/t1/result", body))
 	}
 	values := outcomes()
-	for _, body := range append(values, `{"status":"COMPLETED","result":[]}`, `{"status":"COMPLETED","result":"x"}`, `{"status":"COMPLETED","result":{"n":12345678901234567890,"f":1.0,"e":1e2}}`, `{"status":"COMPLETED","result":{"n":1e400}}`, `{"status":"COMPLETED","result":{"s":"\ud83d","s":"<"}}`, `{"Status":"COMPLETED","RESULT":{"a":1}}`, `{"status":5}`, `{"status":"COMPLETED","artifacts":{}}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"PGI+","contentType":"text/html"}]}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"!"}]}`) {
+	for _, body := range append(values, `{"status":"COMPLETED","result":[]}`, `{"status":"COMPLETED","result":"x"}`, `{"status":"COMPLETED","result":{"n":12345678901234567890,"f":1.0,"e":1e2}}`, `{"status":"COMPLETED","result":{"n":1e400}}`, `{"status":"COMPLETED","result":{"s":"\ud83d","s":"<"}}`, `{"Status":"COMPLETED","RESULT":{"a":1}}`, `{"status":5}`, `{"status":"COMPLETED","artifacts":{}}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"PGI+","contentType":"text/html"}]}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"!"}]}`, `{"status":"COMPLETED","result":{"a":`+nested(4000)+`}}`, `{"status":"COMPLETED","result":{"a":`+nested(4300)+`}}`) {
 		questions = append(questions, work("/tasks/t1/result", body), work("/tasks/batch/results", `{"results":[{"taskId":"t1",`+strings.TrimPrefix(body, "{")+`]}`))
 	}
 	one := `{"taskId":"t1","status":"COMPLETED","result":{}}`
@@ -172,11 +174,11 @@ func queueRequests() []question {
 		}
 	}
 	for _, path := range []string{"/queues/render/purge", "/queues/render/dlq/requeue"} {
-		for _, query := range []string{"", "?state=ready", "?state=dlq&limit=5", "?state=delayed&limit=0", "?state=inProgress", "?state=completed", "?state=x", "?state=", "?limit=5", "?limit=x", "?limit=-1", "?limit=1&limit=2", "?limit=1000", "?limit=1001", "?unknown=1", "?STATE=ready", "?state=ready;limit=5", "?limit=%35", "?limit=+5", "?limit=05"} {
+		for _, query := range []string{"", "?state=ready", "?state=ready&limit=5", "?state=delayed&limit=5", "?state=inProgress&limit=5", "?state=dlq&limit=5", "?state=delayed&limit=0", "?state=dlq&limit=x", "?state=dlq&limit=1001", "?state=inProgress", "?state=completed", "?state=x", "?state=", "?limit=5", "?limit=x", "?limit=-1", "?limit=1&limit=2", "?limit=1000", "?limit=1001", "?unknown=1", "?STATE=ready", "?state=ready;limit=5", "?limit=%35", "?limit=+5", "?limit=05"} {
 			questions = append(questions, admin("POST", path+query, ""))
 		}
 	}
-	for _, body := range append(brokenBodies(`{"limit":5,"before":"2026-10-19T12:30:59Z"}`), `{"limit":0}`, `{"limit":-1}`, `{"limit":10001}`, `{"limit":"5"}`, `{"before":"x"}`, `{"before":"2026-10-19T12:30:59.5-03:00"}`, `{"before":""}`) {
+	for _, body := range append(brokenBodies(`{"limit":5,"before":"2026-10-19T12:30:59Z"}`), `{"limit":0}`, `{"limit":-1}`, `{"limit":10001}`, `{"limit":"5"}`, `{"before":"x"}`, `{"before":"2026-10-19T12:30:59.5+03:00"}`, `{"before":""}`) {
 		questions = append(questions, admin("POST", "/tasks/cleanup", body))
 	}
 	for _, command := range []string{"Render", "%20render%20", "%20", "a%2Fb", "orders:mail", "é", "a+b", "%ff", "a%FFB"} {
@@ -189,22 +191,49 @@ func queueRequests() []question {
 }
 
 func administrationRequests() []question {
-	policies, specs := somePolicies()[:12], someSpecs()
+	return concat(upserts(), scheduleRequests(), deletions(), moreOfAdministration())
+}
+
+func upserts() []question {
+	policies := somePolicies()[:12]
 	var questions []question
 	for _, body := range append(brokenBodies(`{"priorityTiers":[0],"maxAttempts":5}`), policies...) {
+		questions = append(questions, admin("PUT", "/topics/new", body))
+	}
+	for _, body := range append(policies, `{"priorityTiers":[0,5],"maxAttempts":5}`) {
 		questions = append(questions, admin("PUT", "/topics/orders", body))
 	}
-	for _, body := range append(brokenBodies(`{"priorityTiers":[0],"filter":{"metadata":{"a":"b"}}}`), `{"filter":null}`, `{"filter":{}}`, `{"filter":{"metadata":{"a":5}}}`, `{"filter":{"other":1}}`, `{"filter":[]}`, `{"Filter":{"metadata":{"a":"b"}}}`) {
-		questions = append(questions, admin("PUT", "/topics/orders/subscriptions/mail", body))
+	for _, body := range append(brokenBodies(`{"priorityTiers":[0],"maxAttempts":5,"filter":{"metadata":{"a":"b"}}}`), `{"filter":{"metadata":{"a":"b"}}}`) {
+		questions = append(questions, admin("PUT", "/topics/orders/subscriptions/new", body))
 	}
+	for _, filter := range []string{`"filter":null`, `"filter":{}`, `"filter":{"metadata":{}}`, `"filter":{"metadata":{"a":5}}`, `"filter":{"metadata":{"a":"b","b":"<c>"}}`, `"filter":{"other":1}`, `"filter":[]`, `"Filter":{"metadata":{"a":"b"}}`} {
+		questions = append(questions, admin("PUT", "/topics/orders/subscriptions/new", `{"priorityTiers":[0],"maxAttempts":5,`+filter+`}`))
+	}
+	for _, body := range []string{`{"priorityTiers":[0,5],"maxAttempts":5}`, `{"priorityTiers":[0,5]}`, `{"priorityTiers":[0,5],"maxAttempts":5,"filter":{"metadata":{"a":"b"}}}`} {
+		questions = append(questions, admin("PUT", "/topics/orders/subscriptions/mail", body), admin("PUT", "/topics/none/subscriptions/mail", body))
+	}
+	return questions
+}
+
+func scheduleRequests() []question {
+	specs := someSpecs()
+	var questions []question
 	for _, body := range append(brokenBodies(specs[3]), specs...) {
+		questions = append(questions, admin("PUT", "/schedules/new", body))
+	}
+	for _, body := range append(specs[:6:6], `{"cron":"0 3 * * *","timezone":"UTC","command":"render","payload":{"n":1}}`, `{"cron":"0 3 * * *","timezone":"UTC","command":"render","payload":{"n":2}}`, `{"cron":"0 3 * * *","timezone":"UTC","command":"render","payload":{"n":1},"paused":true}`) {
 		questions = append(questions, admin("PUT", "/schedules/nightly", body))
 	}
+	return questions
+}
+
+func deletions() []question {
+	var questions []question
 	for _, query := range []string{"", "&purge=true", "&purge=false", "&purge=1", "&purge=x", "&purge=", "&purge", "&Purge=true", "&purge=true&purge=false", "&x=1"} {
 		questions = append(questions, admin("DELETE", "/topics/orders/subscriptions/mail?deletionPolicy=Delete"+query, ""))
 	}
 	for _, query := range []string{"", "?purge=true", "?deletionPolicy=delete", "?deletionPolicy=", "?deletionpolicy=Delete", "?deletionPolicy=Delete&deletionPolicy=x", "?deletionPolicy=Delete"} {
-		for _, path := range []string{"/topics/orders", "/topics/none", "/topics/Orders", "/topics/orders/subscriptions/none", "/topics/none/subscriptions/mail", "/topics/orders/subscriptions/A"} {
+		for _, path := range []string{"/topics/orders", "/topics/empty", "/topics/none", "/topics/Orders", "/topics/orders/subscriptions/none", "/topics/none/subscriptions/mail", "/topics/orders/subscriptions/A"} {
 			questions = append(questions, admin("DELETE", path+query, ""))
 		}
 	}
@@ -213,11 +242,16 @@ func administrationRequests() []question {
 			questions = append(questions, ask("http.request", "DELETE", "/v1/codeq/admin/topics/orders/subscriptions/mail"+query, `{"sub":"w1","tid":"acme","scope":"`+scope+`"}`, ""))
 		}
 	}
+	return questions
+}
+
+func moreOfAdministration() []question {
+	var questions []question
 	for _, path := range []string{"/topics/none", "/topics/orders/subscriptions/mail", "/topics/orders/subscriptions/none", "/topics/none/subscriptions", "/schedules/none", "/schedules/build"} {
 		questions = append(questions, admin("GET", path, ""))
 	}
 	questions = append(questions, admin("POST", "/schedules/none/run", ""), admin("POST", "/schedules/build/run", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/build/run", `{"sub":"root","tid":"acme","scope":"codeq:schedules:manage","eventTypes":["cf-build"]}`, ""))
-	return append(questions, admin("DELETE", "/schedules/nightly", ""), admin("GET", "/schedules/nightly", ""), admin("POST", "/schedules/nightly/run", ""), admin("POST", "/schedules/nightly/run", "x"), admin("POST", "/callbacks/evt-0011223344556677-t1/redeliver", ""), admin("POST", "/callbacks/x/redeliver", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/nightly/run", reserved, ""))
+	return append(questions, admin("DELETE", "/schedules/nightly", ""), admin("GET", "/schedules/nightly", ""), admin("POST", "/schedules/nightly/run", ""), admin("POST", "/schedules/nightly/run", "x"), admin("POST", "/callbacks/evt-0011223344556677-t2/redeliver", ""), admin("POST", "/callbacks/x/redeliver", ""), admin("POST", "/callbacks/evt-8899aabbccddeeff-t3/redeliver", ""), admin("POST", "/callbacks/evt-0011223344556677-t3/redeliver", ""), admin("POST", "/queues/parse/pause", ""), admin("POST", "/queues/parse/resume", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/nightly/run", reserved, ""))
 }
 
 func listRequests() []question {
@@ -227,7 +261,7 @@ func listRequests() []question {
 		"/queues/render":       {"?state=x"},
 		"/queues/render/tasks": {"?state=ready", "?state=inProgress&limit=3", "?state=x", "?state=completed", "?metadata.order=42", "?metadata.order=42&metadata.kind=new", "?metadata.order=42&metadata.order=43", "?metadata.=x", "?metadata=x", "?metadata.a%2Eb=c%26d", "?metadata.a=", "?Metadata.a=b"},
 		"/callbacks":           {"?state=failed", "?state=pending", "?state=x", "?state="},
-		"/audit":               {"?since=2026-10-19T12:30:59Z", "?since=2026-10-19T12:30:59.5-03:00", "?since=x", "?since=2026-10-19", "?until=2026-10-19T12:30:59Z", "?since=2026-10-19T12:30:59Z&until=2026-10-19T12:30:58Z", "?action=topic.upsert", "?action=x", "?actor=root", "?target=render", "?tenant=*", "?allTenants=true", "?tenantId=other"},
+		"/audit":               {"?since=2026-10-19T12:30:59Z", "?since=2026-10-19T12:30:59.5-03:00", "?since=x", "?since=2026-10-19", "?until=2026-10-19T12:30:59Z", "?since=2026-10-19T12:30:59Z&until=2026-10-19T12:30:58Z", "?action=topic.upsert", "?action=x", "?actor=root", "?target=RENDER", "?tenant=*", "?allTenants=true", "?tenantId=other"},
 		"/topics":              nil, "/schedules": nil, "/topics/orders": nil, "/topics/orders/subscriptions": nil,
 	}
 	var questions []question
@@ -235,16 +269,55 @@ func listRequests() []question {
 		for _, query := range append(queries, more[path]...) {
 			questions = append(questions, admin("GET", path+query, ""))
 		}
+		for _, query := range queries[1:] {
+			if state := map[string]string{"/queues/render/tasks": "ready", "/callbacks": "failed"}[path]; state != "" {
+				questions = append(questions, admin("GET", path+"?state="+state+"&"+query[1:], ""))
+			}
+		}
 	}
 	for _, token := range []string{tenantToken, adminToken, strangers, publishClaims, subscribeClaims, reserved, operatorToken} {
-		for _, path := range []string{"/tasks/t1", "/tasks/t2", "/tasks/t1/result", "/tasks/t2/result", "/tasks/t3/result", "/tasks/t9/result", "/whoami", "/raft/status", "/admin/audit", "/admin/audit?tenant=*", "/admin/queues", "/admin/queues?allTenants=true", "/admin/queues?allTenants=false", "/admin/queues?allTenants=x", "/admin/audit?allTenants=true", "/admin/audit?allTenants="} {
+		for _, path := range []string{"/tasks/t1", "/tasks/t2", "/tasks/t1/result", "/tasks/t2/result", "/tasks/t3/result", "/tasks/t9/result", "/whoami", "/raft/status", "/admin/audit", "/admin/audit?tenant=*", "/admin/queues", "/admin/queues?allTenants=true", "/admin/queues?allTenants=false", "/admin/queues?allTenants=x", "/admin/audit?allTenants=true", "/admin/audit?allTenants=", "/admin/topics", "/admin/topics/orders/subscriptions", "/admin/schedules", "/admin/callbacks?state=failed", "/admin/queues/render/tasks?state=ready"} {
 			questions = append(questions, ask("http.request", "GET", "/v1/codeq"+path, token, ""))
 		}
 	}
 	for _, claims := range []string{`{"sub":"w1","email":"w1@acme.example","tid":"acme","role":"admin","scope":"codeq:claim x","eventTypes":["*","cf-build"],"exp":1792411500.5}`, `{"sub":"Single"}`, `{"tid":"acme","eventTypes":[]}`, `{"tid":"Not Valid"}`} {
 		questions = append(questions, ask("http.request", "GET", "/v1/codeq/whoami", claims, ""))
 	}
+	for _, path := range []string{"/queues?", "/queues?allTenants=true&", "/queues/render/tasks?state=ready&", "/queues/render/tasks?state=dlq&", "/queues/render/tasks?state=delayed&", "/queues/render/tasks?state=completed&", "/queues/render/tasks?state=inProgress&", "/callbacks?state=failed&", "/callbacks?state=pending&", "/audit?", "/audit?action=queue.purge&", "/audit?allTenants=true&", "/topics?", "/schedules?", "/topics/orders/subscriptions?"} {
+		questions = append(questions, pages(operatorToken, path)...)
+	}
 	return append(questions, strangeRoutes()...)
+}
+
+// pages asks for a listing one by one, each time with the cursor of the answer before, and then
+// once with a cursor of another tenant.
+func pages(token, path string) []question {
+	token = strings.Replace(token, "codeq:operator", "codeq:operator codeq:admin", 1)
+	first := ask("http.request", "GET", "/v1/codeq/admin"+path+"limit=1", token, "")
+	questions := []question{first}
+	for next := first; len(questions) < 9; questions = append(questions, next) {
+		cursor := cursorIn(next)
+		if cursor == "" {
+			break
+		}
+		next = ask("http.request", "GET", "/v1/codeq/admin"+path+"limit=1&cursor="+cursor, token, "")
+		if len(questions) == 1 {
+			questions = append(questions, ask("http.request", "GET", "/v1/codeq/admin"+path+"cursor="+cursor, strings.Replace(token, "acme", "other", 1), ""))
+		}
+	}
+	return questions
+}
+
+// cursorIn returns the cursor that the answer to a question gives for the next page.
+func cursorIn(q question) string {
+	answer := must(ops.Ask(q.op, q.in))
+	var page struct {
+		NextCursor string `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(answer.Fields[1], &page); err != nil {
+		panic(err)
+	}
+	return page.NextCursor
 }
 
 func errorCases() []question {

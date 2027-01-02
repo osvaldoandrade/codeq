@@ -3,6 +3,7 @@ package ops
 import (
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -13,12 +14,11 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
-	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -26,15 +26,22 @@ import (
 // tokenTime is when a token is looked at.
 var tokenTime = time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 
-// fixed is a clock that stands still at theTime.
-func fixed() time.Time { return theTime }
-
 // configure sets what the requests depend on. It gives a batch three items at most, so that
 // a short request can have too many.
 func configure(cfg *config.Config) {
 	cfg.Limits = config.LimitsConfig{MaxCreateBatch: 3, MaxResultBatch: 3, MaxClaimBatch: 3}
-	cfg.DefaultLeaseSeconds, cfg.MaxAttemptsDefault, cfg.BackoffMaxSeconds = 60, 5, 3
-	bindingClock = func() time.Time { return tokenTime }
+	cfg.DefaultLeaseSeconds, cfg.RequeueInspectLimit, cfg.MaxAttemptsDefault, cfg.MaxDeferralsDefault = 60, 50, 5, 1000
+	cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds = "fixed", 1, 3
+	cfg.AbsoluteIdentityBudget = 1000
+	setBindingClock()
+}
+
+var setBindingClock = sync.OnceFunc(func() { bindingClock = func() time.Time { return tokenTime } })
+
+func newConfig() *config.Config {
+	cfg := &config.Config{}
+	configure(cfg)
+	return cfg
 }
 
 // validators are what looks at the tokens of a request.
@@ -47,42 +54,42 @@ func newServer(app *server.Application) http.Handler {
 	return app.Engine
 }
 
-// newApplication returns the services of the server, in front of a storage that answers the
-// same each time.
-func newApplication(tokens validators, storage *asked) *server.Application {
-	cfg := &config.Config{}
-	configure(cfg)
-	quiet, declared := slog.New(slog.DiscardHandler), declaredLimits(cfg)
-	webhooks, err := newWebhookPolicy(cfg)
-	if err != nil {
-		panic(badQuestion(err.Error()))
+// bareApplication is a server without a store, whose trail is this one.
+func bareApplication(cfg *config.Config, tokens validators, trail auditapp.Store, now func() time.Time) *server.Application {
+	quiet := slog.New(slog.DiscardHandler)
+	return &server.Application{
+		Config:            cfg,
+		Audit:             auditapp.NewTrail(trail, now, quiet),
+		Logger:            quiet,
+		TZ:                time.UTC,
+		ProducerValidator: tokens.producer,
+		WorkerValidator:   tokens.worker,
+		RateLimits:        ratelimit.NewAPI(nil, ratelimit.Bucket{}, ratelimit.Bucket{}, ratelimit.Bucket{}),
 	}
-	scheduler, tasks := newScheduler(cfg, webhooks, declared, storage), askedTasks{asked: storage}
-	app := &server.Application{
-		Config:             cfg,
-		Scheduler:          scheduler,
-		Results:            askedResults{services.NewResultsService(tasks, quiet, fixed, time.UTC), storage},
-		Queues:             queuesapp.NewService(askedQueues{storage}, tasks, quiet, fixed),
-		Callbacks:          callbacksapp.NewService(askedCallbacks{storage}),
-		Topics:             topicsapp.NewService(askedTopics{storage}, fixed),
-		TopicSubscriptions: topicsapp.NewSubscriptions(askedTopics{storage}, tasks, quiet, fixed),
-		Messages:           topicsapp.NewPublisher(askedMessages{storage}, webhooks, declared, fixed),
-		Audit:              auditapp.NewTrail(askedTrail{storage}, fixed, quiet),
-		Logger:             quiet,
-		TZ:                 time.UTC,
-		ProducerValidator:  tokens.producer,
-		WorkerValidator:    tokens.worker,
-		RateLimits:         ratelimit.NewAPI(nil, ratelimit.Bucket{}, ratelimit.Bucket{}, ratelimit.Bucket{}),
-	}
-	app.Schedules = schedulesapp.NewService(askedSchedules{storage}, schedulesapp.ParseCron, fixed,
-		schedulesapp.WithWebhookPolicy(webhooks), schedulesapp.WithQueuePolicy(askedTopics{storage}), schedulesapp.WithTasks(scheduler), schedulesapp.WithLimits(declared))
-	return app
 }
 
-func newScheduler(cfg *config.Config, webhooks *webhookpolicy.Policy, declared limits.Limits, storage *asked) askedScheduler {
-	return askedScheduler{services.NewSchedulerService(askedTasks{asked: storage}, time.UTC, time.Now,
-		cfg.DefaultLeaseSeconds, cfg.RequeueInspectLimit, cfg.MaxAttemptsDefault, cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds,
-		services.WithWebhookPolicy(webhooks), services.WithLimits(declared), services.WithMaxDeferralsDefault(cfg.MaxDeferralsDefault)), storage}
+// newApplication returns the services of the server over its store, put together as
+// internal/bootstrap/server does. TestARealServerAnswersTheSame finds what is not the same.
+func newApplication(cfg *config.Config, tokens validators, s *storage) *server.Application {
+	app := bareApplication(cfg, tokens, askedAudit{pebblestore.NewAuditStore(s.db), s.asked}, s.clock)
+	declared, tasks, topics := declaredLimits(cfg), askedTasks{s.tasks, s.asked}, askedTopics{s.topics, s.asked}
+	webhooks, err := newWebhookPolicy(cfg)
+	check(err)
+	scheduler := func(opts ...services.SchedulerOption) askedScheduler {
+		return askedScheduler{services.NewSchedulerService(tasks, time.UTC, s.clock, cfg.DefaultLeaseSeconds, cfg.RequeueInspectLimit, cfg.MaxAttemptsDefault, cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds, opts...), s.asked}
+	}
+	app.Scheduler = scheduler(services.WithWebhookPolicy(webhooks), services.WithLimits(declared), services.WithMaxDeferralsDefault(cfg.MaxDeferralsDefault))
+	app.Results = askedResults{services.NewResultsService(s.results, app.Logger, s.clock, time.UTC), s.asked}
+	app.Queues = queuesapp.NewService(askedQueues{s.queues, s.asked}, tasks, app.Logger, s.clock)
+	app.Callbacks = callbacksapp.NewService(askedCallbacks{pebblestore.Outboxes{s.outbox}, s.asked})
+	app.Topics = topicsapp.NewService(topics, s.clock)
+	app.TopicSubscriptions = topicsapp.NewSubscriptions(topics, tasks, app.Logger, s.clock)
+	app.Messages = topicsapp.NewPublisher(askedMessages{pebblestore.NewPublisher(s.topics, s.tasks), s.asked}, webhooks, declared, s.clock)
+	schedules := pebblestore.NewScheduleStore(s.db)
+	schedules.SetLimits(declared)
+	app.Schedules = schedulesapp.NewService(askedSchedules{schedules, s.asked}, schedulesapp.ParseCron, s.clock,
+		schedulesapp.WithWebhookPolicy(webhooks), schedulesapp.WithQueuePolicy(s.db), schedulesapp.WithTasks(scheduler()), schedulesapp.WithLimits(declared))
+	return app
 }
 
 // newEngine has what the server puts in front of every route, in the same order.

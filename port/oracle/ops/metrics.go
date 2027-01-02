@@ -3,6 +3,7 @@ package ops
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -21,7 +22,7 @@ import (
 var metricOps = []Op{
 	{
 		Name: "metric.list", In: "per_tenant", Out: "metrics",
-		From: "the metrics of codeQ in the registry of the process and in that of a node, in the order of their names and with their labels in order; per_tenant is the setting metrics.perTenant. GET /metrics also has those of the Go runtime, of the process and of itself",
+		From: "the metrics of codeQ in the registry of the process and in that of a node, in the order of their names and with their labels in order; per_tenant is the setting metrics.perTenant. GET /metrics also has those of the Go runtime, of the process and of itself. A test compares each one with what real servers show, but for these. " + notCompared(),
 		Do:   func(in Args) Answer { return ok(encoded(describeAll(in.Bool(0)))) },
 	},
 	{
@@ -42,6 +43,21 @@ var metricOps = []Op{
 			return ok(labels...)
 		},
 	},
+}
+
+// MetricsNotCompared are the metrics that TestRealServersHaveTheseMetrics sees on no server, and
+// what would make one show them. Only metric.list vouches for their labels.
+var MetricsNotCompared = map[string]string{
+	"codeq_idempotency_conflict_total": "a create whose idempotency key leads to a task of another tenant. The store keeps the keys of each tenant apart, so no request can bring that about: only a store in which something else has written such a key",
+}
+
+// notCompared is the list as a text for whoever ports the metrics.
+func notCompared() string {
+	var all strings.Builder
+	for _, name := range sortedKeys(MetricsNotCompared) {
+		fmt.Fprintf(&all, "%s: %s", name, MetricsNotCompared[name])
+	}
+	return all.String()
 }
 
 // metric is what a dashboard and an alert know of one.

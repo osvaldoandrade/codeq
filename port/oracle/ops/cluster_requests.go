@@ -17,7 +17,7 @@ var clusterRequestOps = []Op{{
 		claims := says{in.claims(3), nil, new(string)}
 		w := newWorld(validators{claims, claims}, in.Text(0))
 		request := newRequest(in.Text(1), in.Text(2), http.Header{"Authorization": {"Bearer t"}}, in.Bytes(4))
-		return answered(w.asked.http, w.calls, request).brief()
+		return answered(w.asked.http, w.calls, in, request).brief()
 	},
 }}
 

@@ -1,322 +1,289 @@
-//nolint:revive // the interfaces of the services say what the methods do.
+//nolint:goconst // the requests that fill the store are a table.
 package ops
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
-	"slices"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/cockroachdb/pebble/vfs"
+
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
-	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/repository"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
+	"github.com/osvaldoandrade/codeq/internal/services"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-// The tasks that are there, in the queue render of the tenant acme. The worker w1 has one,
-// another is a dead letter, and the third is done.
+// The tasks that are there. Those of the tenant acme are in the queue render, but for taskOfBytes.
 const (
-	taskHeld = "t1"
-	taskDead = "t2"
-	taskDone = "t3"
-	// taskOfBytes is the one of theQueueOfBytes on the node. No other answer shows it.
-	taskOfBytes = "t5"
+	// taskHeld is the one that the worker w1 has, taskDead is a dead letter, and taskDone is
+	// done. taskReady waits for a worker, and taskDelayed for its time.
+	taskHeld, taskDead, taskDone, taskReady, taskDelayed = "t1", "t2", "t3", "t4", "t5"
+	// taskOfBytes has a payload that is no UTF-8.
+	taskOfBytes = "t6"
 
-	theQueue = "render"
-	// theQueueOfBytes has a task for who claims it, whose payload is no UTF-8.
+	theQueue        = "render"
 	theQueueOfBytes = "bytes"
 	theTenant       = "acme"
-	theWorker       = "w1"
+	theOtherTenant  = "other"
+	theTopic        = "orders"
 )
 
-// theTime is the time of everything in the answers.
-var theTime = time.Date(2026, 10, 19, 12, 30, 59, 123456789, time.UTC)
+var (
+	// theTime is when the first of it came to be. Everything else came a millisecond after the
+	// one before it.
+	theTime = time.Date(2026, 10, 19, 12, 30, 59, 123456789, time.UTC)
+	// theNow is the time of every request.
+	theNow = theTime.Add(time.Second)
+)
 
-// theTask returns one of the tasks, or the error for any other ID.
-func theTask(id string) (*domain.Task, error) {
-	claimed := theTime.Add(time.Second)
-	t := &domain.Task{
-		ID: id, Command: theQueue, Payload: `{"html":"\u003cb\u003e"}`, Priority: 5, Attempts: 1, MaxAttempts: 3, TenantID: theTenant, CreatedAt: theTime, UpdatedAt: claimed,
-	}
-	attempt := domain.Attempt{N: 1, WorkerID: theWorker, ClaimedAt: &claimed, EndedAt: claimed}
-	switch id {
-	case taskHeld:
-		t.Status, t.LastKnownLocation = domain.StatusInProgress, domain.LocationInProgress
-		t.WorkerID, t.LeaseUntil, t.ClaimedAt = theWorker, coretask.LeaseText(claimed.Add(time.Minute)), &claimed
-		return t, nil
-	case taskDead:
-		t.Status, t.LastKnownLocation, t.Error = domain.StatusFailed, domain.LocationDLQ, "no <b>"
-		attempt.Outcome, attempt.Error = domain.AttemptNacked, t.Error
-	case taskDone:
-		t.Status, t.LastKnownLocation, t.ResultKey = domain.StatusCompleted, domain.LocationNone, "codeq:results"
-		attempt.Outcome = domain.AttemptCompleted
-	default:
-		return nil, domain.ErrTaskNotFound
-	}
-	t.FinishedAt, t.AttemptLog = &claimed, []domain.Attempt{attempt}
-	return t, nil
+const (
+	// #nosec G101 -- the claims of a token that nobody signed
+	rootClaims = `{"sub":"root","tid":"acme","role":"ADMIN","eventTypes":["*","cf-build"]}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	workerClaims = `{"sub":"w1","tid":"acme","scope":"codeq:claim codeq:nack codeq:result","eventTypes":["*"]}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	otherClaims = `{"sub":"root","tid":"other","role":"ADMIN"}`
+)
+
+// filling are the requests that put into a store what the vectors find in it.
+var filling = []struct{ claims, method, path, body string }{
+	{rootClaims, "PUT", "/admin/topics/orders", `{"priorityTiers":[0,5],"maxAttempts":5}`},
+	{rootClaims, "PUT", "/admin/topics/orders/subscriptions/mail", `{"priorityTiers":[0,5],"maxAttempts":5}`},
+	{rootClaims, "PUT", "/admin/topics/orders/subscriptions/search", `{"priorityTiers":[0,5],"maxAttempts":5}`},
+	{rootClaims, "PUT", "/admin/topics/empty", `{"priorityTiers":[0],"maxAttempts":2}`},
+	{rootClaims, "POST", "/topics/orders/publish", `{"messageId":"m7","payload":{"n":7}}`},
+	{rootClaims, "PUT", "/admin/schedules/nightly", `{"cron":"0 3 * * *","timezone":"UTC","command":"render","payload":{"n":1}}`},
+	{rootClaims, "PUT", "/admin/schedules/build", `{"cron":"0 3 * * *","timezone":"UTC","command":"cf-build","payload":{"n":1}}`},
+	{rootClaims, "POST", "/tasks", `{"taskId":"t2","command":"render","payload":{"html":"<b>"},"priority":5,"maxAttempts":3}`},
+	{workerClaims, "POST", "/tasks/claim", `{"commands":["render"]}`},
+	{workerClaims, "POST", "/tasks/t2/nack", `{"retryable":false,"reason":"no <b>"}`},
+	{rootClaims, "POST", "/tasks", `{"taskId":"t3","command":"render","payload":{"html":"<b>"},"priority":5,"maxAttempts":3}`},
+	{workerClaims, "POST", "/tasks/claim", `{"commands":["render"]}`},
+	{workerClaims, "POST", "/tasks/t3/result", `{"status":"COMPLETED","result":{"ok":true}}`},
+	{rootClaims, "POST", "/tasks", `{"taskId":"t1","command":"render","payload":{"html":"<b>"},"priority":5,"maxAttempts":3}`},
+	{workerClaims, "POST", "/tasks/claim", `{"commands":["render"]}`},
+	{rootClaims, "POST", "/tasks", `{"taskId":"t4","command":"render","payload":{"n":4},"metadata":{"order":"42"}}`},
+	{rootClaims, "POST", "/tasks", `{"taskId":"t5","command":"render","payload":{"n":5},"delaySeconds":3600}`},
+	{rootClaims, "POST", "/admin/queues/parse/pause", `{"reason":"<late>"}`},
+	{otherClaims, "POST", "/tasks", `{"taskId":"o1","command":"parse","payload":1}`},
 }
 
-// held returns a task that the worker may work on.
-func held(id, worker, tenant string) (*domain.Task, error) {
-	t, err := theTask(id)
-	switch {
-	case err != nil:
-		return nil, err
-	case t.TenantID != tenant:
-		return nil, domain.ErrTaskNotFound
-	}
-	return t, coretask.SubmitterMay(t, worker)
-}
-
-// askedTasks is the storage of the tasks. The services do not ask for what it does not have.
-type askedTasks struct {
-	repository.TaskRepository
-	repository.ResultRepository
-
-	asked *asked
-}
-
-func (askedTasks) RequireCurrentLeader(context.Context, string) error { return nil }
-
-// Enqueue makes a task as the store of the server does for a queue without a topic.
-func (askedTasks) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, _, deduplicationKey, taskID string, runAt time.Time, tenantID string) (*domain.Task, error) {
-	if !coretask.RequestedExpiry(ctx).IsZero() {
-		return nil, errExpiryNeedsPolicy
-	}
-	if taskID == "" {
-		taskID = "t4"
-	}
-	key, most := coretask.RequestedConcurrency(ctx)
-	parent, state := coretask.TraceContext(ctx)
-	return &domain.Task{
-		ID: taskID, Command: cmd, Payload: payload, Priority: coretask.NormalizePriority(priority), Webhook: webhook, Metadata: coretask.RequestedMetadata(ctx), TraceParent: parent, TraceState: state,
-		Status: domain.StatusPending, LastKnownLocation: coretask.EnqueueLocation(runAt.After(time.Now())), MaxAttempts: maxAttempts, MaxDeferrals: coretask.RequestedMaxDeferrals(ctx), DeduplicationKey: deduplicationKey,
-		ConcurrencyKey: key, ConcurrencyLimit: most, TenantID: tenantID, CreatedAt: theTime, UpdatedAt: theTime,
-	}, nil
-}
-
-func (a askedTasks) EnqueueMany(creates []coretask.Create) []coretask.Created {
-	made := make([]coretask.Created, len(creates))
-	for i, c := range creates {
-		made[i].Task, made[i].Err = a.Enqueue(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
-	}
-	return made
-}
-
-// Claim gives the worker the task that it has, as if it had it only now.
-func (askedTasks) Claim(_ context.Context, workerID string, commands []domain.Command, _, _, _ int, tenantID string) (*domain.Task, bool, error) {
-	t, err := theTask(taskHeld)
-	t.WorkerID = workerID
-	if slices.Contains(commands, theQueueOfBytes) {
-		t.Command, t.Payload = theQueueOfBytes, "\"\xff\""
-		return t, true, err
-	}
-	if !isTheQueue(tenantID, commands...) {
-		return nil, false, nil
-	}
-	return t, true, err
-}
-
-func (a askedTasks) ClaimMany(ctx context.Context, workerID string, commands []domain.Command, _, _, _, _ int, tenantID string) ([]*domain.Task, error) {
-	t, found, err := a.Claim(ctx, workerID, commands, 0, 0, 0, tenantID)
-	if !found {
-		return nil, err
-	}
-	return []*domain.Task{t}, err
-}
-
-// isTheQueue reports whether one of the commands names the queue that has tasks.
-func isTheQueue(tenantID string, commands ...domain.Command) bool {
-	for _, command := range commands {
-		if tenantID == theTenant && strings.EqualFold(strings.TrimSpace(string(command)), theQueue) {
-			return true
+// fill sends the requests to a server, and gives it the rest of what it holds, which no request
+// can: a payload that is no UTF-8, callbacks that did not arrive, and a trail with these records
+// only.
+func fill(api http.Handler, tokens func(claims string), scheduler services.SchedulerService, db *pebblestore.DB) error {
+	for _, step := range filling {
+		tokens(step.claims)
+		recorder := httptest.NewRecorder()
+		api.ServeHTTP(recorder, newRequest(step.method, "/v1/codeq"+step.path, http.Header{"Authorization": {"Bearer t"}}, []byte(step.body)))
+		if recorder.Code >= http.StatusMultipleChoices {
+			return fmt.Errorf("%s %s: %d %s", step.method, step.path, recorder.Code, recorder.Body)
 		}
 	}
-	return false
-}
-
-// ClaimWaiter returns one that does not wait.
-func (askedTasks) ClaimWaiter([]domain.Command, string) repository.ClaimWaiter { return noWait{} }
-
-type noWait struct{}
-
-func (noWait) Wait(context.Context) bool { return false }
-
-func (noWait) Close() {}
-
-func (askedTasks) Get(_ context.Context, id string) (*domain.Task, error) { return theTask(id) }
-
-func (askedTasks) GetTask(_ context.Context, id string) (*domain.Task, error) { return theTask(id) }
-
-func (askedTasks) Heartbeat(_ context.Context, id, worker, tenant string, _ int) (coretask.Extended, error) {
-	t, err := held(id, worker, tenant)
-	if err != nil {
-		return coretask.Extended{}, err
-	}
-	return coretask.Extended{LeaseUntil: t.LeaseUntil}, nil
-}
-
-func (askedTasks) Progress(_ context.Context, id, worker, tenant string, _ json.RawMessage) (bool, error) {
-	_, err := held(id, worker, tenant)
-	return false, err
-}
-
-func (askedTasks) Nack(_ context.Context, id, worker, tenant string, nack coretask.Nack, _ coretask.Limits) (coretask.Returned, error) {
-	t, err := held(id, worker, tenant)
-	if nack.Backoff {
-		nack.DelaySeconds = 1 // a fixed backoff of a second
-	}
-	if nack.NotRetryable {
-		return coretask.Returned{Task: t, DeadLettered: true}, err
-	}
-	return coretask.Returned{Task: t, DelaySeconds: nack.DelaySeconds}, err
-}
-
-func (askedTasks) Defer(_ context.Context, id, worker, tenant string, deferral coretask.Deferral, _ coretask.Limits) (coretask.Returned, error) {
-	t, err := held(id, worker, tenant)
-	if err != nil {
-		return coretask.Returned{}, err
-	}
-	t.Deferrals = 1
-	return coretask.Returned{Task: t, DelaySeconds: deferral.DelaySeconds, Deferred: !deferral.Abandoned}, nil
-}
-
-func (askedTasks) Release(_ context.Context, claimed *domain.Task, _ coretask.Limits) (coretask.Returned, error) {
-	return coretask.Returned{Task: claimed}, nil
-}
-
-func (askedTasks) CancelTask(ctx context.Context, cancel coretask.Cancel) (coretask.Cancelled, error) {
-	t, err := theTask(cancel.TaskID)
-	if err != nil || !cancel.Names(t) {
-		return coretask.Cancelled{}, domain.ErrTaskNotFound
-	}
-	audit.FromContext(ctx).Text(audit.DetailStatus, string(t.Status))
-	if err := coretask.AlreadyFinished(t); err != nil {
-		return coretask.Cancelled{}, err
-	}
-	t.CancelRequestedAt, t.CancelReason = &t.UpdatedAt, cancel.Reason
-	return coretask.Cancelled{Task: t}, nil
-}
-
-func (askedTasks) QueueStats(_ context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	stats := &domain.QueueStats{Command: cmd, DispatchStats: &domain.DispatchStats{}}
-	if isTheQueue(tenantID, cmd) {
-		stats.InProgress, stats.DLQ, stats.InFlight = 1, 1, 1
-	}
-	return stats, nil
-}
-
-func (a askedTasks) ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error) {
-	if query.Cursor != "" {
-		return nil, domain.ErrInvalidCursor
-	}
-	page := &domain.QueuePage{Queues: []domain.QueueStats{}}
-	if query.AllTenants || query.TenantID == theTenant {
-		stats, _ := a.QueueStats(ctx, theQueue, theTenant)
-		if query.AllTenants {
-			stats.TenantID = theTenant
-		}
-		page.Queues = append(page.Queues, *stats)
-	}
-	return page, nil
-}
-
-func (askedTasks) ListTasks(_ context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, _ int, cursor string) (*domain.TaskPage, error) {
-	if cursor != "" {
-		return nil, domain.ErrInvalidCursor
-	}
-	page := &domain.TaskPage{Tasks: []*domain.Task{}}
-	id := map[domain.QueueState]string{domain.QueueStateInProgress: taskHeld, domain.QueueStateDLQ: taskDead, domain.QueueStateFailed: taskDead, domain.QueueStateCompleted: taskDone}[state]
-	if t, err := theTask(id); err == nil && len(metadata) == 0 && isTheQueue(tenantID, cmd) {
-		page.Tasks = append(page.Tasks, t)
-	}
-	return page, nil
-}
-
-func (askedTasks) CleanupFinished(ctx context.Context, _ string, _ int, _ time.Time) (int, error) {
-	audit.FromContext(ctx).Count(audit.DetailDeleted, 0)
-	return 0, nil
-}
-
-func (askedTasks) RequeueDLQTask(ctx context.Context, id string) (*domain.Task, error) {
-	t, err := theTask(id)
-	if err != nil {
-		return nil, err
-	}
-	audit.FromContext(ctx).Text(audit.DetailCommand, string(t.Command))
-	if t.LastKnownLocation != domain.LocationDLQ {
-		return nil, domain.ErrTaskNotInDLQ
-	}
-	t.Status, t.LastKnownLocation, t.Error, t.Attempts, t.FinishedAt = domain.StatusPending, domain.LocationPending, "", 0, nil
-	return t, nil
-}
-
-func (askedTasks) RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, _ int) (*domain.DLQRequeue, error) {
-	if !isTheQueue(tenantID, cmd) {
-		return &domain.DLQRequeue{}, nil
-	}
-	audit.FromContext(ctx).Count(audit.DetailRequeued, 1)
-	return &domain.DLQRequeue{Requeued: 1}, nil
-}
-
-func (askedTasks) DeleteTask(ctx context.Context, id string) error {
-	t, err := theTask(id)
-	if err != nil {
+	if _, err := scheduler.CreateTask(context.Background(), theQueueOfBytes, "\"\xff\"", 0, "", 3, "", "", taskOfBytes, time.Time{}, 0, theTenant); err != nil {
 		return err
 	}
-	audit.FromContext(ctx).Text(audit.DetailCommand, string(t.Command))
-	if t.Status == domain.StatusInProgress {
-		return domain.ErrTaskInProgress
+	return errors.Join(fillCallbacks(scheduler, db), fillTrail(db))
+}
+
+// The callbacks that are there: one that was given up, and one that is due a long time from now.
+const (
+	callbackFailed  = "evt-0011223344556677-t2"
+	callbackPending = "evt-8899aabbccddeeff-t3"
+)
+
+func fillCallbacks(scheduler services.SchedulerService, db *pebblestore.DB) error {
+	for id, taskID := range map[string]string{callbackFailed: taskDead, callbackPending: taskDone} {
+		task, err := scheduler.GetTask(context.Background(), taskID)
+		if err != nil {
+			return err
+		}
+		task.Webhook = "https://hooks.example/a?b=c&d=e"
+		event := callback.NewEvent(id, task, task.Error, nil, longAgo)
+		delivery := callback.NewDelivery(event, task, time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC))
+		delivery.RoundStartedAt, delivery.Attempts, delivery.LastAttemptAt, delivery.LastError = longAgo, 2, longAgo.Add(time.Second), "503 <b>"
+		key := keyOutboxDue(&delivery)
+		if id == callbackFailed {
+			key = keyOutboxFailed(&delivery)
+		}
+		if err := errors.Join(db.Set(keyOutboxBody(id), encoded(event)), db.Set(key, encoded(delivery))); err != nil {
+			return err
+		}
 	}
-	audit.FromContext(ctx).Text(audit.DetailStatus, string(t.Status))
 	return nil
 }
 
-func (askedTasks) AwaitClaims(context.Context) error { return nil }
+// longAgo is the time of what no request has put there. No clock of a request comes near it.
+var longAgo = time.Date(2026, 9, 1, 12, 0, 0, 500, time.UTC)
 
-// PurgeQueue has only the dead letter to delete.
-func (a askedTasks) PurgeQueue(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int) (*domain.QueuePurge, error) {
-	a.asked.record("PurgeQueue", "command", cmd, "tenantId", tenantID, "state", state, "limit", limit)
-	purged := 0
-	if state == domain.QueueStateDLQ && isTheQueue(tenantID, cmd) {
-		purged = 1
+// trail is what the trail has.
+var trail = []audit.Record{
+	{ID: "e1", At: longAgo, TenantID: theTenant, Actor: "root", Action: audit.QueuePurge, Target: theQueue, RequestID: "r7", Outcome: audit.Succeeded, Detail: map[string]any{audit.DetailReason: "<late>", audit.DetailPurged: 2}},
+	{ID: "e2", At: longAgo.Add(time.Second), TenantID: theOtherTenant, Actor: "root", Action: audit.TopicUpsert, Target: "Orders", RequestID: "r8", Outcome: audit.Succeeded, VersionAfter: 1},
+	{ID: "e3", At: longAgo.Add(2 * time.Second), TenantID: theTenant, Actor: "ops", Action: audit.TopicUpsert, Target: theTopic, RequestID: "r9", Outcome: audit.Refused, Code: "invalid_topic"},
+}
+
+// fillTrail has nothing in the trail but these records.
+func fillTrail(db *pebblestore.DB) error {
+	stored, err := recordsOf(db)
+	for key := range stored {
+		err = errors.Join(err, db.Delete([]byte(key)))
 	}
-	audit.FromContext(ctx).Count(audit.DetailPurged, purged)
-	return &domain.QueuePurge{Purged: purged}, nil
-}
-
-func (askedTasks) GetTaskAndResult(_ context.Context, id string) (*domain.Task, *domain.ResultRecord, error) {
-	t, err := theTask(id)
-	switch {
-	case err != nil:
-		return nil, nil, err
-	case t.Status != domain.StatusCompleted:
-		return t, nil, errNoResult
+	for _, record := range trail {
+		err = errors.Join(err, db.Set(auditKey(record), encoded(record)))
 	}
-	return t, &domain.ResultRecord{TaskID: id, Status: t.Status, Result: map[string]any{"ok": true}, CompletedAt: *t.FinishedAt}, nil
+	return err
 }
 
-func (a askedTasks) Finish(ctx context.Context, submission coretask.Submission) (coretask.Finished, error) {
-	finished := a.FinishMany(ctx, []coretask.Submission{submission})[0]
-	return finished, finished.Err
+// recordsOf returns the records of the trail by their keys.
+func recordsOf(db *pebblestore.DB) (map[string]audit.Record, error) {
+	const prefix = "codeq/admin/audit/"
+	each, err := db.Iter([]byte(prefix), []byte("codeq/admin/audit0"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = each.Close() }()
+	all := map[string]audit.Record{}
+	for valid := each.First(); valid; valid = each.Next() {
+		all[string(each.Key())] = decoded[audit.Record](Args{each.Value()}, 0)
+	}
+	return all, each.Error()
 }
 
-// FinishMany takes one result of a task, as the store does.
-func (askedTasks) FinishMany(_ context.Context, submissions []coretask.Submission) []coretask.Finished {
-	finished, taken := make([]coretask.Finished, len(submissions)), map[string]bool{}
-	for i, s := range submissions {
-		t, err := held(s.Result.TaskID, s.WorkerID, s.TenantID)
-		switch {
-		case err != nil:
-		case taken[t.ID]:
-			err = domain.ErrTaskNotInProgress
-		default:
-			err = coretask.OutcomeMay(t, s.Result.Status)
-			taken[t.ID] = err == nil
+// storage is that of a server: the store of internal/storage/adapter/pebble, in memory and with a
+// clock that stands still.
+type storage struct {
+	*asked
+
+	db      *pebblestore.DB
+	tasks   *pebblestore.TaskRepository
+	results *pebblestore.ResultRepository
+	topics  *pebblestore.TopicStore
+	queues  *pebblestore.QueueStateStore
+	outbox  *pebblestore.Outbox
+	now     time.Time
+	// found are the records of the trail that were there before the request.
+	found map[string]audit.Record
+}
+
+// openStorage opens what is in files like the server does when it starts.
+func openStorage(cfg *config.Config, files vfs.FS) *storage {
+	db, err := pebblestore.Open(pebblestore.Options{Path: storePath, FS: files, CacheBytes: 1 << 20, MemTableBytes: 1 << 20})
+	check(err)
+	s := &storage{asked: &asked{calls: []call{}}, db: db, now: theNow}
+	declared := declaredLimits(cfg)
+	s.topics = pebblestore.NewTopicStore(db)
+	s.topics.SetLimits(declared)
+	s.queues, err = pebblestore.OpenQueueStateStore(db)
+	check(err)
+	inFlight := pebblestore.NewInFlight(declared.TenantMaxInFlight)
+	*insideOf[func() time.Time](inFlight, "now") = s.clock
+	db.CountWaitingIn(pebblestore.NewWaitingTasks(declared))
+	db.SetTopicPolicyReader(s.topics)
+	db.SetPolicyDefaults(policyDefaults(cfg))
+	db.ShareInFlight(inFlight)
+	check(db.SetAbsoluteExpiryCapacity(cfg.AbsoluteIdentityBudget, "0"))
+	*insideOf[func() time.Time](db, "expiryNow") = s.clock
+	s.tasks, err = pebblestore.OpenTaskRepository(db, time.UTC, cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds)
+	check(err)
+	*insideOf[func() time.Time](s.tasks, "clock") = s.clock
+	s.results = pebblestore.NewResultRepository(db, time.UTC)
+	*insideOf[func() time.Time](s.results, "clock") = s.clock
+	s.outbox = pebblestore.NewOutbox(db)
+	*insideOf[func() time.Time](s.outbox, "clock") = s.clock
+	s.found, err = recordsOf(db)
+	check(err)
+	return s
+}
+
+const storePath = "store"
+
+// broken is an error of the oracle itself. It is no answer, so Ask does not catch it.
+type broken struct{ error }
+
+func check(err error) {
+	if err != nil {
+		panic(broken{err})
+	}
+}
+
+func (s *storage) clock() time.Time { return s.now }
+
+func (s *storage) close() { check(s.db.Close()) }
+
+// filled has the files of a store that has everything in it.
+var filled = sync.OnceValue(func() vfs.FS {
+	files, claims := vfs.NewMem(), new(says)
+	*claims = says{nil, nil, new(string)}
+	cfg := newConfig()
+	s := openStorage(cfg, files)
+	s.now = theTime.Add(-time.Millisecond)
+	app := newApplication(cfg, validators{claims, claims}, s)
+	check(fill(newServer(app), func(text string) {
+		claims.claims, s.now = Args{[]byte(text)}.claims(0), s.now.Add(time.Millisecond)
+	}, app.Scheduler, s.db))
+	s.close()
+	return files
+})
+
+// newStorage returns a store of its own that has everything in it.
+func newStorage(cfg *config.Config) *storage {
+	files := vfs.NewMem()
+	_, err := vfs.Clone(filled(), files, storePath, storePath)
+	check(err)
+	return openStorage(cfg, files)
+}
+
+// left adds what the request has left in the trail to what was asked. The ID of a record is left
+// out.
+func (s *storage) left() {
+	stored, err := recordsOf(s.db)
+	check(err)
+	for _, key := range sortedKeys(stored) {
+		if _, before := s.found[key]; !before {
+			record := stored[key]
+			record.ID = ""
+			s.record("AppendAudit", "record", record)
 		}
-		finished[i] = coretask.Finished{Task: t, Err: err}
 	}
-	return finished
+}
+
+// generated is an ID that the server makes up.
+var generated = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// ids gives the IDs that the server has made up the same names each time: the first one is
+// 00000000-0000-0000-0000-000000000001, the next one ends with 2, and so on. They are as long as
+// the ones in whose place they are.
+type ids struct {
+	// question has the IDs that came with the request, and those stay.
+	question string
+	names    map[string]string
+}
+
+func newIDs(question Args) *ids { return &ids{question: string(bytes.Join(question, []byte{0}))} }
+
+func (n *ids) plain(text []byte) []byte {
+	return generated.ReplaceAllFunc(text, func(id []byte) []byte {
+		if strings.Contains(n.question, string(id)) {
+			return id
+		}
+		if n.names == nil {
+			n.names = map[string]string{}
+		}
+		name, known := n.names[string(id)]
+		if !known {
+			name = fmt.Sprintf("00000000-0000-0000-0000-%012d", len(n.names)+1)
+			n.names[string(id)] = name
+		}
+		return []byte(name)
+	})
 }

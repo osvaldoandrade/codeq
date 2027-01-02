@@ -76,6 +76,8 @@ func Ask(name string, in [][]byte) (answer Answer, err error) {
 	defer func() {
 		switch reason := recover().(type) {
 		case nil:
+		case broken:
+			panic(reason)
 		case badQuestion:
 			answer, err = Answer{}, fmt.Errorf("%s: %s", name, string(reason))
 		default:

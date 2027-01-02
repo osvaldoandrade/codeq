@@ -19,7 +19,7 @@
       "out": [
         "metrics"
       ],
-      "from": "the metrics of codeQ in the registry of the process and in that of a node, in the order of their names and with their labels in order; per_tenant is the setting metrics.perTenant. GET /metrics also has those of the Go runtime, of the process and of itself"
+      "from": "the metrics of codeQ in the registry of the process and in that of a node, in the order of their names and with their labels in order; per_tenant is the setting metrics.perTenant. GET /metrics also has those of the Go runtime, of the process and of itself. A test compares each one with what real servers show, but for these. codeq_idempotency_conflict_total: a create whose idempotency key leads to a task of another tenant. The store keeps the keys of each tenant apart, so no request can bring that about: only a store in which something else has written such a key"
     },
     "metric.text": {
       "in": [

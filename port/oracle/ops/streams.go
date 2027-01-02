@@ -27,28 +27,36 @@ const (
 var streamOps = []Op{
 	{
 		Name: "grpc.producer", In: "claims events...", Out: "calls status message code text wait_ns answers...",
-		From: "internal/server/grpc/producer.Server.Stream with the services of the server, in front of the storage of http.request; an event is a ProducerEvent and an answer a ServerEvent, and the token that the first event has gives claims, unless it is refused or unchecked",
+		From: "internal/server/grpc/producer.Server.Stream with the services of the server, with the store, the time and the IDs of http.request; an event is a ProducerEvent and an answer a ServerEvent, and the token that the first event has gives claims, unless it is refused or unchecked",
 		Do: func(in Args) Answer {
-			storage, tokens := &asked{calls: []call{}}, tokenOf{in.claims(0)}
-			app := newApplication(validators{tokens, tokens}, storage)
+			tokens, cfg := tokenOf{in.claims(0)}, newConfig()
+			s := newStorage(cfg)
+			defer s.close()
+			app := newApplication(cfg, validators{tokens, tokens}, s)
 			server := producer.New(app.Scheduler, app.ProducerValidator, app.Logger)
 			server.Messages, server.Limits, server.RateLimits, server.Audit = app.Messages, declaredLimits(app.Config), app.RateLimits, app.Audit
 			server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
 			stream := newTalk[producerv1.ProducerEvent, producerv1.ServerEvent](in, 1)
-			return stream.answer(storage, server.Stream(stream))
+			ended := server.Stream(stream)
+			s.left()
+			return stream.answer(s.asked, in, ended)
 		},
 	},
 	{
 		Name: "grpc.worker", In: "claims events...", Out: "calls status message code text wait_ns answers...",
 		From: "internal/server/grpc/worker.Server.Stream, like grpc.producer with a WorkerEvent; both validators give the claims, and a Ready that names no lease has one of 60 seconds",
 		Do: func(in Args) Answer {
-			storage, tokens := &asked{calls: []call{}}, tokenOf{in.claims(0)}
-			app := newApplication(validators{tokens, tokens}, storage)
+			tokens, cfg := tokenOf{in.claims(0)}, newConfig()
+			s := newStorage(cfg)
+			defer s.close()
+			app := newApplication(cfg, validators{tokens, tokens}, s)
 			server := worker.New(app.Scheduler, app.Results, app.WorkerValidator, app.Logger, app.Config.DefaultLeaseSeconds)
 			server.ProducerValidator, server.Limits, server.RateLimits = app.ProducerValidator, declaredLimits(app.Config), app.RateLimits
 			server.MaxMessageBytes, server.Sessions = maxStreamMessageBytes(server.Limits), worker.NewSessions()
 			stream := newTalk[workerv1.WorkerEvent, workerv1.ServerEvent](in, 1)
-			return stream.answer(storage, server.Stream(stream))
+			ended := server.Stream(stream)
+			s.left()
+			return stream.answer(s.asked, in, ended)
 		},
 	},
 }
@@ -117,7 +125,7 @@ func (t *talk[In, Out]) Send(answer *Out) error {
 	return nil
 }
 
-func (t *talk[In, Out]) answer(service *asked, ended error) Answer {
+func (t *talk[In, Out]) answer(service *asked, question Args, ended error) Answer {
 	end, _ := status.FromError(ended)
 	var (
 		refusal interface {
@@ -140,8 +148,9 @@ func (t *talk[In, Out]) answer(service *asked, ended error) Answer {
 	if refusal != nil {
 		code, text = refusal.GetCode(), refusal.GetMessage()
 	}
-	out := make([]any, 0, 6+len(t.answers))
-	out = append(out, encoded(service.calls), uint32(end.Code()), end.Message(), code, text, wait)
+	// What a client gets comes first, so that its IDs do not depend on what nobody sees.
+	names := newIDs(question)
+	answers := make([]any, 0, len(t.answers))
 	for _, answer := range t.answers {
 		message, isMessage := any(answer).(proto.Message)
 		if !isMessage {
@@ -151,7 +160,9 @@ func (t *talk[In, Out]) answer(service *asked, ended error) Answer {
 		if err != nil {
 			panic(err)
 		}
-		out = append(out, content)
+		answers = append(answers, names.plain(content))
 	}
-	return ok(out...)
+	out := make([]any, 0, 6+len(t.answers))
+	out = append(out, names.plain(encoded(service.calls)), uint32(end.Code()), end.Message(), code, text, wait)
+	return ok(append(out, answers...)...)
 }

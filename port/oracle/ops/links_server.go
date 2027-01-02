@@ -8,6 +8,7 @@ import (
 
 	_ "github.com/osvaldoandrade/codeq/internal/bootstrap/server" // has the functions
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -17,6 +18,9 @@ import (
 
 //go:linkname declaredLimits github.com/osvaldoandrade/codeq/internal/bootstrap/server.declaredLimits
 func declaredLimits(cfg *config.Config) limits.Limits
+
+//go:linkname policyDefaults github.com/osvaldoandrade/codeq/internal/bootstrap/server.policyDefaults
+func policyDefaults(cfg *config.Config) queuetopic.Policy
 
 //go:linkname maxStreamMessageBytes github.com/osvaldoandrade/codeq/internal/bootstrap/server.maxStreamMessageBytes
 func maxStreamMessageBytes(declared limits.Limits) int

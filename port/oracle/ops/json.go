@@ -3,7 +3,9 @@ package ops
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/bytedance/sonic"
@@ -16,6 +18,7 @@ import (
 	_ "github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	_ "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	_ "github.com/osvaldoandrade/codeq/internal/services"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -42,12 +45,12 @@ var jsonOps = []Op{
 	},
 	{
 		Name: "json.result", In: "body", Out: "answered stored",
-		From: "internal/server/http/tasks.bindResults for the body of a request, internal/services.validateOutcome, and the encoders of records",
+		From: "internal/server/http/tasks.bindResults for the body of a request, and then internal/services.ResultsService.Submit over the store of http.request; what is stored has sorted keys of maps here",
 		Do:   jsonResult,
 	},
 	{
 		Name: "json.result_grpc", In: "result_json", Out: "answered stored",
-		From: "internal/server/grpc/worker.resultJSON and errInvalidResultJSON for a result of a stream, internal/services.validateOutcome, and the encoders of records",
+		From: "internal/server/grpc/worker.resultJSON and errInvalidResultJSON for a result of a stream, and then the same as in json.result",
 		Do:   jsonResultOfStream,
 	},
 	{
@@ -103,19 +106,24 @@ func jsonResultOfStream(in Args) Answer {
 	return finished(request)
 }
 
-// finished is the record of a result, as it is answered and as it is stored, unless the server
-// does not take it or fails to write it.
+// finished is the record of a result, as it is answered and as it is stored, when the worker that
+// holds a task submits it.
 func finished(request domain.SubmitResultRequest) Answer {
-	if err := validateOutcome(request); err != nil {
+	cfg := newConfig()
+	s := newStorage(cfg)
+	defer s.close()
+	request.WorkerID, request.TenantID = "w1", theTenant
+	record, err := newApplication(cfg, validators{}, s).Results.Submit(context.Background(), taskHeld, request)
+	if err != nil {
+		var declared *domain.Error
+		if !errors.As(err, &declared) {
+			err = domain.ErrInternal // what a client is told about any other one
+		}
 		return refused(err)
 	}
-	record := domain.ResultRecord{TaskID: taskHeld, Status: request.Status, Result: request.Result, Error: request.Error, Artifacts: keptArtifacts(request.Artifacts), CompletedAt: theTime}
-	if _, err := sonic.Marshal(record); err != nil {
-		return refused(domain.ErrInternal)
-	}
-	stored, err := storedJSON.Marshal(record)
-	if err != nil {
-		panic(badQuestion(err.Error()))
-	}
-	return ok(encoded(record), stored)
+	stored, err := s.db.Get(pebblestore.KeyResult(taskHeld))
+	check(err)
+	sorted, err := storedJSON.Marshal(Args{stored}.outcome(0))
+	check(err)
+	return ok(encoded(record), sorted)
 }
