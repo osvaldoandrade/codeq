@@ -237,7 +237,7 @@ jobs:
   chaos:
     name: chaos
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

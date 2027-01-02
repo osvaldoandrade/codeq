@@ -246,6 +246,7 @@ two of one key of the ordered queue.
 | `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without a reason: an election before, or the stop of its node, which [hands its shards over](cluster-operations.md#stop-a-node) |
 | `TestChaos_FanOut` | while messages are published: cut the leader off, kill it, stop it with `SIGSTOP`, and shut it down. Each time the two others create a subscription, and then every node gets a message, also the one that is cut off or stands still, which is asked for a subscription of its own as well |
 | `TestChaos_FanOutShards` | the same with three shards, and messages to every node while the shards have their leaders on different nodes |
+| `TestChaos_StreamsKillLeader`, `TestChaos_StreamsPartitionLeader`, `TestChaos_StreamsStop`, `TestChaos_StreamsRestartAll` | with producers and workers on gRPC streams beside the HTTP clients: kill the leader, cut it off, shut a node down, and restart all nodes. Each time every client has to come back by itself within 15 s |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is
@@ -691,8 +692,9 @@ only invariants with an open issue, and does not make its job red.
   `TestASnapshotThatFindsTheVolumeFull` in `internal/raft` fails the write of a
   snapshot, at the state and at the metadata, on one voter.
 - One cluster that runs for hours or days ([the soak](#the-soak)).
-- The gRPC streams (and with them the `TaskCancel` event and a publish on the
-  producer stream) and absolute-expiry topics: the clients of the harness speak HTTP.
+- The `TaskCancel` event and a publish on the producer stream, and absolute-expiry
+  topics. The scenarios with gRPC streams (`TestChaos_Streams…`) create, claim, renew
+  and finish tasks, and have neither a paused leader, nor several shards, nor a full disk.
 - Of the [topics with subscriptions](subscriptions.md): a message with a
   `concurrencyKey` and a subscription that is `ordered`, a subscription that is
   deleted with `purge=true` or whose filter or policy changes, a message whose tasks
