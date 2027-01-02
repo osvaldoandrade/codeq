@@ -125,7 +125,7 @@ internal/server/grpc/worker/reserved_command_test.go::TestResolveCommands_Explic
 internal/server/grpc/worker/reserved_command_test.go::TestResolveCommands_WildcardFiltersReservedCommands,open,
 internal/server/grpc/worker/reserved_command_test.go::TestResolveCommands_WildcardStillClaimsOrdinaryCommands,open,
 internal/server/grpc/worker/server.go,open,
-internal/server/grpc/worker/server_test.go::TestWorkerStream_HelloAndClaim,open,
+internal/server/grpc/worker/server_test.go::TestWorkerStream_HelloAndClaim,blackbox,conformance/dispatch/worker_stream_test.go::TestWorkerStream_HelloAndClaim
 internal/server/grpc/worker/sessions.go,open,
 internal/server/grpc/worker/sessions_test.go::TestACancelReachesOnlyTheHolder,open,
 internal/server/grpc/worker/sessions_test.go::TestACancelWaitsForNoStream,open,
