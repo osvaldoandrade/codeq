@@ -1,0 +1,77 @@
+name: Rust
+
+# It needs a secret, so no pull request starts it: one of a stranger would run its code with
+# the secret. Only who may write to the repository can push, and the result of a push is shown
+# on the pull request of its branch.
+on:
+  push:
+    branches:
+      - rust
+      - "port/**"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Backtraces still have line numbers, and what is built fits on the disk of a runner.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  lint:
+    name: rust-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: ./.github/actions/rust
+        with:
+          eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo doc --locked --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: rust-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: ./.github/actions/rust
+        with:
+          eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
+      - run: cargo test --locked --workspace --all-features --no-fail-fast
+
+  dependencies:
+    name: rust-dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: ./.github/actions/rust
+        with:
+          eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
+      # Compiling it takes longer than everything else in this job.
+      - id: deny
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.21.0
+      - if: steps.deny.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny@0.21.0
+      - run: cargo deny check
+      - name: Every rule of the Go server has a place
+        run: python3 port/matrix.py --check

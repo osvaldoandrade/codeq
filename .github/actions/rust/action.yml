@@ -1,0 +1,40 @@
+name: Set up Rust
+description: Installs the toolchain of the repository and gives Cargo access to the storage engine.
+
+inputs:
+  eben-key:
+    description: The deploy key that may read the repository of eben, and nothing else.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Let Cargo read the repository of eben
+      shell: bash
+      env:
+        KEY: ${{ inputs.eben-key }}
+      run: |
+        if [ -z "$KEY" ]; then
+          echo "::error::The secret EBEN_DEPLOY_KEY is not set (ADR 0033)."
+          exit 1
+        fi
+        install -d -m 700 ~/.ssh
+        (umask 077 && printf '%s\n' "$KEY" > ~/.ssh/eben)
+        # The host key that https://api.github.com/meta publishes.
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/eben_hosts
+        git config --global core.sshCommand \
+          'ssh -i ~/.ssh/eben -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/eben_hosts'
+        git config --global url.'git@github.com:codecompany/eben'.insteadOf 'https://github.com/codecompany/eben'
+    # Neither ~/.cargo/git nor target may be in a cache: a pull request of a stranger can read
+    # the caches of this repository, and the source of eben is not public.
+    - name: Cache what comes from crates.io
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.cargo/registry
+        key: crates-io-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: crates-io-${{ runner.os }}-
+    - name: Install the toolchain of rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        cargo fetch --locked

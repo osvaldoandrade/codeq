@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - main
+      # The port to Rust (ADR 0032), until it is merged into main.
+      - rust
       # A release branch carries fixes for a version that main has left behind.
       - "release/**"
   pull_request:
     branches:
       - main
+      - rust
       - "release/**"
   # The release workflow starts it on a tag whose commit it has not run on.
   workflow_dispatch:
