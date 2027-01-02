@@ -1,6 +1,10 @@
 package raft
 
-import "testing"
+import (
+	"testing"
+
+	hraft "github.com/hashicorp/raft"
+)
 
 // Without fsyncOnCommit a power cut can take entries from a majority that a third node has
 // applied. The next leader replaces them, and that node drops its record, so that its next
@@ -38,4 +42,92 @@ func TestDefectAStateInDoubtBecomesASnapshot(t *testing.T) {
 			v.stop(t)
 		})
 	}
+}
+
+// An entry that could not be applied stops the record, so that the next start applies it
+// again. A regular snapshot before that start is labelled with the last entry handed over,
+// and the log behind it is cut: the next start loads the snapshot, and the write is gone for
+// good. Capture refuses such a state (ErrStateInDoubt), and the snapshot of Raft does not.
+func TestDefectASnapshotHidesAnEntryThatFailed(t *testing.T) {
+	for name, snapshot := range map[string]bool{"without a snapshot": false, "with a snapshot": true} {
+		t.Run(name, func(t *testing.T) {
+			n, h := ranNode(t, false, true)
+			defer n.close(t)
+			n.append(t, h[20:]...)
+			if res := n.fsm.Apply(&hraft.Log{Index: 21, Term: 2, Type: hraft.LogCommand, Data: []byte("broken")}); res == nil {
+				t.Fatal("a broken entry was applied")
+			}
+			n.handed = 21
+			n.commit(t, 28)
+			if snapshot {
+				snap, err := n.fsm.Snapshot()
+				if err != nil {
+					t.Skipf("the state machine took no snapshot, as it should not: %v", err)
+				}
+				err = n.keepSnapshot(28, 2, snap)
+				snap.Release()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := n.logs.DeleteRange(1, 26); err != nil { // as Raft does after a snapshot
+					t.Fatal(err)
+				}
+			}
+			n.reopen(t)
+			n.begin(t)
+			n.commit(t, 28)
+			if gone := lacks(t, n, h.after(t, 28)); len(gone) > 0 {
+				t.Errorf("after the next start the writes of the entry are gone: %v", gone)
+			}
+		})
+	}
+}
+
+// Raft falls back to the older snapshot when it cannot read the newest one, and does not tell
+// the state machine, which takes what it gets for the newest. Then it says that the state is
+// whole, although it lacks everything between the two until Raft has handed that over again.
+// Here nothing was written behind the newest one.
+func TestDefectAnOlderSnapshotPassesForTheNewest(t *testing.T) {
+	for name, older := range map[string]bool{"the newest snapshot": false, "the older one": true} {
+		t.Run(name, func(t *testing.T) {
+			n, h := ranNode(t, false, true)
+			defer n.close(t)
+			n.snapshot(t, h[19].Term)
+			n.openAnew(t) // without a record that counts, so Raft loads a snapshot
+			metas, _ := n.snaps.List()
+			from := metas[0]
+			if older {
+				from = metas[1]
+			}
+			_, stream, err := n.snaps.Open(from.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := n.fsm.Restore(stream); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (&DB{fsm: n.fsm}).View(); err != nil {
+				return // reads wait for the rest of the log, as they should
+			}
+			if gone := lacks(t, n, h.after(t, 20)); len(gone) > 0 {
+				t.Errorf("the node answers reads from a state that lacks %d keys of entries 11 to 20, which it has answered from before", len(gone))
+			}
+		})
+	}
+}
+
+// lacks returns the keys that the state of a node should have and has not, or not with that
+// value.
+func lacks(t *testing.T, n *diskNode, want state) []string {
+	t.Helper()
+	var gone []string
+	for key, value := range dump(t, n.store.DB()) {
+		if want[key] == value {
+			delete(want, key)
+		}
+	}
+	for key := range want {
+		gone = append(gone, key)
+	}
+	return gone
 }
