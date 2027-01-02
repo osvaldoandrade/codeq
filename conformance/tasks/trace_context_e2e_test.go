@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
@@ -19,9 +23,6 @@ import (
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -74,7 +75,7 @@ func expectTraceOnStream(s *suite.Suite, command string, count int32, parent, st
 }
 
 // createTraced sends body with the trace context of spans in its headers.
-func createTraced(s *suite.Suite, path string, body any) suite.ApiResult {
+func createTraced(s *suite.Suite, path string, body any) suite.Answered {
 	s.T.Helper()
 	return s.CallWith(http.MethodPost, path, suite.StaticProducer, body, headerTraceParent, spans.TraceParent, headerTraceState, spans.TraceState)
 }

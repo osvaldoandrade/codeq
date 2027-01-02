@@ -29,14 +29,14 @@ func ofAccount(i int) map[string]any {
 func TestMessagesOfAKeyOverHTTP(t *testing.T) {
 	t.Parallel()
 	s := suite.Start(t, 1)
-	want(s, t, http.StatusCreated, "", http.MethodPut, suite.TopicPath("orders"), suite.LimitedPolicy(fanTiers))
-	addSubscription(s, t, http.StatusCreated, "audit", orderedAudit)
-	addSubscription(s, t, http.StatusCreated, "billing", map[string]any{"maxInFlightPerKey": 2})
+	want(t, s, http.StatusCreated, "", http.MethodPut, suite.TopicPath("orders"), suite.LimitedPolicy(fanTiers))
+	addSubscription(t, s, http.StatusCreated, "audit", orderedAudit)
+	addSubscription(t, s, http.StatusCreated, "billing", map[string]any{"maxInFlightPerKey": 2})
 	const messages = 4
 	for i := range messages {
-		publish(s, t, ofAccount(i), "audit", "billing")
+		publish(t, s, ofAccount(i), "audit", "billing")
 	}
-	publish(s, t, map[string]any{"messageId": "other"}, "audit", "billing")
+	publish(t, s, map[string]any{"messageId": "other"}, "audit", "billing")
 
 	// Billing runs two of a key at once, those with the higher priority first. What it
 	// does is nothing to audit, which runs one after the other.
@@ -48,7 +48,7 @@ func TestMessagesOfAKeyOverHTTP(t *testing.T) {
 		s.Complete(t, fmt.Sprintf("order-%d:audit", i))
 		suite.RequireDelivered(t, waiting, fmt.Sprintf("order-%d:audit", i+1))
 	}
-	stored := want(s, t, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/order-0:billing", nil)
+	stored := want(t, s, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/order-0:billing", nil)
 	if stored.Body["concurrencyKey"] != "account-1" {
 		t.Errorf("a copy without the key of its message: %s", stored.Raw)
 	}
@@ -58,18 +58,18 @@ func TestMessagesOfAKeyOverHTTP(t *testing.T) {
 func TestKeyOfAMessageNeedsASingleShard(t *testing.T) {
 	t.Parallel()
 	s := suite.Start(t, 4)
-	subscribe(s, t, nil, "audit", "billing")
+	subscribe(t, s, nil, "audit", "billing")
 	for name, fields := range map[string]map[string]any{"named": {"messageId": "order-1"}, "unnamed": {}} {
 		fields["concurrencyKey"] = "account-1"
-		r := want(s, t, http.StatusBadRequest, domain.ErrInvalidRequest.Code, http.MethodPost, suite.PublishPath("orders"), message(fields))
+		r := want(t, s, http.StatusBadRequest, domain.ErrInvalidRequest.Code, http.MethodPost, suite.PublishPath("orders"), message(fields))
 		if !strings.Contains(r.Raw, "more than one shard") {
 			t.Errorf("a %s message with a key: %s", name, r.Raw)
 		}
 	}
 	for _, queue := range []string{"orders:billing", "orders:audit"} {
-		expectTasks(s, t, queue, map[string]int{}, "every publish was refused")
+		expectTasks(t, s, queue, map[string]int{}, "every publish was refused")
 	}
-	publish(s, t, map[string]any{"messageId": "order-1"}, "audit", "billing")
+	publish(t, s, map[string]any{"messageId": "order-1"}, "audit", "billing")
 }
 
 // It does not matter which node takes the publishes, nor who leads meanwhile.

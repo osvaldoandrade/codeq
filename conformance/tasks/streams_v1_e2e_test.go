@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 // TestATaskOverTheStreams takes a task through its life on a producer stream and a worker

@@ -15,7 +15,7 @@ import (
 // awaitReport polls /readyz until a node gives an answer. The leader asks for a node
 // that was away less and less often, so it can take a while. The node knows its leader
 // all that time. If it is not to be ready, it must not say so at any time.
-func awaitReport(n *suite.Voter, t *testing.T, status int, body func() string) {
+func awaitReport(t *testing.T, n *suite.Voter, status int, body func() string) {
 	t.Helper()
 	var gotStatus int
 	var want, got string
@@ -36,7 +36,7 @@ func ready() string {
 }
 
 // lengthen writes entries to the log of the cluster: each create is one.
-func lengthen(n *suite.Voter, t *testing.T, entries int) {
+func lengthen(t *testing.T, n *suite.Voter, entries int) {
 	t.Helper()
 	var left atomic.Int64
 	left.Store(int64(entries))
@@ -61,7 +61,7 @@ func TestAClusterThatStartsAtOnceBecomesReady(t *testing.T) {
 	node.Parallel(t)
 	s := startNewLeaderSuite(t)
 	leader, _ := s.leader(t)
-	lengthen(leader, t, 1000+200)
+	lengthen(t, leader, 1000+200)
 	stopped := s.nodes
 	for _, n := range stopped {
 		if err := n.Shutdown(); err != nil {
@@ -72,6 +72,6 @@ func TestAClusterThatStartsAtOnceBecomesReady(t *testing.T) {
 		s.nodes = append(s.nodes, s.start(t, n.ID))
 	}
 	for _, n := range s.nodes[len(stopped):] {
-		awaitReport(n, t, http.StatusOK, ready)
+		awaitReport(t, n, http.StatusOK, ready)
 	}
 }

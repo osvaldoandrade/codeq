@@ -21,7 +21,7 @@ const (
 )
 
 // want sends one request and fails the test when the answer is another one.
-func want(s *suite.Server, t *testing.T, status int, code, method, path string, body map[string]any) suite.ApiResult {
+func want(t *testing.T, s *suite.Server, status int, code, method, path string, body map[string]any) suite.Answered {
 	t.Helper()
 	r := s.Call(t, method, path, body)
 	if r.Status != status || code != "" && r.Body["error"] != code {
@@ -32,18 +32,18 @@ func want(s *suite.Server, t *testing.T, status int, code, method, path string, 
 
 // subscribe creates the topic fanTopic with subscriptions of these names, all
 // under the same policy.
-func subscribe(s *suite.Server, t *testing.T, policy map[string]any, names ...string) {
+func subscribe(t *testing.T, s *suite.Server, policy map[string]any, names ...string) {
 	t.Helper()
-	want(s, t, http.StatusCreated, "", http.MethodPut, suite.TopicPath("orders"), suite.LimitedPolicy(nil))
+	want(t, s, http.StatusCreated, "", http.MethodPut, suite.TopicPath("orders"), suite.LimitedPolicy(nil))
 	for _, name := range names {
-		want(s, t, http.StatusCreated, "", http.MethodPut, suite.SubscriptionPath("orders", name), suite.LimitedPolicy(policy))
+		want(t, s, http.StatusCreated, "", http.MethodPut, suite.SubscriptionPath("orders", name), suite.LimitedPolicy(policy))
 	}
 }
 
 // expectTasks requires that a queue has exactly these tasks, counted by state.
-func expectTasks(s *suite.Server, t *testing.T, command string, tasks map[string]int, when string) {
+func expectTasks(t *testing.T, s *suite.Server, command string, tasks map[string]int, when string) {
 	t.Helper()
-	r := want(s, t, http.StatusOK, "", http.MethodGet, suite.QueuePath(command), nil)
+	r := want(t, s, http.StatusOK, "", http.MethodGet, suite.QueuePath(command), nil)
 	got := map[string]int{}
 	for _, state := range []string{"ready", "delayed", "inProgress", keyDLQ} {
 		if n, _ := r.Body[state].(float64); n > 0 {
@@ -62,55 +62,55 @@ func TestSubscriptionRoutes(t *testing.T) {
 	path, list := suite.SubscriptionPath("orders", "billing"), suite.TopicPath("orders")+"/subscriptions"
 	filtered := suite.LimitedPolicy(map[string]any{keyFilter: map[string]any{"metadata": map[string]string{"region": "eu"}}})
 
-	want(s, t, http.StatusNotFound, "not_found", http.MethodPut, path, filtered)
-	want(s, t, http.StatusNotFound, "not_found", http.MethodGet, list, nil)
-	subscribe(s, t, nil)
-	if r := want(s, t, http.StatusOK, "", http.MethodGet, list, nil); r.Raw != `{"subscriptions":[]}` {
+	want(t, s, http.StatusNotFound, "not_found", http.MethodPut, path, filtered)
+	want(t, s, http.StatusNotFound, "not_found", http.MethodGet, list, nil)
+	subscribe(t, s, nil)
+	if r := want(t, s, http.StatusOK, "", http.MethodGet, list, nil); r.Raw != `{"subscriptions":[]}` {
 		t.Fatalf("a topic starts with %s", r.Raw)
 	}
-	want(s, t, http.StatusNotFound, "not_found", http.MethodGet, path, nil)
+	want(t, s, http.StatusNotFound, "not_found", http.MethodGet, path, nil)
 
-	created := want(s, t, http.StatusCreated, "", http.MethodPut, path, filtered)
+	created := want(t, s, http.StatusCreated, "", http.MethodPut, path, filtered)
 	if created.Body["command"] != "orders:billing" || created.Body[keyVersion] != 1.0 || fmt.Sprint(created.Body[keyFilter]) != "map[metadata:map[region:eu]]" {
 		t.Fatalf("create: %s", created.Raw)
 	}
-	if again := want(s, t, http.StatusOK, "", http.MethodPut, path, filtered); again.Raw != created.Raw {
+	if again := want(t, s, http.StatusOK, "", http.MethodPut, path, filtered); again.Raw != created.Raw {
 		t.Fatalf("the same again: %s, want %s", again.Raw, created.Raw)
 	}
-	changed := want(s, t, http.StatusOK, "", http.MethodPut, path, suite.LimitedPolicy(map[string]any{"maxAttempts": 7}))
+	changed := want(t, s, http.StatusOK, "", http.MethodPut, path, suite.LimitedPolicy(map[string]any{"maxAttempts": 7}))
 	if changed.Body[keyVersion] != 2.0 || changed.Body[keyFilter] != nil || changed.Body["createdAt"] != created.Body["createdAt"] {
 		t.Fatalf("change: %s", changed.Raw)
 	}
-	if got := want(s, t, http.StatusOK, "", http.MethodGet, path, nil); got.Raw != changed.Raw {
+	if got := want(t, s, http.StatusOK, "", http.MethodGet, path, nil); got.Raw != changed.Raw {
 		t.Fatalf("read: %s, want %s", got.Raw, changed.Raw)
 	}
 
-	want(s, t, http.StatusUnprocessableEntity, "validation_failed", http.MethodPut, suite.SubscriptionPath("orders", "Billing"), suite.LimitedPolicy(nil))
-	want(s, t, http.StatusUnprocessableEntity, "validation_failed", http.MethodPut, path, suite.LimitedPolicy(map[string]any{"absoluteExpiry": true}))
-	want(s, t, http.StatusBadRequest, "invalid_request", http.MethodPut, path, suite.LimitedPolicy(map[string]any{keyFilter: "eu"}))
+	want(t, s, http.StatusUnprocessableEntity, "validation_failed", http.MethodPut, suite.SubscriptionPath("orders", "Billing"), suite.LimitedPolicy(nil))
+	want(t, s, http.StatusUnprocessableEntity, "validation_failed", http.MethodPut, path, suite.LimitedPolicy(map[string]any{"absoluteExpiry": true}))
+	want(t, s, http.StatusBadRequest, "invalid_request", http.MethodPut, path, suite.LimitedPolicy(map[string]any{keyFilter: "eu"}))
 
-	audit := want(s, t, http.StatusCreated, "", http.MethodPut, suite.SubscriptionPath("orders", "audit"), suite.LimitedPolicy(nil))
-	want(s, t, http.StatusTooManyRequests, "quota_exceeded", http.MethodPut, suite.SubscriptionPath("orders", "search"), suite.LimitedPolicy(nil))
-	billing := want(s, t, http.StatusOK, "", http.MethodPut, path, suite.LimitedPolicy(nil)) // the limit is about new ones
-	if all := want(s, t, http.StatusOK, "", http.MethodGet, list, nil); all.Raw != `{"subscriptions":[`+audit.Raw+`,`+billing.Raw+`]}` {
+	audit := want(t, s, http.StatusCreated, "", http.MethodPut, suite.SubscriptionPath("orders", "audit"), suite.LimitedPolicy(nil))
+	want(t, s, http.StatusTooManyRequests, "quota_exceeded", http.MethodPut, suite.SubscriptionPath("orders", "search"), suite.LimitedPolicy(nil))
+	billing := want(t, s, http.StatusOK, "", http.MethodPut, path, suite.LimitedPolicy(nil)) // the limit is about new ones
+	if all := want(t, s, http.StatusOK, "", http.MethodGet, list, nil); all.Raw != `{"subscriptions":[`+audit.Raw+`,`+billing.Raw+`]}` {
 		t.Fatalf("list: %s", all.Raw)
 	}
-	page := want(s, t, http.StatusOK, "", http.MethodGet, list+"?limit=1", nil)
+	page := want(t, s, http.StatusOK, "", http.MethodGet, list+"?limit=1", nil)
 	next, _ := page.Body["nextCursor"].(string)
 	if page.Raw != `{"subscriptions":[`+audit.Raw+`],"nextCursor":"`+next+`"}` || next == "" {
 		t.Fatalf("the first page: %s", page.Raw)
 	}
-	if page = want(s, t, http.StatusOK, "", http.MethodGet, list+"?limit=1&cursor="+next, nil); page.Raw != `{"subscriptions":[`+billing.Raw+`]}` {
+	if page = want(t, s, http.StatusOK, "", http.MethodGet, list+"?limit=1&cursor="+next, nil); page.Raw != `{"subscriptions":[`+billing.Raw+`]}` {
 		t.Fatalf("the second page: %s", page.Raw)
 	}
-	want(s, t, http.StatusBadRequest, "invalid_request", http.MethodGet, list+"?cursor=x", nil)
+	want(t, s, http.StatusBadRequest, "invalid_request", http.MethodGet, list+"?cursor=x", nil)
 
-	want(s, t, http.StatusConflict, "topic_in_use", http.MethodDelete, suite.TopicPath("orders")+confirmDelete, nil)
-	want(s, t, http.StatusBadRequest, "invalid_request", http.MethodDelete, path, nil)
+	want(t, s, http.StatusConflict, "topic_in_use", http.MethodDelete, suite.TopicPath("orders")+confirmDelete, nil)
+	want(t, s, http.StatusBadRequest, "invalid_request", http.MethodDelete, path, nil)
 	for _, name := range []string{"billing", "billing", "audit"} { // the second time there is nothing to delete
-		want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", name)+confirmDelete, nil)
+		want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", name)+confirmDelete, nil)
 	}
-	want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.TopicPath("orders")+confirmDelete, nil)
+	want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.TopicPath("orders")+confirmDelete, nil)
 }
 
 // A subscription goes only with an empty queue. purge=true empties it, and leaves
@@ -120,7 +120,7 @@ func TestDeleteSubscriptionWithTasks(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
-			subscribe(s, t, nil, "billing", "audit")
+			subscribe(t, s, nil, "billing", "audit")
 			remove, purge := suite.SubscriptionPath("orders", "billing")+confirmDelete, suite.SubscriptionPath("orders", "billing")+confirmDelete+"&purge=true"
 			for state, fields := range map[string]map[string]any{"ready": {}, "delayed": {"delaySeconds": 3600}, keyDLQ: {"maxAttempts": 1}} {
 				fields["command"] = "orders:billing"
@@ -128,10 +128,10 @@ func TestDeleteSubscriptionWithTasks(t *testing.T) {
 				if state == keyDLQ {
 					s.Settle(t, s.Take(t, "orders:billing"), "nack", map[string]any{"delaySeconds": 0})
 				}
-				expectTasks(s, t, "orders:billing", map[string]int{state: 1}, "one task")
-				want(s, t, http.StatusConflict, codeInUse, http.MethodDelete, remove, nil)
-				want(s, t, http.StatusConflict, codeInUse, http.MethodDelete, remove+"&purge=false", nil)
-				want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask(id), nil)
+				expectTasks(t, s, "orders:billing", map[string]int{state: 1}, "one task")
+				want(t, s, http.StatusConflict, codeInUse, http.MethodDelete, remove, nil)
+				want(t, s, http.StatusConflict, codeInUse, http.MethodDelete, remove+"&purge=false", nil)
+				want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask(id), nil)
 			}
 
 			held := s.Fill(t, "orders:billing", 1)[0]
@@ -144,20 +144,20 @@ func TestDeleteSubscriptionWithTasks(t *testing.T) {
 				s.Create(t, map[string]any{"command": "orders:billing", "delaySeconds": 3600})
 			}
 			other := s.Fill(t, "orders:audit", 1)[0]
-			expectTasks(s, t, "orders:billing", map[string]int{"ready": waiting, "delayed": waiting, "inProgress": 1}, "before the purge")
-			want(s, t, http.StatusNoContent, "", http.MethodDelete, purge, nil)
+			expectTasks(t, s, "orders:billing", map[string]int{"ready": waiting, "delayed": waiting, "inProgress": 1}, "before the purge")
+			want(t, s, http.StatusNoContent, "", http.MethodDelete, purge, nil)
 
-			want(s, t, http.StatusNotFound, "not_found", http.MethodGet, suite.SubscriptionPath("orders", "billing"), nil)
-			want(s, t, http.StatusNotFound, "task_not_found", http.MethodGet, "/v1/codeq/tasks/"+first, nil)
-			expectTasks(s, t, "orders:billing", map[string]int{"inProgress": 1}, "after the purge")
+			want(t, s, http.StatusNotFound, "not_found", http.MethodGet, suite.SubscriptionPath("orders", "billing"), nil)
+			want(t, s, http.StatusNotFound, "task_not_found", http.MethodGet, "/v1/codeq/tasks/"+first, nil)
+			expectTasks(t, s, "orders:billing", map[string]int{"inProgress": 1}, "after the purge")
 			s.Complete(t, held)
 
 			// What the queue gets now belongs to no subscription, and a deletion
 			// of the subscription does not touch it.
 			late := s.Fill(t, "orders:billing", 1)[0]
-			want(s, t, http.StatusNoContent, "", http.MethodDelete, purge, nil)
+			want(t, s, http.StatusNoContent, "", http.MethodDelete, purge, nil)
 			for _, id := range []string{late, other} {
-				want(s, t, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/"+id, nil)
+				want(t, s, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/"+id, nil)
 			}
 		})
 	}
@@ -171,17 +171,17 @@ func TestQueueOfASubscription(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
-			subscribe(s, t, map[string]any{"maxAttempts": 1, "maxConsumers": 1}, "billing")
+			subscribe(t, s, map[string]any{"maxAttempts": 1, "maxConsumers": 1}, "billing")
 			for _, queue := range []string{suite.QueuePath("orders:billing"), suite.QueuePath("orders%3Abilling")} {
 				tasks := s.Fill(t, "orders:billing", 2)
 
-				if r := want(s, t, http.StatusOK, "", http.MethodPost, queue+"/pause", nil); r.Body["command"] != "orders:billing" || r.Body["paused"] != true {
+				if r := want(t, s, http.StatusOK, "", http.MethodPost, queue+"/pause", nil); r.Body["command"] != "orders:billing" || r.Body["paused"] != true {
 					t.Fatalf("pause: %s", r.Raw)
 				}
 				if id := s.Take(t, "orders:billing"); id != "" {
 					t.Fatalf("the paused queue handed out %s", id)
 				}
-				want(s, t, http.StatusOK, "", http.MethodPost, queue+"/resume", nil)
+				want(t, s, http.StatusOK, "", http.MethodPost, queue+"/resume", nil)
 
 				held := s.TakeAll(t, "orders:billing")
 				if len(held) != 1 {
@@ -189,24 +189,24 @@ func TestQueueOfASubscription(t *testing.T) {
 				}
 				s.ExpectStats(t, "orders:billing", map[string]any{"ready": 1, "inProgress": 1, "maxInFlight": 1})
 				s.Settle(t, held[0], "nack", map[string]any{"delaySeconds": 0})
-				expectTasks(s, t, "orders:billing", map[string]int{"ready": 1, keyDLQ: 1}, "maxAttempts of the subscription is 1")
+				expectTasks(t, s, "orders:billing", map[string]int{"ready": 1, keyDLQ: 1}, "maxAttempts of the subscription is 1")
 
-				listed := want(s, t, http.StatusOK, "", http.MethodGet, queue+"/tasks?state=dlq", nil)
+				listed := want(t, s, http.StatusOK, "", http.MethodGet, queue+"/tasks?state=dlq", nil)
 				if dead, _ := listed.Body["tasks"].([]any); len(dead) != 1 || dead[0].(map[string]any)["id"] != held[0] {
 					t.Fatalf("listing: %s", listed.Raw)
 				}
-				alone := want(s, t, http.StatusOK, "", http.MethodGet, queue, nil)
-				if all := want(s, t, http.StatusOK, "", http.MethodGet, "/v1/codeq/admin/queues", nil); alone.Body[keyDLQ] != 1.0 || !reflect.DeepEqual(all.Body["queues"], []any{alone.Body}) {
+				alone := want(t, s, http.StatusOK, "", http.MethodGet, queue, nil)
+				if all := want(t, s, http.StatusOK, "", http.MethodGet, "/v1/codeq/admin/queues", nil); alone.Body[keyDLQ] != 1.0 || !reflect.DeepEqual(all.Body["queues"], []any{alone.Body}) {
 					t.Fatalf("the queue %s in the list of the queues %s", alone.Raw, all.Raw)
 				}
-				if r := want(s, t, http.StatusOK, "", http.MethodPost, queue+"/dlq/requeue", nil); r.Raw != `{"requeued":1,"remaining":false}` {
+				if r := want(t, s, http.StatusOK, "", http.MethodPost, queue+"/dlq/requeue", nil); r.Raw != `{"requeued":1,"remaining":false}` {
 					t.Fatalf("requeue: %s", r.Raw)
 				}
-				if r := want(s, t, http.StatusOK, "", http.MethodPost, queue+"/purge?state=ready", nil); r.Raw != `{"purged":2,"remaining":false}` {
+				if r := want(t, s, http.StatusOK, "", http.MethodPost, queue+"/purge?state=ready", nil); r.Raw != `{"purged":2,"remaining":false}` {
 					t.Fatalf("purge: %s", r.Raw)
 				}
 				for _, id := range tasks {
-					want(s, t, http.StatusNotFound, "task_not_found", http.MethodGet, "/v1/codeq/tasks/"+id, nil)
+					want(t, s, http.StatusNotFound, "task_not_found", http.MethodGet, "/v1/codeq/tasks/"+id, nil)
 				}
 			}
 		})

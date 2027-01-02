@@ -7,16 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 )
 
 // streamsOfCluster opens the streams of v1 on the nodes of a cluster.

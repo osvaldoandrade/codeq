@@ -18,12 +18,12 @@ const (
 
 // takeWaiting claims one task of a queue and waits for it, though less long than
 // a claim that nobody wakes.
-func takeWaiting(s *suite.Server, t *testing.T, command string, ids ...string) string {
+func takeWaiting(t *testing.T, s *suite.Server, command string, ids ...string) string {
 	t.Helper()
 	got := make(chan suite.Delivery, 1)
 	go func() {
 		status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{command}, "leaseSeconds": 60, "waitSeconds": 20})
-		got <- suite.Delivery{Status: status, Id: id, At: time.Now()}
+		got <- suite.Delivery{Status: status, ID: id, At: time.Now()}
 	}()
 	return suite.RequireDelivered(t, got, ids...)
 }
@@ -79,13 +79,13 @@ func TestStreamStaysWithinTheCap(t *testing.T) {
 	s.LimitQueue(t, "limited", map[string]any{"maxConsumers": 3})
 	s.Fill(t, "limited", 5)
 	stream := s.OpenStream(t)
-	readyFor(stream, t, 5, "limited")
+	readyFor(t, stream, 5, "limited")
 	held := stream.Next(t, suite.WakeupTimeout).GetTaskBatch().GetTasks()
 	if len(held) != 3 {
 		t.Fatalf("a Ready for five tasks got %d with a limit of 3", len(held))
 	}
 	before := s.ClaimAttempts(t)
-	readyFor(stream, t, 5, "limited")
+	readyFor(t, stream, 5, "limited")
 	s.WaitForIdleClaims(t, before, 1)
 	s.Complete(t, held[0].GetId())
 	if got := stream.Next(t, suite.WakeupFallback/2).GetTaskBatch().GetTasks(); len(got) != 1 {
@@ -222,12 +222,12 @@ func TestThrottleSpacesOutDeliveries(t *testing.T) {
 		}
 	}
 	for n := range 7 {
-		takeWaiting(s, t, "limited", ids...)
+		takeWaiting(t, s, "limited", ids...)
 		delivered(n + 1)
 	}
 	stream := s.OpenStream(t)
 	for n := 7; n < len(ids); {
-		readyFor(stream, t, 10, "limited")
+		readyFor(t, stream, 10, "limited")
 		got := stream.Next(t, suite.WakeupFallback/2).GetTaskBatch().GetTasks()
 		if len(got) == 0 {
 			t.Fatal("the stream was answered without a task")

@@ -96,7 +96,7 @@ func (c *Cluster) WritableLeader() *Member {
 	var leader *Member
 	wait.Until(c.T, electionTimeout, "a leader that accepts writes", func() bool {
 		for _, n := range c.Nodes {
-			if n.Node.Running() && n.Leads(0) {
+			if n.Running() && n.Leads(0) {
 				leader = n
 				return n.Call(http.MethodPost, "/tasks", `{"command":"GENERATE_MASTER","payload":{"n":1}}`, nil) == http.StatusAccepted
 			}

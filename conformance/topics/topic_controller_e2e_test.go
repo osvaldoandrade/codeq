@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/conformance/suite"
-	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/osvaldoandrade/codeq/conformance/suite"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 )
 
 // TestATopicControllerOpensNoStream: the token of the topic controller opens

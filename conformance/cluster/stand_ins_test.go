@@ -145,43 +145,44 @@ func TestAJoiningNodeAsksTheMembersWhetherItCanRun(t *testing.T) {
 	formats := func(theirs int) string {
 		return fmt.Sprintf("its build reads and writes data format %d and this one %d", theirs, same)
 	}
+	const own = "its own"
+	type peer struct {
+		cluster string
+		later   int // than the data format of this build
+		away    bool
+	}
 	for name, tc := range map[string]struct {
 		member  bool // the node is in a cluster
-		join    func(t *testing.T, own string) []string
+		join    []peer
 		refused string
 		warned  bool
 	}{
-		"a cluster of its data format": {join: func(t *testing.T, _ string) []string {
-			return []string{away(t), standIn(t, other, same)}
-		}},
-		"a cluster of a later data format": {join: func(t *testing.T, _ string) []string {
-			return []string{standIn(t, other, same), standIn(t, other, same+1)}
-		}, refused: formats(same + 1)},
-		"a cluster of an earlier one": {join: func(t *testing.T, _ string) []string {
-			return []string{standIn(t, other, same-1)}
-		}, refused: formats(same - 1)},
-		"nobody answers": {join: func(t *testing.T, _ string) []string {
-			return []string{away(t)}
-		}, warned: true},
-		"a node that waits itself": {join: func(t *testing.T, _ string) []string {
-			return []string{standIn(t, "", same)}
-		}, warned: true},
-		"it was in another cluster": {member: true, join: func(t *testing.T, _ string) []string {
-			return []string{standIn(t, other, same)}
-		}, refused: "is cluster " + other},
-		"a member that starts again": {member: true, join: func(t *testing.T, own string) []string {
-			return []string{standIn(t, own, same)}
-		}},
-		"a member that knows no join": {member: true, join: func(*testing.T, string) []string { return nil }},
+		"a cluster of its data format":     {join: []peer{{away: true}, {cluster: other}}},
+		"a cluster of a later data format": {join: []peer{{cluster: other}, {cluster: other, later: 1}}, refused: formats(same + 1)},
+		"a cluster of an earlier one":      {join: []peer{{cluster: other, later: -1}}, refused: formats(same - 1)},
+		"nobody answers":                   {join: []peer{{away: true}}, warned: true},
+		"a node that waits itself":         {join: []peer{{}}, warned: true},
+		"it was in another cluster":        {member: true, join: []peer{{cluster: other}}, refused: "is cluster " + other},
+		"a member that starts again":       {member: true, join: []peer{{cluster: own}}},
+		"a member that knows no join":      {member: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			settings, own := voter(t), ""
+			settings, cluster := voter(t), ""
 			if tc.member {
-				own = formed(t, settings).ClusterID
+				cluster = formed(t, settings).ClusterID
 			}
 			settings.Raft.Bootstrap = false
-			settings.Raft.Join = tc.join(t, own)
+			for _, one := range tc.join {
+				switch {
+				case one.away:
+					settings.Raft.Join = append(settings.Raft.Join, away(t))
+				case one.cluster == own:
+					settings.Raft.Join = append(settings.Raft.Join, standIn(t, cluster, same))
+				default:
+					settings.Raft.Join = append(settings.Raft.Join, standIn(t, one.cluster, same+one.later))
+				}
+			}
 			expectStart(t, settings, tc.refused, "no member of raft.join has answered", tc.warned)
 		})
 	}

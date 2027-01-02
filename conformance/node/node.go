@@ -32,6 +32,8 @@ import (
 )
 
 const (
+	static = "static" // the provider of one token
+
 	// Token is the one token that the server knows. It is that of a producer who may do
 	// everything, and that of a worker.
 	Token = "dev-token"
@@ -166,9 +168,9 @@ func New(tb testing.TB, change ...func(env map[string]string)) *Node {
 		"WORKER_STREAM_ADDR":     n.Worker,
 		"PRODUCER_STREAM_ADDR":   n.Producer,
 		"PERSISTENCE_CONFIG":     fmt.Sprintf(`{"path":%q}`, n.Data),
-		"PRODUCER_AUTH_PROVIDER": "static",
+		"PRODUCER_AUTH_PROVIDER": static,
 		"PRODUCER_AUTH_CONFIG":   `{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`,
-		"WORKER_AUTH_PROVIDER":   "static",
+		"WORKER_AUTH_PROVIDER":   static,
 		"WORKER_AUTH_CONFIG":     `{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`,
 	}
 	for _, apply := range change {

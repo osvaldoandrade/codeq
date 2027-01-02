@@ -17,5 +17,5 @@ func WithShards(t *testing.T, n int) func(*node.Settings) {
 
 // Running lists the nodes that are up.
 func (c *Cluster) Running() []*Member {
-	return slices.DeleteFunc(slices.Clone(c.Nodes), func(n *Member) bool { return !n.Node.Running() })
+	return slices.DeleteFunc(slices.Clone(c.Nodes), func(n *Member) bool { return !n.Running() })
 }

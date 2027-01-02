@@ -20,18 +20,19 @@ import (
 // works.
 type FinishedClient struct {
 	T    *testing.T
-	Url  string
-	Http *http.Client
+	URL  string
+	HTTP *http.Client
 	// follows is set for a node of a cluster. It can lose the lead at any time,
 	// and then it shows a write a moment after the client had its answer.
 	Follows bool
 }
 
+// NewFinishedClient returns a client of the server at a URL.
 func NewFinishedClient(t *testing.T, base string) FinishedClient {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 4}}
 	t.Cleanup(client.CloseIdleConnections)
-	return FinishedClient{T: t, Url: base + "/v1/codeq", Http: client}
+	return FinishedClient{T: t, URL: base + "/v1/codeq", HTTP: client}
 }
 
 // Call sends one request and decodes a successful answer into out. Like any
@@ -56,15 +57,16 @@ func (c FinishedClient) Call(want int, method, path, body string, out any) strin
 	return raw
 }
 
+// Send sends a request and returns whatever comes back.
 func (c FinishedClient) Send(method, path, body string) (status int, answer string) {
 	c.T.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), method, c.Url+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(context.Background(), method, c.URL+path, strings.NewReader(body))
 	if err != nil {
 		c.T.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer dev-token")
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.Http.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		c.T.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -76,6 +78,7 @@ func (c FinishedClient) Send(method, path, body string) (status int, answer stri
 	return resp.StatusCode, string(raw)
 }
 
+// Create creates a task with an ID of its own choice.
 func (c FinishedClient) Create(id, command string, maxAttempts int) {
 	c.T.Helper()
 	c.Call(http.StatusAccepted, http.MethodPost, "/tasks", fmt.Sprintf(`{"command":%q,"payload":{},"taskId":%q,"maxAttempts":%d}`, command, id, maxAttempts), nil)
@@ -92,11 +95,13 @@ func (c FinishedClient) Claim(id, command string, leaseSeconds int) {
 	}
 }
 
+// End lets the worker end a task: how is the last part of the route.
 func (c FinishedClient) End(id, how, body string) {
 	c.T.Helper()
 	c.Call(http.StatusOK, http.MethodPost, "/tasks/"+id+"/"+how, body, nil)
 }
 
+// Task reads a task.
 func (c FinishedClient) Task(id string) domain.Task {
 	c.T.Helper()
 	var task domain.Task
@@ -128,8 +133,8 @@ func (c FinishedClient) List(command, state string, filters ...string) []*domain
 	return tasks
 }
 
-// IdsInOrder returns the sorted IDs of tasks.
-func IdsInOrder(tasks []*domain.Task) []string {
+// IDsInOrder returns the sorted IDs of tasks.
+func IDsInOrder(tasks []*domain.Task) []string {
 	ids := make([]string, len(tasks))
 	for i, task := range tasks {
 		ids[i] = task.ID
@@ -160,7 +165,7 @@ func (c FinishedClient) ExpectList(command, state string, want ...string) {
 	slices.Sort(want)
 	c.Expect("state="+state+" of "+command, want, func() []string {
 		tasks = c.List(command, state)
-		return IdsInOrder(tasks)
+		return IDsInOrder(tasks)
 	})
 	_, finished := domain.QueueState(state).FinishedStatus()
 	for i := 1; finished && i < len(tasks); i++ {
@@ -177,7 +182,7 @@ func (c FinishedClient) ExpectLog(id string, want ...string) {
 	var task domain.Task
 	c.Expect("the log of "+id, want, func() []string {
 		task = c.Task(id)
-		var log []string
+		log := make([]string, 0, len(task.AttemptLog))
 		for _, a := range task.AttemptLog {
 			log = append(log, strings.TrimSpace(fmt.Sprintf("%d %s %s", a.N, a.Outcome, a.Error)))
 		}
@@ -195,7 +200,7 @@ var FinishedListings = []string{string(domain.QueueStateCompleted), string(domai
 
 // At returns the client for another node.
 func (c FinishedClient) At(n *Member) FinishedClient {
-	c.Url, c.Follows = n.URL()+"/v1/codeq", true
+	c.URL, c.Follows = n.URL()+"/v1/codeq", true
 	return c
 }
 

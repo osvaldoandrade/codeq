@@ -101,7 +101,7 @@ func TestAWaitingTaskIsCancelledAtOnce(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			s.T = t
 			commands = append(commands, command)
-			create := func() (string, suite.ApiResult) {
+			create := func() (string, suite.Answered) {
 				t.Helper()
 				r := s.Call(http.MethodPost, "/v1/codeq/tasks", suite.StaticProducer, map[string]any{
 					"command": command, "payload": 1, tc.identity: command, "delaySeconds": tc.delay, "webhook": hookURL,
@@ -348,7 +348,7 @@ func TestAWaiterForTheResultHearsOfTheCancel(t *testing.T) {
 		if delivered {
 			deliver(s, command, id, 1, 0)
 		}
-		answer := make(chan suite.ApiResult, 1)
+		answer := make(chan suite.Answered, 1)
 		go func() {
 			defer close(answer)
 			answer <- s.Call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result?waitSeconds=30", suite.StaticProducer, nil)
@@ -398,7 +398,7 @@ func TestWhoMayCancelATask(t *testing.T) {
 			t.Run(name+", "+command, func(t *testing.T) {
 				s.T = t
 				id := s.CreateTask(owner, command)
-				read := func() suite.ApiResult { return s.Call(http.MethodGet, "/v1/codeq/tasks/"+id, owner, nil) }
+				read := func() suite.Answered { return s.Call(http.MethodGet, "/v1/codeq/tasks/"+id, owner, nil) }
 				before := read()
 				r := s.Call(http.MethodPost, suite.PathCancel(id), tc.token, nil)
 				if refusal == nil {
@@ -427,8 +427,8 @@ func TestACancelAndAClaimForTheSameTask(t *testing.T) {
 	const command = "cancel-race"
 	s := suite.New(t)
 	producer := s.ProducerToken("local-tenant")
-	send := func(path, token string, body map[string]any) <-chan suite.ApiResult {
-		answer := make(chan suite.ApiResult, 1)
+	send := func(path, token string, body map[string]any) <-chan suite.Answered {
+		answer := make(chan suite.Answered, 1)
 		go func() {
 			defer close(answer)
 			answer <- s.Call(http.MethodPost, path, token, body)
@@ -437,7 +437,7 @@ func TestACancelAndAClaimForTheSameTask(t *testing.T) {
 	}
 	for i := range 60 {
 		id := accountedTask(s, command, nil)
-		var claims, cancels <-chan suite.ApiResult
+		var claims, cancels <-chan suite.Answered
 		claim := func() {
 			claims = send("/v1/codeq/tasks/claim", suite.StaticWorker, map[string]any{"commands": []string{command}})
 		}

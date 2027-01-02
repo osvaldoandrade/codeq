@@ -21,7 +21,7 @@ func TestTaskProgressE2E(t *testing.T) {
 	t.Run("binding worker", func(t *testing.T) { s.T = t; progressBindingOwnership(s) })
 }
 
-func postProgress(s *suite.Suite, id, token string, body any) suite.ApiResult {
+func postProgress(s *suite.Suite, id, token string, body any) suite.Answered {
 	s.T.Helper()
 	return s.Call(http.MethodPost, "/v1/codeq/tasks/"+id+"/progress", token, body)
 }

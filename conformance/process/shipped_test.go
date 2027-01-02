@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 )
 
 // validated runs --validate in env and returns the settings it prints.

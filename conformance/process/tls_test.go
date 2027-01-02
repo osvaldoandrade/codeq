@@ -15,14 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 )
 
 // The listeners, by the key of their block below tls.

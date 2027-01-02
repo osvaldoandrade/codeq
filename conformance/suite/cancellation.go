@@ -6,11 +6,12 @@ import (
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
+// PathCancel is where a producer cancels a task.
 func PathCancel(id string) string { return "/v1/codeq/tasks/" + id + "/cancel" }
 
 // Withdraw cancels the task id as a producer of its tenant and returns the
 // answer.
-func (s *Suite) Withdraw(id, reason string) ApiResult {
+func (s *Suite) Withdraw(id, reason string) Answered {
 	s.T.Helper()
 	r := s.Call(http.MethodPost, PathCancel(id), s.ProducerToken("local-tenant"), map[string]any{"reason": reason})
 	s.Expect(r, http.StatusOK, "", "cancel")

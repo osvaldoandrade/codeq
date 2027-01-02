@@ -16,6 +16,7 @@ import (
 func TestConsoleOfACluster(t *testing.T) {
 	t.Parallel()
 	c := suite.StartTrio(t, suite.TrioOptions{Shards: 2, HTTPPeers: true, Base: func(t *testing.T) *node.Settings {
+		t.Helper()
 		settings := suite.OneOperator(t)
 		settings.Console.Enabled = true
 		return settings

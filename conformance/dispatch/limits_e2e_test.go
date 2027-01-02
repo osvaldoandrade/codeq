@@ -7,14 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func newLimitedSuite(t *testing.T) *suite.Suite {
@@ -24,7 +25,7 @@ func newLimitedSuite(t *testing.T) *suite.Suite {
 
 // expectOverLimit holds an answer to invalid_request with a message that names
 // the setting.
-func expectOverLimit(s *suite.Suite, r suite.ApiResult, setting, label string) {
+func expectOverLimit(s *suite.Suite, r suite.Answered, setting, label string) {
 	s.T.Helper()
 	s.Expect(r, http.StatusBadRequest, "invalid_request", label)
 	if text, _ := r.Body["message"].(string); !strings.Contains(text, setting) {
@@ -118,7 +119,7 @@ func TestDelayLeaseAndBatchLimitsE2E(t *testing.T) {
 	}
 	expectOverLimit(s, s.Call(http.MethodPost, "/v1/codeq/tasks/batch", suite.StaticProducer, map[string]any{"tasks": []any{task(nil), task(nil), task(nil), task(nil)}}), "limits.maxCreateBatch", "batch create over")
 
-	claim := func(path string, body map[string]any) suite.ApiResult {
+	claim := func(path string, body map[string]any) suite.Answered {
 		body["commands"] = []string{command}
 		return s.Call(http.MethodPost, path, suite.StaticWorker, body)
 	}
@@ -151,7 +152,7 @@ func TestDelayLeaseAndBatchLimitsE2E(t *testing.T) {
 func TestScheduleIntervalLimitE2E(t *testing.T) {
 	t.Parallel()
 	s := newLimitedSuite(t)
-	put := func(name, cron string) suite.ApiResult {
+	put := func(name, cron string) suite.Answered {
 		return s.Call(http.MethodPut, "/v1/codeq/admin/schedules/"+name, suite.StaticProducer, map[string]any{"cron": cron, "command": "limits-schedule"})
 	}
 	expectOverLimit(s, put("too-often", "@every 59s"), "limits.minScheduleIntervalSeconds", "schedule under the interval")

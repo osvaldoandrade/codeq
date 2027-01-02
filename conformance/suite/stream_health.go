@@ -7,15 +7,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
-	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	healthgrpc "google.golang.org/grpc/health/grpc_health_v1"
 	reflectiongrpc "google.golang.org/grpc/reflection/grpc_reflection_v1"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
+// What a server says about its health.
 const (
 	Serving    = healthgrpc.HealthCheckResponse_SERVING
 	NotServing = healthgrpc.HealthCheckResponse_NOT_SERVING
@@ -30,6 +32,7 @@ type StreamPort struct {
 	Service string
 }
 
+// DialPort connects to a listener whose one service for clients is stream.
 func DialPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials, stream grpc.ServiceDesc) StreamPort {
 	t.Helper()
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
@@ -40,16 +43,19 @@ func DialPort(ctx context.Context, t *testing.T, addr string, creds credentials.
 	return StreamPort{t, ctx, conn, stream.ServiceName}
 }
 
+// WorkerPort connects to the listener of the workers.
 func WorkerPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials) StreamPort {
 	t.Helper()
 	return DialPort(ctx, t, addr, creds, workerv1.WorkerStream_ServiceDesc)
 }
 
+// ProducerPort connects to the listener of the producers.
 func ProducerPort(ctx context.Context, t *testing.T, addr string, creds credentials.TransportCredentials) StreamPort {
 	t.Helper()
 	return DialPort(ctx, t, addr, creds, producerv1.ProducerStream_ServiceDesc)
 }
 
+// Health asks for the health of a service once.
 func (p StreamPort) Health(service string) (healthgrpc.HealthCheckResponse_ServingStatus, error) {
 	answer, err := healthgrpc.NewHealthClient(p.Conn).Check(p.Ctx, &healthgrpc.HealthCheckRequest{Service: service})
 	return answer.GetStatus(), err
@@ -65,6 +71,7 @@ func (p StreamPort) Becomes(service string, want healthgrpc.HealthCheckResponse_
 	})
 }
 
+// Watch asks to be told whenever the health of a service changes.
 func (p StreamPort) Watch(service string) healthgrpc.Health_WatchClient {
 	p.T.Helper()
 	stream, err := healthgrpc.NewHealthClient(p.Conn).Watch(p.Ctx, &healthgrpc.HealthCheckRequest{Service: service})
@@ -117,8 +124,9 @@ func ListServices() *reflectiongrpc.ServerReflectionRequest {
 // Services returns the names of the services on the port.
 func (p StreamPort) Services() []string {
 	p.T.Helper()
-	var names []string
-	for _, service := range p.Reflect(ListServices()).GetListServicesResponse().GetService() {
+	services := p.Reflect(ListServices()).GetListServicesResponse().GetService()
+	names := make([]string, 0, len(services))
+	for _, service := range services {
 		names = append(names, service.GetName())
 	}
 	slices.Sort(names)

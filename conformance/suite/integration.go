@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+// DoJSON sends a request with a token, and reads the answer into out unless that is nil. It
+// returns the status and the body.
 func DoJSON(t *testing.T, ctx context.Context, method, url, token string, body any, out any) (int, string) {
 	t.Helper()
 	var buf io.Reader

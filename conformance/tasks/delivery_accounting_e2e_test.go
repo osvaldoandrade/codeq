@@ -244,7 +244,7 @@ func deferRefusals(s *suite.Suite) {
 // in a batch or with a nack that is not retryable, is listed, counted and
 // requeued like one whose attempts ran out.
 func failuresAreDeadLettered(s *suite.Suite) {
-	failedResult := func(id string) suite.ApiResult {
+	failedResult := func(id string) suite.Answered {
 		return s.Call(http.MethodPost, "/v1/codeq/tasks/"+id+"/result", suite.StaticWorker, map[string]any{"status": "FAILED", "error": "no such order"})
 	}
 	// The counters belong to the process, so they also have what this test counted when
@@ -257,14 +257,14 @@ func failuresAreDeadLettered(s *suite.Suite) {
 	for command, series := range failed {
 		before[command] = s.Metric(series)
 	}
-	for command, fail := range map[string]func(id string) suite.ApiResult{
+	for command, fail := range map[string]func(id string) suite.Answered{
 		"fail-result": failedResult,
-		"fail-batch-result": func(id string) suite.ApiResult {
+		"fail-batch-result": func(id string) suite.Answered {
 			return s.Call(http.MethodPost, "/v1/codeq/tasks/batch/results", suite.StaticWorker, map[string]any{"results": []any{
 				map[string]any{"taskId": id, "status": "FAILED", "error": "no such order"},
 			}})
 		},
-		"fail-not-retryable": func(id string) suite.ApiResult {
+		"fail-not-retryable": func(id string) suite.Answered {
 			r := s.Call(http.MethodPost, "/v1/codeq/tasks/"+id+"/nack", suite.StaticWorker, map[string]any{"retryable": false, "reason": "no such order"})
 			if r.Raw != `{"status":"dlq","delaySeconds":0}` {
 				s.T.Fatalf("nack with retryable false answered %d %s", r.Status, r.Raw)
@@ -355,7 +355,7 @@ func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
 		deliver(s, command, id, 1, 0)
 		path := "/v1/codeq/tasks/" + id + "/result"
 		s.Expect(s.Call(http.MethodGet, path, suite.StaticProducer, nil), http.StatusNotFound, "not_found", "result of a task in progress")
-		answer := make(chan suite.ApiResult, 1)
+		answer := make(chan suite.Answered, 1)
 		go func() {
 			defer close(answer)
 			answer <- s.Call(http.MethodGet, path+"?waitSeconds=30", suite.StaticProducer, nil)

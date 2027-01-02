@@ -74,7 +74,7 @@ func TestFinishedTasksE2E(t *testing.T) {
 			c.ExpectList(command, "completed", done...)
 			c.ExpectList(command, "failed", failed...)
 			c.ExpectList(command, string(domain.QueueStateCancelled))
-			if got := suite.IdsInOrder(c.List(command, "dlq")); !slices.Equal(got, failed) {
+			if got := suite.IDsInOrder(c.List(command, "dlq")); !slices.Equal(got, failed) {
 				t.Fatalf("state=dlq lists %q and state=failed %q", got, failed)
 			}
 
@@ -97,11 +97,11 @@ func TestFinishedTasksE2E(t *testing.T) {
 				c.Claim(id, command, 60)
 				c.End(id, "result", "{\"status\":\"COMPLETED\",\"result\":{\"ok\":true}}")
 			}
-			if got := suite.IdsInOrder(c.List(command, "completed", "owner=billing")); !slices.Equal(got, []string{"billing-3", "billing-5"}) {
+			if got := suite.IDsInOrder(c.List(command, "completed", "owner=billing")); !slices.Equal(got, []string{"billing-3", "billing-5"}) {
 				t.Fatalf("the completed tasks of one owner are %q", got)
 			}
 			if got := c.List(command, "failed", "owner=billing"); len(got) != 0 {
-				t.Fatalf("the failed tasks of one owner are %q, want none", suite.IdsInOrder(got))
+				t.Fatalf("the failed tasks of one owner are %q, want none", suite.IDsInOrder(got))
 			}
 
 			c.Call(http.StatusBadRequest, http.MethodGet, "/admin/queues/render/tasks?state=done", "", nil)

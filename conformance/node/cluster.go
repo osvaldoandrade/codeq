@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,9 +34,9 @@ func Basic(path string) *Settings {
 		BackoffPolicy: "fixed", BackoffBaseSeconds: 1, BackoffMaxSeconds: 3,
 		WebhookHmacSecret: "secret", WorkerAudience: "codeq-worker",
 		ResultWebhookMaxAttempts: 3, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
-		ProducerAuthProvider: "static",
+		ProducerAuthProvider: static,
 		ProducerAuthConfig:   json.RawMessage(`{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
-		WorkerAuthProvider:   "static",
+		WorkerAuthProvider:   static,
 		WorkerAuthConfig:     json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:  "pebble", PersistenceConfig: persistence,
 	}
@@ -106,27 +107,35 @@ func (c *Cluster) Start() {
 func (c *Cluster) Agree() {
 	c.tb.Helper()
 	wait.Until(c.tb, electionTimeout, "the nodes to agree on their leaders", func() bool {
-		var leaders []string
+		var all []string
 		for _, n := range c.Nodes {
 			if !n.Running() {
 				continue
 			}
-			status := n.Status()
-			if len(status.Groups) == 0 || !n.Ready() {
+			leaders := n.leaders()
+			if leaders == nil || all != nil && !slices.Equal(leaders, all) {
 				return false
 			}
-			if leaders == nil {
-				leaders = make([]string, len(status.Groups))
-			}
-			for i, group := range status.Groups {
-				if !group.HasLeader || leaders[i] != "" && leaders[i] != group.LeaderID {
-					return false
-				}
-				leaders[i] = group.LeaderID
-			}
+			all = leaders
 		}
-		return leaders != nil
+		return all != nil
 	})
+}
+
+// leaders returns the leader of each shard as a node knows it, or nil while it is not ready or
+// misses one.
+func (n *Node) leaders() (leaders []string) {
+	n.tb.Helper()
+	for _, group := range n.Status().Groups {
+		if !group.HasLeader {
+			return nil
+		}
+		leaders = append(leaders, group.LeaderID)
+	}
+	if !n.Ready() {
+		return nil
+	}
+	return leaders
 }
 
 // Leader returns the node that leads a shard, as soon as there is one.

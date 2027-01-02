@@ -16,7 +16,7 @@ const (
 	keyOrder        = "order"
 )
 
-func createWithKey(s *suite.Suite, token, command, key string, payload any) suite.ApiResult {
+func createWithKey(s *suite.Suite, token, command, key string, payload any) suite.Answered {
 	s.T.Helper()
 	return s.Call(http.MethodPost, "/v1/codeq/tasks", token, map[string]any{"command": command, "payload": payload, "idempotencyKey": key})
 }
@@ -24,7 +24,7 @@ func createWithKey(s *suite.Suite, token, command, key string, payload any) suit
 // expectOwnTask asserts that a create with a key another tenant already used
 // was accepted as a create of the caller's own tenant: a new task, never the
 // other tenant's.
-func expectOwnTask(s *suite.Suite, r suite.ApiResult, tenant, foreignID, label string) string {
+func expectOwnTask(s *suite.Suite, r suite.Answered, tenant, foreignID, label string) string {
 	s.T.Helper()
 	s.Expect(r, http.StatusAccepted, "", label)
 	id, _ := r.Body["id"].(string)

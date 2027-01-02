@@ -29,50 +29,50 @@ func TestRepeatedPublishAfterItsSubscriptionsAreDeleted(t *testing.T) {
 			s := suite.Start(t, shards)
 			remove := func(subscription string) {
 				t.Helper()
-				want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", subscription)+confirmDelete, nil)
+				want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", subscription)+confirmDelete, nil)
 			}
 			order := map[string]any{"messageId": "order-1"}
 
-			subscribe(s, t, nil, "billing")
-			publish(s, t, order, "billing")
+			subscribe(t, s, nil, "billing")
+			publish(t, s, order, "billing")
 			s.Complete(t, s.Take(t, "orders:billing"))
 			remove("billing")
-			publish(s, t, order, "billing")
-			addSubscription(s, t, http.StatusCreated, "audit", nil)
-			publish(s, t, order, "billing")
-			expectTasks(s, t, "orders:audit", map[string]int{}, "audit came after the message")
-			want(s, t, http.StatusNotFound, "", http.MethodGet, "/v1/codeq/tasks/order-1:audit", nil)
+			publish(t, s, order, "billing")
+			addSubscription(t, s, http.StatusCreated, "audit", nil)
+			publish(t, s, order, "billing")
+			expectTasks(t, s, "orders:audit", map[string]int{}, "audit came after the message")
+			want(t, s, http.StatusNotFound, "", http.MethodGet, "/v1/codeq/tasks/order-1:audit", nil)
 
 			other := map[string]any{"messageId": "order-1", "payload": map[string]any{"another": "message"}}
-			if refused := want(s, t, http.StatusConflict, "task_id_conflict", http.MethodPost, suite.PublishPath("orders"), other); refused.Body["messageId"] != "order-1" {
+			if refused := want(t, s, http.StatusConflict, "task_id_conflict", http.MethodPost, suite.PublishPath("orders"), other); refused.Body["messageId"] != "order-1" {
 				t.Fatalf("another message with the ID: %s", refused.Raw)
 			}
 
-			addSubscription(s, t, http.StatusCreated, fanSearch, nil)
+			addSubscription(t, s, http.StatusCreated, fanSearch, nil)
 			second := "order-2"
 			for n := 3; shards > 1 && shardFor(second+":"+fanSearch, shards) <= shardFor(second+":audit", shards); n++ {
 				second = fmt.Sprintf("order-%d", n)
 			}
 			next := map[string]any{"messageId": second}
-			publish(s, t, next, "audit", fanSearch)
+			publish(t, s, next, "audit", fanSearch)
 			s.Complete(t, s.Take(t, fanSearchQueue))
 			remove(fanSearch)
-			publish(s, t, next, "audit", fanSearch)
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "audit has the second message once")
+			publish(t, s, next, "audit", fanSearch)
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "audit has the second message once")
 
 			// The ID of a message is free when its last task is gone.
-			want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask("order-1:billing"), nil) // as its retention does
-			publish(s, t, order, "audit")
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 2}, "the first message is a new one for audit")
+			want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask("order-1:billing"), nil) // as its retention does
+			publish(t, s, order, "audit")
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 2}, "the first message is a new one for audit")
 
 			// A subscription that is deleted with the tasks that wait for it takes
 			// them along, and that frees the ID as well.
 			third := map[string]any{"messageId": "refund-1"}
-			publish(s, t, third, "audit")
-			want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", "audit")+confirmDelete+"&purge=true", nil)
-			addSubscription(s, t, http.StatusCreated, fanSearch, nil)
-			publish(s, t, third, fanSearch)
-			expectTasks(s, t, fanSearchQueue, map[string]int{"ready": 1}, "the third message is a new one for search")
+			publish(t, s, third, "audit")
+			want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", "audit")+confirmDelete+"&purge=true", nil)
+			addSubscription(t, s, http.StatusCreated, fanSearch, nil)
+			publish(t, s, third, fanSearch)
+			expectTasks(t, s, fanSearchQueue, map[string]int{"ready": 1}, "the third message is a new one for search")
 		})
 	}
 }

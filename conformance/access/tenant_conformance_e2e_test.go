@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
@@ -143,7 +144,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.tasks[taskDelayed] = w.createA(map[string]any{"command": confDelayed, "delaySeconds": 3600, "deduplicationKey": confDedupe})
 	w.tasks[taskClaimed] = w.createA(map[string]any{"command": confClaimed})
 	w.claimA(confClaimed, w.tasks[taskClaimed])
-	refuses := suite.NewEventReceiver(t, http.StatusServiceUnavailable).Url + "/?key=" + confSecret
+	refuses := suite.NewEventReceiver(t, http.StatusServiceUnavailable).URL + "/?key=" + confSecret
 	w.tasks[taskDead] = w.createA(map[string]any{"command": confDead, "maxAttempts": 1, "taskId": confTaskID, "webhook": refuses})
 	w.claimA(confDead, w.tasks[taskDead])
 	dead := w.call(http.MethodPost, "/v1/codeq/tasks/"+w.tasks[taskDead]+"/nack", w.workerA, map[string]any{"delaySeconds": 0, "reason": "boom"})
@@ -209,7 +210,7 @@ func (w *isolationWorld) createA(body map[string]any) string {
 }
 
 // call sends a request. Tenant B's worker names itself after tenant A's.
-func (w *isolationWorld) call(method, path, token string, body any) suite.ApiResult {
+func (w *isolationWorld) call(method, path, token string, body any) suite.Answered {
 	w.T.Helper()
 	if token == w.workerB {
 		return w.CallWith(method, path, token, body, "X-Worker-Id", confWorkerID)
@@ -616,7 +617,7 @@ func (w *isolationWorld) expectNothingOfA(request, answer string) {
 
 // createCase: a key or a name tenant A chose means nothing to tenant B.
 func (w *isolationWorld) createCase() {
-	create := func(body map[string]any) suite.ApiResult {
+	create := func(body map[string]any) suite.Answered {
 		body["payload"] = map[string]any{"owner": "tenant-b"}
 		return w.call(http.MethodPost, "/v1/codeq/tasks", w.producerB, body)
 	}
@@ -980,7 +981,7 @@ func (w *isolationWorld) runScheduleCase() {
 
 // sameAsTenantC requires that tenant B gets, from a route that lists, what a
 // tenant that owns nothing gets.
-func (w *isolationWorld) sameAsTenantC(method, path string, body any) suite.ApiResult {
+func (w *isolationWorld) sameAsTenantC(method, path string, body any) suite.Answered {
 	w.T.Helper()
 	nothing := w.call(method, path, w.adminC, body)
 	got := w.call(method, path, w.adminB, body)

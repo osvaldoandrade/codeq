@@ -247,7 +247,7 @@ func TestAWaiterHearsThatATaskWithADeadlineIsGone(t *testing.T) {
 	} {
 		accountedTask(s, command, map[string]any{"taskId": id, "expiresAt": time.Now().Add(task.lifetime).UTC().Format(time.RFC3339Nano)})
 		path, start := "/v1/codeq/tasks/"+id+"/result", time.Now()
-		answer := make(chan suite.ApiResult, 1)
+		answer := make(chan suite.Answered, 1)
 		go func() {
 			defer close(answer)
 			answer <- s.Call(http.MethodGet, fmt.Sprintf("%s?waitSeconds=%d", path, int(patience.Seconds())), suite.StaticProducer, nil)

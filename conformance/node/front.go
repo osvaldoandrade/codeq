@@ -34,6 +34,7 @@ type front struct {
 // roundTrip is a function that sends requests.
 type roundTrip func(*http.Request) (*http.Response, error)
 
+// RoundTrip calls the function.
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Middleware answers a request in the place of a server, or passes it on to next.

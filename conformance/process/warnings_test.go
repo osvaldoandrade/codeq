@@ -220,6 +220,7 @@ func TestAStopWaitsForStreamsOnly(t *testing.T) {
 	ca := pki.NewCA(t, "ca")
 	files := pki.Write(t, t.TempDir(), ca.Issue(t, "codeq"), ca)
 	silent := func(t *testing.T, address string) {
+		t.Helper()
 		conn, err := net.Dial("tcp", address) //nolint:noctx // it is on this machine
 		if err != nil {
 			t.Fatal(err)
@@ -234,6 +235,7 @@ func TestAStopWaitsForStreamsOnly(t *testing.T) {
 		"a silent connection":          {holds: silent},
 		"a silent connection with TLS": {secure: true, holds: silent},
 		"a stream that nobody tells": {holds: func(t *testing.T, address string) {
+			t.Helper()
 			if err := watch(t.Context(), dialStream(t, address)); err != nil {
 				t.Fatal(err)
 			}

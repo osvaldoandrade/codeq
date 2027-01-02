@@ -14,13 +14,15 @@ import (
 
 // LimitedPolicy is a complete policy with the given limits.
 func LimitedPolicy(limits map[string]any) map[string]any {
-	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 5, "deadLetterTopicRef": "limited-dlq"}
+	policy := map[string]any{fieldTiers: []int{0}, fieldMaxAttempts: 5, fieldDeadLetters: "limited-dlq"}
 	maps.Copy(policy, limits)
 	return policy
 }
 
+// PathTopic is where an administrator has a topic.
 func PathTopic(name string) string { return "/v1/codeq/admin/topics/" + name }
 
+// QueuePath is where an administrator has a queue.
 func QueuePath(command string) string { return "/v1/codeq/admin/queues/" + command }
 
 // LimitQueue stores a policy for a queue.
@@ -36,7 +38,7 @@ func (s *Server) Fill(t *testing.T, command string, n int) []string {
 	t.Helper()
 	ids := make([]string, n)
 	for i := range ids {
-		ids[i] = s.Create(t, map[string]any{"command": command})
+		ids[i] = s.Create(t, map[string]any{fieldCommand: command})
 	}
 	return ids
 }
@@ -44,7 +46,7 @@ func (s *Server) Fill(t *testing.T, command string, n int) []string {
 // Take claims one task at once, or returns "" when there is none.
 func (s *Server) Take(t *testing.T, commands ...string) string {
 	t.Helper()
-	status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{"commands": commands, "leaseSeconds": 60})
+	status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{fieldCommands: commands, fieldLease: 60})
 	if status != http.StatusOK && status != http.StatusNoContent {
 		t.Fatalf("claim of %v: status %d", commands, status)
 	}
@@ -70,14 +72,15 @@ func (s *Server) Settle(t *testing.T, id, how string, body map[string]any) {
 	if r.Status != http.StatusOK {
 		t.Fatalf("%s of %s: status %d, %s", how, id, r.Status, r.Raw)
 	}
-	if delay, asked := body["delaySeconds"].(int); asked && r.Body["status"] != "cancelled" && r.Body["delaySeconds"] != float64(delay) {
+	if delay, asked := body["delaySeconds"].(int); asked && r.Body[fieldStatus] != "cancelled" && r.Body["delaySeconds"] != float64(delay) {
 		t.Fatalf("%s of %s: %s, want a delay of %d seconds", how, id, r.Raw, delay)
 	}
 }
 
+// Complete submits a result for a task.
 func (s *Server) Complete(t *testing.T, id string) {
 	t.Helper()
-	s.Settle(t, id, "result", map[string]any{"status": "COMPLETED", "result": OkResult})
+	s.Settle(t, id, fieldResult, map[string]any{fieldStatus: completed, fieldResult: OkResult})
 }
 
 // ExpectStats checks some of the statistics of a queue. A nil value stands for
@@ -104,11 +107,11 @@ func RequireDelivered(t *testing.T, got <-chan Delivery, ids ...string) string {
 	select {
 	case d := <-got:
 		for _, id := range ids {
-			if d.Status == http.StatusOK && d.Id == id {
-				return d.Id
+			if d.Status == http.StatusOK && d.ID == id {
+				return d.ID
 			}
 		}
-		t.Fatalf("the claim got status %d, task %q; want one of %v", d.Status, d.Id, ids)
+		t.Fatalf("the claim got status %d, task %q; want one of %v", d.Status, d.ID, ids)
 	case <-time.After(WakeupFallback / 2): // sooner than the claim looks again on its own
 		t.Fatal("the claim still waits")
 	}
@@ -131,7 +134,7 @@ func (c *Trio) WaitFormed() {
 // Take claims one task of a queue on a node, or returns "" when there is none.
 func (c *Trio) Take(node int, commands ...string) string {
 	c.T.Helper()
-	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks/claim", "dev-token", map[string]any{"commands": commands, "leaseSeconds": 60}, nil)
+	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks/claim", "dev-token", map[string]any{fieldCommands: commands, fieldLease: 60}, nil)
 	if r.Status != http.StatusOK && r.Status != http.StatusNoContent {
 		c.T.Fatalf("claim of %v on %s: status %d %s", commands, c.Nodes[node].ID, r.Status, r.Raw)
 	}
@@ -139,9 +142,10 @@ func (c *Trio) Take(node int, commands ...string) string {
 	return id
 }
 
+// Complete submits a result for a task, through one node.
 func (c *Trio) Complete(node int, id string) {
 	c.T.Helper()
-	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks/"+id+"/result", "dev-token", map[string]any{"status": "COMPLETED", "result": OkResult}, nil)
+	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks/"+id+"/result", "dev-token", map[string]any{fieldStatus: completed, fieldResult: OkResult}, nil)
 	c.Expect(r, http.StatusOK, "", "result of "+id)
 }
 

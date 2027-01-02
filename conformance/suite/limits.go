@@ -9,8 +9,7 @@ import (
 	"github.com/osvaldoandrade/codeq/conformance/node"
 )
 
-// The limits suite runs the server with small limits, so that every one of
-// them is met exactly and passed by one.
+// TestLimits are small limits, so that every one of them is met exactly and passed by one.
 var TestLimits = node.LimitSettings{
 	MaxBodyBytes: 4096, MaxDelaySeconds: 3600, MaxLeaseSeconds: 120, MaxCreateBatch: 3, MaxResultBatch: 4, MaxClaimBatch: 2,
 	MinScheduleIntervalSeconds: 60,
@@ -39,7 +38,7 @@ func (s *Suite) ClaimAll(command string, n int) []string {
 	s.T.Helper()
 	ids := make([]string, n)
 	for i := range ids {
-		r := s.Call(http.MethodPost, "/v1/codeq/tasks/claim", StaticWorker, map[string]any{"commands": []string{command}, "leaseSeconds": TestLimits.MaxLeaseSeconds})
+		r := s.Call(http.MethodPost, "/v1/codeq/tasks/claim", StaticWorker, map[string]any{fieldCommands: []string{command}, fieldLease: TestLimits.MaxLeaseSeconds})
 		s.Expect(r, http.StatusOK, "", "claim at the lease limit")
 		ids[i], _ = r.Body["id"].(string)
 	}

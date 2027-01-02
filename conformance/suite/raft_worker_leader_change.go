@@ -62,6 +62,7 @@ func (l RaftLinks) Lead(c *Trio, node int) {
 	c.T.Fatalf("%s does not become the leader", c.Nodes[node].ID)
 }
 
+// Each calls do for the link from every node to every other one.
 func (l RaftLinks) Each(do func(from string, link *chaos.Proxy)) {
 	for from, links := range l {
 		for _, link := range links {

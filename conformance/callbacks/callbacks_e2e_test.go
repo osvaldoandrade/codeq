@@ -32,7 +32,7 @@ func attempt(a suite.Arrival) int {
 }
 
 // expectSigned checks the signature of a callback as its receiver would.
-func expectSigned(a suite.Arrival, t *testing.T) {
+func expectSigned(t *testing.T, a suite.Arrival) {
 	t.Helper()
 	sentAt := a.Header.Get("X-CodeQ-Timestamp")
 	if _, err := strconv.ParseInt(sentAt, 10, 64); err != nil {
@@ -48,7 +48,7 @@ func expectSigned(a suite.Arrival, t *testing.T) {
 // nextDelivery returns whether one callback of a command has been delivered since
 // the call. The counters belong to the process, so they also have what a test did
 // when it ran before.
-func nextDelivery(s *suite.Server, t *testing.T, command string) func() bool {
+func nextDelivery(t *testing.T, s *suite.Server, command string) func() bool {
 	t.Helper()
 	series := `codeq_webhook_deliveries_total{command="` + command + `",kind="task_result",outcome="success"}`
 	before := s.Metric(t, series)
@@ -62,12 +62,12 @@ func TestACallbackIsAnEventE2E(t *testing.T) {
 	const command = "event-of-a-task"
 	s := suite.StartAt(t, t.TempDir(), 2, suite.TellsReceivers(suite.NoLimit))
 	hook := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
-	id := s.Create(t, map[string]any{"command": command, "webhook": hook.Url, "metadata": map[string]string{"owner": "billing"}})
+	id := s.Create(t, map[string]any{"command": command, "webhook": hook.URL, "metadata": map[string]string{"owner": "billing"}})
 	s.Take(t, command)
 	s.Settle(t, id, "result", map[string]any{"status": "COMPLETED", "result": json.RawMessage(`{"total":9007199254740993}`)})
 
 	first := hook.Wait(t, id, 1)[0]
-	delivered := nextDelivery(s, t, command)
+	delivered := nextDelivery(t, s, command)
 	hook.Answer(http.StatusNoContent)
 	wait.Until(t, suite.WakeupTimeout, "the callback to be delivered", delivered)
 	all := hook.Of(id)
@@ -78,7 +78,7 @@ func TestACallbackIsAnEventE2E(t *testing.T) {
 		if call.Raw != first.Raw || eventID(call) != eventID(first) || attempt(call) != i+1 {
 			t.Errorf("attempt %d of %s:\n%s\nthe first one, %s:\n%s", attempt(call), eventID(call), call.Raw, eventID(first), first.Raw)
 		}
-		expectSigned(call, t)
+		expectSigned(t, call)
 	}
 	suite.ExpectFields(t, "the event", first.Body, map[string]any{
 		"id": eventID(first), "type": string("task.completed"), "tenantId": "dev-tenant", "error": "",
@@ -104,7 +104,7 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	dir := t.TempDir()
 	s := suite.StartAt(t, dir, 1, suite.TellsReceivers(suite.NoLimit))
 	hook := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
-	id := s.Create(t, map[string]any{"command": command, "webhook": hook.Url})
+	id := s.Create(t, map[string]any{"command": command, "webhook": hook.URL})
 	s.Take(t, command)
 	s.Complete(t, id)
 	first := hook.Wait(t, id, 1)[0]
@@ -114,7 +114,7 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	wait.Until(t, suite.WakeupTimeout, "the server to count the callback it owes", func() bool {
 		return s.Metric(t, `codeq_callbacks{shard="0",state="pending"}`) == 1 && s.Metric(t, `codeq_callback_oldest_pending_age_seconds{shard="0"}`) > 0
 	})
-	delivered := nextDelivery(s, t, command)
+	delivered := nextDelivery(t, s, command)
 	hook.Answer(http.StatusNoContent)
 	wait.Until(t, suite.WakeupTimeout, "the callback to be delivered", delivered)
 	all := hook.Of(id)
@@ -126,9 +126,9 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 }
 
 // callbacks lists the callbacks of the tenant that are in a state.
-func callbacks(s *suite.Server, t *testing.T, state string) []any {
+func callbacks(t *testing.T, s *suite.Server, state string) []any {
 	t.Helper()
-	r := s.Call(t, http.MethodGet, "/v1/codeq/admin/callbacks?state="+string(state), nil)
+	r := s.Call(t, http.MethodGet, "/v1/codeq/admin/callbacks?state="+state, nil)
 	all, isList := r.Body["callbacks"].([]any)
 	if r.Status != http.StatusOK || !isList {
 		t.Fatalf("%s callbacks: status %d, %s", state, r.Status, r.Raw)
@@ -137,11 +137,11 @@ func callbacks(s *suite.Server, t *testing.T, state string) []any {
 }
 
 // givenUp waits until the server has given up a callback, and returns it.
-func givenUp(s *suite.Server, t *testing.T) map[string]any {
+func givenUp(t *testing.T, s *suite.Server) map[string]any {
 	t.Helper()
 	var all []any
 	wait.Until(t, suite.WakeupTimeout, "a callback to be given up", func() bool {
-		all = callbacks(s, t, "failed")
+		all = callbacks(t, s, "failed")
 		return len(all) > 0
 	})
 	if len(all) != 1 {
@@ -159,14 +159,14 @@ func TestRedeliverACallbackE2E(t *testing.T) {
 	const command = "event-given-up"
 	s := suite.StartAt(t, t.TempDir(), 2, suite.TellsReceivers(2))
 	hook := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
-	webhook := hook.Url + "/hook?key=k"
+	webhook := hook.URL + "/hook?key=k"
 	id := s.Create(t, map[string]any{"command": command, "webhook": webhook})
 	s.Take(t, command)
 	s.Complete(t, id)
 
-	given := givenUp(s, t)
+	given := givenUp(t, s)
 	told := hook.Of(id)
-	if len(told) != 2 || len(callbacks(s, t, "pending")) != 0 {
+	if len(told) != 2 || len(callbacks(t, s, "pending")) != 0 {
 		t.Fatalf("given up after %d attempts: %v", len(told), given)
 	}
 	event := eventID(told[0])
@@ -185,7 +185,7 @@ func TestRedeliverACallbackE2E(t *testing.T) {
 		t.Errorf("redelivered as attempt %d of %s:\n%s\nand first as %s:\n%s", attempt(last), eventID(last), last.Raw, event, told[0].Raw)
 	}
 	wait.Until(t, suite.WakeupTimeout, "the callback to be gone", func() bool {
-		return len(callbacks(s, t, "pending"))+len(callbacks(s, t, "failed")) == 0
+		return len(callbacks(t, s, "pending"))+len(callbacks(t, s, "failed")) == 0
 	})
 	if r := s.Call(t, http.MethodPost, path, nil); r.Status != http.StatusNotFound {
 		t.Errorf("redeliver a callback that has arrived: status %d, %s", r.Status, r.Raw)
@@ -202,7 +202,7 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 	dir := t.TempDir()
 	hook := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
 	s := suite.StartAt(t, dir, 1, suite.TellsReceivers(suite.NoLimit))
-	task := map[string]any{"command": command, "webhook": hook.Url + "/?key=s3cret"}
+	task := map[string]any{"command": command, "webhook": hook.URL + "/?key=s3cret"}
 	id := s.Create(t, task)
 	s.Take(t, command)
 	s.Complete(t, id)
@@ -214,7 +214,7 @@ func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
 	if r := s.Call(t, http.MethodPost, "/v1/codeq/tasks", map[string]any{"command": command, "payload": 1, "webhook": task["webhook"]}); r.Status != http.StatusBadRequest {
 		t.Errorf("create with a webhook that is not allowed: status %d, %s", r.Status, r.Raw)
 	}
-	given := givenUp(s, t)
+	given := givenUp(t, s)
 	reason, _ := given["lastError"].(string)
 	if !strings.HasPrefix(reason, refusedPrefix) || strings.Contains(reason, "s3cret") || given["attempts"] != float64(1+len(hook.Of(id))) {
 		t.Errorf("given up after %d calls: %v", len(hook.Of(id)), given)
@@ -259,7 +259,7 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 	})
 	hook := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
 	id := s.Create(t, map[string]any{
-		"command": command, "webhook": hook.Url, "metadata": map[string]string{"owner": "billing"}, "expiresAt": deadlineIn(3 * time.Second),
+		"command": command, "webhook": hook.URL, "metadata": map[string]string{"owner": "billing"}, "expiresAt": deadlineIn(3 * time.Second),
 	})
 	s.Take(t, command)
 	s.Complete(t, id)
@@ -271,7 +271,7 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 		late = all[len(all)-1]
 		return late.Body["contentExpired"] == true
 	})
-	delivered := nextDelivery(s, t, command)
+	delivered := nextDelivery(t, s, command)
 	hook.Answer(http.StatusNoContent)
 	if whole.Body["contentExpired"] != nil || whole.Body["result"] == nil || !strings.Contains(whole.Raw, "billing") {
 		t.Errorf("before the deadline the event is\n%s", whole.Raw)
@@ -279,7 +279,7 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 	if late.Body["result"] != nil || strings.Contains(late.Raw, "billing") {
 		t.Errorf("after the deadline the event is\n%s", late.Raw)
 	}
-	expectSigned(late, t)
+	expectSigned(t, late)
 	suite.ExpectFields(t, "the event after the deadline", late.Body, map[string]any{
 		"id": eventID(whole), "type": string("task.completed"), "occurredAt": whole.Body["occurredAt"],
 	})
@@ -288,7 +288,7 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 }
 
 // createInBatch creates a task in a batch of one, and returns its ID.
-func createInBatch(s *suite.Server, t *testing.T, task map[string]any) string {
+func createInBatch(t *testing.T, s *suite.Server, task map[string]any) string {
 	t.Helper()
 	r := s.Call(t, http.MethodPost, "/v1/codeq/tasks/batch", map[string]any{"tasks": []any{task}})
 	var answer struct {
@@ -374,14 +374,14 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			command := "event-of-" + strings.ReplaceAll(name, " ", "-")
-			task := map[string]any{"command": command, "webhook": hook.Url}
+			task := map[string]any{"command": command, "webhook": hook.URL}
 			maps.Copy(task, tc.create)
 			if tc.lifetime > 0 {
 				task["expiresAt"] = deadlineIn(tc.lifetime)
 			}
 			create := s.Create
 			if tc.batched {
-				create = func(t *testing.T, task map[string]any) string { return createInBatch(s, t, task) }
+				create = func(t *testing.T, task map[string]any) string { t.Helper(); return createInBatch(t, s, task) }
 			}
 			id := create(t, task)
 			if tc.lease > 0 {
@@ -394,7 +394,7 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			}
 			told := hook.Wait(t, id, 1)[0]
 			suite.ExpectFields(t, "the event", told.Body, map[string]any{
-				"id": eventID(told), "type": string(tc.event), "error": tc.error,
+				"id": eventID(told), "type": tc.event, "error": tc.error,
 			})
 			suite.ExpectFields(t, "the task of the event", suite.TaskTold(told.Body), map[string]any{"id": id, "status": tc.status})
 			// It is a list for a result that came alone too, which the store has none of.

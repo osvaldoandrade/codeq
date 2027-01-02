@@ -9,12 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -205,7 +206,7 @@ func claimsFor(s *suite.Suite, ctx context.Context, commands []string) map[strin
 // eachNamelessClaim runs check for every way to claim without naming a command.
 // Each has a tenant of its own, with one ready task of every command: ready has
 // their IDs.
-func eachNamelessClaim(s *suite.Suite, ctx context.Context, t *testing.T, name string, commands []string, check func(tenant string, ready map[string]string, claim func(token string) ([]string, string))) {
+func eachNamelessClaim(ctx context.Context, t *testing.T, s *suite.Suite, name string, commands []string, check func(tenant string, ready map[string]string, claim func(token string) ([]string, string))) {
 	t.Helper()
 	for what, none := range map[string][]string{"no commands": nil, "only blanks": {" ", ""}} {
 		for how, claim := range claimsFor(s, ctx, none) {
@@ -237,14 +238,14 @@ func TestAClaimWithoutCommands(t *testing.T) {
 		"a list and a blank":     {" ", listed},
 		"the wildcard in a list": {listed, "*"},
 	} {
-		eachNamelessClaim(s, ctx, t, name, commands, func(tenant string, ready map[string]string, claim func(string) ([]string, string)) {
+		eachNamelessClaim(ctx, t, s, name, commands, func(tenant string, ready map[string]string, claim func(string) ([]string, string)) {
 			ids, refusal := claim(s.WorkerToken(tenant, "worker", grant...))
 			if refusal != "" || !slices.Equal(ids, []string{ready[listed]}) {
 				s.T.Fatalf("got the tasks %q and the refusal %q, want the one of the listed command, %s", ids, refusal, ready[listed])
 			}
 		})
 	}
-	eachNamelessClaim(s, ctx, t, "the wildcard alone", commands, func(tenant string, _ map[string]string, claim func(string) ([]string, string)) {
+	eachNamelessClaim(ctx, t, s, "the wildcard alone", commands, func(tenant string, _ map[string]string, claim func(string) ([]string, string)) {
 		worker := s.WorkerToken(tenant, "worker", "*")
 		ids, refusal := claim(worker)
 		if want := "'commands' is required: neither the request nor the eventTypes of the token name a command"; refusal != want || len(ids) != 0 {
@@ -392,7 +393,7 @@ func TestAClaimUnderNoEventTypesNamesItsCommands(t *testing.T) {
 	defer cancel()
 	// The names become tenants, so they are plain words.
 	for from, audience := range map[string]func(map[string]any){"no list worker audience": forWorkers, "no list producer audience": func(map[string]any) {}} {
-		eachNamelessClaim(s, ctx, t, from, commands, func(tenant string, _ map[string]string, claim func(string) ([]string, string)) {
+		eachNamelessClaim(ctx, t, s, from, commands, func(tenant string, _ map[string]string, claim func(string) ([]string, string)) {
 			worker := s.ScopedToken(tenant, scopes, nil, audience)
 			ids, refusal := claim(worker)
 			if want := "'commands' is required: neither the request nor the eventTypes of the token name a command"; refusal != want || len(ids) != 0 {

@@ -72,7 +72,7 @@ func failedCallbacks(s *suite.Suite, command string) float64 {
 		map[string]string{"command": command, "kind": "task_result", "outcome": "failure"})
 }
 
-func expectRefused(s *suite.Suite, r suite.ApiResult, label string) {
+func expectRefused(s *suite.Suite, r suite.Answered, label string) {
 	s.T.Helper()
 	s.Expect(r, http.StatusBadRequest, "invalid_request", label)
 	if text, _ := r.Body["message"].(string); !strings.HasPrefix(text, refusedPrefix) {
@@ -171,7 +171,7 @@ func TestWebhookAllowedHostsE2E(t *testing.T) {
 	hook := newHookReceiver(t)
 	producer := s.ProducerToken("tenant-a")
 	const command = "iso-hook-named"
-	create := func(webhook string) suite.ApiResult {
+	create := func(webhook string) suite.Answered {
 		return s.Call(http.MethodPost, "/v1/codeq/tasks", producer, map[string]any{"command": command, "payload": 1, "webhook": webhook})
 	}
 

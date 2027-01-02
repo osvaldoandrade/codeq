@@ -54,6 +54,7 @@ func WaitForLeader(t *testing.T, nodes []*Voter, timeout time.Duration) (*Voter,
 	return nil, ""
 }
 
+// ReadAll returns what is left to read.
 func ReadAll(r interface{ Read([]byte) (int, error) }) string {
 	buf := make([]byte, 4096)
 	n, _ := r.Read(buf)

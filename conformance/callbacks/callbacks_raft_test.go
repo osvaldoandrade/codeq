@@ -61,7 +61,7 @@ func (c *callbackCluster) owe(node, n int, command string) map[string]suite.Arri
 	c.T.Helper()
 	refused := map[string]suite.Arrival{}
 	for range n {
-		refused[c.finish(node, command, c.hook.Url)] = suite.Arrival{}
+		refused[c.finish(node, command, c.hook.URL)] = suite.Arrival{}
 	}
 	for id := range refused {
 		refused[id] = c.hook.Wait(c.T, id, 1)[0]
@@ -93,8 +93,8 @@ func (c *callbackCluster) expectNoneLeft(node int) {
 
 func (c *callbackCluster) listed(node int, state string) []any {
 	c.T.Helper()
-	r := c.Call(node, http.MethodGet, "/v1/codeq/admin/callbacks?state="+string(state), "dev-token", nil, nil)
-	c.Expect(r, http.StatusOK, "", string(state)+" callbacks on "+c.Nodes[node].ID)
+	r := c.Call(node, http.MethodGet, "/v1/codeq/admin/callbacks?state="+state, "dev-token", nil, nil)
+	c.Expect(r, http.StatusOK, "", state+" callbacks on "+c.Nodes[node].ID)
 	all, _ := r.Body["callbacks"].([]any)
 	return all
 }

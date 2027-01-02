@@ -12,11 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"gopkg.in/yaml.v3"
 )
 
 // certManager are the values that have cert-manager write the Secrets.

@@ -1,5 +1,6 @@
 package suite
 
+// LabelValue returns the value of a label of a metric, or "".
 func LabelValue[L interface {
 	GetName() string
 	GetValue() string

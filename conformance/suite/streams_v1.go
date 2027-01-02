@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc"
+
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"google.golang.org/grpc"
 )
 
 // AnswerTo sends ev and returns the next event of the stream.
@@ -18,6 +19,7 @@ func AnswerTo[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S], ev 
 	return HeardOn(t, stream)
 }
 
+// HeardOn returns the next event that a stream brings.
 func HeardOn[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S]) *S {
 	t.Helper()
 	event, err := stream.Recv()
@@ -27,6 +29,7 @@ func HeardOn[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S]) *S {
 	return event
 }
 
+// WorkerV1 opens the stream of a worker, which has said hello.
 func (s *Suite) WorkerV1(ctx context.Context, token string) workerv1.WorkerStream_StreamClient {
 	s.T.Helper()
 	stream, err := workerv1.NewWorkerStreamClient(s.WorkerStreams()).Stream(ctx)
@@ -39,6 +42,7 @@ func (s *Suite) WorkerV1(ctx context.Context, token string) workerv1.WorkerStrea
 	return stream
 }
 
+// ProducerV1 opens the stream of a producer, which has said hello.
 func (s *Suite) ProducerV1(ctx context.Context, token string) producerv1.ProducerStream_StreamClient {
 	s.T.Helper()
 	stream, err := producerv1.NewProducerStreamClient(s.ProducerStreams()).Stream(ctx)

@@ -20,6 +20,7 @@ type CaptureSink struct {
 	Stash map[string][]map[string]any
 }
 
+// NewCaptureSink returns a receiver that has got nothing yet.
 func NewCaptureSink() *CaptureSink {
 	return &CaptureSink{
 		Pending: make(map[string]chan map[string]any),
@@ -80,6 +81,7 @@ func (s *CaptureSink) Wait(t *testing.T, taskID string, timeout time.Duration) m
 	}
 }
 
+// ClaimTaskByID claims a task, which has to be this one.
 func ClaimTaskByID(t *testing.T, base, wantID string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, base+"/v1/codeq/tasks/claim", strings.NewReader(`{"commands":["GENERATE_MASTER"],"leaseSeconds":60,"waitSeconds":0}`))

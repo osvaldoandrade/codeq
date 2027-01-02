@@ -35,7 +35,7 @@ func scrapeAll(t *testing.T, nodes ...suite.FinishedClient) scraped {
 	t.Helper()
 	var all scraped
 	for _, n := range nodes {
-		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.Url, "/v1/codeq"), queueGaugeNames...))
+		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.URL, "/v1/codeq"), queueGaugeNames...))
 	}
 	return all
 }
@@ -257,7 +257,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	running := func() []suite.FinishedClient {
 		clients := []suite.FinishedClient{c.At(cluster.WritableLeader())}
 		for _, n := range cluster.Running() {
-			if n.URL()+"/v1/codeq" != clients[0].Url {
+			if n.URL()+"/v1/codeq" != clients[0].URL {
 				clients = append(clients, c.At(n))
 			}
 		}

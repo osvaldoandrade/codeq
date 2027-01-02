@@ -9,13 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
 const (
+	// WakeupTimeout is for what happens at once on a machine that is not busy.
 	WakeupTimeout = 20 * time.Second
 	// WakeupFallback is the claimFallback of the storage adapter: how often a
 	// waiting claim looks again although nothing happened.
@@ -23,7 +25,7 @@ const (
 )
 
 // Call sends one request. It is safe to call from any goroutine.
-func (s *Server) Call(t *testing.T, method, path string, body map[string]any) ApiResult {
+func (s *Server) Call(t *testing.T, method, path string, body map[string]any) Answered {
 	t.Helper()
 	raw, _ := json.Marshal(body)
 	req, _ := http.NewRequest(method, s.URL+path, bytes.NewReader(raw))
@@ -32,11 +34,11 @@ func (s *Server) Call(t *testing.T, method, path string, body map[string]any) Ap
 	resp, err := s.Client.Do(req)
 	if err != nil {
 		t.Errorf("%s %s: %v", method, path, err)
-		return ApiResult{}
+		return Answered{}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ = io.ReadAll(resp.Body)
-	out := ApiResult{Status: resp.StatusCode, Raw: string(raw)}
+	out := Answered{Status: resp.StatusCode, Raw: string(raw)}
 	_ = json.Unmarshal(raw, &out.Body)
 	return out
 }
@@ -50,9 +52,10 @@ func (s *Server) Post(t *testing.T, path string, body map[string]any) (int, stri
 	return r.Status, id
 }
 
+// Create creates a task with these fields and returns its ID.
 func (s *Server) Create(t *testing.T, fields map[string]any) string {
 	t.Helper()
-	body := map[string]any{"command": "GENERATE_MASTER", "payload": map[string]any{"k": "v"}}
+	body := map[string]any{fieldCommand: fwdCommand, fieldPayload: map[string]any{"k": "v"}}
 	for k, v := range fields {
 		body[k] = v
 	}
@@ -66,7 +69,7 @@ func (s *Server) Create(t *testing.T, fields map[string]any) string {
 // Delivery is a task a worker received, and when.
 type Delivery struct {
 	Status int
-	Id     string
+	ID     string
 	At     time.Time
 }
 
@@ -75,12 +78,12 @@ type Delivery struct {
 func (s *Server) LongPoll(t *testing.T, seconds int, commands ...string) <-chan Delivery {
 	t.Helper()
 	if len(commands) == 0 {
-		commands = []string{"GENERATE_MASTER"}
+		commands = []string{fwdCommand}
 	}
 	before := s.ClaimAttempts(t)
 	got := make(chan Delivery, 1)
 	go func() {
-		status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{"commands": commands, "leaseSeconds": 60, "waitSeconds": seconds})
+		status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{fieldCommands: commands, fieldLease: 60, "waitSeconds": seconds})
 		got <- Delivery{status, id, time.Now()}
 	}()
 	s.WaitForIdleClaims(t, before, 1)
@@ -94,12 +97,14 @@ func (s *Server) WaitForIdleClaims(t *testing.T, before float64, n int) {
 	wait.Until(t, WakeupTimeout, "the claims to wait", func() bool { return s.ClaimAttempts(t)-before >= float64(2*n) })
 }
 
+// WakeupStream is the stream of one worker.
 type WakeupStream struct {
 	workerv1.WorkerStream_StreamClient
 	// events receives what the server sends. It is closed with the stream.
 	Events chan *workerv1.ServerEvent
 }
 
+// OpenStream opens the stream of a worker, which has said hello.
 func (s *Server) OpenStream(t *testing.T) *WakeupStream {
 	t.Helper()
 	conn, err := grpc.NewClient(s.StreamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -133,6 +138,7 @@ func (s *Server) OpenStream(t *testing.T) *WakeupStream {
 	return stream
 }
 
+// Send sends an event of the worker.
 func (s *WakeupStream) Send(t *testing.T, ev *workerv1.WorkerEvent) {
 	t.Helper()
 	if err := s.WorkerStream_StreamClient.Send(ev); err != nil {
@@ -140,6 +146,7 @@ func (s *WakeupStream) Send(t *testing.T, ev *workerv1.WorkerEvent) {
 	}
 }
 
+// Next returns the next event of the server, and fails the test if none comes in time.
 func (s *WakeupStream) Next(t *testing.T, timeout time.Duration) *workerv1.ServerEvent {
 	t.Helper()
 	select {

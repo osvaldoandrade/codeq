@@ -14,8 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 )
 
 const raftValues = "values-raft.yaml"

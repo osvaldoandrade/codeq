@@ -59,7 +59,7 @@ func newAuditWorld(t *testing.T) *auditWorld {
 	t.Helper()
 	receiver := suite.NewEventReceiver(t, http.StatusServiceUnavailable)
 	w := &auditWorld{Suite: suite.With(t, func(cfg *node.Settings) { cfg.ResultWebhookMaxAttempts = 1 })}
-	w.webhook = strings.Replace(receiver.Url, "://", "://svc:"+auditSecret+"@", 1) + "/notify?key=" + auditSecret
+	w.webhook = strings.Replace(receiver.URL, "://", "://svc:"+auditSecret+"@", 1) + "/notify?key=" + auditSecret
 	w.producer, w.worker, w.admin = w.ProducerToken("tenant-a"), w.WorkerToken("tenant-a", "worker"), w.AdminToken("tenant-a")
 	return w
 }
@@ -251,7 +251,7 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 // recordOf completes the record of a step with what is only known once its
 // request was answered with r. The ID and the time are those of the newest record
 // in trail.
-func (w *auditWorld) recordOf(step auditStep, request string, r suite.ApiResult, trail []adminclient.AuditRecord) adminclient.AuditRecord {
+func (w *auditWorld) recordOf(step auditStep, request string, r suite.Answered, trail []adminclient.AuditRecord) adminclient.AuditRecord {
 	w.T.Helper()
 	record := step.record
 	record.TenantID, record.Actor, record.RequestID = "tenant-a", suite.AdminSubject("tenant-a"), request
@@ -449,7 +449,7 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	}
 	var requests []string
 	for _, record := range suite.RecordsOf(t, first) {
-		requests = append(requests, record.RequestID+" "+string(record.Outcome))
+		requests = append(requests, record.RequestID+" "+record.Outcome)
 		if record.Actor != "producer-dev" || record.TenantID != "dev-tenant" {
 			t.Errorf("the record %+v does not name the caller", record)
 		}

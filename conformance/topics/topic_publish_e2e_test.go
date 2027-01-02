@@ -12,14 +12,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
 	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const (
@@ -46,9 +47,9 @@ func published(id string, names ...string) string {
 
 // publish gives a message to fanTopic, which has to reach these subscriptions and
 // no other, and returns its ID.
-func publish(s *suite.Server, t *testing.T, fields map[string]any, names ...string) string {
+func publish(t *testing.T, s *suite.Server, fields map[string]any, names ...string) string {
 	t.Helper()
-	r := want(s, t, http.StatusAccepted, "", http.MethodPost, suite.PublishPath("orders"), message(fields))
+	r := want(t, s, http.StatusAccepted, "", http.MethodPost, suite.PublishPath("orders"), message(fields))
 	id, _ := r.Body["messageId"].(string)
 	if named := fields["messageId"]; id == "" || named != nil && named != id || r.Raw != published(id, names...) {
 		t.Fatalf("publish of %v: %s, want %s", fields, r.Raw, published(id, names...))
@@ -58,9 +59,9 @@ func publish(s *suite.Server, t *testing.T, fields map[string]any, names ...stri
 
 // addSubscription stores one more subscription of fanTopic, or another version of
 // one.
-func addSubscription(s *suite.Server, t *testing.T, status int, name string, policy map[string]any) {
+func addSubscription(t *testing.T, s *suite.Server, status int, name string, policy map[string]any) {
 	t.Helper()
-	want(s, t, status, "", http.MethodPut, suite.SubscriptionPath("orders", name), suite.LimitedPolicy(policy))
+	want(t, s, status, "", http.MethodPut, suite.SubscriptionPath("orders", name), suite.LimitedPolicy(policy))
 }
 
 // Every subscription gets a task of its own, and what happens to one of them
@@ -75,20 +76,20 @@ func TestSubscriptionsWorkIndependently(t *testing.T) {
 				return [2]float64{s.Metric(t, `codeq_topic_published_total{topic="orders"}`), s.Metric(t, `codeq_topic_fanout_tasks_total{topic="orders"}`)}
 			}
 			before := counters()
-			subscribe(s, t, nil)
+			subscribe(t, s, nil)
 			s.LimitQueue(t, unpaid, map[string]any{"maxAttempts": 3})
-			addSubscription(s, t, http.StatusCreated, "billing", map[string]any{"maxAttempts": 1, "deadLetterTopicRef": unpaid})
-			addSubscription(s, t, http.StatusCreated, "audit", map[string]any{"maxAttempts": 2})
-			addSubscription(s, t, http.StatusCreated, fanSearch, nil)
+			addSubscription(t, s, http.StatusCreated, "billing", map[string]any{"maxAttempts": 1, "deadLetterTopicRef": unpaid})
+			addSubscription(t, s, http.StatusCreated, "audit", map[string]any{"maxAttempts": 2})
+			addSubscription(t, s, http.StatusCreated, fanSearch, nil)
 
 			waiting := s.LongPoll(t, 20, fanSearchQueue)
-			publish(s, t, map[string]any{"messageId": "order-1", "metadata": map[string]string{"region": "eu"}}, "billing", "audit", fanSearch)
+			publish(t, s, map[string]any{"messageId": "order-1", "metadata": map[string]string{"region": "eu"}}, "billing", "audit", fanSearch)
 			if after := counters(); after != [2]float64{before[0] + 1, before[1] + 3} {
 				t.Fatalf("the counters went from %v to %v", before, after)
 			}
 			suite.RequireDelivered(t, waiting, "order-1:search")
 
-			claimed := want(s, t, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{"orders:billing"}, "leaseSeconds": 60})
+			claimed := want(t, s, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{"orders:billing"}, "leaseSeconds": 60})
 			for field, value := range map[string]any{
 				"id": "order-1:billing", "command": "orders:billing", "payload": "{\"id\":9007199254740993,\"order\":1234567890123456789,\"price\":1.10,\"ratio\":0.1234567890123456789}", "metadata": map[string]any{"region": "eu"},
 				"maxAttempts": 1.0, "messageId": "order-1", keySubscription: "billing",
@@ -104,32 +105,32 @@ func TestSubscriptionsWorkIndependently(t *testing.T) {
 				t.Fatalf("claimed %q for audit", id)
 			}
 			s.Settle(t, "order-1:audit", "nack", map[string]any{"delaySeconds": 0})
-			expectTasks(s, t, "orders:billing", map[string]int{keyDLQ: 1}, "billing had one attempt")
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "audit has another attempt")
-			expectTasks(s, t, fanSearchQueue, map[string]int{"inProgress": 1}, "search still works")
+			expectTasks(t, s, "orders:billing", map[string]int{keyDLQ: 1}, "billing had one attempt")
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "audit has another attempt")
+			expectTasks(t, s, fanSearchQueue, map[string]int{"inProgress": 1}, "search still works")
 			s.Complete(t, "order-1:search")
 			if id := s.Take(t, "orders:audit"); id != "order-1:audit" {
 				t.Fatalf("claimed %q for audit, want its copy again", id)
 			}
 			s.Settle(t, "order-1:audit", "nack", map[string]any{"delaySeconds": 0})
-			expectTasks(s, t, "orders:audit", map[string]int{keyDLQ: 1}, "audit had two attempts")
-			expectTasks(s, t, fanSearchQueue, map[string]int{}, "search is done")
+			expectTasks(t, s, "orders:audit", map[string]int{keyDLQ: 1}, "audit had two attempts")
+			expectTasks(t, s, fanSearchQueue, map[string]int{}, "search is done")
 
 			// The dead letter of billing is copied to the topic that its subscription
 			// names. The one that audit names does not exist.
-			expectTasks(s, t, unpaid, map[string]int{"ready": 1}, "after the dead letter of billing")
-			routed := want(s, t, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{unpaid}})
+			expectTasks(t, s, unpaid, map[string]int{"ready": 1}, "after the dead letter of billing")
+			routed := want(t, s, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{unpaid}})
 			origin, _ := routed.Body["deadLetter"].(map[string]any)
 			if routed.Body["payload"] != "{\"id\":9007199254740993,\"order\":1234567890123456789,\"price\":1.10,\"ratio\":0.1234567890123456789}" || origin["sourceCommand"] != "orders:billing" || origin["taskId"] != "order-1:billing" {
 				t.Fatalf("the routed dead letter: %s", routed.Raw)
 			}
 
-			requeued := want(s, t, http.StatusOK, "", http.MethodPost, suite.QueuePath("orders:audit")+"/dlq/requeue", nil)
+			requeued := want(t, s, http.StatusOK, "", http.MethodPost, suite.QueuePath("orders:audit")+"/dlq/requeue", nil)
 			if requeued.Body["requeued"] != 1.0 {
 				t.Fatalf("requeue: %s", requeued.Raw)
 			}
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "audit once more")
-			expectTasks(s, t, "orders:billing", map[string]int{keyDLQ: 1}, "billing was not requeued")
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "audit once more")
+			expectTasks(t, s, "orders:billing", map[string]int{keyDLQ: 1}, "billing was not requeued")
 		})
 	}
 }
@@ -140,13 +141,13 @@ func TestTheWebhookOfAMessage(t *testing.T) {
 	t.Parallel()
 	s := suite.StartAt(t, t.TempDir(), 2, suite.TellsReceivers(suite.NoLimit))
 	hook := suite.NewEventReceiver(t, http.StatusNoContent)
-	subscribe(s, t, nil, "billing", "audit")
-	id := publish(s, t, map[string]any{"webhook": hook.Url}, "billing", "audit")
+	subscribe(t, s, nil, "billing", "audit")
+	id := publish(t, s, map[string]any{"webhook": hook.URL}, "billing", "audit")
 	s.Complete(t, s.Take(t, "orders:billing"))
 	s.Settle(t, s.Take(t, "orders:audit"), "nack", map[string]any{"reason": "no such order", "retryable": false})
 	for name, ended := range map[string]string{"billing": "task.completed", "audit": "task.failed"} {
 		event := hook.Wait(t, id+":"+name, 1)[0].Body
-		suite.ExpectFields(t, "the event for "+name, event, map[string]any{"type": string(ended)})
+		suite.ExpectFields(t, "the event for "+name, event, map[string]any{"type": ended})
 		task, _ := event["task"].(map[string]any)
 		suite.ExpectFields(t, "the task for "+name, task, map[string]any{"id": id + ":" + name, "command": "orders:" + name})
 	}
@@ -157,34 +158,34 @@ func TestTheWebhookOfAMessage(t *testing.T) {
 func TestRepeatedPublish(t *testing.T) {
 	t.Parallel()
 	s := suite.Start(t, 1)
-	subscribe(s, t, nil, "billing", "audit")
+	subscribe(t, s, nil, "billing", "audit")
 	order := map[string]any{"messageId": "order-1", "metadata": map[string]string{"region": "eu"}}
 	for range 2 {
-		publish(s, t, order, "billing", "audit")
+		publish(t, s, order, "billing", "audit")
 	}
-	expectTasks(s, t, "orders:billing", map[string]int{"ready": 1}, "after two publishes")
+	expectTasks(t, s, "orders:billing", map[string]int{"ready": 1}, "after two publishes")
 
 	s.Complete(t, s.Take(t, "orders:billing"))
-	publish(s, t, order, "billing", "audit")
-	want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask("order-1:billing"), nil) // as its retention does
-	addSubscription(s, t, http.StatusCreated, fanSearch, nil)
-	addSubscription(s, t, http.StatusOK, "audit", map[string]any{keyFilter: map[string]any{"metadata": map[string]string{"region": "us"}}})
-	publish(s, t, order, "billing", "audit")
-	expectTasks(s, t, "orders:billing", map[string]int{}, "billing is done with the message")
-	expectTasks(s, t, fanSearchQueue, map[string]int{}, "search came after the message")
-	expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "audit has the message already")
+	publish(t, s, order, "billing", "audit")
+	want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.PathAdminTask("order-1:billing"), nil) // as its retention does
+	addSubscription(t, s, http.StatusCreated, fanSearch, nil)
+	addSubscription(t, s, http.StatusOK, "audit", map[string]any{keyFilter: map[string]any{"metadata": map[string]string{"region": "us"}}})
+	publish(t, s, order, "billing", "audit")
+	expectTasks(t, s, "orders:billing", map[string]int{}, "billing is done with the message")
+	expectTasks(t, s, fanSearchQueue, map[string]int{}, "search came after the message")
+	expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "audit has the message already")
 
 	// Another message, although a float64 would take the two for one.
 	next := map[string]any{"payload": json.RawMessage(strings.Replace("{\"id\":9007199254740993,\"order\":1234567890123456789,\"price\":1.10,\"ratio\":0.1234567890123456789}", "740993", "740992", 1)), "metadata": order["metadata"], "messageId": "order-1"}
-	if other := want(s, t, http.StatusConflict, "task_id_conflict", http.MethodPost, suite.PublishPath("orders"), next); other.Body["messageId"] != "order-1" {
+	if other := want(t, s, http.StatusConflict, "task_id_conflict", http.MethodPost, suite.PublishPath("orders"), next); other.Body["messageId"] != "order-1" {
 		t.Fatalf("another message with the ID: %s", other.Raw)
 	}
 
-	first, second := publish(s, t, nil, "billing", fanSearch), publish(s, t, nil, "billing", fanSearch)
+	first, second := publish(t, s, nil, "billing", fanSearch), publish(t, s, nil, "billing", fanSearch)
 	if _, err := uuid.Parse(first); err != nil || first == second {
 		t.Fatalf("messages without an ID got %q and %q", first, second)
 	}
-	expectTasks(s, t, "orders:billing", map[string]int{"ready": 2}, "two messages without an ID")
+	expectTasks(t, s, "orders:billing", map[string]int{"ready": 2}, "two messages without an ID")
 }
 
 // A subscription gets what is published while it exists, and of that what its
@@ -194,11 +195,11 @@ func TestWhoGetsAMessage(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
-			subscribe(s, t, nil)
-			publish(s, t, map[string]any{"messageId": "too-early"})
-			addSubscription(s, t, http.StatusCreated, "billing", nil)
-			expectTasks(s, t, "orders:billing", map[string]int{}, "a new subscription")
-			addSubscription(s, t, http.StatusCreated, "audit", map[string]any{keyFilter: map[string]any{"metadata": map[string]string{"region": "eu", "kind": "paid"}}})
+			subscribe(t, s, nil)
+			publish(t, s, map[string]any{"messageId": "too-early"})
+			addSubscription(t, s, http.StatusCreated, "billing", nil)
+			expectTasks(t, s, "orders:billing", map[string]int{}, "a new subscription")
+			addSubscription(t, s, http.StatusCreated, "audit", map[string]any{keyFilter: map[string]any{"metadata": map[string]string{"region": "eu", "kind": "paid"}}})
 			for _, tc := range []struct {
 				metadata map[string]string
 				names    []string
@@ -208,15 +209,15 @@ func TestWhoGetsAMessage(t *testing.T) {
 				{map[string]string{"region": "eu", "kind": "open"}, []string{"billing"}},
 				{map[string]string{"region": "eu", "kind": "paid", "by": "ada"}, []string{"billing", "audit"}},
 			} {
-				publish(s, t, map[string]any{"metadata": tc.metadata}, tc.names...)
+				publish(t, s, map[string]any{"metadata": tc.metadata}, tc.names...)
 			}
-			publish(s, t, map[string]any{"delaySeconds": 3600}, "billing")
-			expectTasks(s, t, "orders:billing", map[string]int{"ready": 4, "delayed": 1}, "every message goes to billing")
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "one message has what audit asks for")
+			publish(t, s, map[string]any{"delaySeconds": 3600}, "billing")
+			expectTasks(t, s, "orders:billing", map[string]int{"ready": 4, "delayed": 1}, "every message goes to billing")
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "one message has what audit asks for")
 
-			want(s, t, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", "billing")+confirmDelete+"&purge=true", nil)
-			publish(s, t, nil)
-			expectTasks(s, t, "orders:billing", map[string]int{}, "nothing for a subscription that is gone")
+			want(t, s, http.StatusNoContent, "", http.MethodDelete, suite.SubscriptionPath("orders", "billing")+confirmDelete+"&purge=true", nil)
+			publish(t, s, nil)
+			expectTasks(t, s, "orders:billing", map[string]int{}, "nothing for a subscription that is gone")
 		})
 	}
 }
@@ -228,7 +229,7 @@ func TestRefusedPublishReachesNobody(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.StartAt(t, t.TempDir(), shards, func(cfg *node.Settings) { cfg.Limits.MaxQueuedPerQueue = 2 })
-			subscribe(s, t, nil, "billing", "audit")
+			subscribe(t, s, nil, "billing", "audit")
 			for name, tc := range map[string]struct {
 				topic  string
 				fields map[string]any
@@ -246,30 +247,30 @@ func TestRefusedPublishReachesNobody(t *testing.T) {
 				if topic == "" {
 					topic = "orders"
 				}
-				r := want(s, t, tc.status, tc.code, http.MethodPost, suite.PublishPath(topic), message(tc.fields))
+				r := want(t, s, tc.status, tc.code, http.MethodPost, suite.PublishPath(topic), message(tc.fields))
 				if text, _ := r.Body["message"].(string); text == "" {
 					t.Errorf("%s: %s", name, r.Raw)
 				}
 			}
 			for _, queue := range []string{"orders:billing", "orders:audit"} {
-				expectTasks(s, t, queue, map[string]int{}, "after refused messages")
+				expectTasks(t, s, queue, map[string]int{}, "after refused messages")
 			}
 
 			first := map[string]any{"messageId": "order-1"}
-			publish(s, t, first, "billing", "audit")
+			publish(t, s, first, "billing", "audit")
 			s.Fill(t, "orders:billing", 1)
 			second := map[string]any{"messageId": "order-2"}
 			for range 2 {
-				refused := want(s, t, http.StatusTooManyRequests, "queue_full", http.MethodPost, suite.PublishPath("orders"), message(second))
+				refused := want(t, s, http.StatusTooManyRequests, "queue_full", http.MethodPost, suite.PublishPath("orders"), message(second))
 				if text, _ := refused.Body["message"].(string); refused.Body["messageId"] != "order-2" || !strings.Contains(text, "orders:billing") {
 					t.Fatalf("a full queue: %s", refused.Raw)
 				}
 			}
-			expectTasks(s, t, "orders:audit", map[string]int{"ready": 1}, "billing was full")
-			publish(s, t, first, "billing", "audit") // needs no room
+			expectTasks(t, s, "orders:audit", map[string]int{"ready": 1}, "billing was full")
+			publish(t, s, first, "billing", "audit") // needs no room
 			s.Take(t, "orders:billing")
-			publish(s, t, second, "billing", "audit")
-			expectTasks(s, t, "orders:billing", map[string]int{"ready": 2, "inProgress": 1}, "a place was free")
+			publish(t, s, second, "billing", "audit")
+			expectTasks(t, s, "orders:billing", map[string]int{"ready": 2, "inProgress": 1}, "a place was free")
 		})
 	}
 }
@@ -281,7 +282,7 @@ func TestPublishOnTheStream(t *testing.T) {
 	t.Parallel()
 	addr, stream := suite.WithProducerStream(t)
 	s := suite.StartAt(t, t.TempDir(), 1, stream)
-	subscribe(s, t, nil, "billing", "audit")
+	subscribe(t, s, nil, "billing", "audit")
 	wait.Listening(t, addr)
 	send, err := publisherAt(t.Context(), t, addr, "dev-token")
 	if err != nil {
@@ -298,11 +299,11 @@ func TestPublishOnTheStream(t *testing.T) {
 		}
 	}
 	publishStreamed("streamed")
-	publish(s, t, map[string]any{"messageId": "streamed"}, "billing", "audit")
-	publish(s, t, map[string]any{"messageId": "posted"}, "billing", "audit")
+	publish(t, s, map[string]any{"messageId": "streamed"}, "billing", "audit")
+	publish(t, s, map[string]any{"messageId": "posted"}, "billing", "audit")
 	publishStreamed("posted")
 	for _, queue := range []string{"orders:billing", "orders:audit"} {
-		expectTasks(s, t, queue, map[string]int{"ready": 2}, "two messages, each published twice")
+		expectTasks(t, s, queue, map[string]int{"ready": 2}, "two messages, each published twice")
 	}
 	for topic, code := range map[string]string{"orders": "task_id_conflict", "a-topic-that-is-not-there": domain.ErrNotFound.Code} {
 		other, err := send(&producerv1.Publish{Topic: topic, MessageId: "posted", Payload: []byte(`{}`)})
@@ -362,7 +363,7 @@ func publisherAt(ctx context.Context, t *testing.T, addr, token string) (func(*p
 func TestCreateIgnoresSubscriptions(t *testing.T) {
 	t.Parallel()
 	s := suite.Start(t, 1)
-	subscribe(s, t, nil)
+	subscribe(t, s, nil)
 	round := func(n int) (answers []map[string]any) {
 		t.Helper()
 		for _, fields := range []map[string]any{
@@ -374,11 +375,11 @@ func TestCreateIgnoresSubscriptions(t *testing.T) {
 		} {
 			body := message(fields)
 			body["command"] = "orders"
-			created := want(s, t, http.StatusAccepted, "", http.MethodPost, "/v1/codeq/tasks", body)
-			stored := want(s, t, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/"+created.Body["id"].(string), nil)
+			created := want(t, s, http.StatusAccepted, "", http.MethodPost, "/v1/codeq/tasks", body)
+			stored := want(t, s, http.StatusOK, "", http.MethodGet, "/v1/codeq/tasks/"+created.Body["id"].(string), nil)
 			answers = append(answers, created.Body, stored.Body)
 		}
-		batch := want(s, t, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/batch", map[string]any{"tasks": []any{map[string]any{"command": "orders", "payload": 1}}})
+		batch := want(t, s, http.StatusOK, "", http.MethodPost, "/v1/codeq/tasks/batch", map[string]any{"tasks": []any{map[string]any{"command": "orders", "payload": 1}}})
 		item, _ := batch.Body["results"].([]any)[0].(map[string]any)
 		task, _ := item["task"].(map[string]any)
 		answers = append(answers, task)
@@ -391,7 +392,7 @@ func TestCreateIgnoresSubscriptions(t *testing.T) {
 	}
 	without := round(1)
 	for _, name := range []string{"billing", "audit"} {
-		addSubscription(s, t, http.StatusCreated, name, nil)
+		addSubscription(t, s, http.StatusCreated, name, nil)
 	}
 	with := round(2)
 	if !reflect.DeepEqual(with, without) {
@@ -405,9 +406,9 @@ func TestCreateIgnoresSubscriptions(t *testing.T) {
 		raw, _ := json.Marshal(with[0])
 		t.Fatalf("a plain create answers %s", raw)
 	}
-	expectTasks(s, t, "orders", map[string]int{"ready": 10, "delayed": 2}, "twice six creates")
+	expectTasks(t, s, "orders", map[string]int{"ready": 10, "delayed": 2}, "twice six creates")
 	for _, queue := range []string{"orders:billing", "orders:audit"} {
-		expectTasks(s, t, queue, map[string]int{}, "nothing was published")
+		expectTasks(t, s, queue, map[string]int{}, "nothing was published")
 	}
 }
 

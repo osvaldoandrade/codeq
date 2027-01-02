@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // TestNarrowScopesDoTheirJob: a service with one scope does all of its work
@@ -150,7 +151,7 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 	key := s.ScopedToken("tenant-a", workerScopes, []string{command})
 
 	id := s.CreateTask(key, command)
-	claim := func(token string) suite.ApiResult {
+	claim := func(token string) suite.Answered {
 		return s.Call(http.MethodPost, "/v1/codeq/tasks/claim", token, map[string]any{"commands": []string{command}})
 	}
 	// The grant is the token's own: the same key of another tenant sees nothing.

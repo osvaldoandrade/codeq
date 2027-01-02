@@ -26,8 +26,8 @@ func TestIdleLongPollGetsATaskAtOnce(t *testing.T) {
 				start := time.Now()
 				id := s.Create(t, nil)
 				d := <-got
-				if d.Status != http.StatusOK || d.Id != id {
-					t.Fatalf("claim: status %d id %q, want %s", d.Status, d.Id, id)
+				if d.Status != http.StatusOK || d.ID != id {
+					t.Fatalf("claim: status %d id %q, want %s", d.Status, d.ID, id)
 				}
 				took = append(took, d.At.Sub(start))
 				if status, _ := s.Post(t, "/v1/codeq/tasks/"+id+"/result", map[string]any{"status": "COMPLETED", "result": suite.OkResult}); status != http.StatusOK {
@@ -55,8 +55,8 @@ func TestLongPollGetsADelayedTaskWhenItIsDue(t *testing.T) {
 	due := time.Now().Add(2 * time.Second)
 	id := s.Create(t, map[string]any{"delaySeconds": 2})
 	d := <-got
-	if d.Status != http.StatusOK || d.Id != id {
-		t.Fatalf("claim: status %d id %q, want %s", d.Status, d.Id, id)
+	if d.Status != http.StatusOK || d.ID != id {
+		t.Fatalf("claim: status %d id %q, want %s", d.Status, d.ID, id)
 	}
 	// Delayed tasks are due by the second, so up to one second early.
 	if late := d.At.Sub(due); late > time.Second || late < -time.Second {
@@ -112,12 +112,12 @@ func TestAWaitingBatchClaimTakesWhatIsThere(t *testing.T) {
 	}
 }
 
-func ready(s *suite.WakeupStream, t *testing.T, count int32) {
+func ready(t *testing.T, s *suite.WakeupStream, count int32) {
 	t.Helper()
-	readyFor(s, t, count, "GENERATE_MASTER")
+	readyFor(t, s, count, "GENERATE_MASTER")
 }
 
-func readyFor(s *suite.WakeupStream, t *testing.T, count int32, commands ...string) {
+func readyFor(t *testing.T, s *suite.WakeupStream, count int32, commands ...string) {
 	t.Helper()
 	s.Send(t, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
 		Ready: &workerv1.Ready{Commands: commands, LeaseSeconds: 60, Count: count},
@@ -133,8 +133,8 @@ func TestReadyIdleForOverAMinuteGetsATask(t *testing.T) {
 	}
 	s := suite.Start(t, 1)
 	single, batch := s.OpenStream(t), s.OpenStream(t)
-	ready(single, t, 1)
-	ready(batch, t, 5)
+	ready(t, single, 1)
+	ready(t, batch, 5)
 	select {
 	case ev := <-single.Events:
 		t.Fatalf("the idle stream got %v", ev)
@@ -176,7 +176,7 @@ func TestThousandWaitingReadysDoNotPoll(t *testing.T) {
 	const slots = 1000
 	start, before := time.Now(), s.ClaimAttempts(t)
 	for range slots {
-		ready(stream, t, 1)
+		ready(t, stream, 1)
 	}
 	s.WaitForIdleClaims(t, before, slots)
 
@@ -211,12 +211,12 @@ func TestStreamWithIdleReadysEndsWhenTheWorkerClosesItsSide(t *testing.T) {
 	id := s.Create(t, nil)
 	stream := s.OpenStream(t)
 	before := s.ClaimAttempts(t)
-	ready(stream, t, 1)
+	ready(t, stream, 1)
 	if got := stream.Next(t, suite.WakeupTimeout).GetTask().GetTask().GetId(); got != id {
 		t.Fatalf("delivered %q, want %s", got, id)
 	}
-	ready(stream, t, 1)
-	ready(stream, t, 5)
+	ready(t, stream, 1)
+	ready(t, stream, 5)
 	wait.Until(t, suite.WakeupTimeout, "both Readys to wait", func() bool { return s.ClaimAttempts(t)-before >= 1+2*2 })
 	if err := stream.CloseSend(); err != nil {
 		t.Fatalf("close send: %v", err)

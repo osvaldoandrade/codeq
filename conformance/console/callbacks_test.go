@@ -18,7 +18,7 @@ func (w *consoleWorld) callbacks() {
 	hook := suite.NewEventReceiver(w.T, http.StatusServiceUnavailable)
 	ids := make([]string, 3)
 	for i := range ids {
-		ids[i] = w.create(command, map[string]any{"webhook": hook.Url + "/hook"})
+		ids[i] = w.create(command, map[string]any{"webhook": hook.URL + "/hook"})
 	}
 	for range ids {
 		id := w.claimNext(command)

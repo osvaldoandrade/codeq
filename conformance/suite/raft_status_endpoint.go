@@ -24,6 +24,7 @@ type RaftStatusResp struct {
 	} `json:"groups"`
 }
 
+// GetStatus reads the status of Raft from a server.
 func GetStatus(t *testing.T, baseURL string) RaftStatusResp {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/codeq/raft/status", nil)

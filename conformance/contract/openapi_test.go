@@ -154,7 +154,7 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		}
 	}
 	unheard := func() string {
-		r := s.Call(http.MethodPost, "/v1/codeq/tasks", suite.StaticProducer, map[string]any{"command": idle, "payload": 1, "webhook": refusing.Url})
+		r := s.Call(http.MethodPost, "/v1/codeq/tasks", suite.StaticProducer, map[string]any{"command": idle, "payload": 1, "webhook": refusing.URL})
 		s.Expect(r, http.StatusAccepted, "", "create a task with a webhook")
 		id, _ := r.Body["id"].(string)
 		s.Withdraw(id, "")

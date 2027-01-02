@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+// FwdResp is what a node of a Trio has answered.
 type FwdResp struct {
 	Status int
 	Header http.Header
@@ -17,11 +18,13 @@ type FwdResp struct {
 	Body   map[string]any
 }
 
+// NoRedirectClient returns a redirect as it is, in place of following it.
 var NoRedirectClient = &http.Client{
 	Timeout:       60 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// Call sends a request to one node.
 func (c *Trio) Call(node int, method, path, token string, body any, headers map[string]string) FwdResp {
 	c.T.Helper()
 	var reader io.Reader
@@ -56,6 +59,8 @@ func (c *Trio) Call(node int, method, path, token string, body any, headers map[
 	return r
 }
 
+// Expect fails the test unless an answer has a status, and a code of an error unless that is
+// empty.
 func (c *Trio) Expect(r FwdResp, status int, errCode, label string) {
 	c.T.Helper()
 	if r.Status != status {
@@ -74,19 +79,22 @@ func (c *Trio) Expect(r FwdResp, status int, errCode, label string) {
 	}
 }
 
+// Create creates a task through one node and returns its ID.
 func (c *Trio) Create(node int, token, command string) string {
 	c.T.Helper()
-	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks", token, map[string]any{"command": command, "payload": map[string]any{"k": "v"}}, nil)
+	r := c.Call(node, http.MethodPost, "/v1/codeq/tasks", token, map[string]any{fieldCommand: command, fieldPayload: map[string]any{"k": "v"}}, nil)
 	c.Expect(r, http.StatusAccepted, "", "create on "+c.Nodes[node].ID)
 	id, _ := r.Body["id"].(string)
 	return id
 }
 
+// Claim asks one node for a task, and waits for one for some seconds.
 func (c *Trio) Claim(node int, token string, wait int) FwdResp {
 	c.T.Helper()
-	return c.Call(node, http.MethodPost, "/v1/codeq/tasks/claim", token, map[string]any{"commands": []string{"GENERATE_MASTER"}, "leaseSeconds": 60, "waitSeconds": wait}, nil)
+	return c.Call(node, http.MethodPost, "/v1/codeq/tasks/claim", token, map[string]any{fieldCommands: []string{fwdCommand}, fieldLease: 60, "waitSeconds": wait}, nil)
 }
 
+// BatchItems returns what a batch says about each of its tasks.
 func BatchItems(t *testing.T, r FwdResp, label string) []map[string]any {
 	t.Helper()
 	list, _ := r.Body["results"].([]any)

@@ -34,13 +34,13 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 	t.Parallel()
 	s := suite.New(t)
 	for grant, eventTypes := range map[string][]string{"the wildcard": {"*"}, "no eventTypes": nil} {
-		t.Run(grant, func(t *testing.T) { eachScopeOpensItsRoutes(s, t, eventTypes) })
+		t.Run(grant, func(t *testing.T) { eachScopeOpensItsRoutes(t, s, eventTypes) })
 	}
 }
 
 // eachScopeOpensItsRoutes holds every route to the table, for tokens with these
 // eventTypes. nil are tokens without the claim.
-func eachScopeOpensItsRoutes(s *suite.Suite, t *testing.T, eventTypes []string) {
+func eachScopeOpensItsRoutes(t *testing.T, s *suite.Suite, eventTypes []string) {
 	t.Helper()
 	s.T = t
 	scopes := tableScopes()
@@ -65,7 +65,7 @@ func eachScopeOpensItsRoutes(s *suite.Suite, t *testing.T, eventTypes []string) 
 			s.T = t
 			opens := suite.RouteScopes[row]
 			asksForNone := len(opens) == 0
-			forbidden := func(token, label string) suite.ApiResult {
+			forbidden := func(token, label string) suite.Answered {
 				t.Helper()
 				r := s.Request(row, token)
 				s.Expect(r, http.StatusForbidden, domain.ErrForbidden.Code, label)
@@ -96,7 +96,7 @@ func eachScopeOpensItsRoutes(s *suite.Suite, t *testing.T, eventTypes []string) 
 			}
 
 			// The refusal names what is missing.
-			var refused suite.ApiResult
+			var refused suite.Answered
 			if strings.Contains(row, "/v1/codeq/admin/") {
 				refused = forbidden(none, "without a scope")
 			} else {

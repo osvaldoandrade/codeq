@@ -5,10 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/osvaldoandrade/codeq/conformance/suite"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // scopeOfSubscriptions opened the routes up to v0.8.0.

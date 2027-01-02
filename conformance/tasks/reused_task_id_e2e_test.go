@@ -37,23 +37,23 @@ func clusterLeader(t *testing.T) *suite.Server {
 var claimOver = map[string]func(t *testing.T, s *suite.Server, command string) []string{
 	"claim": func(t *testing.T, s *suite.Server, command string) []string {
 		t.Helper()
-		return claimed(s, t, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{command}})
+		return claimed(t, s, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{command}})
 	},
 	"batch claim": func(t *testing.T, s *suite.Server, command string) []string {
 		t.Helper()
-		return claimed(s, t, "/v1/codeq/tasks/claim/batch", map[string]any{"commands": []string{command}, "count": 5})
+		return claimed(t, s, "/v1/codeq/tasks/claim/batch", map[string]any{"commands": []string{command}, "count": 5})
 	},
 	"stream": func(t *testing.T, s *suite.Server, command string) []string {
 		t.Helper()
-		return streamed(s, t, command, 1)
+		return streamed(t, s, command, 1)
 	},
 	"stream batch": func(t *testing.T, s *suite.Server, command string) []string {
 		t.Helper()
-		return streamed(s, t, command, 5)
+		return streamed(t, s, command, 5)
 	},
 }
 
-func claimed(s *suite.Server, t *testing.T, path string, body map[string]any) []string {
+func claimed(t *testing.T, s *suite.Server, path string, body map[string]any) []string {
 	t.Helper()
 	var out struct {
 		ID    string `json:"id"`
@@ -78,7 +78,7 @@ func claimed(s *suite.Server, t *testing.T, path string, body map[string]any) []
 // streamed sends one Ready. The server answers it only when there is a task, so
 // the worker leaves once its claim has looked twice, which is when it sleeps.
 // The server sends what it has claimed before it ends the stream.
-func streamed(s *suite.Server, t *testing.T, command string, count int32) []string {
+func streamed(t *testing.T, s *suite.Server, command string, count int32) []string {
 	t.Helper()
 	stream, before := s.OpenStream(t), s.ClaimAttempts(t)
 	stream.Send(t, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
@@ -113,7 +113,7 @@ func streamed(s *suite.Server, t *testing.T, command string, count int32) []stri
 }
 
 // ready is how many ready tasks the admin view counts for command.
-func ready(s *suite.Server, t *testing.T, command string) int {
+func ready(t *testing.T, s *suite.Server, command string) int {
 	t.Helper()
 	var stats struct {
 		Ready *int `json:"ready"`
@@ -182,7 +182,7 @@ func (r reusedTask) deliveredOnce(t *testing.T, s *suite.Server, way string) {
 		t.Fatalf("%v delivered again", got)
 	}
 	for _, command := range []string{r.first, second} {
-		if n := ready(s, t, command); n != 0 {
+		if n := ready(t, s, command); n != 0 {
 			t.Fatalf("%d ready tasks counted under %s, want none", n, command)
 		}
 	}

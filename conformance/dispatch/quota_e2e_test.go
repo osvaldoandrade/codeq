@@ -17,7 +17,7 @@ import (
 
 // itemCodes returns the code of each item in the answer to a batch create, ""
 // for an item that is a task.
-func itemCodes(s *suite.Suite, r suite.ApiResult) []string {
+func itemCodes(s *suite.Suite, r suite.Answered) []string {
 	s.T.Helper()
 	s.Expect(r, http.StatusOK, "", "batch")
 	items, _ := r.Body["results"].([]any)
@@ -73,7 +73,7 @@ func TestAFullQueueRefusesNewTasksE2E(t *testing.T) {
 		cfg.Limits.MaxQueuedPerQueue = quota
 	})
 	task := func(command string) map[string]any { return map[string]any{"command": command, "payload": 1} }
-	create := func(body any) suite.ApiResult {
+	create := func(body any) suite.Answered {
 		return s.Call(http.MethodPost, "/v1/codeq/tasks", suite.StaticProducer, body)
 	}
 	later := task(command)
@@ -89,7 +89,7 @@ func TestAFullQueueRefusesNewTasksE2E(t *testing.T) {
 	}
 	delayed := task(command)
 	delayed["delaySeconds"] = 60
-	for label, refused := range map[string]suite.ApiResult{"create": create(task(command)), "create with a delay": create(delayed), "run of a schedule": s.RunSchedule("by-hand")} {
+	for label, refused := range map[string]suite.Answered{"create": create(task(command)), "create with a delay": create(delayed), "run of a schedule": s.RunSchedule("by-hand")} {
 		s.Expect(refused, http.StatusTooManyRequests, full, label)
 	}
 	if ack := s.StreamCreateTask(suite.StaticProducer, &producerv1.CreateTask{Seq: 1, Command: command}); ack.GetOk() || ack.GetRefusal().GetCode() != full {
@@ -165,7 +165,7 @@ func TestCatalogQuotasE2E(t *testing.T) {
 		{"schedules", map[string]any{"cron": "@daily", "command": "x"}, map[string]any{"cron": "@daily", "command": "x", "paused": true}, ""},
 	} {
 		admin := s.AdminToken("tenant-a")
-		put := func(token, name string, body any) suite.ApiResult {
+		put := func(token, name string, body any) suite.Answered {
 			return s.Call(http.MethodPut, "/v1/codeq/admin/"+tc.kind+"/"+name, token, body)
 		}
 		s.Expect(put(admin, "first", tc.body), http.StatusCreated, "", tc.kind)

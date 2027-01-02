@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/osvaldoandrade/codeq/conformance/suite"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // namelessTokens are worker tokens of tenant A that name no subject, one for
@@ -50,7 +51,7 @@ func TestWorkerRoutesAskForASubject(t *testing.T) {
 	}
 	before := read()
 	for from, token := range namelessTokens(s) {
-		refused := func(r suite.ApiResult, route string) {
+		refused := func(r suite.Answered, route string) {
 			t.Helper()
 			s.Expect(r, http.StatusForbidden, domain.ErrForbidden.Code, from+", "+route)
 			if r.Body["message"] != "a worker token must name its subject" {

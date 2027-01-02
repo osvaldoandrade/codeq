@@ -23,7 +23,7 @@ func TestAPausedScheduleHasNoNextRunE2E(t *testing.T) {
 		got := s.Call(http.MethodGet, "/v1/codeq/admin/schedules/"+name, suite.StaticProducer, nil)
 		list := s.Call(http.MethodGet, "/v1/codeq/admin/schedules", suite.StaticProducer, nil)
 		s.Expect(got, http.StatusOK, "", "read the schedule")
-		for route, r := range map[string]suite.ApiResult{"put": put, "get": got, "list": list} {
+		for route, r := range map[string]suite.Answered{"put": put, "get": got, "list": list} {
 			if has := strings.Contains(r.Raw, next); has == paused {
 				t.Errorf("paused=%v: the %s answers %d %s", paused, route, r.Status, r.Raw)
 			}
@@ -203,7 +203,7 @@ func TestScheduleRunRefusalsE2E(t *testing.T) {
 	const name = "mine"
 	s := suite.New(t)
 	s.PutSchedule(name, map[string]any{"cron": "@yearly", "command": name})
-	run := func(token, schedule string) suite.ApiResult {
+	run := func(token, schedule string) suite.Answered {
 		return s.Call(http.MethodPost, "/v1/codeq/admin/schedules/"+schedule+"/run", token, nil)
 	}
 	s.Expect(run(suite.StaticProducer, "missing"), http.StatusNotFound, "not_found", "a missing schedule")

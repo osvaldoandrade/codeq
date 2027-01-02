@@ -20,6 +20,7 @@ func (s *Suite) Trail(token, query string) []adminclient.AuditRecord {
 	return RecordsOf(s.T, r.Raw)
 }
 
+// RecordsOf reads the records in an answer of the audit trail.
 func RecordsOf(t *testing.T, body string) []adminclient.AuditRecord {
 	t.Helper()
 	var page adminclient.AuditPage
@@ -46,6 +47,7 @@ func ExpectDocumentedFacts(t *testing.T, records []adminclient.AuditRecord) {
 	}
 }
 
+// AuditFields are the fields that a record can have.
 var AuditFields = []string{"id", "at", "tenantId", "actor", "action", "target", "requestId", "outcome", "code", "versionBefore", "versionAfter", "detail"}
 
 // actionRow matches the row of an action in the table of docs/audit.md.

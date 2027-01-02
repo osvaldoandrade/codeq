@@ -17,7 +17,7 @@ const pathQueue = "/v1/codeq/admin/queues/GENERATE_MASTER"
 var pauseFields = []string{"paused", "pausedAt", "pausedBy", "pauseReason"}
 
 // control pauses or resumes the queue of fwdCommand.
-func control(s *suite.Server, t *testing.T, action string, body map[string]any) suite.ApiResult {
+func control(t *testing.T, s *suite.Server, action string, body map[string]any) suite.Answered {
 	t.Helper()
 	r := s.Call(t, http.MethodPost, pathQueue+"/"+action, body)
 	if r.Status != http.StatusOK {
@@ -27,7 +27,7 @@ func control(s *suite.Server, t *testing.T, action string, body map[string]any) 
 }
 
 // queue reads the state and the counters of the queue of fwdCommand.
-func queue(s *suite.Server, t *testing.T) map[string]any {
+func queue(t *testing.T, s *suite.Server) map[string]any {
 	t.Helper()
 	r := s.Call(t, http.MethodGet, pathQueue, nil)
 	if r.Status != http.StatusOK {
@@ -37,7 +37,7 @@ func queue(s *suite.Server, t *testing.T) map[string]any {
 }
 
 // claimNow claims one task without waiting and returns its ID, or "".
-func claimNow(s *suite.Server, t *testing.T) string {
+func claimNow(t *testing.T, s *suite.Server) string {
 	t.Helper()
 	status, id := s.Post(t, "/v1/codeq/tasks/claim", map[string]any{"commands": []string{"GENERATE_MASTER"}, "leaseSeconds": 60})
 	if (status != http.StatusOK || id == "") && status != http.StatusNoContent {
@@ -69,18 +69,18 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 			s := suite.Start(t, shards)
 			s.Create(t, nil)
 			s.Create(t, nil)
-			finished, returned := claimNow(s, t), claimNow(s, t)
+			finished, returned := claimNow(t, s), claimNow(t, s)
 			backlog := map[string]bool{returned: true, s.Create(t, nil): true}
 
-			paused := control(s, t, "pause", map[string]any{"reason": "bad deploy"})
+			paused := control(t, s, "pause", map[string]any{"reason": "bad deploy"})
 			if at, _ := paused.Body["pausedAt"].(string); paused.Body["command"] != "GENERATE_MASTER" || paused.Body["paused"] != true ||
 				at == "" || paused.Body["pausedBy"] != "producer-dev" || paused.Body["pauseReason"] != "bad deploy" {
 				t.Fatalf("pause: %s", paused.Raw)
 			}
-			if again := control(s, t, "pause", map[string]any{"reason": "me too"}); again.Raw != paused.Raw {
+			if again := control(t, s, "pause", map[string]any{"reason": "me too"}); again.Raw != paused.Raw {
 				t.Fatalf("the second pause answers %s, want the first one, %s", again.Raw, paused.Raw)
 			}
-			state := queue(s, t)
+			state := queue(t, s)
 			for _, field := range pauseFields {
 				if state[field] != paused.Body[field] {
 					t.Errorf("the queue shows %s %v, want %v", field, state[field], paused.Body[field])
@@ -90,7 +90,7 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 				t.Fatalf("counters of the paused queue: %v", state)
 			}
 
-			if id := claimNow(s, t); id != "" {
+			if id := claimNow(t, s); id != "" {
 				t.Fatalf("a claim got %s", id)
 			}
 			if batch := s.Call(t, http.MethodPost, "/v1/codeq/tasks/claim/batch", map[string]any{"commands": []string{"GENERATE_MASTER"}, "count": 5, "leaseSeconds": 60}); batch.Status != http.StatusNoContent {
@@ -99,8 +99,8 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 			poll := s.LongPoll(t, 20)
 			before := s.ClaimAttempts(t)
 			single, batch := s.OpenStream(t), s.OpenStream(t)
-			ready(single, t, 1)
-			ready(batch, t, 2)
+			ready(t, single, 1)
+			ready(t, batch, 2)
 			s.WaitForIdleClaims(t, before, 2)
 
 			backlog[s.Create(t, nil)] = true
@@ -113,10 +113,10 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 					t.Fatalf("%s during the pause: %d %s", id, r.Status, r.Raw)
 				}
 			}
-			wait.Until(t, suite.WakeupTimeout, "the delayed task and the returned one to be ready", func() bool { return queue(s, t)["ready"] == float64(len(backlog)) })
+			wait.Until(t, suite.WakeupTimeout, "the delayed task and the returned one to be ready", func() bool { return queue(t, s)["ready"] == float64(len(backlog)) })
 			select {
 			case d := <-poll:
-				t.Fatalf("the long-poll got %d %s during the pause", d.Status, d.Id)
+				t.Fatalf("the long-poll got %d %s during the pause", d.Status, d.ID)
 			case ev := <-single.Events:
 				t.Fatalf("the stream got %v during the pause", ev)
 			case ev := <-batch.Events:
@@ -124,20 +124,20 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 			default:
 			}
 
-			if resumed := control(s, t, "resume", nil); resumed.Raw != `{"command":"`+"GENERATE_MASTER"+`","paused":false}` {
+			if resumed := control(t, s, "resume", nil); resumed.Raw != `{"command":"`+"GENERATE_MASTER"+`","paused":false}` {
 				t.Fatalf("resume: %s", resumed.Raw)
 			}
 			var got []string
 			select {
 			case d := <-poll:
-				got = append(got, d.Id)
+				got = append(got, d.ID)
 			case <-time.After(suite.WakeupFallback / 2):
 				t.Fatal("the resume did not wake the long-poll")
 			}
 			got = append(got, taskIDs(single.Next(t, suite.WakeupFallback/2))...)
 			got = append(got, taskIDs(batch.Next(t, suite.WakeupFallback/2))...)
 			for len(got) < len(backlog) {
-				id := claimNow(s, t)
+				id := claimNow(t, s)
 				if id == "" {
 					t.Fatalf("delivered %v, want all of %v", got, backlog)
 				}
@@ -149,7 +149,7 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 				}
 				delete(backlog, id)
 			}
-			if state := queue(s, t); state["paused"] != false || state["pausedAt"] != nil || state["pausedBy"] != nil || state["pauseReason"] != nil {
+			if state := queue(t, s); state["paused"] != false || state["pausedAt"] != nil || state["pausedBy"] != nil || state["pauseReason"] != nil {
 				t.Fatalf("the resumed queue shows %v", state)
 			}
 		})
@@ -161,23 +161,23 @@ func TestPausedQueueHandsOutNothingUntilItIsResumed(t *testing.T) {
 func TestScheduleFiresIntoAPausedQueue(t *testing.T) {
 	t.Parallel()
 	s := suite.Start(t, 1)
-	control(s, t, "pause", nil)
+	control(t, s, "pause", nil)
 	if r := s.Call(t, http.MethodPut, suite.SchedulePath("tick"), map[string]any{"cron": "@every 1s", "command": "GENERATE_MASTER"}); r.Status != http.StatusCreated {
 		t.Fatalf("create the schedule: %d %s", r.Status, r.Raw)
 	}
 	wait.Until(t, suite.WakeupTimeout, "the schedule to fire", func() bool {
-		ready, _ := queue(s, t)["ready"].(float64)
+		ready, _ := queue(t, s)["ready"].(float64)
 		return ready > 0
 	})
 	// One task is enough.
 	if r := s.Call(t, http.MethodDelete, suite.SchedulePath("tick"), nil); r.Status != http.StatusNoContent {
 		t.Fatalf("delete the schedule: %d %s", r.Status, r.Raw)
 	}
-	if id := claimNow(s, t); id != "" {
+	if id := claimNow(t, s); id != "" {
 		t.Fatalf("a claim got the scheduled task %s during the pause", id)
 	}
-	control(s, t, "resume", nil)
-	if id := claimNow(s, t); id == "" {
+	control(t, s, "resume", nil)
+	if id := claimNow(t, s); id == "" {
 		t.Fatal("no scheduled task was delivered after the resume")
 	}
 }
@@ -188,7 +188,7 @@ func TestPauseAndResumeSurviveARestart(t *testing.T) {
 	dir := t.TempDir()
 	s := suite.StartAt(t, dir, shards)
 	id := s.Create(t, nil)
-	paused := control(s, t, "pause", map[string]any{"reason": "bad deploy"})
+	paused := control(t, s, "pause", map[string]any{"reason": "bad deploy"})
 	restart := func() {
 		t.Helper()
 		s.Stop()
@@ -196,15 +196,15 @@ func TestPauseAndResumeSurviveARestart(t *testing.T) {
 	}
 
 	restart()
-	if got := claimNow(s, t); got != "" {
+	if got := claimNow(t, s); got != "" {
 		t.Fatalf("the server handed out %s after the restart", got)
 	}
-	if again := control(s, t, "pause", nil); again.Raw != paused.Raw {
+	if again := control(t, s, "pause", nil); again.Raw != paused.Raw {
 		t.Fatalf("the pause after the restart is %s, it was %s", again.Raw, paused.Raw)
 	}
-	control(s, t, "resume", nil)
+	control(t, s, "resume", nil)
 	restart()
-	if got := claimNow(s, t); got != id {
+	if got := claimNow(t, s); got != id {
 		t.Fatalf("claimed %q after the resume and a restart, want %s", got, id)
 	}
 }

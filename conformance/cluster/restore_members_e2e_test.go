@@ -51,7 +51,7 @@ func newRestoredCluster(t *testing.T, shards int, backup string, every func(*nod
 	first := c.Nodes[0]
 	done := restoreInto(t, first, backup)
 	c.Start(first, c.configured(first, nil))
-	waitLead(first, t)
+	waitLead(t, first)
 	return c, done
 }
 
@@ -235,7 +235,7 @@ func TestNodesOfTheOldClusterComeBack(t *testing.T) {
 	second.Stop()
 	third.Stop()
 	c.Start(first, c.configured(first, nil))
-	waitLead(first, t)
+	waitLead(t, first)
 	refused(second, oldID, done.ClusterID)
 	refused(third, oldID, done.ClusterID)
 

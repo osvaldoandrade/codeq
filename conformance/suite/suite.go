@@ -96,10 +96,11 @@ const (
 	kid         = "binding-kid"
 	producerAud = "codeq-producer"
 	workerAud   = "codeq-worker"
-	// StaticProducer and StaticWorker are the tokens of the platform. Their tenant is
-	// local-tenant.
+	// StaticProducer is the token of the platform for producers. Its tenant is local-tenant,
+	// as that of StaticWorker.
 	StaticProducer = "static-producer-token"
-	StaticWorker   = "static-worker-token"
+	// StaticWorker is the token of the platform for workers.
+	StaticWorker = "static-worker-token"
 )
 
 // providers has one static token first, then the identity provider for an audience.

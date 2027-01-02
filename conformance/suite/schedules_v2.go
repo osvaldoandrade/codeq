@@ -24,11 +24,12 @@ type ScheduleRecord struct {
 func (r ScheduleRecord) Outcomes() string {
 	texts := make([]string, len(r.RecentRuns))
 	for i, run := range r.RecentRuns {
-		texts[i] = string(run.Outcome)
+		texts[i] = run.Outcome
 	}
 	return strings.Join(texts, " ")
 }
 
+// PutSchedule creates or changes a schedule.
 func (s *Suite) PutSchedule(name string, spec map[string]any) ScheduleRecord {
 	s.T.Helper()
 	r := s.Call(http.MethodPut, "/v1/codeq/admin/schedules/"+name, StaticProducer, spec)
@@ -38,6 +39,7 @@ func (s *Suite) PutSchedule(name string, spec map[string]any) ScheduleRecord {
 	return s.DecodeSchedule(r)
 }
 
+// GetSchedule reads a schedule.
 func (s *Suite) GetSchedule(name string) ScheduleRecord {
 	s.T.Helper()
 	r := s.Call(http.MethodGet, "/v1/codeq/admin/schedules/"+name, StaticProducer, nil)
@@ -45,7 +47,8 @@ func (s *Suite) GetSchedule(name string) ScheduleRecord {
 	return s.DecodeSchedule(r)
 }
 
-func (s *Suite) DecodeSchedule(r ApiResult) ScheduleRecord {
+// DecodeSchedule reads a schedule out of an answer.
+func (s *Suite) DecodeSchedule(r Answered) ScheduleRecord {
 	s.T.Helper()
 	var record ScheduleRecord
 	if err := json.Unmarshal([]byte(r.Raw), &record); err != nil {
@@ -54,7 +57,8 @@ func (s *Suite) DecodeSchedule(r ApiResult) ScheduleRecord {
 	return record
 }
 
-func (s *Suite) RunSchedule(name string) ApiResult {
+// RunSchedule lets a schedule create its task now.
+func (s *Suite) RunSchedule(name string) Answered {
 	s.T.Helper()
 	return s.Call(http.MethodPost, "/v1/codeq/admin/schedules/"+name+"/run", StaticProducer, nil)
 }
@@ -74,7 +78,7 @@ func (s *Suite) Queued(command string) (ready, delayed int) {
 func (s *Suite) AbsoluteTopic(name string) {
 	s.T.Helper()
 	r := s.Call(http.MethodPut, "/v1/codeq/admin/topics/"+name, StaticProducer, map[string]any{
-		"priorityTiers": []int{0}, "maxAttempts": 5, "deadLetterTopicRef": name + "-dlq", "retentionSeconds": 3600, "absoluteExpiry": true,
+		fieldTiers: []int{0}, fieldMaxAttempts: 5, fieldDeadLetters: name + "-dlq", "retentionSeconds": 3600, "absoluteExpiry": true,
 	})
 	s.Expect(r, http.StatusCreated, "", "create the topic "+name)
 }

@@ -9,13 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/conformance/node"
-	"github.com/osvaldoandrade/codeq/conformance/suite"
-	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
-	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -26,6 +19,14 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	"github.com/osvaldoandrade/codeq/conformance/node"
+	"github.com/osvaldoandrade/codeq/conformance/suite"
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // describe returns a service with its messages, from nothing but what the port says.

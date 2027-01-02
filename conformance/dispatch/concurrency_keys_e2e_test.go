@@ -26,7 +26,7 @@ const (
 
 // fillKey creates n tasks of a queue with a concurrency key and returns their IDs
 // in order.
-func fillKey(s *suite.Server, t *testing.T, command, key string, limit, n int) []string {
+func fillKey(t *testing.T, s *suite.Server, command, key string, limit, n int) []string {
 	t.Helper()
 	ids := make([]string, n)
 	for i := range ids {
@@ -40,8 +40,8 @@ func TestKeyAtItsLimitHoldsBackOnlyItsTasks(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
-			a := fillKey(s, t, "limited", "a", 2, 6)
-			b := fillKey(s, t, "limited", "b", 0, 3) // without a limit anywhere it is one at a time
+			a := fillKey(t, s, "limited", "a", 2, 6)
+			b := fillKey(t, s, "limited", "b", 0, 3) // without a limit anywhere it is one at a time
 			free := s.Fill(t, "limited", 4)
 			suite.RequireSame(t, "the first claims", s.TakeAll(t, "limited"), slices.Concat(a[:2], b[:1], free))
 			s.ExpectStats(t, "limited", map[string]any{"ready": 6, "inFlight": 7, "parked": 6, keyHeld: nil})
@@ -82,8 +82,8 @@ func TestOrderedQueueOverHTTP(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
 			s.LimitQueue(t, "limited", map[string]any{"ordered": true})
-			a := fillKey(s, t, "limited", "a", 5, 4) // the order counts for more than a limit
-			b := fillKey(s, t, "limited", "b", 0, 2)
+			a := fillKey(t, s, "limited", "a", 5, 4) // the order counts for more than a limit
+			b := fillKey(t, s, "limited", "b", 0, 2)
 			suite.RequireSame(t, "the first claims", s.TakeAll(t, "limited"), []string{a[0], b[0]})
 
 			// A task that is given back comes again before the ones behind it.
@@ -94,14 +94,14 @@ func TestOrderedQueueOverHTTP(t *testing.T) {
 			}
 			// So does one that waits before it is tried again.
 			s.Settle(t, a[0], "nack", map[string]any{"delaySeconds": 1})
-			takeWaiting(s, t, "limited", a[0])
+			takeWaiting(t, s, "limited", a[0])
 			// Until then its key is taken, and no other.
 			s.Settle(t, b[0], "nack", map[string]any{"delaySeconds": 3600})
 			s.ExpectStats(t, "limited", map[string]any{"ready": 4, "delayed": 1, "inFlight": 1, "parked": 4, keyHeld: 1})
 			if id := s.Take(t, "limited"); id != "" {
 				t.Fatalf("took %s while the task before it waits", id)
 			}
-			c := fillKey(s, t, "limited", "c", 0, 1)
+			c := fillKey(t, s, "limited", "c", 0, 1)
 			if id := s.Take(t, "limited"); id != c[0] {
 				t.Fatalf("took %q, want %s, whose key is free", id, c[0])
 			}
@@ -123,7 +123,7 @@ func TestKeyedCreateOverHTTP(t *testing.T) {
 	for name, shards := range suite.StoreSizes {
 		t.Run(name, func(t *testing.T) {
 			s := suite.Start(t, shards)
-			create := func(fields map[string]any) suite.ApiResult {
+			create := func(fields map[string]any) suite.Answered {
 				t.Helper()
 				body := map[string]any{"command": "limited", "payload": 1}
 				for name, value := range fields {
@@ -131,7 +131,7 @@ func TestKeyedCreateOverHTTP(t *testing.T) {
 				}
 				return s.Call(t, http.MethodPost, "/v1/codeq/tasks", body)
 			}
-			expectFields := func(what string, r suite.ApiResult, status int) {
+			expectFields := func(what string, r suite.Answered, status int) {
 				t.Helper()
 				if r.Status != status || r.Body["concurrencyKey"] != "a" || r.Body[keyConcurrencyLimit] != 2.0 {
 					t.Fatalf("%s: status %d, %s", what, r.Status, r.Raw)
@@ -313,7 +313,7 @@ func TestKeysHoldAfterARestart(t *testing.T) {
 	dir := t.TempDir()
 	s := suite.StartAt(t, dir, 2)
 	s.LimitQueue(t, "limited", map[string]any{"ordered": true})
-	a, b := fillKey(s, t, "limited", "a", 0, 3), fillKey(s, t, "limited", "b", 0, 2)
+	a, b := fillKey(t, s, "limited", "a", 0, 3), fillKey(t, s, "limited", "b", 0, 2)
 	suite.RequireSame(t, "the first claims", s.TakeAll(t, "limited"), []string{a[0], b[0]})
 	s.Settle(t, b[0], "nack", map[string]any{"delaySeconds": 3600})
 	s.Stop()

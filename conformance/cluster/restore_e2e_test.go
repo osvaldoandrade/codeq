@@ -284,7 +284,7 @@ func TestATenantGoesOnAfterARestore(t *testing.T) {
 				n := c.Nodes[0]
 				done := restoreInto(t, n, backup)
 				c.Start(n, change(from.shards))
-				waitLead(n, t)
+				waitLead(t, n)
 				if report := n.Report(); report.ClusterID != done.ClusterID || done.ClusterID == oldID || done.Backup.ClusterID != oldID || !report.Formed {
 					t.Errorf("the restore says %+v and the node %+v, the old cluster was %s", done, report, oldID)
 				}
@@ -298,7 +298,7 @@ func TestATenantGoesOnAfterARestore(t *testing.T) {
 }
 
 // waitLead waits until the node leads every shard it has in a Raft group.
-func waitLead(n *suite.Member, t *testing.T) {
+func waitLead(t *testing.T, n *suite.Member) {
 	t.Helper()
 	wait.Until(t, 20*time.Second, n.ID+" to lead", func() bool {
 		return shardsLed(n) == len(n.Status().Groups)
@@ -361,9 +361,9 @@ func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
 	}
 	// It has changed nothing.
 	c.Start(c.Nodes[0], operated(2))
-	waitLead(c.Nodes[0], t)
+	waitLead(t, c.Nodes[0])
 	c.WaitWrites()
 	// The setting is for the first start only, as for any cluster.
 	c.Restart(c.Nodes[0], waiting)
-	waitLead(c.Nodes[0], t)
+	waitLead(t, c.Nodes[0])
 }

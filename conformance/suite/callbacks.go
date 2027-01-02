@@ -21,8 +21,8 @@ import (
 // document.
 type EventReceiver struct {
 	T      *testing.T
-	Url    string
-	Status atomic.Int32
+	URL    string
+	Status atomic.Int64
 	Event  *openapi.Operation
 	Mu     sync.Mutex
 	Got    map[string][]Arrival // by task ID
@@ -36,13 +36,14 @@ type Arrival struct {
 	Answer int
 }
 
+// NewEventReceiver starts a receiver that answers with a status.
 func NewEventReceiver(t *testing.T, status int) *EventReceiver {
 	t.Helper()
 	r := &EventReceiver{T: t, Event: openapi.API(t).Webhooks["taskEnded"], Got: map[string][]Arrival{}}
 	r.Answer(status)
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
-	r.Url = server.URL
+	r.URL = server.URL
 	return r
 }
 
@@ -70,7 +71,7 @@ func TaskTold(body map[string]any) map[string]any {
 }
 
 // Answer sets the status of the answers from now on.
-func (r *EventReceiver) Answer(status int) { r.Status.Store(int32(status)) }
+func (r *EventReceiver) Answer(status int) { r.Status.Store(int64(status)) }
 
 // Of returns the callbacks for a task so far, in the order of their arrival.
 func (r *EventReceiver) Of(taskID string) []Arrival {

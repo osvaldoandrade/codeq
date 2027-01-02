@@ -26,7 +26,7 @@ func oneAMinute(burst int) node.RateLimitBucket {
 }
 
 // expectRateLimited holds an answer to rate_limited for the bucket of scope.
-func expectRateLimited(s *suite.Suite, r suite.ApiResult, scope, operation, label string) {
+func expectRateLimited(s *suite.Suite, r suite.Answered, scope, operation, label string) {
 	s.T.Helper()
 	s.Expect(r, http.StatusTooManyRequests, "rate_limited", label)
 	if wait, _ := r.Body["retryAfterSeconds"].(float64); r.Body["scope"] != scope || r.Body["operation"] != operation || wait < 1 {
@@ -122,7 +122,7 @@ func TestTheCreatesOfATenantShareOneRateE2E(t *testing.T) {
 	s.Expect(s.Call(http.MethodPost, "/v1/codeq/tasks/batch", second, batch), http.StatusOK, "", "a batch, which is one request")
 	s.Expect(s.Call(http.MethodPost, sched+"/run", second, nil), http.StatusAccepted, "", "a run of the schedule")
 
-	for label, refused := range map[string]suite.ApiResult{
+	for label, refused := range map[string]suite.Answered{
 		"create":                     s.Call(http.MethodPost, "/v1/codeq/tasks", first, task),
 		"create with another token":  s.Call(http.MethodPost, "/v1/codeq/tasks", second, task),
 		"batch":                      s.Call(http.MethodPost, "/v1/codeq/tasks/batch", first, batch),
