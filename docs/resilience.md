@@ -142,7 +142,7 @@ checks:
 | I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task, and a create without either never with that of another; no task changes its creation time |
 | I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed or cancelled |
 | I5 | One task per schedule slot | a schedule's record names one task per slot and no task for two slots, and every task it names is still there; with the defaults no two tasks are created in one second, and the record accounts for every task; with `catchUp` `all` there are as many tasks as slots, however many of them share a second; each schedule fires again after the heal |
-| I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
+| I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`). Before the next fault the harness also asks every node for creates of its own over HTTP, and the run fails if none of them is acknowledged in that time, whatever the other clients got |
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
 | I9 | Failures are honest | every request is valid, so what a fault causes is a `502`, `503` or `504`. None is answered `400`, `401`, `410`, `413`, `422` or `500`; no create, claim or result with `403`, `404`, `409` or `429`, except that a result, nack, abandon or heartbeat may be refused because of its task, and anything with `storage_capacity`. On a gRPC stream the code of the refusal counts in the same way, and a stream that the server ends because of the client counts too; a create of which every copy was refused, `leader_unavailable` included, made no task, and neither did a publish; no publish is refused with `403`, `404` or `409`, because its topic is there and no other message has its ID |
@@ -346,8 +346,7 @@ the wire, and the checker judges every answer that a client can get:
 A `Drain` is not judged by itself, and neither is the address of a leader: a client that
 they lead astray does not come back in time. A worker is back when the server has
 acknowledged the end of a task that it claimed after the fault, a producer when a create
-that it began after the fault is acknowledged. If no node takes a create over HTTP in
-that time either, the run says so and fails all the same.
+that it began after the fault is acknowledged.
 
 ### Messages to topics
 

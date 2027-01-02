@@ -169,14 +169,12 @@ func (c *streamClients) logger(name string) *slog.Logger {
 // every client has begun and ended something since then. Nobody helps a client: one
 // that stays on a node that has nothing for it, or that gives up, is not back.
 //
-// I6 is content with any create, and the producers here make some. So a cluster that
-// takes none over HTTP is a problem of its own, and does not hide which clients of the
-// streams are not back either.
+// A cluster that takes no writes over HTTP does not hide which clients of the streams are
+// not back either.
 func (c *streamClients) settle(after string) bool {
 	s, since, cluster := c.s, time.Now(), "the cluster takes writes"
 	if !s.settle(after) {
 		cluster = "the cluster takes no writes over HTTP"
-		s.problem("no-write-over-http: no node acknowledged a create over HTTP within %s after %s", time.Since(since).Round(time.Millisecond), after)
 	}
 	for {
 		select {
@@ -736,16 +734,20 @@ func (t tapped) toProducer(event *producerv1.ServerEvent) {
 
 // lease notes what the server says of a lease. When it has renewed it, the lease lasts as
 // long as the worker has asked for, whatever the answer says, or longer if the answer does.
+//
+// An answer that no heartbeat waits for is not noted at all. The server knows a worker by its
+// name, so it is about an earlier delivery of the task to the same worker (note has dropped
+// that heartbeat), and says nothing of the one that runs now.
 func (t tapped) lease(ack *workerv1.HeartbeatAck) {
 	id := ack.GetTaskId()
 	t.tap.mu.Lock()
 	sent, known := t.tap.asked[id]
 	delete(t.tap.asked, id)
 	t.tap.mu.Unlock()
-	op := Op{Kind: KindHeartbeat, Client: t.tap.client, Node: t.node, TaskID: id, Start: sent.at, End: time.Now(), Outcome: Ack, CancelRequested: ack.GetCancelRequested()}
 	if !known {
-		op.Start = op.End
+		return
 	}
+	op := Op{Kind: KindHeartbeat, Client: t.tap.client, Node: t.node, TaskID: id, Start: sent.at, End: time.Now(), Outcome: Ack, CancelRequested: ack.GetCancelRequested()}
 	if !ack.GetOk() || ack.GetRefusal() != nil {
 		ans := answerWith(ack.GetRefusal().GetCode())
 		op.Outcome, op.Status, op.Error = ans.outcome(), ans.status, ack.GetRefusal().GetCode()

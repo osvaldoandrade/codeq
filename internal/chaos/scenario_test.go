@@ -340,16 +340,17 @@ func (s *scenario) inject(name, target string, expectProgress bool, do func() er
 	return true
 }
 
-// settle waits until some node acknowledges a write after the last fault,
-// which is what I6 demands, and reports whether one did within the bound.
-// When none did, the nemesis stops: the checker reports the fault that was
-// not recovered from, and further faults would only blur it.
+// settle waits until some node acknowledges a write after the last fault, and
+// reports whether one did within the bound. When none did, that is a problem of
+// its own and the nemesis stops, because further faults would only blur it. The
+// checker does not report it every time: I6 is content with one create that is
+// acknowledged within the bound, whoever sent it, over HTTP or on a stream.
 func (s *scenario) settle(after string) bool {
 	took, ok := s.work.Probe(fmt.Sprintf("probe%d", s.faults), *flagRecovery)
 	if !ok {
 		first := !s.stalled
 		s.stalled = true
-		s.t.Logf("no write was acknowledged within %s after %s; no further fault is injected", took.Round(time.Millisecond), after)
+		s.problem("no-write-over-http: no node acknowledged a create of the probe within %s after %s; no further fault is injected", took.Round(time.Millisecond), after)
 		if full := s.cluster.outgrown(); first && len(full) > 0 {
 			s.problem(unfair+"the volumes are too small for this run: %s is full of what the node itself has written, and a leader there refuses new tasks as it should (scripts/chaos-volumes.sh takes a size)",
 				strings.Join(full, ", "))
