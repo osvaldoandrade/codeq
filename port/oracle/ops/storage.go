@@ -192,10 +192,10 @@ func (askedTasks) CancelTask(ctx context.Context, cancel coretask.Cancel) (coret
 	if err != nil || !cancel.Names(t) {
 		return coretask.Cancelled{}, domain.ErrTaskNotFound
 	}
+	audit.FromContext(ctx).Text(audit.DetailStatus, string(t.Status))
 	if err := coretask.AlreadyFinished(t); err != nil {
 		return coretask.Cancelled{}, err
 	}
-	audit.FromContext(ctx).Text(audit.DetailStatus, string(t.Status))
 	t.CancelRequestedAt, t.CancelReason = &t.UpdatedAt, cancel.Reason
 	return coretask.Cancelled{Task: t}, nil
 }

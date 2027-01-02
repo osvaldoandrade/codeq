@@ -100,7 +100,7 @@ func readKeyCases(d drawn) []question {
 		keys = append(keys, "codeq/q/"+strings.Join(some(3+d.IntN(8), func() string { return pick(d, pieces...) }), ""))
 	}
 	return concat(each("key.read_queue", keys...), each("key.read_queue_state",
-		"codeq/admin/queues/acme/render", "codeq/admin/queues/_/render", "codeq/admin/queues/acme/a/b", "codeq/admin/queues/acme", "codeq/admin/queues/", "codeq/admin/queues", "codeq/admin/queues/acme/", "codeq/admin/queues//render", "codeq/q/render"))
+		"codeq/admin/queues/acme/render", "codeq/admin/queues/_/render", "codeq/admin/queues/acme/a/b", "codeq/admin/queues/acme", "codeq/admin/queues/", "codeq/admin/queues", "codeq/admin/queues/acme/", "codeq/admin/queues//render", "codeq/admin/queues/acme/\ufffd", "codeq/admin/queues/acme/\xff", "codeq/q/render"))
 }
 
 func noteCases(d drawn) []question {

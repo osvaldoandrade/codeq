@@ -44,7 +44,7 @@ func tokenCases() []question {
 	for _, grant := range []string{`null`, `[]`, `["*"]`, `["render"]`, `["render","cf-build"]`, `["*","cf-build"]`, `["Render"," parse "]`, `["cf-*"]`, `["","render","render"]`} {
 		questions = append(questions, ask("grant.of", append([]any{grant}, commands...)...), ask("grant.for_claim", grant), ask("grant.for_claim", grant, someCommand), ask("grant.for_claim", grant, "cf-build", "parse"), ask("grant.for_claim", append([]any{grant}, commands...)...))
 	}
-	return concat(questions, bindingCases(), staticCases(), keySetCases())
+	return concat(questions, bindingCases(), staticCases(), keySetCases(), signedTokenCases())
 }
 
 // changes are a claim of a binding token and what takes its place.

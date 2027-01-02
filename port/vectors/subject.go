@@ -32,6 +32,7 @@ var subjects = []subject{
 	{"idempotency-keys", "The stored forms of an idempotency key, and the keys of the slots of a schedule.", idempotencyCases},
 	{"memory", "The memory limit of a container and what the server makes of it.", memoryCases},
 	{"messages", "The tasks that a message becomes, and when a stored one is a copy of it.", messageCases},
+	{"metrics", "The names, types, labels and buckets of all metrics, and the text in which they are scraped.", metricCases},
 	{"names", "Which names are valid, and how a message quotes a text.", nameCases},
 	{"queue-keys", "The keys of the queue index, their ranges, how they are read, and the note of an entry.", queueKeyCases},
 	{"raft", "The records of the Raft log, their keys, the applied record, the greeting, and the batch in an entry.", raftCases},

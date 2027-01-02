@@ -1762,6 +1762,8 @@
     {"op":"key.read_queue_state","in":["codeq/admin/queues"],"out":[]},
     {"op":"key.read_queue_state","in":["codeq/admin/queues/acme/"],"out":["","acme"]},
     {"op":"key.read_queue_state","in":["codeq/admin/queues//render"],"out":["render",""]},
+    {"op":"key.read_queue_state","in":["codeq/admin/queues/acme/�"],"out":["�","acme"]},
+    {"op":"key.read_queue_state","in":[{"hex":"636f6465712f61646d696e2f7175657565732f61636d652fff"}],"out":[{"hex":"ff"},"acme"]},
     {"op":"key.read_queue_state","in":["codeq/q/render"],"out":[]},
     {"op":"note.write","in":["","0","0","false"],"out":[""]},
     {"op":"note.write","in":["","5","9","true"],"out":[""]},

@@ -41,13 +41,19 @@ var memberOps = []Op{
 		},
 	},
 	{
-		Name: "cluster.valid_member", In: "member", Out: "member", From: members + "Member.Validate, Member.Normalized",
+		Name: "cluster.valid_member", In: "member", Out: "member", From: members + "Member.Normalized, and then Member.Validate",
 		Do: func(in Args) Answer {
-			member := decoded[membership.Member](in, 0)
+			member := decoded[membership.Member](in, 0).Normalized()
 			if err := member.Validate(); err != nil {
 				return refused(err)
 			}
-			return ok(encoded(member.Normalized()))
+			return ok(encoded(member))
+		},
+	},
+	{
+		Name: "cluster.setting", In: "member on setting", Out: "", From: members + "Member.CheckSetting",
+		Do: func(in Args) Answer {
+			return accepted(decoded[membership.Member](in, 0).CheckSetting(in.Text(1), in.Text(2)))
 		},
 	},
 	{

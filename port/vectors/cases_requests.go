@@ -73,7 +73,7 @@ func createRequests() []question {
 	for _, payload := range []string{`null`, ` null `, `""`, `0`, `false`, `{"z":1.0,"a":"<b>","a":1e400}`, `"\ud83d"`, "\"\xff\"", `01`, `{"a":1,}`} {
 		questions = append(questions, post("/tasks", `{"command":"render","payload":`+payload+`}`), post("/tasks", `{"command":"render","expiresAt":"2999-01-01T00:00:00Z","payload":`+payload+`}`))
 	}
-	questions = append(questions, post("/tasks", `{"command":"render","payload":1,"x":`+nested(10000)+`}`))
+	questions = append(questions, post("/tasks", `{"command":"render","payload":1,"x":`+nested(10000)+`}`), post("/tasks", `{"command":"render","payload":`+nested(9999)+`}`), post("/tasks", `{"command":"render","payload":`+nested(10000)+`}`))
 	orders := `{"command":"orders","payload":1`
 	return append(questions, post("/tasks", `{"payload":1}`), post("/tasks", `{"command":"render"}`), ask("http.request", "POST", "/v1/codeq/tasks", publishClaims, orders+`}`), ask("http.request", "POST", "/v1/codeq/tasks", publishClaims, orders+`,"webhook":"https://x"}`), ask("http.request", "POST", "/v1/codeq/tasks", publishClaims, orders+`,"idempotencyKey":"k"}`), ask("http.request", "POST", "/v1/codeq/tasks", tenantToken, `{"command":"render","payload":1,"idempotencyKey":"K 1"}`))
 }
@@ -118,24 +118,27 @@ func workerRequests() []question {
 	}
 	var questions []question
 	for _, path := range []string{"/tasks/claim", "/tasks/claim/batch", "/tasks/t1/heartbeat", "/tasks/t1/progress", "/tasks/t1/abandon", "/tasks/t1/nack", "/tasks/t1/defer", "/tasks/t1/cancel"} {
-		bodies := routes[path]
+		bodies, token := routes[path], workerToken
+		if path == "/tasks/t1/cancel" {
+			token = adminToken
+		}
 		tried := append([]string{"", "null", "5", "{", bodies[0] + "x"}, bodies...)
 		if path == "/tasks/claim" || path == "/tasks/claim/batch" || path == "/tasks/t1/progress" {
 			tried = append(brokenBodies(bodies[0]), bodies...) // the three ways to read a body
 		}
 		for _, body := range tried {
-			questions = append(questions, work(path, body))
+			questions = append(questions, ask("http.request", "POST", "/v1/codeq"+path, token, body))
 		}
 		for _, token := range []string{tenantToken, strangers, subscribeClaims, reserved, otherWorker} {
 			questions = append(questions, ask("http.request", "POST", "/v1/codeq"+path, token, bodies[0]))
 		}
 		for _, id := range []string{"t2", "t3", "t9", "a%20b"} {
 			if other := strings.Replace(path, "/t1/", "/"+id+"/", 1); other != path {
-				questions = append(questions, work(other, bodies[0]))
+				questions = append(questions, ask("http.request", "POST", "/v1/codeq"+other, token, bodies[0]))
 			}
 		}
 	}
-	return questions
+	return append(questions, ask("http.request", "POST", "/v1/codeq/tasks/t2/cancel", adminToken, `{"reason":"`+repeated(2000)+`"}`), ask("http.request", "POST", "/v1/codeq/tasks/t9/cancel", adminToken, `{"reason":"`+repeated(2000)+`"}`))
 }
 
 func resultRequests() []question {
@@ -176,8 +179,8 @@ func queueRequests() []question {
 	for _, body := range append(brokenBodies(`{"limit":5,"before":"2026-10-19T12:30:59Z"}`), `{"limit":0}`, `{"limit":-1}`, `{"limit":10001}`, `{"limit":"5"}`, `{"before":"x"}`, `{"before":"2026-10-19T12:30:59.5-03:00"}`, `{"before":""}`) {
 		questions = append(questions, admin("POST", "/tasks/cleanup", body))
 	}
-	for _, command := range []string{"Render", "%20render%20", "%20", "a%2Fb", "orders:mail", "é", "a+b"} {
-		questions = append(questions, admin("POST", "/queues/"+command+"/pause", ""), admin("GET", "/queues/"+command, ""), admin("GET", "/queues/"+command+"/tasks", ""))
+	for _, command := range []string{"Render", "%20render%20", "%20", "a%2Fb", "orders:mail", "é", "a+b", "%ff", "a%FFB"} {
+		questions = append(questions, admin("POST", "/queues/"+command+"/pause", ""), admin("GET", "/queues/"+command, ""), admin("GET", "/queues/"+command+"/tasks?state=ready", ""))
 	}
 	for _, id := range []string{"t1", "t2", "t3", "t9", "a%20b"} {
 		questions = append(questions, admin("POST", "/tasks/"+id+"/requeue", ""), admin("DELETE", "/tasks/"+id, ""))

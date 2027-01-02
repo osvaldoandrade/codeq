@@ -55,7 +55,11 @@ func memberCases() []question {
 	for _, standings := range []string{`[]`, `["voter"]`, `["voter","voter"]`, `["voter","non-voter"]`, `["voter","removed"]`, `["not-added"]`, `["not-added","voter"]`, `["removed","non-voter"]`, `["not-contacted"]`, `["not-contacted","voter"]`, `["non-voter"]`} {
 		questions = append(questions, ask("cluster.serves", standings, false), ask("cluster.serves", standings, true))
 	}
-	return concat(questions, groupCases(), nodeCases(), recoveryCases())
+	member := membership.Member{ID: "a", RaftAddr: "a:7000", HTTPAddr: "http://a:8080"}
+	for _, set := range []string{"", "http://a:8080", "http://a:8080/", "http://A:8080", "http://a:8081", "https://a:8080", " http://a:8080"} {
+		questions = append(questions, ask("cluster.setting", member, "n1", set))
+	}
+	return concat(questions, groupCases(), nodeCases(), recoveryCases(), memberRequests())
 }
 
 func groupCases() []question {
@@ -166,4 +170,40 @@ func historyCases(groups [][]membership.Stalled, told []membership.Recovery) []q
 		}
 	}
 	return questions
+}
+
+// memberRequests are about the routes that only a node with other nodes has.
+func memberRequests() []question {
+	to := func(method, path, body string) question {
+		return ask("http.cluster", method, "/v1/codeq/admin/cluster"+path, operatorToken, body)
+	}
+	const member = `{"id":"n3","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`
+	questions := []question{to("GET", "/members", ""), to("GET", "/node", ""), to("DELETE", "/members/n2", ""), to("DELETE", "/members/a%20b", "")}
+	for _, query := range []string{"", "?timeoutSeconds=1", "?timeoutSeconds=3600", "?timeoutSeconds=0", "?timeoutSeconds=3601", "?timeoutSeconds=", "?timeoutSeconds=x", "?timeoutSeconds=+5", "?timeoutSeconds=1.0"} {
+		questions = append(questions, to("POST", "/members"+query, member))
+	}
+	for _, query := range []string{"?force=true", "?force=false", "?force=", "?force=1", "?force=True", "?Force=true"} {
+		questions = append(questions, to("DELETE", "/members/n2"+query, ""))
+	}
+	members := []string{``, `null`, `{}`, `[]`, `{"id":"n3"}`, member + ` x`, member + member, `{"id":"n3","raftAddr":"n3:7000","httpAddr":"http://n3:8080/","more":1}`, `{"ID":" n3 ","raftAddr":" n3:7000 ","httpAddr":" http://n3:8080/ "}`, `{"id":"n 3","raftAddr":"n3:7000","httpAddr":"http://n3:8080"}`, `{"id":5}`}
+	for _, body := range members {
+		questions = append(questions, to("POST", "/members", body))
+	}
+	for _, body := range []string{``, `{}`, `{"to":"n2"}`, `{"to":" n2 "}`, `{"to":5}`, `{"to":"n2","more":1}`, `{"to":"n2"} x`, `null`, `[]`} {
+		questions = append(questions, to("POST", "/transfer", body))
+	}
+	for _, body := range []string{``, `{}`, `{"clusterId":"c1","began":0,"losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","losses":[],"terms":[3],"entries":[7]}`, `{"clusterId":"c1","began":0,"terms":[3,3],"entries":[7,7]}`, `{"clusterId":"c1","began":0,"terms":[3],"entries":[]}`, `{"clusterId":"c1","began":-1,"terms":[3],"entries":[7]}`} {
+		questions = append(questions, to("POST", "/node/welcome", body))
+	}
+	const step = `{"action":"demote","clusterId":"c1","id":"n2","after":7}`
+	for _, group := range []string{"0", "1", "-1", "x", "", "0x1", "%30"} {
+		questions = append(questions, to("POST", "/node/groups/"+group, step))
+	}
+	for _, body := range []string{``, `{}`, `{"action":"none","clusterId":"c1","id":"n2"}`, `{"action":"demote","clusterId":"c1"}`, `{"action":"learn","clusterId":"c1","id":"n3"}`, `{"action":"demote","clusterId":"c1","id":"n2","after":1.5}`} {
+		questions = append(questions, to("POST", "/node/groups/0", body))
+	}
+	for _, body := range []string{``, `{}`, `{"clusterId":"c1","groups":1}`, `{"clusterId":"c2","groups":1}`, `{"clusterId":"c1","groups":2}`, `{"clusterId":"c1","groups":-1}`} {
+		questions = append(questions, to("POST", "/node/transferred", body))
+	}
+	return append(questions, ask("http.cluster", "GET", "/v1/codeq/admin/cluster/members", adminToken, ""), ask("http.cluster", "GET", "/v1/codeq/admin/cluster/members", tenantToken, ""))
 }
