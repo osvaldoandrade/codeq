@@ -21,11 +21,15 @@ const other = "b7e3d2a1-0000-4000-8000-000000000002" // a cluster that the node 
 // standIn answers GET /version as a node of a cluster whose build has a data format.
 func standIn(t *testing.T, cluster string, format int) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"clusterId":%q,"dataFormatVersion":%d}`, cluster, format)
-	}))
+	srv := httptest.NewServer(reports(cluster, format))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+func reports(cluster string, format int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"clusterId":%q,"dataFormatVersion":%d}`, cluster, format)
+	})
 }
 
 // away is the address of a node that does not run.
@@ -73,7 +77,12 @@ func dataFormat(t *testing.T) int {
 func expectStart(t *testing.T, settings *node.Settings, why, text string, logged bool) {
 	t.Helper()
 	n := node.Configured(t, settings)
-	err := n.Begin()
+	expectBegun(t, n, n.Begin(), why, text, logged)
+}
+
+// expectBegun is expectStart for a node that was started. err is what has come of that.
+func expectBegun(t *testing.T, n *node.Node, err error, why, text string, logged bool) {
+	t.Helper()
 	var ended *node.EndedError
 	switch {
 	case why == "" && err != nil:
@@ -90,51 +99,63 @@ func expectStart(t *testing.T, settings *node.Settings, why, text string, logged
 // names another cluster, with no peer in its own, keeps it from starting: a
 // wrong node among the peers must not stop the right ones.
 func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
-	t.Parallel()
-	const own = "its own"
+	node.Parallel(t)
+	c := newMemberCluster(t, 1, func(cfg *node.Settings) { cfg.LogLevel = "warn" })
+	one, two, three := c.Nodes[0], c.Nodes[1], c.Nodes[2]
+	// Nobody has a record before a member is added. Then each has one, with its address.
+	four := c.newcomer("node-4", nil)
+	c.add(one, four)
+	c.remove(one, four.ID)
+	c.waitHeld([]*suite.Member{one}, c.Nodes)
+	report := one.Report()
+	for _, n := range []*suite.Member{one, two, three, four} {
+		n.Stop()
+	}
+
+	// The node itself is at an address that answers for another cluster, and would be a peer like
+	// that if the node asked itself. Each case uses both sources of an address: node-3 has a
+	// member record alone. node-2 is in the setting, which counts for more than its
+	// record: nobody answers where that says.
+	two.Unplug()
+	const own, none = "its own", "none"
 	for name, tc := range map[string]struct {
-		fresh   bool // the node has no cluster
-		peers   []string
-		refused string // the peer named in the refusal
-		logged  bool
+		two, three string // who answers there, if somebody does
+		refused    string // the peer named in the refusal
+		logged     bool
 	}{
-		"nobody answers":             {peers: []string{"", ""}},
-		"no peer has a cluster yet":  {peers: []string{"none", ""}},
-		"the same cluster":           {peers: []string{own, ""}},
-		"another cluster":            {peers: []string{other, other}, refused: "node-2"},
-		"the only answer is foreign": {peers: []string{"", other}, refused: "node-3"},
-		"one stray among the peers":  {peers: []string{own, other}, logged: true},
-		"this node has no cluster":   {fresh: true, peers: []string{other, other}},
+		"nobody answers":             {},
+		"no peer has a cluster yet":  {two: none},
+		"the same cluster":           {two: own},
+		"another cluster":            {two: other, three: other, refused: two.ID},
+		"the only answer is foreign": {three: other, refused: three.ID},
+		"one stray among the peers":  {two: own, three: other, logged: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			settings, report := voter(t), node.Report{DataFormat: dataFormat(t)}
-			if !tc.fresh {
-				report = formed(t, settings)
+			cluster := map[string]string{none: "", own: report.ClusterID, other: other}
+			addrs := map[string]string{one.ID: standIn(t, other, report.DataFormat), two.ID: away(t)}
+			if tc.two != "" {
+				addrs[two.ID] = standIn(t, cluster[tc.two], report.DataFormat)
 			}
-			settings.Raft.PeerHTTPAddrs = map[string]string{}
-			settings.Raft.Peers = map[string]string{"node-1": settings.Raft.BindAddr}
-			for i, cluster := range tc.peers {
-				id, at := fmt.Sprintf("node-%d", i+2), ""
-				switch cluster {
-				case "":
-					at = away(t)
-				case "none":
-					at = standIn(t, "", report.DataFormat)
-				case own:
-					at = standIn(t, report.ClusterID, report.DataFormat)
-				default:
-					at = standIn(t, cluster, report.DataFormat)
-				}
-				settings.Raft.PeerHTTPAddrs[id], settings.Raft.Peers[id] = at, node.Addresses(t, 1)[0]
+			three.Unplug()
+			if tc.three != "" {
+				three.WhileDown(reports(cluster[tc.three], report.DataFormat))
 			}
 			why := ""
 			if tc.refused != "" {
 				why = fmt.Sprintf("the data directory belongs to cluster %s and peer %s is cluster %s", report.ClusterID, tc.refused, other)
 			}
-			expectStart(t, settings, why, "another does not", tc.logged)
+			err := c.TryStart(one, c.configured(one, func(cfg *node.Settings) { cfg.Raft.PeerHTTPAddrs = addrs }))
+			defer one.Stop()
+			expectBegun(t, one.Node, err, why, "another does not", tc.logged)
 		})
 	}
+	t.Run("this node has no cluster", func(t *testing.T) {
+		settings, foreign := voter(t), standIn(t, other, report.DataFormat)
+		settings.Raft.PeerHTTPAddrs = map[string]string{one.ID: foreign, two.ID: foreign, three.ID: foreign}
+		settings.Raft.Peers = suite.Peers(t)
+		settings.Raft.Peers[one.ID] = settings.Raft.BindAddr
+		expectStart(t, settings, "", "another does not", false)
+	})
 }
 
 // A node that is to join asks the members first, so a build with another data
