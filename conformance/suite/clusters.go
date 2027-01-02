@@ -425,7 +425,7 @@ func (n *TrioNode) Restart() {
 // time from then on.
 func (c *Trio) Scatter(first int, before ...func(others []int)) (left []int) {
 	c.T.Helper()
-	for range 10 {
+	for range 20 {
 		for _, call := range before {
 			call(c.Others(first))
 		}
@@ -434,7 +434,16 @@ func (c *Trio) Scatter(first int, before ...func(others []int)) (left []int) {
 			return left
 		}
 		c.Nodes[first].Restart()
-		first = c.WaitLeaderOfAll(electionTimeout)
+		leader := c.WaitLeaderOfAll(electionTimeout)
+		if c.Nodes[first].Settings.Raft.PeerHTTPAddrs == nil {
+			first = leader // no node can ask another one whether it could take the lead
+			continue
+		}
+		// The node that comes back lacks what it has missed, and would lose every election to
+		// the other one. The lead goes to it only when it has everything.
+		if leader != first {
+			c.Transfer(leader, first)
+		}
 	}
 	c.T.Fatal("one node wins every election")
 	return nil

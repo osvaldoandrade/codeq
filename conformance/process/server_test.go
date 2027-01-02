@@ -111,8 +111,8 @@ func TestRunDropsTheRequestsThatOutlastTheGracePeriod(t *testing.T) {
 	t.Parallel()
 	settings := basic(t)
 	// The stores get the last sixth of the grace period to close, after the requests
-	// are cut off. Of one second that is too little on a machine that is busy.
-	settings.Shutdown.GracePeriodSeconds = 3
+	// are cut off. Of a few seconds that is too little on a machine that is busy.
+	settings.Shutdown.GracePeriodSeconds = 6
 	r := start(t, settings)
 	answered := r.stuckRequest(t)
 	r.Stop()

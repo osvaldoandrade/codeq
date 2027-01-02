@@ -339,12 +339,15 @@ func TestABackupNobodyReads(t *testing.T) {
 	}
 }
 
-// split ends the leader of the first group until two nodes lead one group each.
+// split ends one node until the two others have shared the groups between them. That node gets
+// the lead of all groups back before, which it does only when it has all that it has missed. It
+// would lose every election to the next one otherwise.
 func (c *memberCluster) split() {
 	c.T.Helper()
+	first := c.leaderOf(0, c.Nodes...)
 	for range 20 {
-		first := c.leaderOf(0, c.Nodes...)
-		if first != c.leaderOf(1, c.Nodes...) {
+		leader := c.leaderOf(0, c.Nodes...)
+		if leader != c.leaderOf(1, c.Nodes...) {
 			wait.Until(c.T, suite.Patience, "every node to know both leaders", func() bool {
 				return !slices.ContainsFunc(c.Nodes, func(n *suite.Member) bool {
 					groups := n.Status().Groups
@@ -352,6 +355,9 @@ func (c *memberCluster) split() {
 				})
 			})
 			return
+		}
+		if leader != first {
+			c.change(leader, http.MethodPost, "/v1/codeq/admin/cluster/transfer", map[string]string{"to": first.ID})
 		}
 		first.Kill()
 		left := without(c.Cluster, first)

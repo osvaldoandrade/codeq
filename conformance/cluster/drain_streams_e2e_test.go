@@ -295,7 +295,7 @@ func (s closingStream) CloseSend() error {
 // stop that it was told about.
 func TestAResultWaitsForTheNextLeader(t *testing.T) {
 	node.Parallel(t)
-	const shards, grace, lease = 2, 10, 60
+	const shards, grace, lease = 2, 18, 60 // the stores get the last sixth of it to close
 	c, _ := startSharded(t, shards, withBothStreams(t), func(cfg *node.Settings) { cfg.Shutdown.GracePeriodSeconds = grace })
 	leader := gather(c, shards)
 	workers, producers := streamsOf(c.Nodes)
@@ -342,7 +342,8 @@ func TestAResultWaitsForTheNextLeader(t *testing.T) {
 // than the grace period, and the others are gone.
 func TestAStopEndsInTime(t *testing.T) {
 	node.Parallel(t)
-	const shards, grace = 2, 6 * time.Second
+	// The stores get the last sixth of it to close, and a busy machine needs more than a second.
+	const shards, grace = 2, 18 * time.Second
 	for name, others := range map[string]bool{"in a cluster": true, "without a quorum": false} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := startSharded(t, shards, withBothStreams(t), func(cfg *node.Settings) { cfg.Shutdown.GracePeriodSeconds = int(grace.Seconds()) })

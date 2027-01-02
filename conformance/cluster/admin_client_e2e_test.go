@@ -72,8 +72,23 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 		}
 	}
 
+	trail := func() (did []string) {
+		t.Helper()
+		for record, err := range client.Audit(ctx, adminclient.AuditQuery{Limit: 3}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Outcome == "succeeded" {
+				did = append(did, strings.TrimSpace(record.Action+" "+record.Target))
+			}
+		}
+		slices.Reverse(did)
+		return did
+	}
+
 	// One node has to lead every shard before there can be a backup.
 	c.split()
+	before := len(trail())
 	first, second := c.leaderOf(0, c.Nodes...), c.leaderOf(1, c.Nodes...)
 	var file bytes.Buffer
 	var split *adminclient.LeadershipSplitError
@@ -141,24 +156,11 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 	if found, err := client.GetTask(ctx, task); err != nil || found.ID != task {
 		t.Errorf("the task from before is %+v, %v", found, err)
 	}
-	var did []string
-	for record, err := range client.Audit(ctx, adminclient.AuditQuery{Limit: 3}) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record.Outcome == "succeeded" {
-			did = append(did, record.Action+" "+record.Target)
-		}
-	}
-	slices.Reverse(did)
 	want := []string{
 		"cluster.transfer " + second.ID, "cluster.backup", "cluster.member_add node-4", // the second one has changed nothing
 		"cluster.member_remove node-3", "cluster.member_remove node-4", "cluster.member_remove node-2",
 	}
-	for i := range did {
-		did[i] = strings.TrimSpace(did[i])
-	}
-	if !slices.Equal(did, want) {
+	if did := trail()[before:]; !slices.Equal(did, want) {
 		t.Errorf("the trail is\n%q, want\n%q", did, want)
 	}
 }
