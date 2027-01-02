@@ -72,33 +72,18 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 		}
 	}
 
-	trail := func() (did []string) {
-		t.Helper()
-		for record, err := range client.Audit(ctx, adminclient.AuditQuery{Limit: 3}) {
-			if err != nil {
-				t.Fatal(err)
-			}
-			if record.Outcome == "succeeded" {
-				did = append(did, strings.TrimSpace(record.Action+" "+record.Target))
-			}
-		}
-		slices.Reverse(did)
-		return did
-	}
-
 	// One node has to lead every shard before there can be a backup.
-	c.split()
-	before := len(trail())
-	first, second := c.leaderOf(0, c.Nodes...), c.leaderOf(1, c.Nodes...)
+	c.giveLead(0, one, c.Nodes...)
+	c.giveLead(1, two, c.Nodes...)
 	var file bytes.Buffer
 	var split *adminclient.LeadershipSplitError
-	leaders := []adminclient.ShardLeader{{Shard: 0, NodeID: first.ID}, {Shard: 1, NodeID: second.ID}}
+	leaders := []adminclient.ShardLeader{{Shard: 0, NodeID: one.ID}, {Shard: 1, NodeID: two.ID}}
 	if err := client.Backup(ctx, &file); !errors.As(err, &split) || !errors.Is(err, domain.ErrLeadershipSplit) || !slices.Equal(split.Leaders, leaders) || file.Len() != 0 {
 		t.Fatalf("a backup of shards with two leaders: %v and %d bytes, want the leaders %v", err, file.Len(), leaders)
 	}
 	change, err := client.TransferLeadership(ctx, split.Leaders[1].NodeID)
-	expect("a transfer", change, err, second.ID)
-	members(second.ID, one, two, three)
+	expect("a transfer", change, err, two.ID)
+	members(two.ID, one, two, three)
 	task := c.createTask()
 	if err := client.Backup(ctx, &file); err != nil {
 		t.Fatal(err)
@@ -156,11 +141,24 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 	if found, err := client.GetTask(ctx, task); err != nil || found.ID != task {
 		t.Errorf("the task from before is %+v, %v", found, err)
 	}
+	var did []string
+	for record, err := range client.Audit(ctx, adminclient.AuditQuery{Limit: 3}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Outcome == "succeeded" {
+			did = append(did, record.Action+" "+record.Target)
+		}
+	}
+	slices.Reverse(did)
 	want := []string{
-		"cluster.transfer " + second.ID, "cluster.backup", "cluster.member_add node-4", // the second one has changed nothing
+		"cluster.transfer node-2", "cluster.backup", "cluster.member_add node-4", // the second one has changed nothing
 		"cluster.member_remove node-3", "cluster.member_remove node-4", "cluster.member_remove node-2",
 	}
-	if did := trail()[before:]; !slices.Equal(did, want) {
+	for i := range did {
+		did[i] = strings.TrimSpace(did[i])
+	}
+	if !slices.Equal(did, want) {
 		t.Errorf("the trail is\n%q, want\n%q", did, want)
 	}
 }

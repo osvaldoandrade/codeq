@@ -3,6 +3,7 @@ package suite
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -422,42 +423,27 @@ func (n *TrioNode) Restart() {
 	n.closed.Store(false)
 }
 
-// Scatter has two nodes lead the shards between them and returns both. No request moves the
-// leader of one shard, and the shards elect theirs one by one: it ends the node that leads
-// all of them until the elections come out that way. That node is left stopped. Before each time
-// it calls before with the two that go on: they can bring the leaders together again at any
-// time from then on.
-func (c *Trio) Scatter(first int, before ...func(others []int)) (left []int) {
-	c.T.Helper()
-	for range 20 {
-		for _, call := range before {
-			call(c.Others(first))
-		}
-		left, leads := c.StopLeaderOfAll(first)
-		if leads[left[0]] > 0 && leads[left[1]] > 0 {
-			return left
-		}
-		c.Nodes[first].Restart()
-		if c.Nodes[first].Settings.Raft.PeerHTTPAddrs == nil {
-			first = c.WaitLeaderOfAll(electionTimeout) // no node can ask another one whether it could take the lead
-			continue
-		}
-		// The node that comes back lacks what it has missed, and would lose every election to
-		// the other one. The lead goes to it only when it has everything.
-		c.Transfer(left[0], first)
-	}
-	c.T.Fatal("one node wins every election")
-	return nil
+// HandOver asks a node to hand the lead of one shard to another one, and reports whether it has.
+// Operators have no request for a single shard. This is the one with which the nodes ask each
+// other for it when they bring their leaders together.
+func HandOver(t *testing.T, leader *node.Node, shard int, to string) bool {
+	t.Helper()
+	status, _ := DoJSON(t, t.Context(), http.MethodPost, fmt.Sprintf("%s/v1/codeq/admin/cluster/node/groups/%d", leader.URL(), shard), "dev-token",
+		map[string]string{"action": "transfer", "clusterId": leader.Report().ClusterID, "id": to}, nil)
+	return status == http.StatusOK
 }
 
-// Transfer has the operator make a node the leader of every shard. It asks again while that
-// node is not ready for it.
-func (c *Trio) Transfer(from, to int) {
+// Lead makes a node the leader of a shard, whoever leads it.
+func (c *Trio) Lead(shard, to int) {
 	c.T.Helper()
-	wait.Until(c.T, electionTimeout, c.Nodes[to].ID+" to get every shard", func() bool {
-		return c.Call(from, http.MethodPost, "/v1/codeq/admin/cluster/transfer", "dev-token", map[string]any{"to": c.Nodes[to].ID}, nil).Status == http.StatusOK
+	wait.Until(c.T, electionTimeout, fmt.Sprintf("%s to lead shard %d", c.Nodes[to].ID, shard), func() bool {
+		for i, n := range c.Nodes {
+			if c.Running(i) && n.Leads(shard) {
+				return i == to || HandOver(c.T, n.Node, shard, c.Nodes[to].ID)
+			}
+		}
+		return false
 	})
-	c.WaitTogether(to)
 }
 
 // Total sums a counter over its series with these labels and over all running nodes.

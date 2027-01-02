@@ -339,41 +339,13 @@ func TestABackupNobodyReads(t *testing.T) {
 	}
 }
 
-// split ends one node until the two others have shared the groups between them. That node gets
-// the lead of all groups back before, which it does only when it has all that it has missed. It
-// would lose every election to the next one otherwise.
-func (c *memberCluster) split() {
-	c.T.Helper()
-	first := c.leaderOf(0, c.Nodes...)
-	for range 20 {
-		leader := c.leaderOf(0, c.Nodes...)
-		if leader != c.leaderOf(1, c.Nodes...) {
-			wait.Until(c.T, suite.Patience, "every node to know both leaders", func() bool {
-				return !slices.ContainsFunc(c.Nodes, func(n *suite.Member) bool {
-					groups := n.Status().Groups
-					return len(groups) != c.shards || slices.ContainsFunc(groups, func(g node.Standing) bool { return !g.HasLeader })
-				})
-			})
-			return
-		}
-		if leader != first {
-			c.change(leader, http.MethodPost, "/v1/codeq/admin/cluster/transfer", map[string]string{"to": first.ID})
-		}
-		first.Kill()
-		left := without(c.Cluster, first)
-		for group := range c.shards {
-			c.leaderOf(group, left...)
-		}
-		c.Start(first, c.configured(first, nil))
-	}
-	c.T.Fatal("one node wins every election")
-}
-
 func TestABackupNeedsOneLeader(t *testing.T) {
 	node.Parallel(t)
 	together := false
 	c := newMemberCluster(t, 2, func(cfg *node.Settings) { cfg.Raft.KeepLeadersTogether = &together })
-	c.split()
+	for group, n := range c.Nodes[:2] {
+		c.giveLead(group, n, c.Nodes...)
+	}
 	var leaders []string
 	for _, n := range c.Nodes {
 		body := refusedBackup(t, n, domain.ErrLeadershipSplit)

@@ -262,6 +262,18 @@ func (c *memberCluster) leaderOf(group int, among ...*suite.Member) *suite.Membe
 	return leader
 }
 
+// giveLead makes a node the leader of one group.
+func (c *memberCluster) giveLead(group int, to *suite.Member, among ...*suite.Member) {
+	c.T.Helper()
+	wait.Until(c.T, suite.Patience, fmt.Sprintf("%s to lead group %d", to.ID, group), func() bool {
+		if to.Leads(group) {
+			return true
+		}
+		suite.HandOver(c.T, c.leaderOf(group, among...).Node, group, to.ID)
+		return false
+	})
+}
+
 // trail returns the audit records that a node has, the oldest first, once the
 // newest is one of an action on a target with a given outcome.
 func (c *memberCluster) trail(on *suite.Member, action string, target string, outcome string) []adminclient.AuditRecord {
@@ -328,7 +340,7 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 			wait.Until(t, 60*time.Second, "a transfer to make node-4 the leader of every group", func() bool {
 				moved = c.change(one, http.MethodPost, "/v1/codeq/admin/cluster/transfer", map[string]string{"to": four.ID}).Changed || moved
 				if !moved {
-					c.leadsAll(two)
+					c.giveLead(0, two, one, two, three, four)
 				}
 				return moved && leadsEvery(four)
 			})
@@ -490,7 +502,7 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 	for _, n := range c.Nodes {
 		c.Restart(n, c.configured(n, func(cfg *node.Settings) { cfg.Raft.PeerHTTPAddrs = moved }))
 	}
-	c.leadsAll(one)
+	c.giveLead(0, one, append(slices.Clone(c.Nodes), four)...)
 	creates := func(through *suite.Member) bool {
 		status, _ := suite.DoJSON(t, t.Context(), http.MethodPost, through.URL()+"/v1/codeq/tasks", "dev-token", map[string]any{"command": "GENERATE_MASTER", "payload": 1}, nil)
 		return status == http.StatusAccepted

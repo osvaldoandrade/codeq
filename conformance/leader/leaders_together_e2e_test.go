@@ -28,19 +28,9 @@ func startGatheringCluster(t *testing.T, change func(*suite.TrioOptions)) *suite
 	return suite.StartTrio(t, opts)
 }
 
-// gatherTime is enough for the nodes to bring their leaders together, if they do.
-const gatherTime = 15 * time.Second
-
-// leaderOf returns the node that leads a shard.
-func leaderOf(c *suite.Trio, shard int) int {
-	c.T.Helper()
-	leader := -1
-	wait.Until(c.T, suite.Patience, "a leader", func() bool {
-		leader = slices.IndexFunc(c.Nodes, func(n *suite.TrioNode) bool { return n.Running() && n.Leads(shard) })
-		return leader >= 0
-	})
-	return leader
-}
+// gatherTime is enough for the nodes to bring their leaders together, if they do: they wait for
+// three seconds after the last election.
+const gatherTime = 8 * time.Second
 
 // oneForEachShard returns task IDs that belong to one shard each.
 func oneForEachShard(prefix string) []string {
@@ -75,10 +65,13 @@ func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
 		}
 		return count
 	}
-	var already float64
-	left := c.Scatter(first, func(others []int) { already = moved(others) })
-	// The node with the first shard gets the others.
-	c.WaitTogether(leaderOf(c, 0))
+	already := moved(c.Others(first))
+	left, _ := c.StopLeaderOfAll(first)
+	// The elections may have chosen the same node every time.
+	for shard, node := range []int{left[0], left[1], left[0], left[1]} {
+		c.Lead(shard, node)
+	}
+	c.WaitTogether(left[0])
 	// The node that has given a shard away counts it once the other one leads.
 	if !wait.Poll(suite.Patience, func() bool { return moved(left) > already }) {
 		t.Error("the metric has not counted a handover")
@@ -127,7 +120,8 @@ func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 	}()
 	c.WaitForIdleClaims(t, before, 3)
 
-	c.Transfer(first, next)
+	c.Lead(0, next)
+	c.WaitTogether(next)
 	created := time.Now()
 	id, inBatch := c.Create(next, "dev-token", "GENERATE_MASTER"), c.Create(next, "dev-token", batchCommand)
 	r := <-answer
@@ -159,7 +153,7 @@ func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
 	node.Parallel(t)
 	const repeats = 5
 	c := startGatheringCluster(t, nil)
-	leader := c.WaitLeaderOfAll(30 * time.Second)
+	c.WaitLeaderOfAll(30 * time.Second)
 	var (
 		mu       sync.Mutex
 		accepted = map[string]string{} // by idempotency key
@@ -209,10 +203,12 @@ func TestNoTaskIsLostWhileShardsMove(t *testing.T) {
 			}
 		})
 	}
-	for range 6 {
-		next := (leader + 1) % len(c.Nodes)
-		c.Transfer(leader, next)
-		leader = next
+	// The first shard goes from node to node, and the others follow it.
+	leader := 0
+	for round := range 6 {
+		leader = round % len(c.Nodes)
+		c.Lead(0, leader)
+		c.WaitTogether(leader)
 	}
 	close(stop)
 	creators.Wait()
@@ -256,8 +252,8 @@ func TestKeepLeadersTogetherIsASetting(t *testing.T) {
 	t.Run("without HTTP addresses", func(t *testing.T) {
 		c := startGatheringCluster(t, func(opts *suite.TrioOptions) { opts.HTTPPeers = false })
 		first := c.WaitLeaderOfAll(30 * time.Second)
-		c.Scatter(first)
-		c.WaitTogether(leaderOf(c, 0))
+		c.Lead(2, c.Others(first)[0])
+		c.WaitTogether(first)
 	})
 	t.Run("off", func(t *testing.T) {
 		off := false
@@ -265,10 +261,10 @@ func TestKeepLeadersTogetherIsASetting(t *testing.T) {
 			opts.Raft = func(cfg *node.RaftSettings) { cfg.KeepLeadersTogether = &off }
 		})
 		first := c.WaitLeaderOfAll(30 * time.Second)
-		c.Scatter(first)
-		before, _ := c.Settled()
-		if wait.Poll(gatherTime, func() bool { after, known := c.Settled(); return known && !slices.Equal(before, after) }) {
-			t.Fatal("a shard has moved")
+		other := c.Others(first)[0]
+		c.Lead(2, other)
+		if wait.Poll(gatherTime, func() bool { return !c.Nodes[other].Leads(2) }) {
+			t.Fatal("the shard has moved")
 		}
 	})
 }

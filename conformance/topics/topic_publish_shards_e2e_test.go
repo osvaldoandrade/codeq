@@ -27,13 +27,8 @@ func TestPublishWithSeveralLeaders(t *testing.T) {
 		publishOn(c, node, order, "billing", fanSearch)
 	}
 
-	left := c.Scatter(first)
-	for i, n := range c.Nodes {
-		if !c.Running(i) {
-			n.Restart()
-		}
-	}
-	c.WaitFormed()
+	other := c.Others(first)[0]
+	c.Lead(1, other)
 	for node := range c.Nodes {
 		for _, fields := range []map[string]any{order, {"messageId": "order-2"}, nil} {
 			r := c.Call(node, http.MethodPost, suite.PublishPath("orders"), "dev-token", message(fields), nil)
@@ -41,12 +36,13 @@ func TestPublishWithSeveralLeaders(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"billing", fanSearch} {
-		if r := c.Call(left[0], http.MethodGet, "/v1/codeq/tasks/order-2:"+name, "dev-token", nil, nil); r.Status != http.StatusNotFound {
+		if r := c.Call(first, http.MethodGet, "/v1/codeq/tasks/order-2:"+name, "dev-token", nil, nil); r.Status != http.StatusNotFound {
 			t.Fatalf("a refused publish left a task: %d %s", r.Status, r.Raw)
 		}
 	}
 
-	c.Transfer(left[0], left[1])
+	c.Lead(0, other)
+	c.WaitTogether(other)
 	for node := range c.Nodes {
 		publishOn(c, node, order, "billing", fanSearch)
 		publishOn(c, node, map[string]any{"messageId": "order-2"}, "billing", fanSearch)
