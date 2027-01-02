@@ -1,10 +1,16 @@
 //! JSON is written as the Go server writes it.
 
-use codeq_encoding::json::{canonical, to_event, to_html_safe, to_stored};
+#![allow(clippy::unwrap_used)]
+
+use codeq_encoding::json::{Bytes, canonical, to_event, to_html_safe, to_stored};
 use codeq_testkit::{Answer, Oracle, Question, answer, vectors};
+use serde::Serialize;
 
 /// What a client gets for a payload that is no JSON value.
 const INVALID_REQUEST: &str = "invalid_request";
+
+/// Why the texts of refusals are not compared here.
+const NO_TEXT: &str = "the handlers have the text, and compare it";
 
 fn payload(question: &Question) -> Answer {
     let given = question.bytes(0);
@@ -17,11 +23,18 @@ fn payload(question: &Question) -> Answer {
 
 /// The text in an answer of the API, in the store, and in the body of a callback.
 fn text(question: &Question) -> Answer {
-    let text = question.text(0);
+    let text = Bytes::from(question.bytes(0));
+    if let Ok(text) = str::from_utf8(question.bytes(0)) {
+        assert_eq!(written(&text), written(&Bytes::from(text)));
+    }
+    written(&text)
+}
+
+fn written(text: &impl Serialize) -> Answer {
     answer![
-        to_html_safe(&text).unwrap_or_default(),
-        to_stored(&text).unwrap_or_default(),
-        to_event(&text).unwrap_or_default()
+        to_html_safe(text).unwrap_or_default(),
+        to_stored(text).unwrap_or_default(),
+        to_event(text).unwrap_or_default()
     ]
 }
 
@@ -31,13 +44,44 @@ fn number(question: &Question) -> Answer {
 
 #[test]
 fn a_payload_is_stored_as_it_always_was() {
-    vectors("canonical-json").check("json.payload", payload);
+    let payloads = vectors("canonical-json").codes_only(NO_TEXT);
+    payloads.check("json.payload", payload);
 }
 
 #[test]
 fn a_text_is_escaped_as_it_always_was() {
-    let texts = vectors("canonical-json").only(Question::is_text);
-    texts.check("json.text", text);
+    vectors("canonical-json").check("json.text", text);
+}
+
+#[test]
+fn a_stored_text_has_the_bytes_that_came() {
+    for (question, _) in vectors("canonical-json").cases("json.text") {
+        let text = Bytes::from(question.bytes(0));
+        let stored = to_stored(&text).unwrap();
+        assert_eq!(serde_json::from_slice::<Bytes>(&stored).unwrap(), text);
+    }
+}
+
+/// The digits of a number in a result stay, and the fields get the order of a payload. How deep a
+/// result may be nested is for the handler to say.
+#[test]
+fn a_result_is_written_like_a_payload() {
+    let why = "the stream keeps the bytes of a result that are no UTF-8, so its type has to";
+    let results = vectors("canonical-json").only(why, Question::is_text);
+    let cases = results.cases("json.result_grpc");
+    for (question, go) in cases.filter(|(question, _)| !question.bytes(0).is_empty()) {
+        let Answer::Results(written) = go else {
+            continue;
+        };
+        let result = canonical(question.bytes(0)).unwrap();
+        let record = String::from_utf8_lossy(&written[0]);
+        let is_there = match result.as_str() {
+            // The record has no field for a result without one.
+            "{}" | "null" => !record.contains("\"result\""),
+            _ => record.contains(&format!("\"result\":{result}")),
+        };
+        assert!(is_there, "{question:?} is {record}, and not with {result}");
+    }
 }
 
 #[test]
@@ -48,7 +92,8 @@ fn a_number_has_the_digits_it_always_had() {
 #[test]
 #[ignore = "needs Go: cargo test -p codeq-encoding -- --ignored"]
 fn any_payload_is_stored_as_it_always_was() {
-    Oracle::start().compare(1_000_000, payload, |random| {
+    let mut oracle = Oracle::start().codes_only(NO_TEXT);
+    oracle.compare(1_000_000, payload, |random| {
         let text = random.json(4).into_bytes();
         let broken = random.one_in(4);
         let text = if broken {
@@ -66,6 +111,30 @@ fn any_character_is_escaped_as_it_always_was() {
     let mut characters = ('\0'..=char::MAX).cycle();
     Oracle::start().compare(0x11_0000, text, |_| {
         let text: String = characters.by_ref().take(2).collect();
+        Question::new("json.text", [text])
+    });
+}
+
+#[test]
+#[ignore = "needs Go: cargo test -p codeq-encoding -- --ignored"]
+fn any_bytes_are_escaped_as_they_always_were() {
+    Oracle::start().compare(300_000, text, |random| {
+        let length = random.below(12);
+        let parts = [
+            &b"\xff"[..],
+            b"\xe2\x80",
+            b"\xe2\x80\xa8",
+            b"<",
+            b"\"",
+            b"\x00",
+            b"a",
+        ];
+        let text = match random.one_in(2) {
+            true => random.bytes(length),
+            false => (0..length)
+                .flat_map(|_| random.pick(&parts).to_vec())
+                .collect(),
+        };
         Question::new("json.text", [text])
     });
 }

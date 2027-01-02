@@ -52,12 +52,31 @@ fn a_subject_that_is_not_there_fails() {
 }
 
 #[test]
-fn the_text_of_a_refusal_counts_only_when_asked_for() {
-    let refusals = || vectors("canonical-json").only(|question| question.bytes(0) == b"{");
+fn the_text_of_a_refusal_counts_unless_a_test_says_why_not() {
+    let refusals =
+        || vectors("canonical-json").only("one is enough", |question| question.bytes(0) == b"{");
     let refuse = |_: &Question| Answer::refused("invalid_request");
-    refusals().check("json.payload", refuse);
-    let text = failure(|| refusals().with_messages().check("json.payload", refuse));
+    let text = failure(|| refusals().check("json.payload", refuse));
     assert!(text.contains("json.payload(\"{\")"), "{text}");
+    refusals()
+        .codes_only("the handler has the text")
+        .check("json.payload", refuse);
+    let text = failure(|| drop(refusals().codes_only(" ")));
+    assert!(text.contains("nothing says why"), "{text}");
+}
+
+#[test]
+fn a_comparison_of_an_operation_that_is_not_there_fails() {
+    let text = failure(|| vectors("hashes").cases("hash.nothing").for_each(drop));
+    assert!(text.contains("no case of hash.nothing"), "{text}");
+}
+
+#[test]
+#[ignore = "needs Go: cargo test -p codeq-testkit -- --ignored"]
+fn a_comparison_of_no_case_fails() {
+    let draw = |_: &mut Random| Question::new("hash.shard", ["t1", "8"]);
+    let text = failure(|| Oracle::start().compare(0, shard, draw));
+    assert!(text.contains("no case is compared"), "{text}");
 }
 
 #[test]

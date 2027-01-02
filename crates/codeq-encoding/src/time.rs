@@ -6,6 +6,7 @@ use std::str::FromStr;
 use jiff::civil::{self, DateTime};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
+use serde::de::{Error, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 const MINUTE: i32 = 60;
@@ -194,9 +195,25 @@ impl Serialize for WallTime {
 }
 
 impl<'de> Deserialize<'de> for WallTime {
+    /// Reads the text of a time. A JSON string that has an escape in it is refused, whatever it
+    /// stands for, as it always was.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
+        struct Text;
+
+        impl<'de> Visitor<'de> for Text {
+            type Value = WallTime;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an RFC 3339 time")
+            }
+
+            // Only a string without an escape can be lent.
+            fn visit_borrowed_str<E: Error>(self, text: &'de str) -> Result<WallTime, E> {
+                text.parse().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(Text)
     }
 }
 

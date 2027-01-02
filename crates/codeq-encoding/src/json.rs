@@ -3,17 +3,20 @@
 //! [`canonical`] is the stored form of a payload: no white space, sorted keys, numbers as they
 //! were written. [`to_html_safe`] writes an answer of the API. Both escape `<`, `>` and `&`, and
 //! the line separators U+2028 and U+2029, as the answers always did. [`to_stored`] and
-//! [`to_event`] write records and the bodies of callbacks, each with escapes of its own.
+//! [`to_event`] write records and the bodies of callbacks, each with escapes of its own. A field
+//! of a record that can hold any bytes is [`Bytes`].
 
 use std::io;
 
 use serde::Serialize;
 use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 
+mod bytes;
 mod canonical;
 mod number;
 mod text;
 
+pub use bytes::Bytes;
 pub use canonical::{InvalidJson, canonical};
 
 /// Returns `value` as JSON in which no text can end an HTML element.
@@ -62,7 +65,57 @@ impl Escapes {
     }
 }
 
+/// Returns the escape of a character that no JSON string has as it is.
+const fn required(character: u8) -> Option<CharEscape> {
+    Some(match character {
+        b'"' => CharEscape::Quote,
+        b'\\' => CharEscape::ReverseSolidus,
+        b'\n' => CharEscape::LineFeed,
+        b'\r' => CharEscape::CarriageReturn,
+        b'\t' => CharEscape::Tab,
+        0x8 => CharEscape::Backspace,
+        0xc => CharEscape::FormFeed,
+        0..0x20 => CharEscape::AsciiControl(character),
+        _ => return None,
+    })
+}
+
+impl Escapes {
+    fn write_text<W: ?Sized + io::Write>(&mut self, writer: &mut W, text: &str) -> io::Result<()> {
+        let mut rest = text;
+        let next = |text: &str| {
+            let mut bytes = text.bytes().enumerate();
+            bytes.find_map(|(at, byte)| Some((at, required(byte)?)))
+        };
+        while let Some((at, escape)) = next(rest) {
+            self.write_string_fragment(writer, &rest[..at])?;
+            self.write_char_escape(writer, escape)?;
+            rest = &rest[at + 1..];
+        }
+        self.write_string_fragment(writer, rest)
+    }
+}
+
 impl Formatter for Escapes {
+    /// Writes [`Bytes`]: a string, and not a list of numbers.
+    fn write_byte_array<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: &[u8],
+    ) -> io::Result<()> {
+        self.begin_string(writer)?;
+        for chunk in value.utf8_chunks() {
+            self.write_text(writer, chunk.valid())?;
+            for byte in chunk.invalid() {
+                match self {
+                    Self::Stored => writer.write_all(&[*byte])?,
+                    Self::Html | Self::Lines => writer.write_all(b"\\ufffd")?,
+                }
+            }
+        }
+        self.end_string(writer)
+    }
+
     fn write_string_fragment<W: ?Sized + io::Write>(
         &mut self,
         writer: &mut W,

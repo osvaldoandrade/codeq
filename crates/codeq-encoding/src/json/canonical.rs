@@ -1,6 +1,7 @@
 //! The stored form of a payload.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
+use std::slice;
 
 use serde_json::value::RawValue;
 
@@ -49,53 +50,57 @@ enum Node<'a> {
     Object(BTreeMap<String, Place>),
 }
 
-/// What is still to be written, the next one last.
-enum Step<'n> {
-    Value(Place),
-    Key(&'n str),
-    Raw(char),
+/// What is still to be written of a list or an object.
+enum Rest<'n> {
+    List(slice::Iter<'n, Place>),
+    Object(btree_map::Iter<'n, String, Place>),
+}
+
+impl Rest<'_> {
+    /// Writes what comes before the next value and returns its place, or writes the end.
+    fn next(&mut self, out: &mut String) -> Option<Place> {
+        // No value ends with an opening bracket.
+        let separator = if out.ends_with(['[', '{']) { "" } else { "," };
+        let place = match self {
+            Self::List(items) => items.next().map(|place| (None, place)),
+            Self::Object(fields) => fields.next().map(|(key, place)| (Some(key), place)),
+        };
+        let Some((key, &place)) = place else {
+            out.push(if matches!(self, Self::List(_)) {
+                ']'
+            } else {
+                '}'
+            });
+            return None;
+        };
+        out.push_str(separator);
+        if let Some(key) = key {
+            write_text(key, out);
+            out.push(':');
+        }
+        Some(place)
+    }
 }
 
 fn write(nodes: &[Node<'_>], root: Place, out: &mut String) {
-    let mut steps = vec![Step::Value(root)];
-    while let Some(step) = steps.pop() {
-        let node = match step {
-            Step::Raw(c) => {
-                out.push(c);
-                continue;
-            }
-            Step::Key(key) => {
-                write_text(key, out);
-                out.push(':');
-                continue;
-            }
-            Step::Value(place) => &nodes[place],
-        };
-        match node {
-            Node::Literal(text) => out.push_str(text),
-            Node::Text(text) => write_text(text, out),
-            Node::List(items) => {
+    let mut open = Vec::new();
+    let mut next = Some(root);
+    loop {
+        match next.map(|place| &nodes[place]) {
+            Some(Node::Literal(text)) => out.push_str(text),
+            Some(Node::Text(text)) => write_text(text, out),
+            Some(Node::List(items)) => {
                 out.push('[');
-                steps.push(Step::Raw(']'));
-                for (i, &item) in items.iter().enumerate().rev() {
-                    steps.push(Step::Value(item));
-                    if i > 0 {
-                        steps.push(Step::Raw(','));
-                    }
-                }
+                open.push(Rest::List(items.iter()));
             }
-            Node::Object(fields) => {
+            Some(Node::Object(fields)) => {
                 out.push('{');
-                steps.push(Step::Raw('}'));
-                for (i, (key, &value)) in fields.iter().enumerate().rev() {
-                    steps.push(Step::Value(value));
-                    steps.push(Step::Key(key));
-                    if i > 0 {
-                        steps.push(Step::Raw(','));
-                    }
-                }
+                open.push(Rest::Object(fields.iter()));
             }
+            None => drop(open.pop()),
         }
+        let Some(rest) = open.last_mut() else { return };
+        next = rest.next(out);
     }
 }
 

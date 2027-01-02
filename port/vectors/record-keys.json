@@ -611,6 +611,8 @@
     {"op":"key.prefix_end","in":[{"hex":"ffff"}],"out":[""]},
     {"op":"key.prefix_end","in":[{"hex":"61fe"}],"out":[{"hex":"61ff"}]},
     {"op":"key.prefix_end","in":["codeq/"],"out":["codeq0"]},
+    {"op":"key.prefix_end","in":["codeq/tasks/"],"out":["codeq/tasks0"]},
+    {"op":"key.prefix_end","in":["codeq/q/"],"out":["codeq/q0"]},
     {"op":"key.prefix_end","in":[{"hex":"61ffff"}],"out":["b"]},
     {"op":"key.describes_cluster","in":[""],"out":["false"]},
     {"op":"key.describes_cluster","in":["codeq/_cluster"],"out":["true"]},

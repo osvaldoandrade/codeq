@@ -78,7 +78,7 @@ func writtenTimes(d drawn) []question {
 		for _, nanoseconds := range []int{0, 1, 10, 500_000_000, 123_000_000, 999_999_999} {
 			write(seconds, nanoseconds, 0)
 		}
-		for _, offset := range []int{-10800, 19800, 20700, 86340, -86340, 3661, 86400, -86400, 30} {
+		for _, offset := range []int{-10800, 19800, 20700, 86340, -86340, 3661, 86400, -86400, 30, -30, 59, -59, -60, -90, -3661} {
 			write(seconds, 0, offset)
 		}
 		write(seconds-1, 999_999_999, 0)

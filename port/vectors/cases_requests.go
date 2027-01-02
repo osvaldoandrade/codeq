@@ -49,7 +49,7 @@ func requestCases() []question {
 
 // createFields are fields of a create next to its command and payload.
 var createFields = []string{
-	`"priority":5`, `"priority":5.0`, `"priority":5.5`, `"priority":"5"`, `"priority":null`, `"priority":1e1`, `"priority":9223372036854775808`, `"priority":-1`, `"PRIORITY":7`, `"priority":1,"Priority":2`, `"priority":true`,
+	`"priority":5`, `"priority":5.0`, `"priority":5.5`, `"priority":"5"`, `"priority":null`, `"priority":1e1`, `"priority":9223372036854775808`, `"priority":-1`, `"priority":9`, `"priority":10`, `"priority":99`, `"PRIORITY":7`, `"priority":1,"Priority":2`, `"priority":true`,
 	`"webhook":"https://hooks.example"`, `"webhook":5`, `"maxAttempts":3`, `"maxAttempts":-3`, `"maxDeferrals":2`, `"taskId":"t-1"`, `"taskId":"a b"`, `"taskid":"t-2"`, `"deduplicationKey":"d"`, `"deduplicationKey":"a\u0000b"`,
 	`"idempotencyKey":"k"`, `"idempotencyKey":""`, `"idempotencyKey":"a\nb"`, `"idempotencyKey":"\ud83d"`, `"idempotencyKey":"` + repeated(256) + `"`, `"idempotencyKey":"` + repeated(257) + `"`, "\"idempotencyKey\":\"\xff\"",
 	`"expiresAt":"2999-01-01T00:00:00Z"`, `"expiresAt":"2999-01-01T00:00:00.5+03:00"`, `"expiresAt":"2999-01-01"`, `"expiresAt":5`, `"runAt":"2026-10-19T12:30:59Z"`, `"runAt":"2026-10-19T12:30:59.5-03:00"`, `"runAt":"tomorrow"`, `"runAt":""`, `"runAt":null`, `"delaySeconds":5`, `"delaySeconds":-5`, `"delaySeconds":-5,"runAt":"x"`, `"delaySeconds":5,"runAt":"2026-10-19T12:30:59Z"`,

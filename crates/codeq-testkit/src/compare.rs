@@ -8,6 +8,13 @@ use crate::{Answer, Question};
 /// How many differences a failure shows.
 pub(crate) const SHOWN: usize = 12;
 
+/// Prints what a test does not compare, and why. A reason that is empty fails the test.
+#[expect(clippy::print_stderr, reason = "a test shows its output when it fails")]
+pub(crate) fn exception(what: &str, why: &str) {
+    assert!(!why.trim().is_empty(), "{what}, and nothing says why");
+    eprintln!("{what}: {why}");
+}
+
 /// A question that the two answer in different ways.
 pub(crate) struct Difference {
     pub(crate) question: Question,
@@ -21,13 +28,13 @@ pub(crate) struct Difference {
 pub(crate) fn difference(
     question: &Question,
     go: &Answer,
-    messages: bool,
+    checks_messages: bool,
     answer: impl Fn(&Question) -> Answer,
 ) -> Option<Difference> {
     let rust = catch_unwind(AssertUnwindSafe(|| answer(question))).map_err(|text| said(&*text));
     if rust
         .as_ref()
-        .is_ok_and(|rust| go.agrees(rust, messages) && !matches!(go, Answer::Panicked(_)))
+        .is_ok_and(|rust| go.agrees(rust, checks_messages) && !matches!(go, Answer::Panicked(_)))
     {
         return None;
     }

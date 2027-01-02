@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::compare::{Difference, SHOWN, difference, report};
+use crate::compare::{Difference, SHOWN, difference, exception, report};
 use crate::random::{SEED, setting};
 use crate::{Answer, Question, Random};
 
@@ -28,7 +28,7 @@ pub struct Oracle {
     process: Child,
     questions: Option<BufWriter<ChildStdin>>,
     answers: BufReader<ChildStdout>,
-    messages: bool,
+    checks_messages: bool,
 }
 
 impl Oracle {
@@ -49,14 +49,16 @@ impl Oracle {
             process,
             questions: Some(BufWriter::with_capacity(1 << 18, input)),
             answers: BufReader::with_capacity(1 << 18, output),
-            messages: false,
+            checks_messages: true,
         }
     }
 
-    /// Compares the texts of refusals and the fields they name as well, and not only the codes.
+    /// Compares the codes of refusals only, and not their texts and the fields they name. `why`
+    /// says who else compares them, or why the two servers may differ.
     #[must_use]
-    pub const fn with_messages(mut self) -> Self {
-        self.messages = true;
+    pub fn codes_only(mut self, why: &str) -> Self {
+        exception("the oracle: only the codes are compared", why);
+        self.checks_messages = false;
         self
     }
 
@@ -84,7 +86,7 @@ impl Oracle {
     ///
     /// The failure shows the differences with inputs that are as short as possible, and the seed.
     /// The same test with that seed in `CODEQ_SEED` finds the same differences. `CODEQ_CASES`
-    /// replaces the number of cases, for a longer run.
+    /// replaces the number of cases, for a longer run. A comparison of no case at all fails.
     pub fn compare(
         &mut self,
         cases: usize,
@@ -92,6 +94,7 @@ impl Oracle {
         mut draw: impl FnMut(&mut Random) -> Question,
     ) {
         let cases = setting(CASES).map_or(cases, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        assert!(cases > 0, "no case is compared; {CASES} sets how many");
         let mut random = Random::fresh();
         let mut asked = 0;
         while asked < cases {
@@ -102,7 +105,9 @@ impl Oracle {
             let answers = self.ask_all(&batch);
             let pairs = batch.iter().zip(&answers);
             let differences: Vec<_> = pairs
-                .filter_map(|(question, go)| difference(question, go, self.messages, &answer))
+                .filter_map(|(question, go)| {
+                    difference(question, go, self.checks_messages, &answer)
+                })
                 .collect();
             if !differences.is_empty() {
                 let found = differences.len();
@@ -152,7 +157,7 @@ impl Oracle {
                     .collect();
                 let replies = self.replies(&questions);
                 let found = questions.iter().zip(&replies).find_map(|(question, go)| {
-                    difference(question, go.as_ref().ok()?, self.messages, answer)
+                    difference(question, go.as_ref().ok()?, self.checks_messages, answer)
                 });
                 if found.is_some() {
                     return found;

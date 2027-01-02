@@ -8,6 +8,9 @@ use jiff::SignedDuration;
 use jiff::civil::date;
 use jiff::tz::Offset;
 
+/// Why the texts of refusals are not compared here.
+const NO_TEXT: &str = "each route has a text of its own, and compares it";
+
 fn parts(time: Option<WallTime>) -> Answer {
     /// The nanoseconds of a second.
     const SECOND: i128 = 1_000_000_000;
@@ -24,7 +27,8 @@ fn parts(time: Option<WallTime>) -> Answer {
 }
 
 fn parse(question: &Question) -> Answer {
-    parts(question.text(0).parse().ok())
+    let text = str::from_utf8(question.bytes(0));
+    parts(text.ok().and_then(|text| text.parse().ok()))
 }
 
 fn read_json(question: &Question) -> Answer {
@@ -34,12 +38,6 @@ fn read_json(question: &Question) -> Answer {
         Ok(time) => parts(time.or_else(none)),
         Err(_) => parts(None),
     }
-}
-
-/// Reports whether the question has no escape. The times of records have none, and the Go server
-/// refuses one that has; it is read here.
-fn is_plain(question: &Question) -> bool {
-    !question.bytes(0).contains(&b'\\')
 }
 
 fn write_json(question: &Question) -> Answer {
@@ -56,7 +54,7 @@ fn write_json(question: &Question) -> Answer {
 
 #[test]
 fn a_time_is_read_as_it_always_was() {
-    let times = vectors("times").only(Question::is_text).only(is_plain);
+    let times = vectors("times").codes_only(NO_TEXT);
     times.check("time.parse", parse);
     times.check("time.read_json", read_json);
     times.check("time.read_stored", read_json);
@@ -64,16 +62,18 @@ fn a_time_is_read_as_it_always_was() {
 
 #[test]
 fn a_time_is_written_as_it_always_was() {
-    vectors("times").check("time.write_json", write_json);
+    let times = vectors("times").codes_only(NO_TEXT);
+    times.check("time.write_json", write_json);
 }
 
 #[test]
 #[ignore = "needs Go: cargo test -p codeq-encoding -- --ignored"]
 fn any_time_is_read_as_it_always_was() {
-    Oracle::start().compare(1_000_000, parse, |random| {
-        let mut text = random.time();
+    let mut oracle = Oracle::start().codes_only(NO_TEXT);
+    oracle.compare(1_000_000, parse, |random| {
+        let text = random.time();
         if random.one_in(8) {
-            text = String::from_utf8(random.with_mistake(text.as_bytes())).unwrap_or(text);
+            return Question::new("time.parse", [random.with_mistake(text.as_bytes())]);
         }
         Question::new("time.parse", [text])
     });
@@ -84,7 +84,8 @@ fn any_time_is_read_as_it_always_was() {
 fn any_time_is_written_as_it_always_was() {
     /// The first and the last second of the years 0 and 9999.
     const YEARS: (i64, i64) = (-62_167_219_200, 253_402_300_799);
-    Oracle::start().compare(1_000_000, write_json, |random| {
+    let mut oracle = Oracle::start().codes_only(NO_TEXT);
+    oracle.compare(1_000_000, write_json, |random| {
         let seconds = match random.below(4) {
             0 => random.between(YEARS.0 - 100_000, YEARS.1 + 100_000),
             1 => random.pick(&[YEARS.0, YEARS.1]) + random.between(-100_000, 100_000),

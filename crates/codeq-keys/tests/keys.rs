@@ -2,7 +2,7 @@
 
 #![allow(clippy::panic)]
 
-use codeq_keys::{done, in_progress, pending, read_pending, result, task};
+use codeq_keys::{all_queues, all_tasks, done, in_progress, pending, read_pending, result, task};
 use codeq_testkit::{Answer, Oracle, Question, Random, answer, vectors};
 
 fn key(question: &Question) -> Answer {
@@ -13,12 +13,14 @@ fn key(question: &Question) -> Answer {
         "key.result" => result(text(0)),
         "key.pending" => pending(text(0), text(1), question.number(2), number(3), text(4)),
         "key.in_progress" => in_progress(text(0), text(1), text(2)),
-        _ => done(text(0), text(1), number(2), text(3)),
+        "key.done" => done(text(0), text(1), number(2), text(3)),
+        other => panic!("{other} is not a key of this crate"),
     }]
 }
 
-/// Reports whether a request can lead to this key: its names are UTF-8, and a priority outside of
-/// 0 to 9 is moved to the nearest one before.
+/// Why not every question is asked here.
+const NO_KEY: &str = "a task has names that are UTF-8, and a priority from 0 to 9";
+
 fn is_asked(question: &Question) -> bool {
     question.is_text()
         && (question.operation() != "key.pending"
@@ -61,13 +63,26 @@ fn is_utf8(name: &[u8]) -> bool {
 
 #[test]
 fn a_key_is_written_as_it_always_was() {
-    let records = vectors("record-keys").only(is_asked);
+    let records = vectors("record-keys").only(NO_KEY, is_asked);
     records.check("key.task", key);
     records.check("key.result", key);
-    let queues = vectors("queue-keys").only(is_asked);
+    let queues = vectors("queue-keys").only(NO_KEY, is_asked);
     queues.check("key.pending", key);
     queues.check("key.in_progress", key);
     queues.check("key.done", key);
+}
+
+#[test]
+fn the_limits_enclose_the_keys_of_a_kind_as_they_always_did() {
+    let limits = [all_tasks(), all_queues()];
+    let ends = vectors("record-keys");
+    for (start, end) in limits {
+        let asked = Question::new("key.prefix_end", [&start]);
+        let known = ends
+            .cases("key.prefix_end")
+            .find(|(question, _)| **question == asked);
+        assert_eq!(known, Some((&asked, &answer![end])), "{asked:?}");
+    }
 }
 
 #[test]

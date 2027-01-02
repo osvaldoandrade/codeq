@@ -103,8 +103,8 @@ pub enum Answer {
     Refused {
         /// The error code a client gets, and empty for an error that no client gets as it is.
         code: String,
-        /// What the client is told. Only a comparison [with messages](crate::Vectors::with_messages)
-        /// looks at it.
+        /// What the client is told. A comparison of [codes only](crate::Vectors::codes_only) does
+        /// not look at it, and not at the field.
         message: String,
         /// The field of the request that the error names, or empty.
         field: String,
@@ -134,10 +134,13 @@ impl Answer {
         }
     }
 
-    /// Reports whether both say the same. The texts of refusals only count when `messages` is set.
-    pub(crate) fn agrees(&self, other: &Self, messages: bool) -> bool {
+    /// Reports whether both say the same. The texts of refusals do not count when
+    /// `checks_messages` is not set.
+    pub(crate) fn agrees(&self, other: &Self, checks_messages: bool) -> bool {
         match (self, other) {
-            (Self::Refused { code: one, .. }, Self::Refused { code: two, .. }) if !messages => {
+            (Self::Refused { code: one, .. }, Self::Refused { code: two, .. })
+                if !checks_messages =>
+            {
                 one == two
             }
             (Self::Panicked(_), Self::Panicked(_)) => true,

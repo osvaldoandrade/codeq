@@ -137,7 +137,7 @@ func recordKeyCases() []question {
 	for _, at := range []uint64{0, 1, 1_700_000_000, math.MaxUint64} {
 		questions = append(questions, ask("key.ttl", at, someID), ask("key.ttl", at, "a/b"))
 	}
-	for _, prefix := range []string{"", "a", "a/", "a\xff", "\xff", "\xff\xff", "a\xfe", "codeq/", "a\xff\xff"} {
+	for _, prefix := range []string{"", "a", "a/", "a\xff", "\xff", "\xff\xff", "a\xfe", "codeq/", "codeq/tasks/", "codeq/q/", "a\xff\xff"} {
 		questions = append(questions, ask("key.prefix_end", prefix))
 	}
 	keys := []string{"", "codeq/_cluster", "codeq/_cluster/", "codeq/admin/members/n1", "codeq/admin/members/", "codeq/admin/topics/x", "codeq/tasks/t1", "codeq/q/a/b/dlq/t", "codeq/ttl/x", "codeq/idempo/x", "codeq/dedupe/x", "codeq/absolute/x", "codeq/results/x"}

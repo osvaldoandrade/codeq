@@ -3,7 +3,8 @@
 # A file belongs to the unit that names it in `files`, or else to the first one that names its
 # directory, with a slash at the end. A test file belongs to the unit whose `tests` match it, or
 # else to that of the file it is named after: foo_bar_test.go goes with foo_bar.go or foo.go.
-# `stays` is for what is still Go after the port, and `goes` for what nothing replaces.
+# `stays` is for what is still Go after the port, and `goes` for what nothing replaces. `also` says
+# what the unit has to do that no Go file shows.
 
 [[unit]]
 name = "stays"
@@ -26,6 +27,11 @@ name = "domain"
 wave = 1
 crates = ["codeq-encoding", "codeq-domain"]
 files = ["pkg/domain/", "internal/safeint/", "internal/server/http/tasks/util_json.go"]
+also = [
+  "`Task::payload` has to become `codeq_encoding::json::Bytes`. The producer stream stores a payload as it came, also when it is no UTF-8; see `record.task` in port/vectors/records.json",
+  "the strings in the result of a task can hold such bytes too, when it comes over the worker stream. `RawValue` refuses them; see `json.result_grpc` in port/vectors/canonical-json.json",
+  "a result may be nested 4,000 times, and `serde_json::Value` refuses 128; see the cases of `json.result_grpc`",
+]
 
 [[unit]]
 name = "config"

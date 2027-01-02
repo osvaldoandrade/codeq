@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::compare::{difference, report};
+use crate::compare::{difference, exception, report};
 use crate::{Answer, Question};
 
 /// The cases of one subject.
@@ -12,7 +12,7 @@ use crate::{Answer, Question};
 pub struct Vectors {
     subject: String,
     cases: Vec<(Question, Answer)>,
-    messages: bool,
+    checks_messages: bool,
 }
 
 /// Reads `port/vectors/<subject>.json`. A subject that is not there fails the test.
@@ -28,23 +28,34 @@ pub fn vectors(subject: &str) -> Vectors {
     Vectors {
         subject: subject.to_owned(),
         cases: stored.cases.into_iter().map(Case::read).collect(),
-        messages: false,
+        checks_messages: true,
     }
 }
 
 impl Vectors {
-    /// Compares the texts of refusals and the fields they name as well, and not only the codes.
+    /// Compares the codes of refusals only, and not their texts and the fields they name. `why`
+    /// says who else compares them, or why the two servers may differ.
     #[must_use]
-    pub const fn with_messages(mut self) -> Self {
-        self.messages = true;
+    pub fn codes_only(mut self, why: &str) -> Self {
+        exception(
+            &format!("{}: only the codes are compared", self.subject),
+            why,
+        );
+        self.checks_messages = false;
         self
     }
 
-    /// Leaves out the questions that are not `wanted`. The comment of the test says why no client
-    /// and no record brings them.
+    /// Leaves out the questions that are not `wanted`. `why` says what no client and no record
+    /// brings. The output of the test has the number of cases that are left out.
     #[must_use]
-    pub fn only(mut self, wanted: impl Fn(&Question) -> bool) -> Self {
+    pub fn only(mut self, why: &str, wanted: impl Fn(&Question) -> bool) -> Self {
+        let all = self.cases.len();
         self.cases.retain(|(question, _)| wanted(question));
+        let left_out = all - self.cases.len();
+        exception(
+            &format!("{}: {left_out} of {all} cases are left out", self.subject),
+            why,
+        );
         self
     }
 
@@ -52,14 +63,9 @@ impl Vectors {
     /// of the Go server. An operation without a case fails it too.
     pub fn check(&self, operation: &str, answer: impl Fn(&Question) -> Answer) {
         let asked: Vec<_> = self.cases(operation).collect();
-        assert!(
-            !asked.is_empty(),
-            "{} has no case of {operation}",
-            self.subject
-        );
         let differences: Vec<_> = asked
             .iter()
-            .filter_map(|(question, go)| difference(question, go, self.messages, &answer))
+            .filter_map(|(question, go)| difference(question, go, self.checks_messages, &answer))
             .collect();
         assert!(
             differences.is_empty(),
@@ -71,10 +77,18 @@ impl Vectors {
     }
 
     /// Returns the questions to `operation` with the answers of the Go server, for a test that has
-    /// more to say than [`Vectors::check`].
+    /// more to say than [`Vectors::check`]. An operation without a case fails the test.
     pub fn cases(&self, operation: &str) -> impl Iterator<Item = (&Question, &Answer)> {
-        self.all()
+        let mut cases = self
+            .all()
             .filter(move |(question, _)| question.operation() == operation)
+            .peekable();
+        assert!(
+            cases.peek().is_some(),
+            "{} has no case of {operation}",
+            self.subject
+        );
+        cases
     }
 
     /// Returns the questions to every operation with their answers.
