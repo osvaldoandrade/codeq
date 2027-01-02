@@ -28,22 +28,27 @@ lines are room for the rules that are still missing, and no promise. Linux was n
   26,000 tasks). Without it 13 of 296,000 were, from the last 100 ms.
 - When the disk was taken away under load, the process ended with an error, with
   `fsyncOnCommit` and without.
+- When the disk was full, the process ended within a second of the first write that did not
+  fit, without another request.
 
 ## Decision
 
 1. **Every store is an eben database**, and the keys and values in it are those of today.
    The number of the data format becomes 4.
-2. **Only `codeq-engine` knows eben.** `deny.toml` refuses it to every other crate.
+2. **Only `codeq-engine` knows eben**, and the crates that eben consists of. `deny.toml` and
+   `crates/codeq-testkit/tests/layers.rs` refuse them to every other crate.
 3. **The format of the files is set by codeQ** and is a part of the data format: version 20,
    the first in which damage at the end of the log can be told from a write that was
    interrupted. A new version of eben never raises it by itself.
 4. **A log that cannot be written ends the process.** Pebble ended it itself. eben returns an
    error, and `codeq-engine` passes it to the one who owns the process. A server that went on
-   would acknowledge writes that it cannot keep.
+   would acknowledge writes that it cannot keep. So every error counts as a lost log, except
+   the few that refuse a batch for what it is, and so does a panic in a thread of the store.
 5. **One thread for each store commits**, and merges up to 64 waiting batches into one
    commit, as the Go server does.
 6. **eben stays private.** It is a dependency on a commit of its repository. The workflow
-   that builds codeQ reads it with a key that can do nothing else, `EBEN_DEPLOY_KEY`.
+   that builds codeQ reads it with a key that can do nothing else, `EBEN_DEPLOY_KEY`. The key
+   is on the disk only while Cargo fetches, before any code of a dependency runs.
 
 ## Consequences
 

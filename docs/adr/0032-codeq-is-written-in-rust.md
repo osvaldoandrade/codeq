@@ -5,7 +5,7 @@
 
 ## Context
 
-The server and the command line are 95,000 lines of Go with 3,499 tests. The project
+The server and the command line are 72,000 lines of Go with 2,950 tests. The project
 moves them to Rust. What can go wrong is not the language but the rules: no list of them
 exists. Many are only in a comment, in a test of the inside of the server, or in the
 "Since then" of an ADR that corrects the decision above it. About one test in ten talks to
@@ -21,8 +21,10 @@ The server and the command line are ported to Rust, in this repository, on the b
    command line are those of v1.1.0. So is what is an accident of Go, as far as a client
    can see it. The exceptions are in point 5.
 2. **A rule is accounted for before its Go code goes.** `port/matrix/` has a row for each
-   Go file and each Go test, and says what has taken its place. A row without an answer,
-   or with evidence that does not exist, fails the build (`port/matrix.py --check`).
+   Go file and each Go test, and says what has taken its place. Evidence that does not
+   exist, or a test that Cargo does not run, fails the build (`port/matrix.py --check` and
+   `--compiled`). A unit is merged once it has no open row (`--complete`), and so is the
+   branch.
 3. **Go stays the judge until the end.** The tests that talk to a server run against both
    servers. A generator sends the same operations to both and compares the answers and
    the state.

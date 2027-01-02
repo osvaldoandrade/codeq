@@ -18,20 +18,23 @@ Each crate under `crates/` names its layer in its `Cargo.toml`, as
 
 | Layer | Crates | May use |
 |---|---|---|
-| base | `encoding`, `domain`, `proto` | base |
+| base | `encoding`, `domain` | base |
 | platform | `telemetry`, `config`, `tls`, `ratelimit` | base, platform |
 | rules | `core`, `cluster`, `authz`, `dispatch`, `ports` | base, rules |
 | engine | `engine`, `keys`, `store`, `raft`, `consensus` | base, platform, rules, engine |
 | application | `app`, `callbacks`, `membership` | base, platform, rules, application |
-| edge | `auth`, `forward`, `http`, `grpc`, `client` | base, platform, rules, application, edge |
+| edge | `auth`, `forward`, `http`, `grpc`, `proto`, `client` | base, platform, rules, application, edge |
 | binary | `server`, `cli` | everything but test |
 | test | `testkit` | everything; used by tests only |
 
 The application and the edge do not know the engine. They use the traits of `codeq-ports`,
 and `codeq-server` puts the store behind them.
 
-`crates/codeq-testkit/tests/layers.rs` checks the table, and that `codeq-cli` contains no
-storage. `deny.toml` keeps eben inside `codeq-engine`.
+From outside of the workspace, the base and the rules use only what a list names: libraries for
+JSON, time, IDs and errors, and nothing that talks to a network, a disk or a store.
+
+`crates/codeq-testkit/tests/layers.rs` checks the table and the list, that only `codeq-engine`
+uses eben, and that `codeq-cli` contains no storage.
 
 ### Async and threads
 
@@ -51,7 +54,8 @@ storage. `deny.toml` keeps eben inside `codeq-engine`.
 One library for each purpose: tokio, axum and tonic for the network, rustls for TLS, serde for
 JSON and YAML, jiff for time zones, thiserror for errors, tracing for logs and traces,
 prometheus for metrics, clap for the command line. A further one needs a reason in the
-pull request that adds it. `unsafe` code is forbidden in every crate.
+pull request that adds it. `unsafe` code is forbidden in every crate: the same test checks that
+each has the lints of the workspace.
 
 ## Consequences
 
