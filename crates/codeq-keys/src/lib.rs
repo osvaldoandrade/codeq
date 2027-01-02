@@ -9,7 +9,10 @@
 //! | `codeq/q/<command>/<tenant>/done/<second>/<id>` | the status |
 //!
 //! A priority is one byte, a sequence and a second are eight bytes with the highest one first.
-//! Commands are in lower case, and `_` stands for no tenant.
+//! Commands are in lower case, and `_` stands for no tenant. No command, tenant or ID holds a
+//! slash, but the bytes of a number can hold one.
+
+use codeq_encoding::lowercase;
 
 const TASKS: &str = "codeq/tasks/";
 const RESULTS: &str = "codeq/results/";
@@ -17,6 +20,8 @@ const QUEUES: &str = "codeq/q/";
 const PENDING: &str = "/pending/";
 const IN_PROGRESS: &str = "/inprog/";
 const DONE: &str = "/done/";
+
+const HIGHEST_PRIORITY: u8 = 9;
 
 /// Returns the key of a task.
 pub fn task(id: &str) -> Vec<u8> {
@@ -74,17 +79,19 @@ pub struct Ready {
 
 /// Reads the key of a ready task, or returns none for any other key.
 pub fn read_pending(key: &[u8]) -> Option<Ready> {
+    // A command can be called "pending", and a sequence can have the bytes of a slash. From its
+    // end, a key has the ID, then a known number of bytes, then the name of the state.
     let rest = key.strip_prefix(QUEUES.as_bytes())?;
-    // From the front, a command or a tenant can look like a part of the key. The second and the
-    // third slash before the ID have a fixed distance from each other.
-    let at = (0..rest.len()).rev().find(|&at| {
-        rest[at..].starts_with(PENDING.as_bytes())
-            && rest.get(at + PENDING.len() + 1) == Some(&b'/')
-            && rest.get(at + PENDING.len() + 10) == Some(&b'/')
-    })?;
-    let (queue, entry) = rest.split_at(at);
-    let entry = &entry[PENDING.len()..];
+    let end = rest.iter().rposition(|c| *c == b'/')? + 1;
+    let (head, id) = rest.split_at(end);
+    let (head, &[priority, b'/', ref sequence @ .., _]) = head.split_last_chunk::<11>()? else {
+        return None;
+    };
+    let queue = head.strip_suffix(PENDING.as_bytes())?;
     let (command, tenant) = std::str::from_utf8(queue).ok()?.split_once('/')?;
+    if priority > HIGHEST_PRIORITY || tenant.is_empty() || tenant.contains('/') || id.is_empty() {
+        return None;
+    }
     Some(Ready {
         command: command.into(),
         tenant: if tenant == "_" {
@@ -92,9 +99,9 @@ pub fn read_pending(key: &[u8]) -> Option<Ready> {
         } else {
             tenant.into()
         },
-        priority: *entry.first()?,
-        sequence: u64::from_be_bytes(entry.get(2..10)?.try_into().ok()?),
-        id: std::str::from_utf8(&entry[11..]).ok()?.into(),
+        priority,
+        sequence: u64::from_be_bytes(*sequence),
+        id: std::str::from_utf8(id).ok()?.into(),
     })
 }
 
@@ -103,7 +110,7 @@ fn queue(command: &str, tenant: &str, kind: &str, more: usize) -> Vec<u8> {
     let length = QUEUES.len() + command.len() + 1 + tenant.len() + kind.len() + more;
     let mut key = Vec::with_capacity(length);
     key.extend(QUEUES.as_bytes());
-    key.extend(command.to_lowercase().as_bytes());
+    key.extend(lowercase(command).as_bytes());
     key.push(b'/');
     key.extend(tenant.as_bytes());
     key.extend(kind.as_bytes());
@@ -130,7 +137,7 @@ mod tests {
             ("", 0x2f2f_2f2f_2f2f_2f2f),
             ("pending", u64::MAX),
         ] {
-            let key = pending("Render", tenant, 9, sequence, "a/b");
+            let key = pending("Render", tenant, 9, sequence, "a-b");
             let ready = read_pending(&key).unwrap();
             assert_eq!(
                 (ready.command.as_str(), ready.tenant.as_str()),
@@ -138,7 +145,7 @@ mod tests {
             );
             assert_eq!(
                 (ready.priority, ready.sequence, ready.id.as_str()),
-                (9, sequence, "a/b")
+                (9, sequence, "a-b")
             );
         }
         assert_eq!(read_pending(&in_progress("render", "acme", "a")), None);
