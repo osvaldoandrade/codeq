@@ -33,9 +33,13 @@ func Main(m *testing.M) {
 var clusterPlaces = make(chan struct{}, clustersAtOnce)
 
 // Parallel is t.Parallel for a test that runs several nodes. It waits for one of the places
-// for clusters, which the test has until it ends.
+// for clusters, which the test has until it ends. These tests take most of the time of the
+// suite, and go test -short leaves them out.
 func Parallel(t *testing.T) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("a cluster takes its time, and -short is set")
+	}
 	t.Parallel()
 	clusterPlaces <- struct{}{}
 	t.Cleanup(func() { <-clusterPlaces })

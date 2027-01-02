@@ -54,7 +54,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 		t.Fatalf("election returned the dead leader %s", leader.ID)
 	}
 
-	got := claimTaskIDs(t, newLeader, 8)
+	got := claimTaskIDs(t, newLeader, 64) // more than there are: a create without an answer was sent again
 	for _, id := range []string{probeID, taskID} {
 		if _, ok := got[id]; !ok {
 			t.Fatalf("new leader %s did not deliver pre-failover task %s; claimed %v (post-failover create %s)", newLeader.ID, id, got, freshID)

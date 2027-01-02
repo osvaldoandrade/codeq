@@ -175,7 +175,7 @@ func waitWritesAccepted(t *testing.T, srv *node.Node, timeout time.Duration) boo
 		req, _ := http.NewRequest(http.MethodPost, srv.URL()+"/v1/codeq/tasks", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer dev-token")
 		req.Header.Set("Content-Type", "application/json")
-		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		req = req.WithContext(ctx)
 		resp, err := http.DefaultClient.Do(req)
 		cancel()

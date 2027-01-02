@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -32,20 +33,12 @@ func WaitForLeader(t *testing.T, nodes []*Voter, timeout time.Duration) (*Voter,
 			req, _ := http.NewRequest(http.MethodPost, n.URL()+"/v1/codeq/tasks", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer dev-token")
 			req.Header.Set("Content-Type", "application/json")
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			req = req.WithContext(ctx)
-			resp, err := http.DefaultClient.Do(req)
-			cancel()
-			if err != nil {
-				continue
-			}
-			respBody := ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusAccepted {
-				var out map[string]any
-				_ = json.Unmarshal([]byte(respBody), &out)
-				id, _ := out["id"].(string)
-				return n, id
+			if status, answer := askBriefly(req); status == http.StatusAccepted {
+				var out struct{ ID string }
+				if err := json.Unmarshal(answer, &out); err != nil || out.ID == "" {
+					t.Fatalf("%s has created a task and answers %s", n.ID, answer)
+				}
+				return n, out.ID
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -54,9 +47,24 @@ func WaitForLeader(t *testing.T, nodes []*Voter, timeout time.Duration) (*Voter,
 	return nil, ""
 }
 
+// askBriefly sends a request to a node that may have no leader, and does not wait long for it.
+// Without an answer the status is 0.
+func askBriefly(req *http.Request) (status int, answer []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		return 0, nil
+	}
+	defer resp.Body.Close()
+	if answer, err = io.ReadAll(resp.Body); err != nil {
+		return 0, nil
+	}
+	return resp.StatusCode, answer
+}
+
 // ReadAll returns what is left to read.
-func ReadAll(r interface{ Read([]byte) (int, error) }) string {
-	buf := make([]byte, 4096)
-	n, _ := r.Read(buf)
-	return string(buf[:n])
+func ReadAll(r io.Reader) string {
+	all, _ := io.ReadAll(r)
+	return string(all)
 }

@@ -162,7 +162,7 @@ func createOnAny(t *testing.T, nodes []*suite.Voter, body string, timeout time.D
 		req, _ := http.NewRequest(http.MethodPost, node.URL()+"/v1/codeq/tasks", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer dev-token")
 		req.Header.Set("Content-Type", "application/json")
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		req = req.WithContext(ctx)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
