@@ -60,8 +60,10 @@ files = [
 name = "raft"
 wave = 1
 crates = ["codeq-raft"]
-# A module that Cargo does not build from: its files are listed once, and not compared again.
+# A module outside of the repository. Its rows are compared with a digest and not with the files,
+# so that the check does not need the module.
 upstream = "github.com/hashicorp/raft@v1.8.0"
+digest = "12bde9cdbfca6a82"
 files = []
 
 [[unit]]

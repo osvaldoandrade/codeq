@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde::Deserialize;
@@ -36,6 +37,27 @@ const RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// What the lower layers may use from outside of the workspace: nothing that talks to a network, a
+/// disk or a store. The other layers are free, and `deny.toml` applies to them.
+const LIBRARIES: &[(&str, &[&str])] = &[
+    (
+        "base",
+        &["bytes", "jiff", "serde", "serde_json", "thiserror", "uuid"],
+    ),
+    (
+        "rules",
+        &[
+            "async-trait",
+            "bytes",
+            "jiff",
+            "serde",
+            "serde_json",
+            "thiserror",
+            "uuid",
+        ],
+    ),
+];
+
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
@@ -44,6 +66,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     metadata: Option<Extra>,
     dependencies: Vec<Dependency>,
 }
@@ -61,6 +84,8 @@ struct Codeq {
 #[derive(Deserialize)]
 struct Dependency {
     name: String,
+    /// None for a crate of the workspace.
+    source: Option<String>,
     /// None for a normal dependency.
     kind: Option<String>,
 }
@@ -128,6 +153,51 @@ fn dependencies_point_down_the_layers() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn the_lower_layers_use_only_libraries_that_are_listed() {
+    let packages = packages();
+    let layers = layers(&packages);
+    let mut wrong = Vec::new();
+    for package in &packages {
+        let layer = layers[package.name.as_str()];
+        let Some((_, allowed)) = LIBRARIES.iter().find(|(name, _)| *name == layer) else {
+            continue;
+        };
+        for used in &package.dependencies {
+            let is_foreign = used.source.is_some() && used.kind.as_deref() != Some("dev");
+            if is_foreign && !allowed.contains(&used.name.as_str()) {
+                wrong.push(format!("{} ({layer}) uses {}", package.name, used.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn only_the_engine_uses_a_crate_of_eben() {
+    let packages = packages();
+    let is_eben = |used: &Dependency| {
+        let source = used.source.as_deref().unwrap_or_default();
+        used.name.starts_with("eben") || source.contains("/eben")
+    };
+    let users: Vec<_> = packages
+        .iter()
+        .filter(|package| package.dependencies.iter().any(is_eben))
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(users, ["codeq-engine"]);
+}
+
+#[test]
+fn every_crate_has_the_lints_of_the_workspace() {
+    let lints = ["[lints]", "workspace = true"];
+    for package in packages() {
+        let manifest = std::fs::read_to_string(&package.manifest_path).unwrap();
+        let lines: Vec<_> = manifest.lines().map(str::trim).collect();
+        assert!(lines.windows(2).any(|two| two == lints), "{}", package.name);
+    }
 }
 
 #[test]

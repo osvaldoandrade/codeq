@@ -25,7 +25,8 @@ unused-allowed-license = "allow"
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# Only the engine knows what the data is stored with (ADR 0035).
+# Only the engine knows what the data is stored with (ADR 0035). The other crates of eben, which
+# depend on each other, are in crates/codeq-testkit/tests/layers.rs.
 deny = [{ crate = "eben", wrappers = ["codeq-engine"] }]
 
 [sources]

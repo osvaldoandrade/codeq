@@ -5,14 +5,16 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
 
   go           the file, or file::Test
   disposition  open        nobody has looked at it yet
-               blackbox    a test in Go checks it on a running server; evidence: file::Test
+               blackbox    a test under conformance/ checks it on a server that runs as a
+                           process; evidence: file::Test
                ported      a test or a file in Rust does the same; evidence: file, or file::test
                covered-by  a test in Rust checks the rule in another way; evidence: file::test, and why
                n/a         there is nothing to port; evidence: the reason
   evidence     several are separated by a blank; what follows " -- " is a remark
 
-  matrix.py --update            add what is new in Go, and drop what is gone
+  matrix.py --update            add what is new in Go, and drop what is gone; an open row stays
   matrix.py --check             every row is there once, and its evidence exists
+  matrix.py --compiled          as --check, and Cargo runs every test in Rust that is evidence
   matrix.py --complete [UNIT]   as --check, and no row is open
   matrix.py --list UNIT         the open rows of a unit
   matrix.py --status            how many rows of each unit are open
@@ -20,6 +22,8 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
 
 import csv
 import fnmatch
+import hashlib
+import json
 import pathlib
 import re
 import subprocess
@@ -30,6 +34,8 @@ PORT = pathlib.Path(__file__).resolve().parent
 ROOT = PORT.parent
 MATRIX = PORT / "matrix"
 HEADER = ["go", "disposition", "evidence"]
+# Nothing else runs against a server of either language.
+CONFORMANCE = "conformance/"
 DISPOSITIONS = {"open", "blackbox", "ported", "covered-by", "n/a"}
 
 GO_TEST = re.compile(r"^func ((?:Test|Fuzz|Benchmark|Example)\w*)\(", re.M)
@@ -100,6 +106,11 @@ def upstream_rows(module):
     return rows
 
 
+def digest(rows):
+    """Returns what units.toml has to say about the rows of a module, so that none gets lost."""
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()[:16]
+
+
 def read(name):
     path = MATRIX / f"{name}.csv"
     if not path.exists():
@@ -117,28 +128,58 @@ def update():
     # By file, whatever the unit: a row that moves to another unit keeps its evidence.
     known = {row[0]: row[1:] for unit in units() for row in read(unit["name"])}
     for unit in units():
-        name = unit["name"]
         if "upstream" in unit:
-            wanted[name] = upstream_rows(unit["upstream"])
+            wanted[unit["name"]] = upstream_rows(unit["upstream"])
+    gone = sorted(known.keys() - {go for rows in wanted.values() for go in rows})
+    lost = [go for go in gone if known[go][0] == "open"]
+    if lost:
+        print("\n".join(f"{go} is not in the Go sources, and nobody has said where it went" for go in lost))
+        return 1
+    for unit in units():
+        name = unit["name"]
         fresh = ["n/a", unit["reason"]] if "reason" in unit else ["open", ""]
         with (MATRIX / f"{name}.csv").open("w", newline="") as file:
             writer = csv.writer(file, lineterminator="\n")
             writer.writerow(HEADER)
             writer.writerows([go, *known.get(go, fresh)] for go in sorted(wanted[name]))
-    for gone in sorted(known.keys() - {go for rows in wanted.values() for go in rows}):
-        print(f"dropped {gone} {' '.join(known[gone])}")
+    for go in gone:
+        print(f"dropped {go} {' '.join(known[go])}")
+    return 0
+
+
+def compiled():
+    """Returns the tests that Cargo runs, as pairs of the first file of a target and their names."""
+    command = ["cargo", "test", "--locked", "--workspace", "--all-features", "--no-run", "--message-format=json"]
+    built = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+
+    def names(program, *which):
+        listed = subprocess.run(
+            [program, "--list", "--format=terse", *which], capture_output=True, text=True, check=True
+        )
+        return {line.removesuffix(": test") for line in listed.stdout.splitlines() if line.endswith(": test")}
+
+    targets = []
+    for message in map(json.loads, built.stdout.splitlines()):
+        if message["reason"] == "compiler-artifact" and message["executable"] and message["profile"]["test"]:
+            program = message["executable"]
+            first = pathlib.Path(message["target"]["src_path"]).relative_to(ROOT)
+            targets.append((first, names(program) - names(program, "--ignored")))
+    return targets
 
 
 class Evidence:
     """Looks up files and tests, and reads each file once."""
 
-    def __init__(self):
+    def __init__(self, targets=None):
         self.tests = {}
+        self.targets = targets
 
-    def problem(self, item, suffixes):
-        path, _, test = item.partition("::")
-        if not path.endswith(suffixes):
-            return f"{path} is no {' or '.join(suffixes)} file"
+    def problem(self, item, disposition):
+        path, separator, test = item.partition("::")
+        if disposition == "blackbox" and not (path.startswith(CONFORMANCE) and path.endswith("_test.go")):
+            return f"{path} is no test under {CONFORMANCE}"
+        if disposition != "blackbox" and not (path.startswith("crates/") and path.endswith(".rs")):
+            return f"{path} is no file in Rust under crates/"
         if path not in self.tests:
             file = ROOT / path
             text = file.read_text() if file.is_file() else None
@@ -146,9 +187,25 @@ class Evidence:
             self.tests[path] = None if text is None else {n for p in pattern for n in p.findall(text)}
         if self.tests[path] is None:
             return f"{path} does not exist"
-        if test and test not in self.tests[path]:
-            return f"{path} has no test {test}"
+        if separator and test not in self.tests[path]:
+            return f"{path} has no test {test!r}"
+        if test and path.endswith(".rs") and self.targets is not None and not self.runs(path, test):
+            return f"cargo test does not run {test} of {path}"
         return None
+
+    def runs(self, path, test):
+        for first, names in self.targets:
+            module = []
+            if path != str(first):
+                if first.parent not in (file := pathlib.Path(path)).parents:
+                    continue
+                module = list(file.relative_to(first.parent).with_suffix("").parts)
+                module = module[:-1] if module[-1] == "mod" else module
+            for name in names:
+                parts = name.split("::")
+                if parts[-1] == test and parts[: len(module)] == module:
+                    return True
+        return False
 
 
 def problems(name, rows, look):
@@ -161,23 +218,23 @@ def problems(name, rows, look):
             if evidence:
                 yield f"{where}: an open row has no evidence"
         elif disposition == "n/a":
-            if len(evidence) < 10:
+            if len(evidence.strip()) < 10:
                 yield f"{where}: say why there is nothing to port"
         elif not items:
             yield f"{where}: {disposition} without evidence"
         else:
+            # A file in Go may have become a file in Rust. Only a test proves anything else.
             if "::" in go or disposition != "ported":
                 yield from (f"{where}: {i} names no test" for i in items if "::" not in i)
-            suffixes = (".go",) if disposition == "blackbox" else (".rs",)
-            found = (look.problem(item, suffixes) for item in items)
+            found = (look.problem(item, disposition) for item in items)
             yield from (f"{where}: {problem}" for problem in found if problem)
-            if disposition == "covered-by" and " -- " not in evidence:
+            if disposition == "covered-by" and len(evidence.partition(" -- ")[2].strip()) < 10:
                 yield f"{where}: say after ' -- ' why the test covers it"
 
 
-def check(complete=None):
+def check(complete=None, targets=None):
     """Returns what is wrong. `complete` is a unit without open rows, or "" for all units."""
-    found, look = [], Evidence()
+    found, look = [], Evidence(targets)
     wanted = go_rows()
     names = [unit["name"] for unit in units()]
     if complete and complete not in names:
@@ -186,7 +243,9 @@ def check(complete=None):
         name, rows = unit["name"], read(unit["name"])
         keys = [row[0] for row in rows]
         if "upstream" in unit:
-            wanted[name] = sorted(set(keys)) or ["the files of " + unit["upstream"]]
+            wanted[name] = keys
+            if digest(keys) != unit["digest"]:
+                found.append(f"{name}: rows of {unit['upstream']} are missing or new (digest {digest(keys)})")
         found += [f"{name}: {go} has no row: run matrix.py --update" for go in sorted(set(wanted[name]) - set(keys))]
         found += [f"{name}: {go} is not in the Go sources" for go in sorted(set(keys) - set(wanted[name]))]
         if keys != sorted(set(keys)):
@@ -211,14 +270,14 @@ def status():
 def main(arguments):
     match arguments:
         case ["--update"]:
-            update()
+            return update()
         case ["--status"]:
             status()
         case ["--list", name]:
             print("\n".join(row[0] for row in read(name) if row[1] == "open"))
-        case ["--check"] | ["--complete"] | ["--complete", _]:
-            complete = None if arguments[0] == "--check" else "".join(arguments[1:])
-            found = check(complete)
+        case ["--check"] | ["--compiled"] | ["--complete"] | ["--complete", _]:
+            complete = "".join(arguments[1:]) if arguments[0] == "--complete" else None
+            found = check(complete, compiled() if arguments[0] == "--compiled" else None)
             print("\n".join(found[:200]) if found else "the matrix is in order")
             return 1 if found else 0
         case _:

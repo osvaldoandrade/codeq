@@ -32,6 +32,7 @@ RUSTDOCFLAGS='-D warnings' cargo doc -p <crate> --no-deps --locked
 cargo test -p codeq-testkit --test layers --locked
 cargo deny check
 python3 port/matrix.py --complete <unit>
+python3 port/matrix.py --compiled
 ```
 
 Report what these commands have printed. A check that was not run is reported as not run.
