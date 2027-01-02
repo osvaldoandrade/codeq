@@ -269,6 +269,7 @@ fn a_server_that_loses_its_log_ends_even_if_nobody_hears() {
                     return None;
                 }
             }
+            std::fs::write(server.said.path(), &text).unwrap();
             Some((server, said))
         })
         .expect("five ports in a row were taken");
@@ -276,6 +277,9 @@ fn a_server_that_loses_its_log_ends_even_if_nobody_hears() {
     drop(said);
     let body = json!({"command": "FILL", "payload": "x".repeat(100_000)});
     let mut client = server.client();
+    // A server that is stuck does not answer, and does not close the connection.
+    let limit = Some(Duration::from_secs(20));
+    client.0.get_ref().set_read_timeout(limit).unwrap();
     let refused = (0..200).any(|_| !matches!(client.try_post("produce", "", &body), Ok((202, _))));
     assert!(refused, "the limit was never reached");
     let deadline = Instant::now() + Duration::from_secs(20);
