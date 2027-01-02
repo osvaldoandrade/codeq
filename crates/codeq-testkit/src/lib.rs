@@ -9,7 +9,8 @@
 //! - [`vectors`] reads the answers of the Go code to questions that somebody chose. They are in
 //!   `port/vectors`, so this test needs no Go and always runs.
 //! - [`Oracle`] asks the Go code about inputs that a random test makes up. It needs Go, so the test
-//!   is `#[ignore]`, and CI runs it where Go is.
+//!   is `#[ignore]` with a reason that says how to run it: what was not compared must not look as if
+//!   it had passed.
 //!
 //! ```no_run
 //! use codeq_testkit::{Answer, Oracle, Question, answer, vectors};

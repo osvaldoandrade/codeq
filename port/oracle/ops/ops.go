@@ -3,7 +3,7 @@
 //
 // An operation calls the function of the server itself and never a copy of it.
 // Where the function is not exported, the operation reaches it through an
-// exported one, or through a linkname (links.go).
+// exported one, or through a linkname (links_*.go).
 //
 // port/vectors writes down the answers to questions that somebody chose, and
 // port/oracle answers the ones that a random test makes up. Both take the
