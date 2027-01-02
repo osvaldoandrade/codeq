@@ -135,7 +135,11 @@ func (b *block) run(t *testing.T, limit time.Duration, env, args []string) *bloc
 		now.stdout, now.stderr = stdout.String(), spinner.ReplaceAllString(said, "")
 	} else {
 		command.Stdin, command.Stderr = strings.NewReader(b.stdin), &stderr
-		_ = command.Run() // its state says how it has ended
+		if command.Start() == nil {
+			release := node.Guard(t, command)
+			_ = command.Wait() // its state says how it has ended
+			release()
+		}
 		now.stdout, now.stderr = stdout.String(), stderr.String()
 	}
 	if ctx.Err() != nil {

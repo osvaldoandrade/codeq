@@ -2,7 +2,7 @@ package node
 
 import (
 	"flag"
-	"os"
+	"net/http"
 	"runtime"
 	"strconv"
 	"testing"
@@ -19,17 +19,15 @@ const (
 	clustersAtOnce = 6
 )
 
-// Main runs the tests of a package, from its TestMain, and removes the programs that were built
-// for them.
+// Main runs the tests of a package, from its TestMain.
 func Main(m *testing.M) {
 	// The flags are not parsed yet, so this is the default and -parallel wins.
 	if err := flag.Set("test.parallel", strconv.Itoa(max(testsAtOnce, runtime.GOMAXPROCS(0)))); err != nil {
 		panic(err)
 	}
-	status := m.Run()
-	server.remove()
-	commandLine.remove()
-	os.Exit(status)
+	// A request that nobody answers fails its test and not the whole package.
+	http.DefaultClient.Timeout = RequestTimeout
+	m.Run()
 }
 
 var clusterPlaces = make(chan struct{}, clustersAtOnce)

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"golang.org/x/term"
+
+	"github.com/osvaldoandrade/codeq/conformance/node"
 )
 
 // typeAt runs a command at a terminal where somebody types lines and reads the standard
@@ -34,6 +36,7 @@ func typeAt(t *testing.T, command *exec.Cmd, lines string) string {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
+	release := node.Guard(t, command)
 	said := make(chan string)
 	go func() {
 		var all strings.Builder
@@ -44,6 +47,7 @@ func typeAt(t *testing.T, command *exec.Cmd, lines string) string {
 		t.Error(err)
 	}
 	_ = command.Wait() // its state says how it has ended
+	release()
 	_ = terminal.Close()
 	return <-said
 }

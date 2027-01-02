@@ -411,10 +411,15 @@ func (n *TrioNode) Restart() {
 
 // Scatter has two nodes lead the shards between them and returns both. No request moves the
 // leader of one shard, and the shards elect theirs one by one: it ends the node that leads
-// all of them until the elections come out that way. That node is left stopped.
-func (c *Trio) Scatter(first int) (left []int) {
+// all of them until the elections come out that way. That node is left stopped. Before each time
+// it calls before with the two that go on: they can bring the leaders together again at any
+// time from then on.
+func (c *Trio) Scatter(first int, before ...func(others []int)) (left []int) {
 	c.T.Helper()
 	for range 10 {
+		for _, call := range before {
+			call(c.Others(first))
+		}
 		left, leads := c.StopLeaderOfAll(first)
 		if leads[left[0]] > 0 && leads[left[1]] > 0 {
 			return left

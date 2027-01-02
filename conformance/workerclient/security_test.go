@@ -50,7 +50,7 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 	own := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.Pool(), Certificates: []tls.Certificate{ca.Issue(t, "client").TLS(t)}}
 	block := node.TLSListener{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
 	secure := &codeq{t: t, Server: onenode.Prepare(t, func(cfg *node.Settings) { cfg.TLS.WorkerStream, cfg.TLS.HTTP = block, block })}
-	secure.Node.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: own}}
+	secure.Node.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: own}, Timeout: node.RequestTimeout}
 	secure.Start()
 	open := startServer(t)
 

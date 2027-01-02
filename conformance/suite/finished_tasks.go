@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -30,7 +31,7 @@ type FinishedClient struct {
 // NewFinishedClient returns a client of the server at a URL.
 func NewFinishedClient(t *testing.T, base string) FinishedClient {
 	t.Helper()
-	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 4}}
+	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 4}, Timeout: node.RequestTimeout}
 	t.Cleanup(client.CloseIdleConnections)
 	return FinishedClient{T: t, URL: base + "/v1/codeq", HTTP: client}
 }

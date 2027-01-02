@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -40,16 +41,28 @@ const (
 	// Tenant is the tenant of both.
 	Tenant = "dev-tenant"
 	// BinaryVariable names the environment variable with the path of the server.
+	// A relative one begins at the root of the repository.
 	BinaryVariable = "CODEQ_SERVER_BIN"
 	// CommandLineVariable names the one with the path of the command line.
 	CommandLineVariable = "CODEQ_CLI_BIN"
 
 	// stopTimeout is longer than a server takes to drain by default.
 	stopTimeout = time.Minute
+	// RequestTimeout is for a request of a test. It is longer than any that waits on purpose, and
+	// there for a server that takes a connection and never answers.
+	RequestTimeout = 2 * time.Minute
+	// commandTimeout is for a server that does one thing and ends.
+	commandTimeout = time.Minute
+
+	// inputsFlag has go test give a test process a file for the list of what the tests have
+	// read, when it is going to keep the result.
+	inputsFlag = "test.testlogfile"
+
 	// lookTimeout is for a question that a server answers from its memory.
 	lookTimeout = 5 * time.Second
-	// startTimeout is for a server that opens its stores and asks the others of its cluster.
-	startTimeout = 30 * time.Second
+	// startTimeout is for a server that opens its stores and asks the others of its cluster. Each
+	// shard syncs the disk several times for that, which takes long on a machine that is busy.
+	startTimeout = time.Minute
 	// loopback is where the servers of a test listen.
 	loopback = "127.0.0.1"
 )
@@ -80,6 +93,9 @@ type Node struct {
 	ending sync.Once
 	// asked counts the SIGTERM signals that this process got.
 	asked atomic.Int32
+	// expected says that the end of this process is no surprise: it got a signal, or somebody
+	// has waited for its end.
+	expected atomic.Bool
 }
 
 // Binary returns the path of the server to test.
@@ -107,12 +123,14 @@ type program struct {
 	once sync.Once
 	file string
 	err  error
-	// dir is the new directory of a program that was built.
-	dir string
+	// rest removes the directory of a program that was built, once the process of the tests is
+	// gone: no single test knows that it is the last one.
+	rest *guard
 }
 
 func (p *program) path(tb testing.TB) string {
 	tb.Helper()
+	forget()
 	p.once.Do(func() { p.file, p.err = p.find() })
 	if p.err != nil {
 		tb.Fatal(p.err)
@@ -122,13 +140,23 @@ func (p *program) path(tb testing.TB) string {
 
 func (p *program) find() (path string, err error) {
 	if path := os.Getenv(p.variable); path != "" {
-		return filepath.Abs(path)
+		if !filepath.IsAbs(path) {
+			path = shipped.Path(path) // and not in the directory of a package, where go test runs its tests
+		}
+		// #nosec G703 -- it is the program that the one who runs the test has chosen.
+		if _, err := os.Stat(path); err != nil {
+			return "", fmt.Errorf("%s: %w", p.variable, err)
+		}
+		return path, nil
 	}
-	// Main removes it: no single test knows that it is the last one.
-	if p.dir, err = os.MkdirTemp("", "codeq-conformance-"); err != nil {
+	dir, err := os.MkdirTemp("", "codeq-conformance-")
+	if err != nil {
 		return "", err
 	}
-	path = filepath.Join(p.dir, p.name)
+	if p.rest, err = newGuard(removeRest, dir); err != nil {
+		return "", errors.Join(err, os.RemoveAll(dir))
+	}
+	path = filepath.Join(dir, p.name)
 	// #nosec G204 -- path is a new directory and a fixed name.
 	build := exec.CommandContext(context.Background(), "go", "build", "-o", path, p.source)
 	build.Dir = shipped.Path()
@@ -138,10 +166,12 @@ func (p *program) find() (path string, err error) {
 	return path, nil
 }
 
-// remove ends what find has begun.
-func (p *program) remove() {
-	if p.dir != "" {
-		_ = os.RemoveAll(p.dir)
+// forget keeps go test from keeping the result of this process. It would show it again for
+// another program, and for the same one after a change, because all it knows is what the tests
+// read: it looks the list of that up in a file, and without the list there is nothing to keep.
+func forget() {
+	if inputs := flag.Lookup(inputsFlag); inputs != nil && inputs.Value.String() != "" {
+		_ = os.Remove(inputs.Value.String())
 	}
 }
 
@@ -238,9 +268,11 @@ func (n *Node) Start() {
 func (n *Node) Begin() error {
 	n.tb.Helper()
 	n.Launch()
-	wait.Until(n.tb, startTimeout, "the server to listen", func() bool {
-		return !n.Running() || n.look("/livez", nil) == nil
-	})
+	listens := wait.Poll(startTimeout, func() bool { return !n.Running() || n.look("/livez", nil) == nil })
+	if !listens {
+		// A server in Go writes what each of its goroutines does, and ends.
+		n.tb.Fatalf("the server does not listen after %s, and ends with %d\n%s", startTimeout, n.Signal(syscall.SIGQUIT), n.log)
+	}
 	if !n.Running() {
 		return n.failure()
 	}
@@ -248,7 +280,7 @@ func (n *Node) Begin() error {
 	return nil
 }
 
-// EndedError is a server that has ended although nobody has asked it to.
+// EndedError is a server that has ended although nobody had asked it to.
 type EndedError struct {
 	Status int
 	Log    string
@@ -260,9 +292,19 @@ func (e *EndedError) Error() string {
 
 func (n *Node) failure() error { return &EndedError{Status: n.Wait(), Log: n.Log()} }
 
-// Launch runs the server and does not wait until it listens.
+// missed fails the test if the server has ended and nobody knows that yet.
+func (n *Node) missed() {
+	n.tb.Helper()
+	if n.ended != nil && !n.Running() && !n.expected.Swap(true) {
+		n.tb.Errorf("nobody had asked the server to end: %v", n.failure())
+	}
+}
+
+// Launch runs the server and does not wait until it listens. If the server ends before somebody
+// sends it a signal, the test has to Wait for that, or it fails.
 func (n *Node) Launch() {
 	n.tb.Helper()
+	n.missed()
 	env := map[string]string{}
 	if n.Settings != nil {
 		env["CODEQ_CONFIG_PATH"] = n.configure()
@@ -274,11 +316,14 @@ func (n *Node) Launch() {
 	if err := n.process.Start(); err != nil {
 		n.tb.Fatal(err)
 	}
+	release := Guard(n.tb, n.process)
 	process, ended := n.process, make(chan struct{})
 	n.ended = ended
 	n.asked.Store(0)
+	n.expected.Store(false)
 	go func() {
 		_ = process.Wait() // its state says how it has ended
+		release()
 		n.front.close()
 		close(ended)
 	}()
@@ -286,6 +331,7 @@ func (n *Node) Launch() {
 
 // Command returns the server to test with arguments, which has not begun. It finds env in its
 // environment and nothing else, as it would in a container, and runs in an empty directory.
+// Whoever starts it needs a Guard.
 func Command(tb testing.TB, env map[string]string, args ...string) *exec.Cmd {
 	tb.Helper()
 	return command(tb, Binary(tb), env, args...)
@@ -305,16 +351,22 @@ func command(tb testing.TB, binary string, env map[string]string, args ...string
 }
 
 // Run runs the server to test with arguments to its end, and returns what it has written and
-// its exit code. See Command.
+// its exit code. See Command. One that goes on, such as a server that serves in place of only
+// checking its settings, is killed after a time and fails the test.
 func Run(tb testing.TB, env map[string]string, args ...string) (stdout, stderr string, status int) {
 	tb.Helper()
 	process := Command(tb, env, args...)
 	var out, errs bytes.Buffer
 	process.Stdout, process.Stderr = &out, &errs
-	err := process.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	if err := process.Start(); err != nil {
 		tb.Fatal(err)
+	}
+	release := Guard(tb, process)
+	late := time.AfterFunc(commandTimeout, func() { _ = process.Process.Kill() })
+	_ = process.Wait() // its state says how it has ended
+	release()
+	if !late.Stop() {
+		tb.Errorf("the server with %q did not end within %s\n%s%s", args, commandTimeout, out.String(), errs.String())
 	}
 	return out.String(), errs.String(), process.ProcessState.ExitCode()
 }
@@ -394,9 +446,12 @@ func (n *Node) Signal(signal syscall.Signal) (status int) {
 	return n.Wait()
 }
 
-// Send sends a signal and does not wait for what the server makes of it.
+// Send sends a signal and does not wait for what the server makes of it. A server that has
+// ended before its first signal fails the test.
 func (n *Node) Send(signal syscall.Signal) {
 	n.tb.Helper()
+	n.missed()
+	n.expected.Store(true)
 	if signal == syscall.SIGTERM {
 		n.asked.Add(1)
 	}
@@ -405,9 +460,11 @@ func (n *Node) Send(signal syscall.Signal) {
 	}
 }
 
-// Wait waits until the server has ended by itself, and returns its exit code.
+// Wait waits until the server has ended, and returns its exit code. It is how a test says that
+// the server ends by itself.
 func (n *Node) Wait() (status int) {
 	n.tb.Helper()
+	n.expected.Store(true)
 	select {
 	case <-n.ended:
 	case <-time.After(stopTimeout):
@@ -421,6 +478,7 @@ func (n *Node) Wait() (status int) {
 // end is the end of the test.
 func (n *Node) end() {
 	n.ending.Do(func() {
+		n.missed()
 		if n.Running() {
 			n.Halt()
 		}

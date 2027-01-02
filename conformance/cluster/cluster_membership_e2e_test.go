@@ -394,7 +394,7 @@ func TestARemovedNodeSendsItsClientsAway(t *testing.T) {
 	node.Parallel(t)
 	c := newMemberCluster(t, 1, nil)
 	removed := c.Nodes[2]
-	client := &http.Client{Transport: &http.Transport{}}
+	client := &http.Client{Transport: &http.Transport{}, Timeout: node.RequestTimeout}
 	defer client.CloseIdleConnections()
 	// ask says too whether the request went over a connection that was open already.
 	ask := func() (answer string, kept bool) {

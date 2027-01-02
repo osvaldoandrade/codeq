@@ -69,11 +69,18 @@ func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
 	node.Parallel(t)
 	c := startGatheringCluster(t, nil)
 	first := c.WaitLeaderOfAll(30 * time.Second)
-	left := c.Scatter(first)
-	moved := handovers(c, "moved")
+	moved := func(nodes []int) (count float64) {
+		for _, i := range nodes {
+			count += c.Nodes[i].Metrics(handoversMetric).Total(handoversMetric, map[string]string{"outcome": "moved"})
+		}
+		return count
+	}
+	var already float64
+	left := c.Scatter(first, func(others []int) { already = moved(others) })
 	// The node with the first shard gets the others.
 	c.WaitTogether(leaderOf(c, 0))
-	if handovers(c, "moved") == moved {
+	// The node that has given a shard away counts it once the other one leads.
+	if !wait.Poll(5*time.Second, func() bool { return moved(left) > already }) {
 		t.Error("the metric has not counted a handover")
 	}
 	for _, node := range left {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -100,8 +101,11 @@ func restoreInto(t *testing.T, n *suite.Member, from string) restored {
 // restore runs the command that writes a data directory from a backup.
 func restore(t *testing.T, dir, from string) (out string, err error) {
 	t.Helper()
-	said, err := node.Command(t, nil, "restore", "--from", from, "--data-dir", dir).CombinedOutput()
-	return string(said), err
+	stdout, stderr, status := node.Run(t, nil, "restore", "--from", from, "--data-dir", dir)
+	if status != 0 {
+		err = fmt.Errorf("exit status %d", status)
+	}
+	return stdout + stderr, err
 }
 
 // verify returns an error unless a backup is whole. A restore checks it first.

@@ -11,9 +11,11 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
+const handoversMetric = "codeq_raft_handovers_total"
+
 // handovers returns how many handovers of any shard had an outcome.
 func handovers(c *suite.Trio, outcome string) float64 {
-	return c.Total("codeq_raft_handovers_total", map[string]string{"outcome": outcome})
+	return c.Total(handoversMetric, map[string]string{"outcome": outcome})
 }
 
 func TestANodeHandsAllItsShardsOverAtOnce(t *testing.T) {

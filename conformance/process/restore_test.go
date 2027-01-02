@@ -184,6 +184,7 @@ func TestAKilledRestoreIsRunAgain(t *testing.T) {
 	if err := restore.Start(); err != nil {
 		t.Fatal(err)
 	}
+	release := node.Guard(t, restore)
 	lines := bufio.NewScanner(stdout)
 	for lines.Scan() && !strings.HasPrefix(lines.Text(), "writing shard 2 of") {
 		continue
@@ -192,7 +193,9 @@ func TestAKilledRestoreIsRunAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.Copy(io.Discard, stdout)
-	if err := restore.Wait(); err == nil {
+	err = restore.Wait()
+	release()
+	if err == nil {
 		t.Fatal("the restore came to its end before it was killed")
 	}
 

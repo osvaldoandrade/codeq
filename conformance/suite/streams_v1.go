@@ -3,9 +3,11 @@ package suite
 import (
 	"context"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/conformance/node"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
@@ -22,11 +24,25 @@ func AnswerTo[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S], ev 
 // HeardOn returns the next event that a stream brings.
 func HeardOn[C, S any](t *testing.T, stream grpc.BidiStreamingClient[C, S]) *S {
 	t.Helper()
-	event, err := stream.Recv()
-	if err != nil {
-		t.Fatalf("receive: %v", err)
+	type heard struct {
+		event *S
+		err   error
 	}
-	return event
+	next := make(chan heard, 1)
+	go func() {
+		event, err := stream.Recv()
+		next <- heard{event, err}
+	}()
+	select {
+	case got := <-next:
+		if got.err != nil {
+			t.Fatalf("receive: %v", got.err)
+		}
+		return got.event
+	case <-time.After(node.RequestTimeout):
+		t.Fatalf("the stream has brought nothing for %s", node.RequestTimeout)
+		return nil
+	}
 }
 
 // WorkerV1 opens the stream of a worker, which has said hello.

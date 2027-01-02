@@ -79,7 +79,7 @@ func With(t *testing.T, prepare func(settings *node.Settings)) *Suite {
 	s.Base = s.Node.URL()
 	wait.Listening(t, s.WorkerAddr, s.ProdAddr)
 	transport := &http.Transport{MaxIdleConnsPerHost: 2}
-	s.Client = &http.Client{Transport: transport}
+	s.Client = &http.Client{Transport: transport, Timeout: node.RequestTimeout}
 	t.Cleanup(func() {
 		transport.CloseIdleConnections()
 		for _, conn := range []*grpc.ClientConn{s.ProducerConn, s.WorkerConn} {
@@ -160,7 +160,7 @@ func StartAt(t *testing.T, dir string, shards int, prepare ...func(*node.Setting
 	transport := &http.Transport{MaxIdleConnsPerHost: 2}
 	t.Cleanup(transport.CloseIdleConnections)
 	wait.Listening(t, settings.WorkerStreamAddr)
-	return &Server{URL: n.URL(), Client: &http.Client{Transport: transport}, StreamAddr: settings.WorkerStreamAddr, Stop: n.Halt, Node: n}
+	return &Server{URL: n.URL(), Client: &http.Client{Transport: transport, Timeout: node.RequestTimeout}, StreamAddr: settings.WorkerStreamAddr, Stop: n.Halt, Node: n}
 }
 
 // OneOperator returns the settings of OneToken, and lets that token move shards.
