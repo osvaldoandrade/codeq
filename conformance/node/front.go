@@ -98,6 +98,7 @@ type sentBody struct {
 	closed bool
 }
 
+// Read reads from the body, unless it is closed.
 func (s *sentBody) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,6 +108,7 @@ func (s *sentBody) Read(p []byte) (int, error) {
 	return s.body.Read(p)
 }
 
+// Close waits for a Read that has begun, and ends the body.
 func (s *sentBody) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
