@@ -3,6 +3,7 @@
 package chaos
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,8 +21,12 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -107,8 +113,8 @@ func (s *scenario) startStreams() (*streamClients, bool) {
 	}
 	for i := range streamWorkers {
 		name := "stream-worker-" + strconv.Itoa(i+1)
-		w := &streamWorker{name: name, history: c.history, tap: newWiretap(nodeOf), rng: stream(s.seed, name), open: map[string]Op{}, running: map[string]string{}}
-		w.tap.renewed = w.renewed
+		w := &streamWorker{name: name, history: c.history, tap: newWiretap(nodeOf, name, c.history), rng: stream(s.seed, name), open: map[string]Op{}, running: map[string]string{}}
+		w.tap.told = w.told
 		// Every other worker takes its tasks in batches, and so reports in batches.
 		client, err := workerclient.New(workerclient.Config{
 			Addr: strings.Join(workerAddrs, ","), Token: workerToken(i), WorkerID: name, Commands: []string{commandStreams},
@@ -134,7 +140,7 @@ func (s *scenario) startStreams() (*streamClients, bool) {
 	}
 	for i := range streamProducers {
 		name := "stream-producer-" + strconv.Itoa(i+1)
-		p := &streamProducer{name: name, history: c.history, tap: newWiretap(nodeOf)}
+		p := &streamProducer{name: name, history: c.history, tap: newWiretap(nodeOf, name, c.history)}
 		client, err := producerclient.New(producerclient.Config{
 			Addr: strings.Join(producerAddrs, ","), Token: producerToken, Insecure: true, DialOptions: p.tap.options(), Logger: c.logger(name),
 		})
@@ -162,10 +168,15 @@ func (c *streamClients) logger(name string) *slog.Logger {
 // settle waits until the cluster takes writes again after the last fault, and until
 // every client has begun and ended something since then. Nobody helps a client: one
 // that stays on a node that has nothing for it, or that gives up, is not back.
+//
+// I6 is content with any create, and the producers here make some. So a cluster that
+// takes none over HTTP is a problem of its own, and does not hide which clients of the
+// streams are not back either.
 func (c *streamClients) settle(after string) bool {
-	s, since := c.s, time.Now()
+	s, since, cluster := c.s, time.Now(), "the cluster takes writes"
 	if !s.settle(after) {
-		return false
+		cluster = "the cluster takes no writes over HTTP"
+		s.problem("no-write-over-http: no node acknowledged a create over HTTP within %s after %s", time.Since(since).Round(time.Millisecond), after)
 	}
 	for {
 		select {
@@ -180,12 +191,12 @@ func (c *streamClients) settle(after string) bool {
 			took := time.Since(since)
 			c.back = append(c.back, took)
 			s.t.Logf("every client on a stream is back %s after %s, %s", took.Round(time.Millisecond), after, c.whereabouts())
-			return true
+			return !s.stalled
 		}
 		if time.Since(since) > *flagRecovery {
 			s.stalled = true
-			s.problem("stream-client-not-back: %s did nothing that the server acknowledged within %s after %s, although the cluster takes writes: %s",
-				strings.Join(missing, ", "), *flagRecovery, after, c.whereabouts())
+			s.problem("stream-client-not-back: %s did nothing that the server acknowledged within %s after %s, and %s: %s",
+				strings.Join(missing, ", "), time.Since(since).Round(time.Millisecond), after, cluster, c.whereabouts())
 			return false
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -277,6 +288,22 @@ func (c *streamClients) handOver() {
 		"%d results acknowledged, %d refused, %d without an answer that says so; all clients were back at most %s after a fault",
 		count(tally, KindCreate), tally.Counts[KindCreate][Ack],
 		tally.Deliveries, tally.Redelivered, tally.Counts[KindResult][Ack], tally.Counts[KindResult][Rejected], tally.Counts[KindResult][Unknown], longest.Round(time.Millisecond))
+	s.t.Logf("what the servers refused on the streams: %s", refusals(ops))
+}
+
+// refusals counts what the servers refused, by what it was and why.
+func refusals(ops []Op) string {
+	counts := map[string]int{}
+	for i := range ops {
+		if op := &ops[i]; op.Kind == KindRefusal {
+			counts[fmt.Sprintf("%s %s", op.Refused, op.Error)]++
+		}
+	}
+	var all []string
+	for _, what := range sortedKeys(counts) {
+		all = append(all, fmt.Sprintf("%d x %s", counts[what], what))
+	}
+	return cmp.Or(strings.Join(all, ", "), "nothing")
 }
 
 func count(t Tally, kind Kind) int {
@@ -287,8 +314,8 @@ func count(t Tally, kind Kind) int {
 	return n
 }
 
-// readAnywhere returns a task as the first node that has it returns it, and what is
-// known of it already when none has.
+// readAnywhere returns a task as the first node that has it returns it. When none does,
+// it returns what is known already, which has no creation time.
 func (s *scenario) readAnywhere(known *Task) *Task {
 	for _, node := range s.cluster.ids {
 		if t, found, err := s.api.GetTask(node, known.ID); err == nil && found {
@@ -332,15 +359,37 @@ func (p *streamProducer) produce(name string, rng *rand.Rand, stop <-chan struct
 		}
 		for i, result := range p.send(requests) {
 			op := ops[i]
-			op.End, op.Outcome = time.Now(), Ack
+			op.End, op.Outcome, op.Status, op.Error = time.Now(), Ack, 0, ""
 			if result.Err != nil {
-				op.Outcome, op.Error, op.TaskID = Unknown, result.Err.Error(), result.TaskID
+				ans := answerOf(result.Err)
+				op.Outcome, op.Status, op.Error, op.TaskID = ans.outcome(), ans.status, ans.reason(), result.TaskID
 			} else {
 				op.Task = &Task{ID: result.TaskID, Command: commandStreams, Logical: op.Logical}
 			}
 			p.history.Append(op)
 		}
 	}
+}
+
+// answerOf returns the error of a client as the answer that the HTTP API has for it, so
+// that one rule judges both. An error that does not come from the server, or that leaves
+// open whether an earlier try was applied, keeps its code when it has one, and says
+// nothing about the outcome.
+func answerOf(err error) answer {
+	var why *domain.Error
+	if !errors.As(err, &why) {
+		return answer{err: err}
+	}
+	ans := answerWith(why.Code)
+	if errors.Is(err, domain.ErrOutcomeUnknown) {
+		ans.err = errors.New(why.Code)
+	}
+	return ans
+}
+
+// answerWith returns the answer that the HTTP API has for a code.
+func answerWith(code string) answer {
+	return answer{status: apierror.Status(code), body: []byte(mustJSON(map[string]string{"error": code}))}
 }
 
 // send sends one create alone, and several in one batch. An outage may last as long as
@@ -456,7 +505,8 @@ func (w *streamWorker) settled(t workerclient.Task, err error) {
 	w.mu.Unlock()
 	op.Node, op.End, op.Outcome = w.tap.at(), time.Now(), Ack
 	if err != nil {
-		op.Outcome, op.Error = Unknown, err.Error()
+		ans := answerOf(err)
+		op.Outcome, op.Status, op.Error = Unknown, ans.status, ans.reason()
 	}
 	if errors.Is(err, workerclient.ErrLeaseLost) && !errors.Is(err, domain.ErrOutcomeUnknown) {
 		op.Outcome = Rejected
@@ -464,24 +514,26 @@ func (w *streamWorker) settled(t workerclient.Task, err error) {
 	w.history.Append(op)
 }
 
-// renewed is told by the wiretap that the server has renewed a lease, which the client
-// does not tell its user. One that it renews before the handler has begun is not noted.
-func (w *streamWorker) renewed(id string, sent, until time.Time) {
+// told gets from the wiretap what the server has said of a lease, as the heartbeat that
+// it answers. The client does not tell its user. What comes before the handler has begun
+// is not noted: nobody knows yet to which delivery it belongs.
+func (w *streamWorker) told(op Op) {
 	w.mu.Lock()
-	delivery := w.running[id]
+	op.Delivery, op.Worker = w.running[op.TaskID], w.name
 	w.mu.Unlock()
-	if delivery != "" {
-		w.history.Append(Op{
-			Kind: KindHeartbeat, Client: w.name, Node: w.tap.at(), Worker: w.name, Delivery: delivery, TaskID: id,
-			Start: sent, End: time.Now(), Outcome: Ack, LeaseUntil: until,
-		})
+	if op.Delivery != "" {
+		w.history.Append(op)
 	}
 }
 
-// delivery names a delivery of a task to this worker. Every one that the task had
-// counts as an attempt or as a deferral.
 func (w *streamWorker) delivery(t workerclient.Task) string {
-	return fmt.Sprintf("%s-%s-%d", w.name, t.ID, t.Attempts+t.Deferrals)
+	return deliveryTo(w.name, t.ID, t.Attempts+t.Deferrals)
+}
+
+// deliveryTo names the n-th delivery of a task, which went to that worker. Every one that
+// the task had counts as an attempt or as a deferral.
+func deliveryTo(worker, taskID string, n int) string {
+	return fmt.Sprintf("%s-%s-%d", worker, taskID, n)
 }
 
 func logicalOf(body []byte) string {
@@ -493,23 +545,35 @@ func logicalOf(body []byte) string {
 // ---------- what goes over the wire ----------
 
 // wiretap notes what the clients do not tell their user and the checker needs: the
-// node of the last stream, when the server claimed each task, and how long it has renewed
-// each lease.
+// node of the last stream, when the server claimed each task, what it said of each lease,
+// and everything that it refused.
 type wiretap struct {
-	nodeOf map[string]string
-	// renewed, if set, is called with the task, when the worker asked, and when the lease
-	// ends now.
-	renewed func(id string, sent, until time.Time)
+	nodeOf  map[string]string
+	client  string
+	history *History
+	// told, if set, gets what the server says of a lease, as a heartbeat without the
+	// delivery that it is for.
+	told func(Op)
 
 	mu      sync.Mutex
 	node    string
 	claimed map[string]time.Time
-	// asked is when the worker last asked to renew the lease of a task.
-	asked map[string]time.Time
+	// asked has the heartbeat of each task that waits for its answer, the first one if
+	// there are several.
+	asked map[string]heartbeat
+	// came has the deliveries that the server has sent. A client gives its user a task
+	// once, however often it comes.
+	came map[string]bool
 }
 
-func newWiretap(nodeOf map[string]string) *wiretap {
-	return &wiretap{nodeOf: nodeOf, node: "no node", claimed: map[string]time.Time{}, asked: map[string]time.Time{}}
+// heartbeat is when a worker asked to keep a task, and for how long.
+type heartbeat struct {
+	at     time.Time
+	extend time.Duration
+}
+
+func newWiretap(nodeOf map[string]string, client string, history *History) *wiretap {
+	return &wiretap{nodeOf: nodeOf, client: client, history: history, node: "no node", claimed: map[string]time.Time{}, asked: map[string]heartbeat{}, came: map[string]bool{}}
 }
 
 func (w *wiretap) options() []grpc.DialOption {
@@ -519,10 +583,11 @@ func (w *wiretap) options() []grpc.DialOption {
 			return nil, err
 		}
 		target := cc.Target()
+		node := w.nodeOf[target[strings.LastIndex(target, "/")+1:]]
 		w.mu.Lock()
-		w.node = w.nodeOf[target[strings.LastIndex(target, "/")+1:]]
+		w.node = node
 		w.mu.Unlock()
-		return tapped{inner, w}, nil
+		return tapped{inner, w, node}, nil
 	})}
 }
 
@@ -543,44 +608,180 @@ func (w *wiretap) claimedAt(id string, received time.Time) time.Time {
 	return received.UTC()
 }
 
+// tapped is one stream, and the node that it goes to.
 type tapped struct {
 	grpc.ClientStream
-	tap *wiretap
+	tap  *wiretap
+	node string
 }
 
 func (t tapped) SendMsg(m any) error {
-	if event, ok := m.(*workerv1.WorkerEvent); ok {
-		if beat := event.GetHeartbeat(); beat != nil {
-			t.tap.mu.Lock()
-			t.tap.asked[beat.GetTaskId()] = time.Now()
-			t.tap.mu.Unlock()
-		}
+	if event, ok := m.(*workerv1.WorkerEvent); ok && event.GetHeartbeat() != nil {
+		t.tap.asks(event.GetHeartbeat())
 	}
 	return t.ClientStream.SendMsg(m)
 }
 
 func (t tapped) RecvMsg(m any) error {
 	if err := t.ClientStream.RecvMsg(m); err != nil {
+		t.ended(err)
 		return err
 	}
-	if event, ok := m.(*workerv1.ServerEvent); ok {
-		t.tap.note(append(event.GetTaskBatch().GetTasks(), event.GetTask().GetTask())...)
-		if beat := event.GetHeartbeatAck(); beat.GetOk() && beat.GetLeaseUntil() != nil && t.tap.renewed != nil {
-			t.tap.mu.Lock()
-			sent := t.tap.asked[beat.GetTaskId()]
-			t.tap.mu.Unlock()
-			t.tap.renewed(beat.GetTaskId(), sent, beat.GetLeaseUntil().AsTime())
-		}
+	switch event := m.(type) {
+	case *workerv1.ServerEvent:
+		t.toWorker(event)
+	case *producerv1.ServerEvent:
+		t.toProducer(event)
 	}
 	return nil
+}
+
+// endings are the codes with which a server sends a client away for good, and the
+// status that the HTTP API has for the same. Any other code is that of a connection
+// that broke, or of a node that stops.
+var endings = map[codes.Code]int{
+	codes.Unauthenticated:    http.StatusUnauthorized,
+	codes.PermissionDenied:   http.StatusForbidden,
+	codes.InvalidArgument:    http.StatusBadRequest,
+	codes.FailedPrecondition: http.StatusBadRequest,
+	codes.ResourceExhausted:  http.StatusRequestEntityTooLarge,
+	codes.Unimplemented:      http.StatusNotImplemented,
+}
+
+// ended notes that the server has ended the stream because of the client.
+func (t tapped) ended(err error) {
+	st, _ := grpcstatus.FromError(err)
+	if code, refused := endings[st.Code()]; refused {
+		now := time.Now()
+		t.tap.history.Append(Op{
+			Kind: KindRefusal, Refused: KindStream, Client: t.tap.client, Node: t.node,
+			Start: now, End: now, Outcome: Rejected, Status: code, Error: st.Code().String() + ": " + st.Message(),
+		})
+	}
+}
+
+// refusal is the message of that name, which the packages of both streams have.
+type refusal interface{ GetCode() string }
+
+// refused notes that the server refuses something that the client asked for. A refusal
+// without a code is a failure of the server, as an unknown code is over HTTP.
+func (t tapped) refused(asked Kind, taskID string, why refusal) {
+	ans, now := answerWith(why.GetCode()), time.Now()
+	t.tap.history.Append(Op{
+		Kind: KindRefusal, Refused: asked, Client: t.tap.client, Node: t.node, TaskID: taskID,
+		Start: now, End: now, Outcome: ans.outcome(), Status: ans.status, Error: why.GetCode(),
+	})
+}
+
+// settled is what the answers to the end of a delivery have in common.
+type settled interface {
+	GetTaskId() string
+	GetOk() bool
+	GetRefusal() *workerv1.Refusal
+}
+
+func (t tapped) answers(asked Kind, ack settled) {
+	if !ack.GetOk() || ack.GetRefusal() != nil {
+		t.refused(asked, ack.GetTaskId(), ack.GetRefusal())
+	}
+}
+
+// toWorker notes what an event tells a worker. Of a Drain there is nothing to note: it
+// costs a client its stream, and settle asks whether it finds the next one.
+func (t tapped) toWorker(event *workerv1.ServerEvent) {
+	switch e := event.Event.(type) {
+	case *workerv1.ServerEvent_Task:
+		t.tap.note(e.Task.GetTask())
+	case *workerv1.ServerEvent_TaskBatch:
+		t.tap.note(e.TaskBatch.GetTasks()...)
+	case *workerv1.ServerEvent_ReadyRefused:
+		t.refused(KindClaim, "", e.ReadyRefused.GetRefusal())
+	case *workerv1.ServerEvent_ResultAck:
+		t.answers(KindResult, e.ResultAck)
+	case *workerv1.ServerEvent_ResultAckBatch:
+		for _, ack := range e.ResultAckBatch.GetAcks() {
+			t.answers(KindResult, ack)
+		}
+	case *workerv1.ServerEvent_NackAck:
+		t.answers(KindNack, e.NackAck)
+	case *workerv1.ServerEvent_DeferAck:
+		t.answers(KindAbandon, e.DeferAck)
+	case *workerv1.ServerEvent_AbandonAck:
+		t.answers(KindAbandon, e.AbandonAck)
+	case *workerv1.ServerEvent_HeartbeatAck:
+		t.lease(e.HeartbeatAck)
+	case *workerv1.ServerEvent_TaskCancel:
+		now := time.Now()
+		t.tap.told(Op{Kind: KindHeartbeat, Client: t.tap.client, Node: t.node, TaskID: e.TaskCancel.GetTaskId(), Start: now, End: now, Outcome: Ack, CancelRequested: true})
+	case *workerv1.ServerEvent_Error:
+		t.refused(KindStream, "", e.Error.GetRefusal())
+	}
+}
+
+// toProducer notes what an event tells a producer.
+func (t tapped) toProducer(event *producerv1.ServerEvent) {
+	acks := event.GetCreateAckBatch().GetAcks()
+	if ack := event.GetCreateAck(); ack != nil {
+		acks = []*producerv1.CreateAck{ack}
+	}
+	for _, ack := range acks {
+		if !ack.GetOk() || ack.GetRefusal() != nil {
+			t.refused(KindCreate, ack.GetTaskId(), ack.GetRefusal())
+		}
+	}
+	if event.GetError() != nil {
+		t.refused(KindStream, "", event.GetError().GetRefusal())
+	}
+}
+
+// lease notes what the server says of a lease. When it has renewed it, the lease lasts as
+// long as the worker has asked for, whatever the answer says, or longer if the answer does.
+func (t tapped) lease(ack *workerv1.HeartbeatAck) {
+	id := ack.GetTaskId()
+	t.tap.mu.Lock()
+	sent, known := t.tap.asked[id]
+	delete(t.tap.asked, id)
+	t.tap.mu.Unlock()
+	op := Op{Kind: KindHeartbeat, Client: t.tap.client, Node: t.node, TaskID: id, Start: sent.at, End: time.Now(), Outcome: Ack, CancelRequested: ack.GetCancelRequested()}
+	if !known {
+		op.Start = op.End
+	}
+	if !ack.GetOk() || ack.GetRefusal() != nil {
+		ans := answerWith(ack.GetRefusal().GetCode())
+		op.Outcome, op.Status, op.Error = ans.outcome(), ans.status, ack.GetRefusal().GetCode()
+		t.refused(KindHeartbeat, id, ack.GetRefusal())
+	} else {
+		op.LeaseUntil = later(sent.at.Add(sent.extend), ack.GetLeaseUntil().AsTime())
+	}
+	t.tap.told(op)
+}
+
+// asks notes a heartbeat. One whose answer never came stays the one that counts: then
+// the lease is taken to end sooner than it does, and never later.
+func (w *wiretap) asks(beat *workerv1.Heartbeat) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, waits := w.asked[beat.GetTaskId()]; !waits {
+		w.asked[beat.GetTaskId()] = heartbeat{at: time.Now(), extend: time.Duration(beat.GetExtendSeconds()) * time.Second}
+	}
 }
 
 func (w *wiretap) note(tasks ...*workerv1.Task) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, t := range tasks {
+		delete(w.asked, t.GetId()) // that was about an earlier delivery
 		if t.GetClaimedAt() != nil {
 			w.claimed[t.GetId()] = t.GetClaimedAt().AsTime()
 		}
+		name := deliveryTo(w.client, t.GetId(), int(t.GetAttempts()+t.GetDeferrals()))
+		if w.came[name] {
+			now := time.Now()
+			w.history.Append(Op{
+				Kind: KindClaim, Client: w.client, Node: w.node, Start: now, End: now, Outcome: Ack, Worker: w.client, Delivery: name,
+				Task: &Task{ID: t.GetId(), Command: t.GetCommand(), Logical: logicalOf(t.GetPayload()), Status: StatusInProgress, WorkerID: w.client},
+			})
+		}
+		w.came[name] = true
 	}
 }

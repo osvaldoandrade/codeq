@@ -5,11 +5,18 @@ import "time"
 // notBackSince returns the clients, of those given, that have done nothing yet that
 // they began after a moment and that the server acknowledged. A client that has lost
 // its node is back when something that it began since then got through: an answer to
-// what it had sent before says only that the old connection still had one.
+// what it had sent before says only that the old connection still had one. A worker
+// begins with the claim of a task. That it gets rid of one that it had before says
+// nothing about whether it ever gets another.
 func notBackSince(ops []Op, clients []string, since time.Time) []string {
-	back := map[string]bool{}
+	back, fresh := map[string]bool{}, map[string]bool{}
 	for i := range ops {
-		if op := &ops[i]; op.Outcome == Ack && op.Start.After(since) && endsSomething(op.Kind) {
+		op := &ops[i]
+		switch {
+		case op.Outcome != Ack || !op.Start.After(since):
+		case op.Kind == KindClaim:
+			fresh[op.Delivery] = true
+		case op.Kind == KindCreate, endsDelivery(op.Kind) && fresh[op.Delivery]:
 			back[op.Client] = true
 		}
 	}
@@ -22,10 +29,10 @@ func notBackSince(ops []Op, clients []string, since time.Time) []string {
 	return missing
 }
 
-// endsSomething reports whether an operation has changed a task for good. That a
-// worker gets a task is not enough: it has to get rid of it as well.
-func endsSomething(kind Kind) bool {
-	return kind == KindCreate || kind == KindResult || kind == KindNack || kind == KindAbandon
+// endsDelivery reports whether a worker gets rid of its task with an operation. That
+// it gets one is not enough for a worker that is back.
+func endsDelivery(kind Kind) bool {
+	return kind == KindResult || kind == KindNack || kind == KindAbandon
 }
 
 // renewedUntil returns the earliest moment the lease of a delivery can end after the

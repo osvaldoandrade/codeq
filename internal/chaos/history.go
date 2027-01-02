@@ -48,6 +48,12 @@ const (
 	// other node led one of them, and Node knew every pause that was answered
 	// before.
 	KindOneLeader Kind = "one-leader"
+	// KindRefusal is an answer on a gRPC stream that refuses something, as it came over
+	// the wire, and Refused says what. The clients of the streams hide most of them from
+	// their user, because they try again.
+	KindRefusal Kind = "refusal"
+	// KindStream is a gRPC stream as a whole. It is only ever Refused.
+	KindStream Kind = "stream"
 )
 
 // Outcome is what a client knows about an operation once it ended.
@@ -231,6 +237,9 @@ type Op struct {
 	Outcome Outcome   `json:"outcome,omitempty"`
 	Status  int       `json:"status,omitempty"`
 	Error   string    `json:"error,omitempty"`
+	// Refused is what a KindRefusal is about: KindClaim for a worker that is ready, for
+	// example, and KindStream when the server ends the stream.
+	Refused Kind `json:"refused,omitempty"`
 
 	// Logical is the key of a create, or of the message of a publish; the
 	// retries of one share it.

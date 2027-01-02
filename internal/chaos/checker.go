@@ -206,7 +206,7 @@ func (c *checker) index(op *Op) {
 			return
 		}
 		c.callbacks[op.TaskID] = append(c.callbacks[op.TaskID], op)
-	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader, KindPublish, KindSubscribe, KindUnsubscribe:
+	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader, KindPublish, KindSubscribe, KindUnsubscribe, KindRefusal, KindStream:
 	}
 }
 
@@ -264,10 +264,16 @@ func (c *checker) leaseFloor(claim *Op) time.Time {
 
 // releasedBefore reports whether the worker of a delivery may have given the
 // task back or finished it before t: it sent a result, nack or abandon for
-// the delivery before t and the server did not refuse it. A heartbeat gives
+// the task before t and the server did not refuse it. A heartbeat gives
 // nothing back.
-func (c *checker) releasedBefore(delivery string, t time.Time) bool {
-	for _, op := range c.followups[delivery] {
+//
+// The server knows a worker by its name and not by its delivery. A worker that gets
+// the same task again can so end its new delivery with the late answer to an old one.
+func (c *checker) releasedBefore(claim *Op, t time.Time) bool {
+	for _, op := range c.sentFor[claim.Task.ID] {
+		if op.Delivery != claim.Delivery && (op.Worker != claim.Worker || op.Outcome == Ack && !op.End.After(claim.Start)) {
+			continue
+		}
 		if op.Kind != KindHeartbeat && !op.Outcome.refused() && op.Start.Before(t) {
 			return true
 		}
@@ -280,7 +286,7 @@ func (c *checker) releasedBefore(delivery string, t time.Time) bool {
 // cannot have expired by to, and its worker gave nothing back before to.
 func (c *checker) heldThrough(claim *Op, from, to time.Time) bool {
 	until := later(c.leaseFloor(claim), c.renewedUntil(claim.Delivery, from))
-	return !claim.End.After(from) && !to.After(until) && !c.releasedBefore(claim.Delivery, to)
+	return !claim.End.After(from) && !to.After(until) && !c.releasedBefore(claim, to)
 }
 
 func terminal(status string) bool {

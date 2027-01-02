@@ -3,6 +3,7 @@ package chaos
 import (
 	"sort"
 	"strings"
+	"time"
 )
 
 // Invariant numbers, as docs/resilience.md lists them.
@@ -241,8 +242,9 @@ func (c *checker) checkIdempotencyKeys() {
 	}
 }
 
-// checkCreateAnswer requires an acknowledged create that names its task to
-// be answered with that task.
+// checkCreateAnswer requires an acknowledged create to be answered with the task that
+// it names, and with its own task in any case. Only a deduplicated create may join the
+// task of another.
 func (c *checker) checkCreateAnswer(op *Op) {
 	if op.Kind != KindCreate || op.Outcome != Ack || op.Task == nil {
 		return
@@ -250,18 +252,23 @@ func (c *checker) checkCreateAnswer(op *Op) {
 	if op.TaskID != "" && op.Task.ID != op.TaskID {
 		c.fail(i3, "create-answered-other-id", op.Task.ID, "create asked for taskId %s", op.TaskID)
 	}
-	if (op.TaskID != "" || op.IdemKey != "") && op.Task.Logical != op.Logical {
+	if op.DedupKey == "" && op.Task.Logical != op.Logical {
 		c.fail(i3, "create-answered-other-task", op.Task.ID, "create %s was answered with the task of create %s", op.Logical, op.Task.Logical)
 	}
 }
 
 // checkSameCreation requires every view of a task to carry one creation
-// time: a second one means the task was created again under the same ID.
+// time: a second one means the task was created again under the same ID. A view
+// without one is the answer to a create on a stream, which has only the ID.
 func (c *checker) checkSameCreation(id string) {
-	views := c.views[id]
-	for _, v := range views[1:] {
-		if !v.CreatedAt.Equal(views[0].CreatedAt) {
-			c.fail(i3, "task-created-twice", id, "seen with creation times %s and %s", stamp(views[0].CreatedAt), stamp(v.CreatedAt))
+	var first time.Time
+	for _, v := range c.views[id] {
+		switch {
+		case v.CreatedAt.IsZero():
+		case first.IsZero():
+			first = v.CreatedAt
+		case !v.CreatedAt.Equal(first):
+			c.fail(i3, "task-created-twice", id, "seen with creation times %s and %s", stamp(first), stamp(v.CreatedAt))
 			return
 		}
 	}

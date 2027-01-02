@@ -98,7 +98,7 @@ func (c *checker) checkCancelFound(op *Op) {
 func (c *checker) checkToldOfCancel(op *Op) {
 	if op.CancelRequested {
 		if !c.askedBefore(op.TaskID, op.End) {
-			c.fail(i11, "request-nobody-made", op.TaskID, "a heartbeat of delivery %s was told of a cancel at %s, before anybody had sent one",
+			c.fail(i11, "request-nobody-made", op.TaskID, "delivery %s was told of a cancel at %s, before anybody had sent one",
 				op.Delivery, stamp(op.End))
 		}
 		return

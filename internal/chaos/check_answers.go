@@ -3,6 +3,9 @@ package chaos
 import (
 	"fmt"
 	"net/http"
+	"strings"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // checkFailures is I9: what the server says about a request that failed is
@@ -18,20 +21,69 @@ func (c *checker) checkFailures() {
 // makes it give up the write, and a 500 hides what happened. The answers for
 // a cluster that cannot take a request are 502, 503 and 504.
 func (c *checker) checkValidRequests() {
-	count, example := 0, ""
+	count, example, of := 0, "", map[string]int{}
 	for i := range c.ops {
 		op := &c.ops[i]
-		if op.Status != http.StatusBadRequest && op.Status != http.StatusInternalServerError {
+		if !blamesTheClient(op) {
 			continue
 		}
 		count++
+		what := string(op.Kind)
+		if op.Kind == KindRefusal {
+			what = string(op.Refused) + " on a stream"
+		}
+		of[fmt.Sprintf("%s: %d %q", what, op.Status, op.Error)]++
 		if example == "" {
-			example = fmt.Sprintf("the %s %s sent to %s at %s: %d %q", op.Kind, op.Client, op.Node, stamp(op.Start), op.Status, op.Error)
+			example = fmt.Sprintf("the %s %s sent to %s at %s: %d %q", what, op.Client, op.Node, stamp(op.Start), op.Status, op.Error)
 		}
 	}
-	if count > 0 {
-		c.fail(i9, "valid-request-refused", "", "%d valid requests were answered 400 or 500, for example %s", count, example)
+	if count == 0 {
+		return
 	}
+	var all []string
+	for _, answer := range sortedKeys(of) {
+		all = append(all, fmt.Sprintf("%d x %s", of[answer], answer))
+	}
+	c.fail(i9, "valid-request-refused", "", "%d valid requests were answered as if something was wrong with them, or with an error of the server, for example %s (%s)",
+		count, example, strings.Join(all, ", "))
+}
+
+// aboutTheTask are the codes with which the server refuses what a worker says of a task
+// because of the state of the task. Whether that is so, other rules ask: I2 for the
+// worker that holds the lease.
+var aboutTheTask = map[string]bool{
+	domain.ErrNotLeaseOwner.Code: true, domain.ErrTaskNotInProgress.Code: true,
+	domain.ErrTaskNotFound.Code: true, domain.ErrCancelNotRequested.Code: true,
+}
+
+// blamesTheClient reports whether an answer is one that no fault explains and that no
+// request of the workload deserves. All of them are well formed and have a token that
+// covers them. No task has a deadline, no create names a task or a key of somebody
+// else, and the workload stays below every limit but that of the volume.
+func blamesTheClient(op *Op) bool {
+	asked := op.Kind
+	if op.Kind == KindRefusal {
+		asked = op.Refused
+	}
+	if asked == KindStream {
+		return op.Status != http.StatusServiceUnavailable // it ends because of the node, and never because of the client
+	}
+	switch op.Status {
+	case http.StatusBadRequest, http.StatusInternalServerError, http.StatusUnauthorized, http.StatusGone,
+		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	case http.StatusForbidden, http.StatusNotFound, http.StatusConflict:
+		return asked == KindCreate || asked == KindClaim || settles(asked) && !aboutTheTask[op.Error]
+	case http.StatusTooManyRequests:
+		return (asked == KindCreate || asked == KindClaim || settles(asked)) && op.Error != domain.ErrStorageCapacity.Code
+	default:
+		return false
+	}
+}
+
+// settles reports whether an operation is one that only the holder of a lease may do.
+func settles(kind Kind) bool {
+	return kind == KindResult || kind == KindNack || kind == KindAbandon || kind == KindHeartbeat
 }
 
 // checkNotWritten requires a create the server said it did not write to have
