@@ -22,6 +22,15 @@ const (
 	tiers       = "priorityTiers"
 	attempts    = "maxAttempts"
 	taskIDField = "taskId"
+
+	commandField       = "command"
+	payloadField       = "payload"
+	idempotencyField   = "idempotencyKey"
+	deduplicationField = "deduplicationKey"
+	concurrencyField   = "concurrencyKey"
+	statusField        = "status"
+	// tasksField is also what the store calls them.
+	tasksField = "tasks"
 )
 
 func (f fields) String() string {

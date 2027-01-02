@@ -39,6 +39,7 @@ const (
 	nobody   = "nobody"   // sends no token
 	liar     = "liar"     // sends one that nobody has signed
 	late     = "late"     // sends one that has ended
+	idler    = "idler"    // a worker of nobody, see claimNothing
 )
 
 const (
@@ -67,6 +68,7 @@ var cast = map[string]claims{
 	narrow:   {audience: workerAudience, subject: "worker-3", tenant: tenantA, scope: "codeq:claim codeq:result", eventTypes: []string{"Render"}},
 	foreign:  {audience: workerAudience, subject: "worker-1", tenant: tenantB, scope: everyWorkerScope, eventTypes: []string{"*"}},
 	late:     {audience: producerAudience, subject: "ops@a.test", tenant: tenantA, role: "admin", ended: true},
+	idler:    {audience: workerAudience, subject: "idler", tenant: operatorTenant, scope: "codeq:claim", eventTypes: []string{"*"}},
 	operator: {audience: producerAudience, subject: "operator", tenant: operatorTenant, scope: "codeq:operator"},
 }
 
@@ -95,7 +97,7 @@ func newIssuer(tb testing.TB) *issuer {
 	}
 	i := &issuer{key: key}
 	i.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(contentType, "application/json")
 		_, _ = w.Write(set)
 	}))
 	tb.Cleanup(i.server.Close)

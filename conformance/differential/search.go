@@ -129,8 +129,13 @@ func (s *Searcher) Explain(ctx context.Context, sequence *Sequence, outcome *Out
 			outcome.Class, strings.Join(outcome.Found, "\n"), confirmations, strings.Join(outcome.Trace, "\n"))
 	}
 	count := SequencesVariable
-	if sequence.Profile == timed.Name || sequence.Profile == expiring.Name {
+	switch sequence.Profile {
+	case timed.Name, expiring.Name:
 		count = TimedVariable
+	case halves.Name, quarters.Name:
+		count = ShardedVariable
+	case streamed.Name:
+		count = StreamedVariable
 	}
 	return fmt.Sprintf(`The servers differ: %s
 

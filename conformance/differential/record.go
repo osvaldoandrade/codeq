@@ -56,7 +56,7 @@ func (d dump) lines(before dump) []string {
 	changed := map[string]bool{}
 	all := d.since(nil)
 	for _, e := range d.since(before) {
-		changed[e.key.String()] = true
+		changed[e.name()] = true
 		if e.gone {
 			all = append(all, e)
 		}
@@ -64,13 +64,13 @@ func (d dump) lines(before dump) []string {
 	lines := make([]string, 0, len(all))
 	for _, e := range all {
 		mark, value := "  ", " = "+printable(e.value)
-		if changed[e.key.String()] {
+		if changed[e.name()] {
 			mark = "* "
 		}
 		if e.gone {
 			value = " is gone"
 		}
-		lines = append(lines, mark+e.key.String()+value)
+		lines = append(lines, mark+e.name()+value)
 	}
 	slices.SortFunc(lines, func(a, b string) int { return strings.Compare(a[2:], b[2:]) })
 	return lines

@@ -41,6 +41,9 @@ const (
 	StepRestart Step = "restart"
 	// StepDeliver waits until no callback of the run is on its way.
 	StepDeliver Step = "deliver"
+	// StepLeave has the worker clients go that have got tasks over a stream. It does nothing
+	// without streams.
+	StepLeave Step = "leave"
 	// StepRest waits until time changes nothing any more: no task of the run is in
 	// progress.
 	StepRest Step = "rest"

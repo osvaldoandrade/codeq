@@ -25,9 +25,16 @@ func Generate(seed uint64, profile *Profile) *Sequence {
 	}
 	// Short sequences find most things sooner, and long ones reach more.
 	length := 10 + g.rng.IntN(50)
+	choices := steps
+	if profile.shards > 1 {
+		choices = append(slices.Clone(steps), overShards...)
+	}
 	for len(g.ops) < length {
 		g.wild = g.chance(25)
-		g.pick(steps)(g)
+		g.pick(choices)(g)
+	}
+	if profile.streams {
+		g.add(Op{Do: StepLeave})
 	}
 	g.lookBack()
 	if g.chance(4) { // it takes as long as a hundred other steps
@@ -56,6 +63,8 @@ type generator struct {
 	// schedule.
 	hands             int
 	orders, schedules bool
+	// unnamed counts the tasks that got a name from withName.
+	unnamed int
 }
 
 // choice is something that the generator does this often, compared with the others.
@@ -153,7 +162,7 @@ func (g *generator) call(as, method, path string, body fields) int {
 	op := Op{As: g.sometimesNot(as), Method: method, Path: base + path}
 	if body != nil {
 		op.Body = body.String()
-		if g.wild && g.chance(30) {
+		if g.wild && g.chance(30) && !g.needsName(path) {
 			op.Body = g.odd(body)
 		}
 	}
@@ -164,7 +173,7 @@ func (g *generator) call(as, method, path string, body fields) int {
 		op.Header = map[string]string{"X-Request-Id": one(g, "my-request", "{{repeat:128:r}}", "{{repeat:129:r}}", "a<b>&c")}
 	}
 	if g.chance(1) {
-		op.Header = map[string]string{"Content-Type": one(g, "", "text/plain", "application/json; charset=latin1")}
+		op.Header = map[string]string{contentType: one(g, "", "text/plain", "application/json; charset=latin1")}
 	}
 	return g.add(op)
 }
@@ -192,7 +201,10 @@ func (g *generator) lookBack() {
 
 // limits sends a body that is as long as the server takes it, or longer by a byte.
 func (g *generator) limits() {
-	const start, end = `{"command":"render","payload":"`, `"}`
+	start, end := `{"command":"render","payload":"`, `"}`
+	if g.profile.named() {
+		end = `","taskId":"` + g.newName() + end // as long as it will be, see runName
+	}
 	fill := g.profile.bodyBytes - len(start) - len(end) + one(g, -1, 0, 0, 1)
 	g.add(Op{As: producer, Method: http.MethodPost, Path: base + tasksPath, Body: fmt.Sprintf("%s{{repeat:%d:x}}%s", start, fill, end)})
 }

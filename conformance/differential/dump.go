@@ -12,13 +12,19 @@ import (
 )
 
 // dump is every key of a store with its value.
-type dump map[string]string
+type dump map[address]string
+
+// address says where an entry is. The same key can be in several shards.
+type address struct {
+	shard int
+	name  string
+}
 
 // readBackup reads the state out of a backup: a tar archive that has the stream of each
 // shard in parts, one behind the other (internal/archive, internal/storage/statestream).
 func readBackup(archive []byte) (dump, error) {
 	parts := tar.NewReader(bytes.NewReader(archive))
-	streams := map[string]*bytes.Buffer{}
+	streams := map[int]*bytes.Buffer{}
 	whole := false
 	for {
 		entry, err := parts.Next()
@@ -29,8 +35,8 @@ func readBackup(archive []byte) (dump, error) {
 			return nil, fmt.Errorf("read a backup: %w", err)
 		}
 		whole = entry.Name == "manifest.json" // the last one, and proof that nothing is missing
-		shard, _, isShard := strings.Cut(entry.Name, ".snap.")
-		if !isShard {
+		var shard, part int
+		if n, _ := fmt.Sscanf(entry.Name, "shard-%d.snap.%d", &shard, &part); n != 2 {
 			continue
 		}
 		if streams[shard] == nil {
@@ -46,8 +52,8 @@ func readBackup(archive []byte) (dump, error) {
 	}
 	d := dump{}
 	for shard, stream := range streams {
-		if err := d.add(stream.Bytes()); err != nil {
-			return nil, fmt.Errorf("read a backup: %s: %w", shard, err)
+		if err := d.add(shard, stream.Bytes()); err != nil {
+			return nil, fmt.Errorf("read a backup: shard %d: %w", shard, err)
 		}
 	}
 	return d, nil
@@ -55,7 +61,7 @@ func readBackup(archive []byte) (dump, error) {
 
 // add reads the stream of a shard: a head of eight bytes, and then for every entry a one,
 // the length of the key, the key, the length of the value and the value. A zero ends it.
-func (d dump) add(stream []byte) error {
+func (d dump) add(shard int, stream []byte) error {
 	const head = "CDQS\x00\x00\x00\x01"
 	rest, fits := bytes.CutPrefix(stream, []byte(head))
 	if !fits {
@@ -80,7 +86,7 @@ func (d dump) add(stream []byte) error {
 		if !hasKey || !hasValue {
 			return errors.New("the stream ends within an entry")
 		}
-		d[name] = value
+		d[address{shard, name}] = value
 	}
 	if len(rest) != 1 || rest[0] != 0 {
 		return errors.New("the stream has no end")
@@ -101,6 +107,7 @@ func (s *server) dump(token string) (dump, error) {
 
 // entry is an entry of a store that a run has written or taken away.
 type entry struct {
+	shard int
 	key   *key
 	value string
 	gone  bool
@@ -108,9 +115,17 @@ type entry struct {
 
 func (e *entry) String() string {
 	if e.gone {
-		return e.key.String() + " is gone"
+		return e.name() + " is gone"
 	}
-	return fmt.Sprintf("%v = %s", e.key, short(printable(e.value), 1200))
+	return fmt.Sprintf("%s = %s", e.name(), short(printable(e.value), 1200))
+}
+
+// name is the key with its shard, unless that is the first one.
+func (e *entry) name() string {
+	if e.shard == 0 {
+		return e.key.String()
+	}
+	return fmt.Sprintf("%v in shard %d", e.key, e.shard)
 }
 
 // printable shows a value that is no text as a Go string.
@@ -126,14 +141,14 @@ func printable(value string) string {
 // also an entry of somebody else, and a key of a kind that nobody here knows.
 func (d dump) since(before dump) []*entry {
 	var changed []*entry
-	for name, value := range d {
-		if old, had := before[name]; !had || old != value {
-			changed = append(changed, &entry{key: readKey(name), value: value})
+	for at, value := range d {
+		if old, had := before[at]; !had || old != value {
+			changed = append(changed, &entry{shard: at.shard, key: readKey(at.name), value: value})
 		}
 	}
-	for name := range before {
-		if _, has := d[name]; !has {
-			changed = append(changed, &entry{key: readKey(name), gone: true})
+	for at := range before {
+		if _, has := d[at]; !has {
+			changed = append(changed, &entry{shard: at.shard, key: readKey(at.name), gone: true})
 		}
 	}
 	kept := changed[:0]

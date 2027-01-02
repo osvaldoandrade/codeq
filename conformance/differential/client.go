@@ -12,7 +12,10 @@ import (
 )
 
 // authorization is the header with the token.
-const authorization = "Authorization"
+const (
+	authorization = "Authorization"
+	contentType   = "Content-Type"
+)
 
 // request is a step for one server, with its references filled in.
 type request struct {
@@ -54,7 +57,7 @@ func requestOf(op *Op, token string, e *expansion) *request {
 		r.header.Set(authorization, token)
 	}
 	if op.Body != "" {
-		r.header.Set("Content-Type", "application/json")
+		r.header.Set(contentType, "application/json")
 	}
 	for name, value := range op.Header {
 		if value == "" {

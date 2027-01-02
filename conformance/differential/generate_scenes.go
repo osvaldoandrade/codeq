@@ -43,9 +43,9 @@ func (g *generator) crowd() {
 		`"maxDispatchPerSecond":0.001,"dispatchBurst":2`)
 	g.add(Op{As: admin, Method: http.MethodPut, Path: base + "/admin/topics/" + queue, Body: `{"priorityTiers":[0],"maxAttempts":3,` + limit + `}`})
 	for range 3 {
-		f := fields{{"command", quoted(queue)}, {"payload", g.payload()}}
-		g.some(&f, 80, "concurrencyKey", `"c1"`)
-		g.add(Op{As: producer, Method: http.MethodPost, Path: base + tasksPath, Body: f.String()})
+		f := fields{{commandField, quoted(queue)}, {payloadField, g.payload()}}
+		g.some(&f, 80, concurrencyField, `"c1"`)
+		g.add(Op{As: producer, Method: http.MethodPost, Path: base + tasksPath, Body: g.withName(taskIDField, f).String()})
 	}
 	for range 3 {
 		path, count := claimPath, ""
@@ -111,7 +111,8 @@ func (g *generator) reuse() {
 func (g *generator) endTwice() {
 	queue := twice
 	claim := Op{As: worker, Method: http.MethodPost, Path: base + claimPath, Body: fmt.Sprintf(`{"commands":[%q]}`, queue)}
-	g.add(Op{As: producer, Method: http.MethodPost, Path: base + tasksPath, Body: fmt.Sprintf(`{"command":%q,"payload":%s,"webhook":"{{hook}}/ok/{{run}}/1"}`, queue, plain)})
+	f := fields{{commandField, quoted(queue)}, {payloadField, plain}, {"webhook", hooks[0]}}
+	g.add(Op{As: producer, Method: http.MethodPost, Path: base + tasksPath, Body: g.withName(taskIDField, f).String()})
 	first := g.add(claim)
 	end := Op{As: worker, Method: http.MethodPost, Path: fmt.Sprintf("%s/tasks/{{id:%d:0}}/result", base, first), Body: failed}
 	g.add(end)

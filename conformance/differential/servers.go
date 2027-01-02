@@ -91,7 +91,7 @@ type server struct {
 	client  *http.Client
 }
 
-func newServer(tb testing.TB, s side, binary string, durable bool, env map[string]string) *server {
+func newServer(tb testing.TB, s side, binary string, profile *Profile, env map[string]string) *server {
 	tb.Helper()
 	// A long run has a thousand pairs, and a directory of the testing package would stay until
 	// the last one is done. See remove.
@@ -101,7 +101,7 @@ func newServer(tb testing.TB, s side, binary string, durable bool, env map[strin
 	}
 	n := node.New(tb, func(own map[string]string) {
 		maps.Copy(own, env)
-		own["PERSISTENCE_CONFIG"] = fmt.Sprintf(`{"path":%q,"fsyncOnCommit":%t}`, data, durable)
+		own["PERSISTENCE_CONFIG"] = fmt.Sprintf(`{"path":%q,"fsyncOnCommit":%t,"numShards":%d}`, data, profile.durable, max(profile.shards, 1))
 	})
 	n.Data = data
 	return &server{tb: tb, side: s, binary: binary, node: n, client: &http.Client{

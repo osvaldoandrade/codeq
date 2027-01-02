@@ -208,22 +208,23 @@ func (g *generator) publish() {
 		g.ordersWithSubscriptions()
 	}
 	f := fields{}
-	g.some(&f, 97, "payload", g.payload())
+	g.some(&f, 97, payloadField, g.payload())
 	g.some(&f, 70, "messageId", `"{{run}}.msg-1"`, `"{{run}}.msg-2"`, `"{{run}}.msg-3"`, `"{{run}}.msg-4"`, beyond, `"a b"`, `"{{repeat:137:m}}"`, `""`)
 	g.some(&f, 40, "metadata", metadata...)
 	g.some(&f, 30, "priority", "0", "3", "5", "9", beyond, "10", "-1")
 	g.timing(&f)
 	g.some(&f, 15, attempts, "1", "2", "0", beyond, "-1")
 	g.some(&f, 8, "maxDeferrals", "1", "0", beyond, "-1")
-	g.some(&f, 20, "concurrencyKey", `"c1"`, `"c1"`, `"c2"`, beyond, `"a b"`)
+	g.some(&f, 20, concurrencyField, `"c1"`, `"c1"`, `"c2"`, beyond, `"a b"`)
 	if g.wild {
 		g.some(&f, 15, "concurrencyLimit", "1", "2", "10001")
 	}
 	g.some(&f, 10, "webhook", hooks...)
 	g.trace(&f)
 	if g.wild {
-		g.some(&f, 12, one(g, "command", taskIDField, "idempotencyKey", "deduplicationKey", "expiresAt"), `"x"`)
+		g.some(&f, 12, one(g, commandField, taskIDField, idempotencyField, deduplicationField, "expiresAt"), `"x"`)
 	}
+	f = g.withName("messageId", f)
 	g.filled = append(g.filled, "orders:audit", "orders:billing")
 	n := g.call(one(g, producer, producer, producer, admin, stranger), http.MethodPost, "/topics/"+one(g, "orders", "orders", "orders", "orders", "orders", "orders", "orders", "orders", "orders", "mail", "mail", one(g, "nowhere", "Orders", vault))+"/publish", f)
 	if g.chance(15) {
@@ -247,7 +248,7 @@ func (g *generator) putSchedule() {
 	f := fields{}
 	g.some(&f, 98, "cron", quoted(g.value(rules...)))
 	g.some(&f, 30, "timezone", `"America/Sao_Paulo"`, `"Europe/Berlin"`, `"UTC"`, `""`, beyond, `"Mars/Base"`, `"Local"`)
-	g.some(&f, 98, "command", `"render"`, `"orders"`, `"mail"`, quoted(g.command()), beyond, quoted(g.strangeCommand()))
+	g.some(&f, 98, commandField, `"render"`, `"orders"`, `"mail"`, quoted(g.command()), beyond, quoted(g.strangeCommand()))
 	g.some(&f, 70, "payload", append([]string{null}, payloads...)...)
 	g.some(&f, 30, "priority", "0", "3", "5", beyond, "10", "-1")
 	g.some(&f, 20, attempts, "1", "2", "0", beyond, "101")

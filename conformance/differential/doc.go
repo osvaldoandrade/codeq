@@ -115,6 +115,10 @@ const (
 	SequencesVariable = "CODEQ_DIFFERENTIAL_SEQUENCES"
 	// TimedVariable says how many sequences TestTimed runs.
 	TimedVariable = "CODEQ_DIFFERENTIAL_TIMED"
+	// ShardedVariable says how many sequences TestShards runs.
+	ShardedVariable = "CODEQ_DIFFERENTIAL_SHARDED"
+	// StreamedVariable says how many sequences TestStreams runs.
+	StreamedVariable = "CODEQ_DIFFERENTIAL_STREAMED"
 	// SeedVariable is the first seed.
 	SeedVariable = "CODEQ_DIFFERENTIAL_SEED"
 	// FailuresVariable says after how many kinds of differences a test stops.

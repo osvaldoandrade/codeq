@@ -104,7 +104,7 @@ func (g *generator) abandon() { g.report("abandon", true, nil) }
 
 func (g *generator) resultFields() fields {
 	status := g.value("COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED", "FAILED", "FAILED", "FAILED", "CANCELLED", beyond, "completed", "DONE", "")
-	f := fields{{"status", quoted(status)}}
+	f := fields{{statusField, quoted(status)}}
 	g.some(&f, 50, "result", `{"ok":true}`, `{"z":1,"a":{"n":12345678901234567890,"f":1.50}}`, `{}`, null, `{"html":"<b>&\u2028"}`, beyond, "1", `[1]`, `{"x":1e400}`)
 	if status == "FAILED" {
 		f = append(f, field{"error", g.value(append(reasons, beyond, `""`, null)...)})

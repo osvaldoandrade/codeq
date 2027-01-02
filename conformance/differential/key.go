@@ -183,28 +183,31 @@ func readKey(raw string) *key {
 	return unknownKey(raw)
 }
 
+// firstShard is the name of the first shard, and of the only one.
+const firstShard = "0"
+
 // readCursor reads what is in a cursor: a key of the store, the place of an audit record,
-// or a shard and a cursor in it.
-func readCursor(raw string) *key {
+// or a shard and a cursor in it. It returns the name of that shard as well.
+func readCursor(raw string) (k *key, shard string) {
 	if strings.HasPrefix(raw, "codeq/") {
-		return readKey(raw)
+		return readKey(raw), firstShard
 	}
 	if len(raw) > 9 && raw[8] == '/' && isUUID(raw[9:]) {
 		r := &keyReader{rest: raw, key: &key{kind: "audit position"}}
 		r.number("at", isNanos)
 		r.end("record", isID)
-		return r.key
+		return r.key, firstShard
 	}
 	var inShard struct{ P, C string }
 	if json.Unmarshal([]byte(raw), &inShard) == nil && inShard.P != "" {
 		inner, err := base64.RawURLEncoding.DecodeString(inShard.C)
 		if err == nil {
-			k := readCursor(string(inner))
+			k, _ := readCursor(string(inner))
 			k.kind += " in shard " + inShard.P
-			return k
+			return k, inShard.P
 		}
 	}
-	return unknownKey(raw)
+	return unknownKey(raw), firstShard
 }
 
 // keys compares two keys part by part.
@@ -230,7 +233,7 @@ func (m *matcher) part(a, b *part) string {
 			return a.name + ": " + why
 		}
 	case isSequence:
-		m.sequences = append(m.sequences, [2]uint64{a.number, b.number})
+		m.sequences[m.shard] = append(m.sequences[m.shard], [2]uint64{a.number, b.number})
 	default:
 		if why := m.instants(a.time(), b.time()); why != "" {
 			return a.name + ": " + why

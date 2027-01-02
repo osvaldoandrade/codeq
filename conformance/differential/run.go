@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,6 +24,8 @@ type Outcome struct {
 	Torn bool
 	// Trace has the requests of the reference and both answers.
 	Trace []string
+	// Streamed counts the steps that went over a stream.
+	Streamed int
 	// Answers counts the answers of the reference by route, status and code.
 	Answers map[string]int
 	// before is what the stores had before the run.
@@ -48,6 +51,8 @@ type run struct {
 	beat time.Time
 	// lent has the tasks that workers have got since the last round, see takenBack.
 	lent [2][]lent
+	// clients are there for servers of the profile streamed.
+	clients [2]*clients
 	// seen is when clockWasSet last looked.
 	seen time.Time
 }
@@ -62,34 +67,41 @@ func (p *Pair) Run(ctx context.Context, sequence *Sequence) (*Outcome, error) {
 			return nil, err
 		}
 	}
-	before := p.before
-	p.before = [2]dump{}
 	r := p.begin(sequence)
-	r.outcome.before = before
+	r.outcome.before, p.before = p.before, [2]dump{}
 	p.spoiled = p.profile.slack > 0
-	if err := r.steps(ctx, sequence.Ops); err != nil || !r.outcome.OK() {
+	defer r.disconnect()
+	// A shortened sequence may have workers that nobody has told to leave.
+	const last = 1_000_000
+	if err := r.steps(ctx, append(slices.Clone(sequence.Ops), Op{N: last, Do: StepLeave})); err != nil || !r.outcome.OK() {
 		p.spoiled = p.spoiled || err != nil
 		return r.outcome, err
 	}
 	if err := r.deliver(ctx); err != nil {
 		return r.outcome, err
 	}
+	return r.outcome, r.compareStores()
+}
+
+// compareStores compares what has reached the receiver of the callbacks, and what is stored.
+func (r *run) compareStores() error {
+	p, before := r.pair, r.outcome.before
 	now, err := p.dumps()
 	if err != nil {
-		return r.outcome, err
+		return err
 	}
 	if r.clockWasSet() || p.walks() {
 		r.outcome.Torn = true
-		return r.outcome, nil
+		return nil
 	}
 	r.compareCallbacks()
 	r.compareStates([2][]*entry{now[judge].since(before[judge]), now[candidate].since(before[candidate])})
 	p.before = now
-	return r.outcome, nil
+	return nil
 }
 
 func (p *Pair) begin(sequence *Sequence) *run {
-	name := fmt.Sprintf("run%d", len(p.ran)+1)
+	name := runName(len(p.ran))
 	p.ran = append(p.ran, fmt.Sprintf("%s: seed %d, %d steps", name, sequence.Seed, len(sequence.Ops)))
 	r := &run{
 		pair: p, name: name, match: newMatcher(p.profile.slack), mem: [2]*memory{newMemory(), newMemory()},
@@ -98,6 +110,7 @@ func (p *Pair) begin(sequence *Sequence) *run {
 		outcome: &Outcome{Answers: map[string]int{}, pinned: map[int]map[string]string{}},
 	}
 	p.receiver.expect(r.name)
+	r.connect()
 	return r
 }
 
@@ -125,6 +138,8 @@ func (r *run) step(ctx context.Context, op *Op) error {
 		return nil
 	case StepDeliver:
 		return r.deliver(ctx)
+	case StepLeave:
+		return r.leave(ctx, op)
 	default:
 		return r.passTime(ctx, op)
 	}
@@ -146,13 +161,34 @@ func settle() time.Time {
 
 // request sends a step to both servers at the same time and compares the answers.
 func (r *run) request(ctx context.Context, op *Op) error {
+	steered := r.steered(op)
+	if steered {
+		// Two servers that are the same begin at the same shard. So that this is no
+		// condition, the one under test goes on by some shards.
+		if err := r.claimNothing(ctx, candidate, op.N%r.pair.profile.shards); err != nil {
+			return err
+		}
+	}
 	requests, err := r.fill(op, settle())
 	if err != nil {
 		return err
 	}
-	var answers [2]*answer
-	r.pair.both(func(s side) { answers[s] = r.pair.servers[s].send(ctx, requests[s]) })
-	return r.judge(op, requests, answers)
+	answers, sent, err := r.overStreams(ctx, op, requests)
+	switch {
+	case err != nil:
+		return err
+	case sent:
+	case steered:
+		if answers, err = r.claimTwice(ctx, requests); err != nil {
+			return err
+		}
+	default:
+		r.pair.both(func(s side) { answers[s] = r.pair.servers[s].send(ctx, requests[s]) })
+	}
+	if err := r.judge(op, requests, answers); err != nil {
+		return err
+	}
+	return r.heard(ctx, op, requests, answers)
 }
 
 // clockWasSet reports whether somebody has set the clock of this machine since the last call,
@@ -188,15 +224,12 @@ func (r *run) judge(op *Op, requests [2]*request, answers [2]*answer) error {
 	r.note(fmt.Sprintf("%v\n  %s\n  reference:  %v\n  under test: %v", op,
 		curl(r.pair.servers[judge].node.Address, op.As, requests[judge]), answers[judge], answers[candidate]))
 	var failures [2]error
-	if r.clockWasSet() {
+	if r.clockWasSet() || op.Do == "" && !withinOneSecond(answers) {
 		r.outcome.Torn = true
 	}
 	for _, s := range sides {
 		a := answers[s]
 		failures[s] = a.failure
-		if op.Do == "" && a.begin.Unix() != a.end.Unix() {
-			r.outcome.Torn = true
-		}
 		r.match.during(op.N, s, a)
 		r.mem[s].learn(op, requests[s].path, a)
 		r.lease(op, s)
@@ -214,6 +247,13 @@ func (r *run) judge(op *Op, requests [2]*request, answers [2]*answer) error {
 		r.differs(op.N, op.Route()+": "+why.class, why.detail)
 	}
 	return nil
+}
+
+// withinOneSecond reports whether both servers had the same second on their clocks all the
+// time.
+func withinOneSecond(answers [2]*answer) bool {
+	a, b := answers[judge], answers[candidate]
+	return min(a.begin.Unix(), b.begin.Unix()) == max(a.end.Unix(), b.end.Unix())
 }
 
 func (r *run) differs(at int, class string, found ...string) {
@@ -301,7 +341,7 @@ func (r *run) compareCallbacks() {
 }
 
 func (r *run) compareStates(stores [2][]*entry) {
-	for _, found := range r.match.states(stores) {
+	for _, found := range append(misplaced(stores, max(r.pair.profile.shards, 1)), r.match.states(stores)...) {
 		r.differs(0, "state: "+found.class, found.class+": "+found.detail)
 	}
 }

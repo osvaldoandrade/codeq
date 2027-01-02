@@ -27,6 +27,18 @@ func TestTimed(t *testing.T) {
 	compare(t, number(t, TimedVariable, 2), GenerateTimed, 5*time.Minute)
 }
 
+// TestShards runs sequences on servers with two and with four shards, as many as
+// ShardedVariable says.
+func TestShards(t *testing.T) {
+	compare(t, number(t, ShardedVariable, 80), generateSharded, time.Minute)
+}
+
+// TestStreams runs sequences whose producers and workers use the gRPC streams, as many as
+// StreamedVariable says.
+func TestStreams(t *testing.T) {
+	compare(t, number(t, StreamedVariable, 40), func(seed uint64) *Sequence { return Generate(seed, streamed) }, time.Minute)
+}
+
 // compare runs the sequences of some seeds on a few pairs of servers.
 func compare(t *testing.T, count uint64, sequenceOf func(seed uint64) *Sequence, shrinking time.Duration) {
 	t.Helper()
@@ -37,6 +49,9 @@ func compare(t *testing.T, count uint64, sequenceOf func(seed uint64) *Sequence,
 		took := time.Since(start)
 		t.Logf("%d sequences with %d steps in %s: %.1f sequences in a second. %d could not be compared, with the seeds %d",
 			work.done, work.steps, took.Round(time.Millisecond), float64(work.done)/took.Seconds(), len(work.torn), work.torn)
+		if work.streamed > 0 {
+			t.Logf("%d steps went over a stream", work.streamed)
+		}
 		if len(work.torn) > max(1, work.done/20) {
 			t.Errorf("this machine is too busy: %d of %d sequences took too long in each of %d runs", len(work.torn), work.done, tries)
 		}
@@ -79,6 +94,7 @@ type seeds struct {
 	next, end uint64
 	done      int
 	steps     int
+	streamed  int
 	// torn are the seeds of the sequences that could not be compared. One that comes back in
 	// every run is a mistake in its sequence, and not a busy machine.
 	torn []uint64
@@ -115,6 +131,7 @@ func (s *seeds) count(sequence *Sequence, outcome *Outcome) bool {
 	defer s.mu.Unlock()
 	s.done++
 	s.steps += len(sequence.Ops)
+	s.streamed += outcome.Streamed
 	if outcome.Torn {
 		s.torn = append(s.torn, sequence.Seed)
 	}

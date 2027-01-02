@@ -47,7 +47,7 @@ func newReceiver(tb testing.TB) *receiver {
 }
 
 // told are the headers of a callback that say something about it.
-var told = []string{"Content-Type", "X-Codeq-Event-Id", "X-Codeq-Delivery-Attempt", "X-Codeq-Timestamp", "Traceparent", "Tracestate", authorization}
+var told = []string{contentType, "X-Codeq-Event-Id", "X-Codeq-Delivery-Attempt", "X-Codeq-Timestamp", "Traceparent", "Tracestate", authorization}
 
 func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	parts := strings.Split(req.URL.Path, "/")

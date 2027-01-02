@@ -49,8 +49,8 @@ func (g *generator) createFields() fields {
 
 func (g *generator) createFieldsFor(command string) fields {
 	g.filled = append(g.filled, command)
-	f := fields{{"command", quoted(command)}}
-	g.some(&f, 99, "payload", g.payload(), beyond, null)
+	f := fields{{commandField, quoted(command)}}
+	g.some(&f, 99, payloadField, g.payload(), beyond, null)
 	g.some(&f, 50, "priority", "0", "0", "3", "5", "9", "5", "1", beyond, "-1", "10")
 	g.timing(&f)
 	g.some(&f, 25, attempts, "1", "1", "2", "3", "0", "100", beyond, "-1", "101")
@@ -64,7 +64,7 @@ func (g *generator) createFieldsFor(command string) fields {
 	} else if g.wild {
 		g.some(&f, 8, "expiresAt", `"{{now+3600}}"`)
 	}
-	return f
+	return g.withName(taskIDField, f)
 }
 
 // timing has every delay longer than a pair of servers lives.
@@ -79,17 +79,17 @@ func (g *generator) identify(f *fields) {
 	case 0, 1, 2:
 		*f = append(*f, field{taskIDField, quoted(g.taskID())})
 	case 3, 4:
-		*f = append(*f, field{"idempotencyKey", g.value(`"k1"`, `"k2"`, `"k1"`, `"k/3 ü"`, beyond, `"a\u0000b"`, `""`)})
+		*f = append(*f, field{idempotencyField, g.value(`"k1"`, `"k2"`, `"k1"`, `"k/3 ü"`, beyond, `"a\u0000b"`, `""`)})
 	case 5, 6:
-		*f = append(*f, field{"deduplicationKey", g.value(`"d1"`, `"d2"`, `"d1"`, `"d\u0000<3>"`, beyond, `""`)})
+		*f = append(*f, field{deduplicationField, g.value(`"d1"`, `"d2"`, `"d1"`, `"d\u0000<3>"`, beyond, `""`)})
 	case 7:
 		if g.wild {
 			*f = append(*f, field{taskIDField, quoted(one(g, "", "a/b", "-x", "{{run}}.{{repeat:190:i}}", "{{repeat:201:i}}"))},
-				field{"idempotencyKey", one(g, `"k1"`, `""`)})
+				field{idempotencyField, one(g, `"k1"`, `""`)})
 		}
 	}
 	if g.chance(25) {
-		*f = append(*f, field{"concurrencyKey", g.value(`"c1"`, `"c1"`, `"c1"`, `"c2"`, `"c2"`, beyond, `"a b"`, `""`)})
+		*f = append(*f, field{concurrencyField, g.value(`"c1"`, `"c1"`, `"c1"`, `"c2"`, `"c2"`, beyond, `"a b"`, `""`)})
 		g.some(f, 50, "concurrencyLimit", "1", "2", "2", "10000", beyond, "0", "10001", "-1")
 	} else if g.wild {
 		g.some(f, 5, "concurrencyLimit", "2")
@@ -133,11 +133,11 @@ func (g *generator) createBatch() {
 	items := make([]string, count)
 	for i := range items {
 		items[i] = g.createFields().String()
-		if g.wild && g.chance(8) {
+		if g.wild && g.chance(8) { // none of these creates a task
 			items[i] = one(g, "null", "{}", "1")
 		}
 	}
-	g.call(producer, http.MethodPost, "/tasks/batch", fields{{"tasks", list(items)}})
+	g.call(producer, http.MethodPost, "/tasks/batch", fields{{tasksField, list(items)}})
 }
 
 // anyTask names a task for a producer.

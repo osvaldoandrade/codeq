@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -64,8 +65,8 @@ func archived(t *testing.T, files ...string) []byte {
 func TestReadBackup(t *testing.T) {
 	t.Parallel()
 	whole := string(stream("a", "1", "b", ""))
-	d, err := readBackup(archived(t, "codeq-backup", "x", "shard-0.snap.000000", whole[:12], "shard-0.snap.000001", whole[12:], "manifest.json", "{}"))
-	if err != nil || len(d) != 2 || d["a"] != "1" {
+	d, err := readBackup(archived(t, "codeq-backup", "x", "shard-0.snap.000000", whole[:12], "shard-0.snap.000001", whole[12:], "shard-1.snap.000000", string(stream("b", "2")), "manifest.json", "{}"))
+	if err != nil || len(d) != 3 || d[address{0, "a"}] != "1" || d[address{1, "b"}] != "2" {
 		t.Errorf("the backup is read as %v, %v", d, err)
 	}
 	for name, archive := range map[string][]byte{
@@ -98,14 +99,15 @@ func TestSorted(t *testing.T) {
 
 func TestStates(t *testing.T) {
 	t.Parallel()
-	base := dump{"codeq/admin/topics/a.render": `{"v":1}`, "codeq/tasks/old": "{}"}
-	changed := func(entries ...string) dump {
-		d := dump{"codeq/admin/topics/a.render": `{"v":1}`, "codeq/tasks/old": "{}"}
+	base := dump{{0, "codeq/admin/topics/a.render"}: `{"v":1}`, {0, "codeq/tasks/old"}: "{}"}
+	changedIn := func(shard int, entries ...string) dump {
+		d := maps.Clone(base)
 		for i := 0; i < len(entries); i += 2 {
-			d[entries[i]] = entries[i+1]
+			d[address{shard, entries[i]}] = entries[i+1]
 		}
 		return d
 	}
+	changed := func(entries ...string) dump { return changedIn(0, entries...) }
 	stored := func(id, command, more string) string {
 		return `{"id":"` + id + `","command":"` + command + `","payload":"1"` + more + `,"createdAt":"` + instant + `.5Z"}`
 	}
@@ -113,7 +115,7 @@ func TestStates(t *testing.T) {
 		return []string{"codeq/tasks/" + id, stored(id, command, more), "codeq/q/" + command + "/a/pending/\x00/" + number8(7) + "/" + id, ""}
 	}
 	gone := changed()
-	delete(gone, "codeq/tasks/old")
+	delete(gone, address{0, "codeq/tasks/old"})
 	for _, test := range []struct {
 		name  string
 		a, b  dump
@@ -123,6 +125,7 @@ func TestStates(t *testing.T) {
 		{"a task that no answer has named", changed(task(idA, "render", "")...), changed(task(idB, "render", "")...), ""},
 		{"a field left out", changed(task(idA, "render", `,"priority":5`)...), changed(task(idB, "render", "")...), "value of tasks"},
 		{"no entry in the index", changed(task(idA, "render", "")...), changed(task(idB, "render", "")[:2]...), "only the reference changed q"},
+		{"another shard", changed(task("job", "render", "")...), changedIn(1, task("job", "render", "")...), "only the reference changed q"},
 		{"an entry too many", changed(), changed("codeq/new-kind/x", "1"), "only the server under test changed other"},
 		{"a task that is still there", gone, changed(), "only the reference changed tasks"},
 		{"what another test has changed", changed("codeq/admin/topics/a.render", `{"v":2}`), changed(), "only the reference changed admin"},

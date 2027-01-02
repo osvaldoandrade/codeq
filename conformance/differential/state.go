@@ -62,6 +62,7 @@ func (m *matcher) group(a, b []*entry) []*difference {
 
 // entry compares two entries, and returns which part of them differs and why.
 func (m *matcher) entry(a, b *entry) (what, why string) {
+	m.shard = strconv.Itoa(a.shard)
 	if why := m.keys(a.key, b.key); why != "" {
 		return "key", why
 	}
@@ -97,15 +98,15 @@ func readNote(e *entry) *key {
 		{name: "flags", text: strconv.Itoa(int(e.value[1]))},
 		{name: "limit", text: strconv.FormatUint(limit, 10)},
 		{name: "sequence", is: isSequence, number: sequence},
-		{name: "concurrencyKey", text: string(rest[read+more:])},
+		{name: concurrencyField, text: string(rest[read+more:])},
 	}}
 }
 
 // place names where an entry belongs: its key without the times and the sequences, which
-// are compared later, and with the IDs of the reference in place of those of the other
-// server.
+// are compared later, with its shard, and with the IDs of the reference in place of those of
+// the other server.
 func (m *matcher) place(s side, e *entry) string {
-	name := []string{e.key.kind}
+	name := []string{e.key.kind, strconv.Itoa(e.shard)}
 	for i := range e.key.parts {
 		if p := &e.key.parts[i]; p.is == isText || p.is == isID {
 			name = append(name, m.canonical(s, p.text))
@@ -168,7 +169,7 @@ func (m *matcher) introduce(stores [2][]*entry) {
 	var strangers [2][]*unknownTask
 	for _, s := range sides {
 		for _, e := range stores[s] {
-			if e.key.kind != "tasks" || e.gone || !isUUID(e.key.parts[0].text) {
+			if e.key.kind != tasksField || e.gone || !isUUID(e.key.parts[0].text) {
 				continue
 			}
 			if _, known := m.twins[s][e.key.parts[0].text]; !known {

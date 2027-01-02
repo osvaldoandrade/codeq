@@ -13,6 +13,10 @@ type Profile struct {
 	bodyBytes, delaySeconds, leaseSeconds int
 	// durable says that the servers sync every commit, which a topic with deadlines needs.
 	durable bool
+	// shards is how many parts a server cuts its store into. Zero is the same as one.
+	shards int
+	// streams says that producers and workers use the gRPC streams where they can.
+	streams bool
 	// slack is how far two servers may be apart in what they do by themselves.
 	slack time.Duration
 	env   map[string]string
@@ -97,6 +101,40 @@ var (
 	}
 )
 
+// halves and quarters cut the store into shards. The limits of quarters are those of a
+// sequence that reaches them, and count over all shards.
+var (
+	halves = &Profile{
+		Name:        "halves",
+		createBatch: 100, resultBatch: 100, claimBatch: 10,
+		bodyBytes: 1 << 20, delaySeconds: 30 * 24 * 3600, leaseSeconds: 12 * 3600,
+		shards: 2, env: quiet,
+	}
+	quarters = &Profile{
+		Name:        "quarters",
+		createBatch: 8, resultBatch: 8, claimBatch: 6,
+		bodyBytes: 1 << 20, delaySeconds: 30 * 24 * 3600, leaseSeconds: 12 * 3600,
+		shards: 4,
+		env: with(quiet, map[string]string{
+			"LIMITS_MAX_CREATE_BATCH":     "8",
+			"LIMITS_MAX_RESULT_BATCH":     "8",
+			"LIMITS_MAX_CLAIM_BATCH":      "6",
+			"LIMITS_TENANT_MAX_IN_FLIGHT": "7",
+			"LIMITS_MAX_QUEUED_PER_QUEUE": "12",
+			"MAX_ATTEMPTS_DEFAULT":        "2",
+		}),
+	}
+)
+
+// streamed has the settings of ordinary, in which no producer is ever told to try again
+// later: a client would do that by itself.
+var streamed = &Profile{
+	Name:        "streamed",
+	createBatch: 100, resultBatch: 100, claimBatch: 10,
+	bodyBytes: 1 << 20, delaySeconds: 30 * 24 * 3600, leaseSeconds: 12 * 3600,
+	streams: true, env: quiet,
+}
+
 func with(env, more map[string]string) map[string]string {
 	all := maps.Clone(env)
 	maps.Copy(all, more)
@@ -105,7 +143,7 @@ func with(env, more map[string]string) map[string]string {
 
 // ProfileNamed returns the profile with a name, or nil.
 func ProfileNamed(name string) *Profile {
-	for _, p := range []*Profile{ordinary, tight, rated, durable, timed, expiring} {
+	for _, p := range []*Profile{ordinary, tight, rated, durable, halves, quarters, streamed, timed, expiring} {
 		if p.Name == name {
 			return p
 		}

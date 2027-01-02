@@ -56,7 +56,7 @@ func newPair(tb testing.TB, profile *Profile, wrong map[string]string) *Pair {
 		if s == candidate {
 			maps.Copy(env, wrong)
 		}
-		p.servers[s] = newServer(tb, s, paths[s], profile.durable, env)
+		p.servers[s] = newServer(tb, s, paths[s], profile, env)
 	}
 	tb.Cleanup(p.Close)
 	failures := p.start()

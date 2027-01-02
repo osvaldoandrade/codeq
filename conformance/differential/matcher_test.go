@@ -110,17 +110,19 @@ func TestSequencesHaveToSortTheTasksAlike(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		pairs  [][2]uint64
+		others [][2]uint64
 		differ bool
 	}{
 		{name: "gaps", pairs: [][2]uint64{{1, 10}, {2, 25}, {7, 26}}},
 		{name: "another order", pairs: [][2]uint64{{1, 10}, {2, 9}}, differ: true},
 		{name: "one number twice", pairs: [][2]uint64{{1, 10}, {2, 10}}, differ: true},
 		{name: "the same pair twice", pairs: [][2]uint64{{1, 10}, {1, 10}}},
+		{name: "another order than in another shard", pairs: [][2]uint64{{1, 10}}, others: [][2]uint64{{2, 9}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			m := matching(t, 0)
-			m.sequences = test.pairs
+			m.sequences = map[string][][2]uint64{firstShard: test.pairs, "1": test.others}
 			if why := m.order(); (why != "") != test.differ {
 				t.Errorf("%q", why)
 			}

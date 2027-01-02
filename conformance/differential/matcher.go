@@ -3,6 +3,8 @@ package differential
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,8 +23,11 @@ type matcher struct {
 	// slack is how far two times may be apart that no step has caused. It is 0 where
 	// nothing happens by itself.
 	slack time.Duration
-	// sequences are the pairs of sequence numbers that stood in the same place.
-	sequences [][2]uint64
+	// sequences are the pairs of sequence numbers that stood in the same place, by the shard
+	// that has given them: each counts for itself. shard is the one whose entry or cursor is
+	// being compared.
+	sequences map[string][][2]uint64
+	shard     string
 }
 
 type window struct {
@@ -31,7 +36,7 @@ type window struct {
 }
 
 func newMatcher(slack time.Duration) *matcher {
-	return &matcher{twins: [2]map[string]string{{}, {}}, slack: slack}
+	return &matcher{twins: [2]map[string]string{{}, {}}, slack: slack, sequences: map[string][][2]uint64{}}
 }
 
 func (m *matcher) during(op int, s side, a *answer) {
@@ -200,7 +205,10 @@ func (m *matcher) cursor(a, b string) string {
 		return fmt.Sprintf("the cursors %q and %q", a, b)
 	}
 	keyA, keyB := string(rawA), string(rawB)
-	if why := m.keys(readCursor(keyA), readCursor(keyB)); why != "" {
+	insideA, shard := readCursor(keyA)
+	insideB, _ := readCursor(keyB) // another shard is another kind of key
+	m.shard = shard
+	if why := m.keys(insideA, insideB); why != "" {
 		return "the cursors differ: " + why
 	}
 	return ""
@@ -209,10 +217,13 @@ func (m *matcher) cursor(a, b string) string {
 // order checks the sequence numbers. They can have gaps, and two servers can have
 // different ones, but they have to sort the tasks in the same way.
 func (m *matcher) order() string {
-	for i, one := range m.sequences {
-		for _, other := range m.sequences[:i] {
-			if (one[0] < other[0]) != (one[1] < other[1]) || (one[0] == other[0]) != (one[1] == other[1]) {
-				return fmt.Sprintf("the reference has the sequences %d and %d where the other server has %d and %d", other[0], one[0], other[1], one[1])
+	for _, shard := range slices.Sorted(maps.Keys(m.sequences)) {
+		pairs := m.sequences[shard]
+		for i, one := range pairs {
+			for _, other := range pairs[:i] {
+				if (one[0] < other[0]) != (one[1] < other[1]) || (one[0] == other[0]) != (one[1] == other[1]) {
+					return fmt.Sprintf("the reference has the sequences %d and %d in shard %s where the other server has %d and %d", other[0], one[0], shard, other[1], one[1])
+				}
 			}
 		}
 	}
