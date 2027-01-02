@@ -49,7 +49,7 @@ They hold for every change under `crates/`. The decisions behind them are in ADR
   tenants in an error or a log follow what the Go server does.
 - No lock of `std` is held over an `.await`. Each `Mutex` says what it protects, and each type
   with several says in which order they are taken. The order across types is that of the Go
-  server: topics, the catalog, the leader gate, the key of a create, tasks in the order of
+  server: topics, the catalog, the key of a create, the leader gate, tasks in the order of
   their stripes, absolute deadlines, dispatch, leases, what is in flight.
 - Every thread and every task has an owner that waits for its end. Every queue has a bound that
   its documentation names.

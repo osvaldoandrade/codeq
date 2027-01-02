@@ -270,7 +270,7 @@ CHAOS_ARGS ?=
 
 .PHONY: test-chaos test-chaos-long
 test-chaos: ## Run the fault-injection scenarios on three-node clusters (short set; docs/resilience.md).
-	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=25m -v ./internal/chaos/ $(CHAOS_ARGS)
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=35m -v ./internal/chaos/ $(CHAOS_ARGS)
 
 test-chaos-long: ## Run the fault-injection scenarios with five minutes of faults each.
 	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=180m -v ./internal/chaos/ -chaos.duration=5m $(CHAOS_ARGS)

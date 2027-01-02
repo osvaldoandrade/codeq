@@ -138,14 +138,14 @@ checks:
 | | Invariant | Checked as |
 |---|---|---|
 | I1 | An acknowledged create is never lost | every task whose create got a 2xx is on every node, finished (`COMPLETED`, `FAILED` by a worker's result or by running out of attempts, or `CANCELLED`), with a result some worker submitted; once a result is acknowledged it is how the task ends, and the task is not delivered or finished again, whether or not its lease still stood |
-| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack, abandon or heartbeat accepted from a worker while another certainly holds the lease; no two deliveries both finished |
-| I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task; no task changes its creation time |
+| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack, abandon or heartbeat accepted from a worker while another certainly holds the lease; none refused as not its own (`not_lease_owner`, `task_not_in_progress`, `task_not_found`) from the worker that certainly holds it; no claim delivered twice on a stream; no two deliveries both finished |
+| I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task, and a create without either never with that of another; no task changes its creation time |
 | I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed or cancelled |
 | I5 | One task per schedule slot | a schedule's record names one task per slot and no task for two slots, and every task it names is still there; with the defaults no two tasks are created in one second, and the record accounts for every task; with `catchUp` `all` there are as many tasks as slots, however many of them share a second; each schedule fires again after the heal |
-| I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
+| I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`). Before the next fault the harness also asks every node for creates of its own over HTTP, and the run fails if none of them is acknowledged in that time, whatever the other clients got |
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
-| I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task, and neither did a publish; no publish is refused with `403`, `404` or `409`, because its topic is there and no other message has its ID |
+| I9 | Failures are honest | every request is valid, so what a fault causes is a `502`, `503` or `504`. None is answered `400`, `401`, `410`, `413`, `422` or `500`; no create, claim or result with `403`, `404`, `409` or `429`, except that a result, nack, abandon or heartbeat may be refused because of its task, and anything with `storage_capacity`. On a gRPC stream the code of the refusal counts in the same way, and a stream that the server ends because of the client counts too; a create of which every copy was refused, `leader_unavailable` included, made no task, and neither did a publish; no publish is refused with `403`, `404` or `409`, because its topic is there and no other message has its ID |
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused and, with several shards, one node leads them all; an acknowledged pause lasts until somebody resumes the queue |
 | I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
 | I12 | A concurrency key holds | no task is delivered while as many others of its key certainly are in progress as its limit allows, which is one in the ordered queue; the ordered queue delivers no task of a key before an earlier one has ended, where the create of the earlier one was answered before the other was sent |
@@ -246,6 +246,7 @@ two of one key of the ordered queue.
 | `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without a reason: an election before, or the stop of its node, which [hands its shards over](cluster-operations.md#stop-a-node) |
 | `TestChaos_FanOut` | while messages are published: cut the leader off, kill it, stop it with `SIGSTOP`, and shut it down. Each time the two others create a subscription, and then every node gets a message, also the one that is cut off or stands still, which is asked for a subscription of its own as well |
 | `TestChaos_FanOutShards` | the same with three shards, and messages to every node while the shards have their leaders on different nodes |
+| `TestChaos_StreamsKillLeader`, `TestChaos_StreamsPartitionLeader`, `TestChaos_StreamsStop`, `TestChaos_StreamsRestartAll` | with producers and workers on gRPC streams beside the HTTP clients: kill the leader, cut it off, shut a node down, and restart all nodes. Each time every client has to come back by itself within 15 s ([clients on streams](#clients-on-streams)) |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is
@@ -324,6 +325,28 @@ within the bound of I6. The harness does not know which name goes to which shard
 with that many, a shard that is asked by none is one case in tens of thousands.
 `TestChaos_MembersAcrossACutShards`, `TestChaos_FanOutShards` and every second round
 of the soak run with three shards too.
+
+### Clients on streams
+
+The workers and producers of `TestChaos_Streams…` are those that users have,
+`pkg/workerclient` and `pkg/producerclient`. They hide most of what goes wrong: they
+try again, and tell their user only the end. So the harness also notes what goes over
+the wire, and the checker judges every answer that a client can get:
+
+| Answer | What may be wrong with it |
+|---|---|
+| a task, or a batch of them | it is under a valid lease (I2), it is finished (I1), its ID has two creations (I3), or it came before under the same claim (I2) |
+| the end of a delivery is accepted | the worker did not hold the lease (I2), or the task was finished (I1) |
+| it is refused | the worker certainly held the lease (I2), or the refusal says that the request was wrong (I9) |
+| a lease is renewed | it ends before the time that the worker asked for, which the next delivery shows (I2) |
+| a cancel | nobody has asked for it (I11) |
+| a create is accepted or refused | as over HTTP (I1, I3, I9) |
+| a claim is refused, or the stream ends with an error | the refusal blames the client (I9) |
+
+A `Drain` is not judged by itself, and neither is the address of a leader: a client that
+they lead astray does not come back in time. A worker is back when the server has
+acknowledged the end of a task that it claimed after the fault, a producer when a create
+that it began after the fault is acknowledged.
 
 ### Messages to topics
 
@@ -691,8 +714,10 @@ only invariants with an open issue, and does not make its job red.
   `TestASnapshotThatFindsTheVolumeFull` in `internal/raft` fails the write of a
   snapshot, at the state and at the metadata, on one voter.
 - One cluster that runs for hours or days ([the soak](#the-soak)).
-- The gRPC streams (and with them the `TaskCancel` event and a publish on the
-  producer stream) and absolute-expiry topics: the clients of the harness speak HTTP.
+- A cancel of a task that a worker on a stream holds, a publish on the producer stream,
+  and absolute-expiry topics. The scenarios with gRPC streams (`TestChaos_Streams…`)
+  create, claim, renew and finish tasks, and have neither a paused leader, nor several
+  shards, nor a full disk. A `TaskCancel` that nobody asked for is found.
 - Of the [topics with subscriptions](subscriptions.md): a message with a
   `concurrencyKey` and a subscription that is `ordered`, a subscription that is
   deleted with `purge=true` or whose filter or policy changes, a message whose tasks

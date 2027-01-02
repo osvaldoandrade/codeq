@@ -1,0 +1,318 @@
+// Package node runs a codeQ server as a process of its own, so that the same test can run
+// against the server in Go and against the one in Rust (ADR 0032).
+//
+// CODEQ_SERVER_BIN is the server to test. Without it the one of this repository is built.
+package node
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+)
+
+const (
+	// Token is the one token that the server knows. It is that of a producer who may do
+	// everything, and that of a worker.
+	Token = "dev-token"
+	// Tenant is the tenant of both.
+	Tenant = "dev-tenant"
+	// BinaryVariable names the environment variable with the path of the server.
+	BinaryVariable = "CODEQ_SERVER_BIN"
+
+	// stopTimeout is longer than a server takes to drain by default.
+	stopTimeout = time.Minute
+)
+
+// Node is a server that runs as a process.
+type Node struct {
+	// Env is the environment of the process, and nothing else is in it. Change it while
+	// the server is down.
+	Env map[string]string
+	// Data is its data directory.
+	Data string
+	// Address is that of its HTTP API, Worker and Producer are those of its streams.
+	Address, Worker, Producer string
+
+	tb      testing.TB
+	binary  string
+	process *exec.Cmd
+	ended   chan struct{}
+	log     *log
+	checked *openapi.Checked
+	front   *httptest.Server
+}
+
+// Binary returns the path of the server to test.
+func Binary(tb testing.TB) string {
+	tb.Helper()
+	path, err := binary()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return path
+}
+
+var binary = sync.OnceValues(func() (string, error) {
+	if path := os.Getenv(BinaryVariable); path != "" {
+		return filepath.Abs(path)
+	}
+	// It stays until the system cleans up: nobody knows which test is the last one.
+	dir, err := os.MkdirTemp("", "codeq-conformance-")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "codeq-server")
+	// #nosec G204 -- path is a new directory and a fixed name.
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", path, "./cmd/server")
+	build.Dir = shipped.Path()
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build the server: %w\n%s", err, out)
+	}
+	return path, nil
+})
+
+// Start runs a server without Raft until the end of the test, and returns when it is ready.
+// The changes are made to its environment before that.
+func Start(tb testing.TB, change ...func(env map[string]string)) *Node {
+	tb.Helper()
+	n := New(tb, change...)
+	n.Start()
+	return n
+}
+
+// New returns a server that is not running yet.
+func New(tb testing.TB, change ...func(env map[string]string)) *Node {
+	tb.Helper()
+	free, err := ports.Free(3)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	address := func(i int) string { return fmt.Sprintf("127.0.0.1:%d", free[i]) }
+	n := &Node{tb: tb, binary: Binary(tb), Data: tb.TempDir(), Address: address(0), Worker: address(1), Producer: address(2)}
+	n.Env = map[string]string{
+		"CODEQ_ENV":              "dev",
+		"LOG_LEVEL":              "warn",
+		"LOG_FORMAT":             "json",
+		"BIND_ADDR":              "127.0.0.1",
+		"PORT":                   strconv.Itoa(free[0]),
+		"WORKER_STREAM_ADDR":     n.Worker,
+		"PRODUCER_STREAM_ADDR":   n.Producer,
+		"PERSISTENCE_CONFIG":     fmt.Sprintf(`{"path":%q}`, n.Data),
+		"PRODUCER_AUTH_PROVIDER": "static",
+		"PRODUCER_AUTH_CONFIG":   `{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`,
+		"WORKER_AUTH_PROVIDER":   "static",
+		"WORKER_AUTH_CONFIG":     `{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`,
+	}
+	for _, apply := range change {
+		apply(n.Env)
+	}
+	tb.Cleanup(n.end)
+	return n
+}
+
+// Start runs the server, also one that was stopped or killed: it has the same addresses and
+// its data.
+func (n *Node) Start() {
+	n.tb.Helper()
+	n.Launch()
+	wait.Until(n.tb, wait.DefaultTimeout, "the server to be ready", func() bool {
+		if !n.Running() {
+			n.tb.Fatalf("the server has ended: %v\n%s", n.process.ProcessState, n.log)
+		}
+		answer, err := http.Get("http://" + n.Address + "/readyz") //nolint:noctx // it is on this machine
+		if err != nil {
+			return false
+		}
+		return answer.Body.Close() == nil && answer.StatusCode == http.StatusOK
+	})
+}
+
+// Launch runs the server and does not wait until it is ready.
+func (n *Node) Launch() {
+	n.tb.Helper()
+	n.log = &log{}
+	// #nosec G204 -- it is the server that the one who runs the test has chosen.
+	n.process = exec.CommandContext(context.Background(), n.binary)
+	n.process.Dir = n.tb.TempDir()
+	n.process.Stdout, n.process.Stderr = n.log, n.log
+	// A server that was built with -cover writes its counters there.
+	env := map[string]string{"GOCOVERDIR": os.Getenv("GOCOVERDIR")}
+	if env["GOCOVERDIR"] == "" {
+		env["GOCOVERDIR"] = n.tb.TempDir()
+	}
+	maps.Copy(env, n.Env)
+	n.process.Env = []string{}
+	for name, value := range env {
+		n.process.Env = append(n.process.Env, name+"="+value)
+	}
+	if err := n.process.Start(); err != nil {
+		n.tb.Fatal(err)
+	}
+	process, ended := n.process, make(chan struct{})
+	n.ended = ended
+	go func() {
+		_ = process.Wait() // its state says how it has ended
+		close(ended)
+	}()
+}
+
+// Running reports whether the process runs.
+func (n *Node) Running() bool {
+	select {
+	case <-n.ended:
+		return false
+	default:
+		return n.ended != nil
+	}
+}
+
+// Stop asks the server to end, and fails the test unless it does so without an error.
+func (n *Node) Stop() {
+	n.tb.Helper()
+	if status := n.Signal(syscall.SIGTERM); status != 0 {
+		n.tb.Errorf("the server ends with %d\n%s", status, n.log)
+	}
+}
+
+// Kill ends the server at once.
+func (n *Node) Kill() {
+	n.tb.Helper()
+	n.Signal(syscall.SIGKILL)
+}
+
+// Signal sends a signal that ends the server, and returns its exit code: -1 after a kill.
+func (n *Node) Signal(signal syscall.Signal) (status int) {
+	n.tb.Helper()
+	if err := n.process.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		n.tb.Fatal(err)
+	}
+	return n.Wait()
+}
+
+// Wait waits until the server has ended by itself, and returns its exit code.
+func (n *Node) Wait() (status int) {
+	n.tb.Helper()
+	select {
+	case <-n.ended:
+	case <-time.After(stopTimeout):
+		_ = n.process.Process.Kill()
+		<-n.ended
+		n.tb.Errorf("the server did not end\n%s", n.log)
+	}
+	return n.process.ProcessState.ExitCode()
+}
+
+// end is the end of the test.
+func (n *Node) end() {
+	if n.Running() {
+		n.Stop()
+	}
+	if n.front != nil {
+		n.front.Close()
+	}
+	if n.tb.Failed() && n.log != nil {
+		n.tb.Logf("the log of the server:\n%s", n.log)
+	}
+}
+
+// Log returns what the server has written since it was started last.
+func (n *Node) Log() string { return n.log.String() }
+
+// URL returns the address of the API through a proxy that fails the test for a request or an
+// answer that is not as the OpenAPI document says.
+func (n *Node) URL() string {
+	n.tb.Helper()
+	if n.front == nil {
+		target := &url.URL{Scheme: "http", Host: n.Address}
+		proxy := &httputil.ReverseProxy{
+			Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = r.In.Host },
+			FlushInterval: -1,
+			// Every HTTP server adds the date below the handlers, where the checker does not see
+			// it in Go. Here it does, and the document is right to say nothing about it.
+			ModifyResponse: func(answer *http.Response) error {
+				if answer.Header.Get("Date") == "" {
+					n.tb.Errorf("%s %s: the answer has no date", answer.Request.Method, answer.Request.URL.Path)
+				}
+				answer.Header.Del("Date")
+				return nil
+			},
+			// The server can be down on purpose. Whoever asked sees a connection that breaks.
+			ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
+		}
+		n.checked = openapi.Check(n.tb, proxy)
+		n.front = httptest.NewServer(n.checked)
+	}
+	return n.front.URL
+}
+
+// Allow lets the requests have parameters and fields with these names, which the document
+// does not mention.
+func (n *Node) Allow(names ...string) {
+	n.URL()
+	n.checked.Allow(names...)
+}
+
+// Call sends a request to the API and reads the answer into v, which can be nil. path begins
+// after /v1/codeq.
+func (n *Node) Call(method, path, body string, v any) (status int) {
+	n.tb.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, n.URL()+"/v1/codeq"+path, strings.NewReader(body))
+	if err != nil {
+		n.tb.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		n.tb.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(resp.Body)
+	if err == nil && v != nil {
+		err = json.Unmarshal(answer, v)
+	}
+	if err != nil {
+		n.tb.Fatalf("%s %s: %d %s: %v", method, path, resp.StatusCode, answer, err)
+	}
+	return resp.StatusCode
+}
+
+// log keeps what a process writes.
+type log struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *log) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *log) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}

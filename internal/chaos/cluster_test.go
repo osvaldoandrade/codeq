@@ -57,8 +57,12 @@ type node struct {
 	dir      string
 	httpPort int
 	raftAddr string
-	env      []string
-	log      *os.File
+	// workerStream and producerStream are the addresses of its gRPC listeners, when
+	// the cluster has any.
+	workerStream, producerStream string
+
+	env []string
+	log *os.File
 	// volume is the mount point of the volume that holds the data directory,
 	// when the node has one to itself.
 	volume string
@@ -225,6 +229,8 @@ type clusterSpec struct {
 	// volumes are the mount points of one small volume for each node. A node
 	// keeps its data directory there, and the harness can fill it.
 	volumes []string
+	// streams gives every node a listener for workers and one for producers.
+	streams bool
 }
 
 // startCluster starts three nodes under dir, each with its own data
@@ -332,6 +338,9 @@ func (c *Cluster) layout(spec clusterSpec, dir string) error {
 	}
 	for _, id := range c.ids {
 		c.nodes[id].env = append(c.environment(id, spec.shards), spec.env...)
+	}
+	if spec.streams {
+		return c.listenForStreams()
 	}
 	return nil
 }
