@@ -4,6 +4,7 @@ use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use eben::ErrorKind;
 use eben_vfs::testing::{Failure, Injector, Toggle, from_fn, inject, injected_error};
 use eben_vfs::{FileSystem, MemFs, Operation, OperationKind};
 
@@ -31,9 +32,7 @@ impl Bench {
         let on_loss: OnLoss = Arc::new(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
         });
-        let broken = Arc::new(Toggle::new(
-            Box::new(from_fn(refuse_sync)) as Box<dyn Injector>
-        ));
+        let broken = failing(Box::new(from_fn(refuse_sync)));
         let options = StoreOptions {
             durability,
             on_loss,
@@ -68,10 +67,23 @@ impl Bench {
     }
 }
 
+fn failing(how: Box<dyn Injector>) -> Arc<Toggle<Box<dyn Injector>>> {
+    Arc::new(Toggle::new(how))
+}
+
 fn refuse_sync(operation: &Operation<'_>) -> io::Result<()> {
     match operation.kind {
         OperationKind::Sync | OperationKind::SyncData | OperationKind::SyncTo => {
             Err(injected_error())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refuse_room(operation: &Operation<'_>) -> io::Result<()> {
+    match operation.kind {
+        OperationKind::Write | OperationKind::WriteAt | OperationKind::Create => {
+            Err(io::ErrorKind::StorageFull.into())
         }
         _ => Ok(()),
     }
@@ -120,16 +132,22 @@ async fn a_quiet_store_syncs_its_last_commit() {
 }
 
 #[tokio::test]
-async fn a_commit_that_was_not_synced_is_lost_with_the_power_and_kept_by_a_close() {
+async fn the_first_unsynced_commit_is_synced_at_once_and_the_next_an_interval_later() {
     let bench = Bench::new(Durability::Within(NEVER));
     let store = bench.open();
-    store.commit(one("k")).await.unwrap();
-    assert!(!bench.after_a_crash().has(b"k").unwrap());
+    store.commit(one("first")).await.unwrap();
+    eventually("the first commit is on the disk", || {
+        bench.after_a_crash().has(b"first").unwrap()
+    });
+    store.commit(one("second")).await.unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!bench.after_a_crash().has(b"second").unwrap());
+    // Closing the store does not wait for the interval.
     tokio::task::spawn_blocking(move || store.close())
         .await
         .unwrap()
         .unwrap();
-    assert!(bench.after_a_crash().has(b"k").unwrap());
+    assert!(bench.after_a_crash().has(b"second").unwrap());
 }
 
 #[tokio::test]
@@ -156,16 +174,80 @@ async fn a_failed_sync_is_reported_without_another_commit() {
 }
 
 #[tokio::test]
+async fn a_close_that_cannot_sync_the_last_commits_fails_and_is_reported() {
+    let bench = Bench::new(Durability::Within(NEVER));
+    let store = bench.open();
+    store.commit(one("first")).await.unwrap();
+    eventually("the first commit is on the disk", || {
+        bench.after_a_crash().has(b"first").unwrap()
+    });
+    store.commit(one("second")).await.unwrap();
+    bench.broken.set_enabled(true);
+    store.close().unwrap_err();
+    assert_eq!(bench.losses(), 1);
+}
+
+#[tokio::test]
 async fn a_disk_that_takes_no_writes_is_reported() {
+    let causes: [fn() -> Box<dyn Injector>; 2] = [
+        || Box::new(Failure::always()),
+        || Box::new(from_fn(refuse_room)),
+    ];
     for durability in [Durability::EachCommit, Durability::Within(SOON)] {
-        let mut bench = Bench::new(durability);
-        bench.broken = Arc::new(Toggle::new(Box::new(Failure::always()) as Box<dyn Injector>));
-        let store = bench.open();
-        bench.broken.set_enabled(true);
-        // Without a sync for each commit the writer learns of it later.
-        store.commit(one("k")).await.ok();
-        eventually("the loss is reported", || bench.losses() > 0);
+        for cause in causes {
+            let mut bench = Bench::new(durability);
+            bench.broken = failing(cause());
+            let store = bench.open();
+            store.commit(one("before")).await.unwrap();
+            bench.broken.set_enabled(true);
+            let outcome = store.commit(one("k")).await;
+            if durability == Durability::EachCommit {
+                // The caller who hears of the failure is the first one, and so is the owner.
+                outcome.unwrap_err();
+                assert!(bench.losses() > 0);
+            }
+            eventually("the loss is reported", || bench.losses() > 0);
+        }
     }
+}
+
+#[tokio::test]
+async fn a_batch_that_is_refused_does_not_mean_that_the_log_is_lost() {
+    for refusal in [
+        EngineError::Closed,
+        EngineError::from(eben::Error::new(ErrorKind::InvalidBatch, "too many")),
+        EngineError::from(eben::Error::new(ErrorKind::ResourceExhausted, "too large")),
+    ] {
+        assert!(refusal.is_refusal(), "{refusal}");
+    }
+    for loss in [
+        EngineError::Panicked,
+        EngineError::from(eben::Error::io("write", io::ErrorKind::StorageFull.into())),
+        EngineError::from(eben::Error::new(ErrorKind::Background, "flush")),
+        EngineError::from(eben::Error::internal("sequence")),
+    ] {
+        assert!(!loss.is_refusal(), "{loss}");
+    }
+}
+
+#[tokio::test]
+async fn a_thread_that_panics_is_reported_and_takes_no_more_commits() {
+    let bench = Bench::new(Durability::EachCommit);
+    let mut store = bench.open();
+    let (commits, mut requests) = Commits::channel();
+    std::mem::replace(&mut store.commits, commits).close();
+    let thread = spawn("codeq-commit", &store.writer, move |_| {
+        let request = requests.blocking_recv();
+        panic!("in the middle of {request:?}");
+    });
+    store.threads.lock().unwrap().push(thread.unwrap());
+
+    let first = store.commit(one("first")).await;
+    assert!(matches!(first, Err(EngineError::Panicked)), "{first:?}");
+    eventually("the loss is reported", || bench.losses() == 1);
+    let second = store.commit(one("second")).await;
+    assert!(matches!(second, Err(EngineError::Panicked)), "{second:?}");
+    assert!(matches!(store.close(), Err(EngineError::Panicked)));
 }
 
 #[tokio::test]
@@ -218,6 +300,47 @@ async fn a_store_can_be_closed_while_others_write_to_it() {
             assert!(left.has(key.as_bytes()).unwrap(), "{key}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_can_be_closed_while_others_read_from_it() {
+    for _ in 0..20 {
+        let store = Arc::new(Bench::new(Durability::Within(NEVER)).open());
+        for n in 0..100 {
+            store.commit(one(&format!("k{n}"))).await.unwrap();
+        }
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let store = Arc::clone(&store);
+                std::thread::spawn(move || {
+                    loop {
+                        match store.entries(b"k", b"l") {
+                            Ok(found) => assert_eq!(found.len(), 100),
+                            Err(EngineError::Closed) => break,
+                            Err(error) => panic!("{error}"),
+                        }
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(2));
+        store.close().unwrap();
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_is_dropped_keeps_its_commits_and_can_be_opened_again() {
+    let bench = Bench::new(Durability::Within(NEVER));
+    let store = bench.open();
+    for key in ["first", "second"] {
+        store.commit(one(key)).await.unwrap();
+    }
+    drop(store);
+    assert!(bench.after_a_crash().has(b"second").unwrap());
+    assert!(bench.open().has(b"first").unwrap());
 }
 
 #[test]

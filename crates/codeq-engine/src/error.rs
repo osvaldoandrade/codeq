@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use eben::ErrorKind;
+
 /// The result of an operation on a store.
 pub type Result<T> = std::result::Result<T, EngineError>;
 
@@ -11,7 +13,7 @@ pub enum EngineError {
     /// The store was closed, or begins to close. The write is not stored.
     #[error("store is closed")]
     Closed,
-    /// A thread of the store has panicked, and commits may be missing.
+    /// A thread of the store has panicked. Nobody knows whether the write is stored.
     #[error("a thread of the store has panicked")]
     Panicked,
     /// The directory was written in a format that this build does not read.
@@ -31,18 +33,27 @@ pub enum EngineError {
 }
 
 impl EngineError {
-    /// Whether the log of the store is lost, so that no later write can become durable.
-    pub(crate) fn is_loss(&self) -> bool {
-        matches!(self, Self::Storage(error)
-            if matches!(error.kind(), eben::ErrorKind::Background | eben::ErrorKind::Io))
+    /// Whether a commit that failed with this error was refused for what it is, so that the log
+    /// of the store is as good as before. After any other error it is lost.
+    pub(crate) fn is_refusal(&self) -> bool {
+        match self {
+            Self::Closed => true,
+            Self::Storage(error) => match error.kind() {
+                ErrorKind::InvalidArgument | ErrorKind::InvalidBatch => true,
+                // A batch that is too large. With an error of the system below it, the disk is full.
+                ErrorKind::ResourceExhausted => error.io_kind().is_none(),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 }
 
 impl From<eben::Error> for EngineError {
     fn from(error: eben::Error) -> Self {
         match error.kind() {
-            eben::ErrorKind::Closed => Self::Closed,
-            eben::ErrorKind::UnsupportedFormat => Self::UnsupportedFormat(Arc::new(error)),
+            ErrorKind::Closed => Self::Closed,
+            ErrorKind::UnsupportedFormat => Self::UnsupportedFormat(Arc::new(error)),
             _ => Self::Storage(Arc::new(error)),
         }
     }
