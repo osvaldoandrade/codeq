@@ -4,7 +4,7 @@
 //! were written. [`to_html_safe`] writes an answer of the API. Both escape `<`, `>` and `&`, and
 //! the line separators U+2028 and U+2029, as the answers always did. [`to_stored`] and
 //! [`to_event`] write records and the bodies of callbacks, each with escapes of its own. A field
-//! of a record that can hold any bytes is [`Bytes`].
+//! of a record that can hold any bytes is [`Bytes`], and [`from_stored`] reads the record.
 
 use std::io;
 
@@ -14,10 +14,12 @@ use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 mod bytes;
 mod canonical;
 mod number;
+mod stored;
 mod text;
 
 pub use bytes::Bytes;
 pub use canonical::{InvalidJson, canonical};
+pub use stored::from_stored;
 
 /// Returns `value` as JSON in which no text can end an HTML element.
 pub fn to_html_safe(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {

@@ -197,6 +197,10 @@ impl Serialize for WallTime {
 impl<'de> Deserialize<'de> for WallTime {
     /// Reads the text of a time. A JSON string that has an escape in it is refused, whatever it
     /// stands for, as it always was.
+    ///
+    /// Only what reads from a text in memory can tell that there is no escape, such as
+    /// `serde_json::from_slice` and `from_str`. `serde_json::from_reader` and `from_value` do not
+    /// lend the text, so with them every time is refused.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Text;
 
@@ -237,6 +241,14 @@ mod tests {
         ] {
             assert_eq!(text.parse::<WallTime>().unwrap().to_string(), expected);
         }
+    }
+
+    #[test]
+    fn a_time_is_read_from_a_text_in_memory_only() {
+        let json = r#""2026-12-25T10:00:00Z""#;
+        assert!(serde_json::from_str::<WallTime>(json).is_ok());
+        assert!(serde_json::from_reader::<_, WallTime>(json.as_bytes()).is_err());
+        assert!(serde_json::from_value::<WallTime>(json.trim_matches('"').into()).is_err());
     }
 
     #[test]

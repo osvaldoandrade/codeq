@@ -8,9 +8,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// A text in a record, such as a payload, which can hold bytes that are no part of a character.
 ///
 /// A client can send such bytes, and the store keeps them as they came. [`to_stored`] writes them
-/// as they are, and reading the record gives them back. [`to_html_safe`] and [`to_event`] write
+/// as they are, and [`from_stored`] gives them back. [`to_html_safe`] and [`to_event`] write
 /// `\ufffd` in the place of each.
 ///
+/// A record has to be read with [`from_stored`]: `serde_json` alone makes three bytes of an escape
+/// like `\ud83d`, which stands for U+FFFD.
+///
+/// [`from_stored`]: super::from_stored
 /// [`to_stored`]: super::to_stored
 /// [`to_html_safe`]: super::to_html_safe
 /// [`to_event`]: super::to_event

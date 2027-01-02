@@ -38,6 +38,10 @@ func recordCases() []question {
 		questions = append(questions, each(op, texts[op]...)...)
 	}
 	full := tasks["full"]
+	// Halves of a surrogate pair, and bytes that are no UTF-8, in what a client has sent.
+	for _, payload := range []string{`\ud83d\u0041`, `\ud83dA`, `\ud83d\ud83d\ude00`, `\ud83d\ud83d`, `\udc00`, `\uD83D\uDE00`, `\uD83Dx\uDE00`, `\\ud83d`, `\\\ud83d`, `\ud83d\\u0041`, "\xed\xa0\xbd", "\\n\xed\xa0\xbd", "\\ud83d\xed\xa0\xbd", "\\\"\xff\\\""} {
+		questions = append(questions, ask("record.task", `{"payload":"`+payload+`"}`), ask("record.result", `{"status":"FAILED","error":"`+payload+`"}`))
+	}
 	questions = append(questions, ask("record.delivery", callback.NewDelivery(callback.NewEvent("evt-0011223344556677-t1", &full, "", nil, noon), &full, noon)))
 	return append(questions, traceCases()...)
 }
