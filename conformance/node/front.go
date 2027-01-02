@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,8 +78,43 @@ func newFront(n *Node, address string) *front {
 			panic(http.ErrAbortHandler)
 		},
 	}
-	f.checked = openapi.Check(n.tb, proxy)
+	f.checked = openapi.Check(n.tb, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent := &sentBody{body: r.Body}
+		defer func() { _ = sent.Close() }()
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = sent
+		}
+		proxy.ServeHTTP(w, r)
+	}))
 	return f
+}
+
+// sentBody is the body of a request on its way to the server. A server may answer before it has
+// read all of it, and whoever sends it can go on with that for a while. Nobody reads it any more
+// once it is closed, so that the checker can look at what was sent.
+type sentBody struct {
+	mu     sync.Mutex
+	body   io.ReadCloser
+	closed bool
+}
+
+func (s *sentBody) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return s.body.Read(p)
+}
+
+func (s *sentBody) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.body == nil {
+		return nil
+	}
+	s.closed = true
+	return s.body.Close()
 }
 
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
