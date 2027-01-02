@@ -25,7 +25,6 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
-	cfg.ResultWebhookMaxAttempts = 3
 	cfg.Raft = node.RaftSettings{
 		Enabled:             true,
 		SelfID:              "node-1",

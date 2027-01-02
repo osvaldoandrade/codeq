@@ -71,9 +71,11 @@ type Node struct {
 	binary  string
 	process *exec.Cmd
 	ended   chan struct{}
-	log     *log
-	front   *front
-	ending  sync.Once
+	// log has both outputs, in the order in which they came.
+	log, output, errors *log
+
+	front  *front
+	ending sync.Once
 	// asked counts the SIGTERM signals that this process got.
 	asked atomic.Int32
 }
@@ -259,24 +261,14 @@ func (n *Node) failure() error { return &EndedError{Status: n.Wait(), Log: n.Log
 // Launch runs the server and does not wait until it listens.
 func (n *Node) Launch() {
 	n.tb.Helper()
-	n.log = &log{}
-	// #nosec G204 -- it is the server that the one who runs the test has chosen.
-	n.process = exec.CommandContext(context.Background(), n.binary)
-	n.process.Dir = n.tb.TempDir()
-	n.process.Stdout, n.process.Stderr = n.log, n.log
-	// A server that was built with -cover writes its counters there.
-	env := map[string]string{"GOCOVERDIR": os.Getenv("GOCOVERDIR")}
-	if env["GOCOVERDIR"] == "" {
-		env["GOCOVERDIR"] = n.tb.TempDir()
-	}
+	env := map[string]string{}
 	if n.Settings != nil {
 		env["CODEQ_CONFIG_PATH"] = n.configure()
 	}
 	maps.Copy(env, n.Env)
-	n.process.Env = []string{}
-	for name, value := range env {
-		n.process.Env = append(n.process.Env, name+"="+value)
-	}
+	n.process = command(n.tb, n.binary, env)
+	n.log, n.output, n.errors = &log{}, &log{}, &log{}
+	n.process.Stdout, n.process.Stderr = io.MultiWriter(n.log, n.output), io.MultiWriter(n.log, n.errors)
 	if err := n.process.Start(); err != nil {
 		n.tb.Fatal(err)
 	}
@@ -288,6 +280,41 @@ func (n *Node) Launch() {
 		n.front.close()
 		close(ended)
 	}()
+}
+
+// Command returns the server to test with arguments, which has not begun. It finds env in its
+// environment and nothing else, as it would in a container, and runs in an empty directory.
+func Command(tb testing.TB, env map[string]string, args ...string) *exec.Cmd {
+	tb.Helper()
+	return command(tb, Binary(tb), env, args...)
+}
+
+func command(tb testing.TB, binary string, env map[string]string, args ...string) *exec.Cmd {
+	tb.Helper()
+	// #nosec G204 -- it is the server that the one who runs the test has chosen.
+	process := exec.CommandContext(context.Background(), binary, args...)
+	process.Dir = tb.TempDir()
+	// A server that was built with -cover writes its counters there.
+	process.Env = []string{"GOCOVERDIR=" + cmp.Or(os.Getenv("GOCOVERDIR"), tb.TempDir())}
+	for name, value := range env {
+		process.Env = append(process.Env, name+"="+value)
+	}
+	return process
+}
+
+// Run runs the server to test with arguments to its end, and returns what it has written and
+// its exit code. See Command.
+func Run(tb testing.TB, env map[string]string, args ...string) (stdout, stderr string, status int) {
+	tb.Helper()
+	process := Command(tb, env, args...)
+	var out, errs bytes.Buffer
+	process.Stdout, process.Stderr = &out, &errs
+	err := process.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		tb.Fatal(err)
+	}
+	return out.String(), errs.String(), process.ProcessState.ExitCode()
 }
 
 // configure writes the configuration file and returns its path.
@@ -413,6 +440,13 @@ func End(nodes ...*Node) {
 
 // Log returns what the server has written since it was started last.
 func (n *Node) Log() string { return n.log.String() }
+
+// Output returns the part of Log that the server has written to its standard output, and Errors
+// the one that it has written to its standard error.
+func (n *Node) Output() string { return n.output.String() }
+
+// Errors is described at Output.
+func (n *Node) Errors() string { return n.errors.String() }
 
 // Call sends a request to the API and reads the answer into v, which can be nil. path begins
 // after /v1/codeq.

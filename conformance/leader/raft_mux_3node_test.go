@@ -89,7 +89,6 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 	pcfg := suite.Storage(t.TempDir()+"/pebble", numShards, false)
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
-	cfg.ResultWebhookMaxAttempts = 3
 	cfg.Raft = node.RaftSettings{
 		Enabled:             true,
 		SelfID:              id,

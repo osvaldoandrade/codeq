@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"testing"
@@ -101,9 +100,7 @@ func restoreInto(t *testing.T, n *suite.Member, from string) restored {
 // restore runs the command that writes a data directory from a backup.
 func restore(t *testing.T, dir, from string) (out string, err error) {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), node.Binary(t), "restore", "--from", from, "--data-dir", dir)
-	command.Env = []string{"GOCOVERDIR=" + t.TempDir()}
-	said, err := command.CombinedOutput()
+	said, err := node.Command(t, nil, "restore", "--from", from, "--data-dir", dir).CombinedOutput()
 	return string(said), err
 }
 

@@ -21,7 +21,6 @@ func TestNewApplication_Pebble(t *testing.T) {
 
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
-	cfg.ResultWebhookMaxAttempts = 3
 	server := suite.StartWith(t, cfg)
 
 	// Enqueue a task.

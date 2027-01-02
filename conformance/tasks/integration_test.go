@@ -57,7 +57,10 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 	pcfg, _ := json.Marshal(map[string]any{"path": t.TempDir()})
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
-	cfg.ResultWebhookMaxAttempts = 3
+	cfg.Env = "prod"
+	cfg.IdentityJwksURL, cfg.IdentityIssuer, cfg.IdentityAudience = jwksSrv.URL, "codeq-test", "codeq-producer"
+	cfg.WorkerJwksURL, cfg.WorkerIssuer, cfg.WorkerAudience = jwksSrv.URL, "codeq-test", "codeq-worker"
+	cfg.Webhooks = suite.LocalReceivers()
 
 	// Setup auth providers config (normally done by LoadConfig)
 	cfg.ProducerAuthProvider = "jwks"
@@ -376,7 +379,9 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 	pcfg, _ := json.Marshal(map[string]any{"path": t.TempDir(), "numShards": 2})
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
-	cfg.ResultWebhookMaxAttempts = 3
+	cfg.Env = "prod"
+	cfg.IdentityJwksURL, cfg.IdentityIssuer, cfg.IdentityAudience = jwksSrv.URL, "codeq-test", "codeq-producer"
+	cfg.WorkerJwksURL, cfg.WorkerIssuer, cfg.WorkerAudience = jwksSrv.URL, "codeq-test", "codeq-worker"
 
 	cfg.ProducerAuthProvider = "jwks"
 	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]any{

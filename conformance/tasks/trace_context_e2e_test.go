@@ -291,6 +291,23 @@ func (r traces) spanOf(t *testing.T, id trace.TraceID, name string) suite.Span {
 	return found[0]
 }
 
+// requestBelow waits for the one span that the server has made of an HTTP request below the
+// span of its sender. A server that records traces puts it between the producer and the task.
+func (r traces) requestBelow(t *testing.T, sender trace.SpanContext) trace.SpanContext {
+	t.Helper()
+	var found []suite.Span
+	wait.Until(t, suite.WakeupTimeout, "the span of the request", func() bool {
+		found = slices.DeleteFunc(r.server.Spans(), func(span suite.Span) bool {
+			return span.Parent != sender.SpanID() || span.Context.TraceID() != sender.TraceID()
+		})
+		return len(found) > 0
+	})
+	if len(found) != 1 {
+		t.Fatalf("the server has %d spans below the producer, want one: %+v", len(found), found)
+	}
+	return found[0].Context
+}
+
 // TestOneTraceFromProducerToCallbackE2E: with a tracer provider in the server
 // and in the worker, the create, the handler of the Go worker client, the
 // submit and the callback are one trace, which the producer started. It holds
@@ -298,7 +315,7 @@ func (r traces) spanOf(t *testing.T, id trace.TraceID, name string) suite.Span {
 func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 	recorded := traces{server: suite.NewCollector(t), clients: spans.Record(t)} // for the whole process
 	s := suite.With(t, recorded.server.Trace)
-	const command = "trace-one"
+	const command, overHTTP = "trace-one", "over HTTP"
 	labels := map[string]string{"owner": "billing"}
 	hook := newCallbackReceiver(t)
 
@@ -330,7 +347,7 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 	defer func() { stop(); <-ended }()
 
 	for how, create := range map[string]func(parent string) string{
-		"over HTTP": func(parent string) string {
+		overHTTP: func(parent string) string {
 			r := s.CallWith(http.MethodPost, "/v1/codeq/tasks", suite.StaticProducer, map[string]any{"command": command, "payload": 1, "webhook": hook.url, "metadata": labels}, headerTraceParent, parent)
 			s.Expect(r, http.StatusAccepted, "", "create")
 			id, _ := r.Body["id"].(string)
@@ -363,15 +380,18 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 			case <-time.After(wait.DefaultTimeout):
 				t.Fatal("the handler never ran")
 			}
-			if got.task.ID != id || !maps.Equal(got.task.Metadata, labels) || got.task.TraceParent != spans.Parent(producer.SpanContext()) {
-				t.Fatalf("the handler got %+v; want task %s with its metadata and the trace context of the producer", got.task, id)
+			one, above := producer.SpanContext().TraceID(), producer.SpanContext()
+			if how == overHTTP {
+				above = recorded.requestBelow(t, above)
+			}
+			if got.task.ID != id || !maps.Equal(got.task.Metadata, labels) || got.task.TraceParent != spans.Parent(above) {
+				t.Fatalf("the handler got %+v; want task %s with its metadata and the trace context %s", got.task, id, spans.Parent(above))
 			}
 			callback := hook.next(t, id)
 
-			one := producer.SpanContext().TraceID()
 			for _, name := range []string{"codeq.task.create", "codeq.task.handle", "codeq.task.submit_result"} {
-				if span := recorded.spanOf(t, one, name); span.Parent != producer.SpanContext().SpanID() {
-					t.Errorf("%s hangs below span %s, want the one of the producer", name, span.Parent)
+				if span := recorded.spanOf(t, one, name); span.Parent != above.SpanID() {
+					t.Errorf("%s hangs below span %s, want %s", name, span.Parent, above.SpanID())
 				}
 			}
 			if handler := recorded.spanOf(t, one, "codeq.task.handle"); !got.span.Equal(handler.Context) {

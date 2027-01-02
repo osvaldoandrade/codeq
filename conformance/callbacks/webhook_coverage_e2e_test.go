@@ -33,6 +33,9 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 
 	cfg := node.Basic(t.TempDir() + "/pebble")
 	cfg.PersistenceConfig = pcfg
+	cfg.MaxAttemptsDefault = 1 // first Nack lands the task in DLQ
+	cfg.ResultWebhookMaxAttempts = 1
+	cfg.Webhooks = suite.LocalReceivers()
 	server := suite.StartWith(t, cfg)
 
 	t.Run("BatchSubmit fans webhook for every successful result", func(t *testing.T) {
