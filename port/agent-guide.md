@@ -16,7 +16,8 @@ Read [conventions.md](conventions.md) first.
 ## While writing
 
 - Write only in the crates of the unit and in its own file of the matrix. What another crate, the
-  root `Cargo.toml` or `units.toml` needs is asked of the one who integrates.
+  root `Cargo.toml` or `units.toml` needs is asked of the one who integrates. Only the points under
+  `also` of your own unit are yours to delete, each in the commit that does it.
 - Use a target directory of your own, and three jobs: others build at the same time.
 
   ```sh
