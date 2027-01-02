@@ -67,6 +67,7 @@ func startSharded(t *testing.T, shards int, changes ...func(*node.Settings)) (c 
 	for _, i := range []int{1, 2, 0} {
 		c.Start(c.Nodes[i], sharded)
 	}
+	c.WaitFormed()
 	gather(c, shards)
 	return c, sharded
 }

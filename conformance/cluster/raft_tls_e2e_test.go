@@ -215,6 +215,7 @@ func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 	for _, i := range []int{1, 2, 0} { // the peers listen before node-1 bootstraps
 		c.Start(c.Nodes[i], nil)
 	}
+	c.WaitFormed() // a node that still asks the others who they are takes no part before they have answered
 	create(t, "in plaintext", c.Nodes...)
 	traffic, stop := startLoad(t, c)
 
