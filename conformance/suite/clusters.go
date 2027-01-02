@@ -123,9 +123,11 @@ func StartTrio(t *testing.T, options TrioOptions) *Trio {
 func (c *Trio) Running(i int) bool { return !c.Nodes[i].closed.Load() }
 
 // Settled reports whether every live node knows a leader for every group, and returns how
-// many groups each node leads.
+// many groups each node leads. The nodes answer one after the other, and a lead that moves in
+// between may be seen twice or not at all: then nothing is settled.
 func (c *Trio) Settled() (leads []int, ok bool) {
 	leads = make([]int, len(c.Nodes))
+	led, all := 0, 0
 	for i, n := range c.Nodes {
 		if !c.Running(i) {
 			continue
@@ -134,16 +136,18 @@ func (c *Trio) Settled() (leads []int, ok bool) {
 		if len(groups) == 0 {
 			return nil, false
 		}
+		all = len(groups)
 		for _, g := range groups {
 			if g.LeaderID == "" {
 				return nil, false
 			}
 			if g.IsLeader {
 				leads[i]++
+				led++
 			}
 		}
 	}
-	return leads, true
+	return leads, led == all
 }
 
 // WaitLeaderOfAll waits until one live node leads every group and every live follower agrees,
@@ -434,16 +438,13 @@ func (c *Trio) Scatter(first int, before ...func(others []int)) (left []int) {
 			return left
 		}
 		c.Nodes[first].Restart()
-		leader := c.WaitLeaderOfAll(electionTimeout)
 		if c.Nodes[first].Settings.Raft.PeerHTTPAddrs == nil {
-			first = leader // no node can ask another one whether it could take the lead
+			first = c.WaitLeaderOfAll(electionTimeout) // no node can ask another one whether it could take the lead
 			continue
 		}
 		// The node that comes back lacks what it has missed, and would lose every election to
 		// the other one. The lead goes to it only when it has everything.
-		if leader != first {
-			c.Transfer(leader, first)
-		}
+		c.Transfer(left[0], first)
 	}
 	c.T.Fatal("one node wins every election")
 	return nil
