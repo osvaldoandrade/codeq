@@ -77,8 +77,13 @@ class Repository(unittest.TestCase):
 
     def test_a_unit_that_is_done_has_no_open_row(self):
         units = (self.root / "port/units.toml").read_text()
-        self.write("port/units.toml", units.replace('name = "store"', 'name = "store"\ndone = true'))
+        done = units.replace('name = "store"', 'name = "store"\ndone = true')
+        self.write("port/units.toml", done)
         self.assertEqual(len(matrix.check()), 2)
+        self.rows("store", *([row, "n/a", "nothing has used it"] for row in (GO, GO_TEST)))
+        self.assertEqual(matrix.check(), [])
+        self.write("port/units.toml", done.replace("done = true", 'done = true\nalso = ["a start"]'))
+        self.assertEqual(len(matrix.check()), 1)
 
     def test_a_test_that_many_rows_name_is_listed(self):
         rows = [[f"{GO_TEST}{n}", "ported", f"{RUST}::claims"] for n in range(6)]

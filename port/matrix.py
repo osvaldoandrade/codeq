@@ -20,7 +20,9 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
   matrix.py --shared            the tests that more than five rows name as evidence
   matrix.py --status            how many rows of each unit are open
 
-A unit with `done = true` in units.toml is merged. --check lets none of its rows be open.
+A unit with `done = true` in units.toml is merged. --check lets none of its rows be open, and
+nothing be left under `also`: what reviews of other units have found for it. Who has done a point
+deletes it there.
 """
 
 import collections
@@ -260,6 +262,7 @@ def check(complete=None, targets=None):
             found.append(f"{name}: the rows are not sorted, or there are two of one")
         found += problems(name, rows, look)
         if unit.get("done") or complete in ("", name):
+            found += [f"{name}: still to do: {task}" for task in unit.get("also", [])]
             found += [f"{name}: {row[0]} is open" for row in rows if row[1] == "open"]
     extra = {path.stem for path in MATRIX.glob("*.csv")} - set(names)
     return found + [f"matrix/{name}.csv belongs to no unit" for name in sorted(extra)]
@@ -293,7 +296,8 @@ def main(arguments):
         case ["--list", name]:
             print("\n".join(row[0] for row in read(name) if row[1] == "open"))
             left = next((unit.get("also", []) for unit in units() if unit["name"] == name), [])
-            print("".join(f"\nalso: {task}" for task in left))
+            if left:
+                print("".join(f"\nalso: {task}" for task in left))
         case ["--check"] | ["--compiled"] | ["--complete"] | ["--complete", _]:
             complete = "".join(arguments[1:]) if arguments[0] == "--complete" else None
             found = check(complete, compiled() if arguments[0] == "--compiled" else None)

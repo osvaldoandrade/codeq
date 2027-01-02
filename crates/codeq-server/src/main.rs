@@ -81,6 +81,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let host = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = TcpListener::bind(format!("{host}:{port}")).await?;
+    complain(&format!("the server listens on {}", listener.local_addr()?));
     let listener = listener.tap_io(|connection| {
         // Without it small answers wait for each other. A connection works without it too.
         connection.set_nodelay(true).ok();

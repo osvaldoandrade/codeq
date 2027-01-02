@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tempfile::NamedTempFile;
 
 const PRODUCER: &str = r#"{"token":"produce","subject":"p","raw":{"tenantId":"acme"}}"#;
 const WORKER: &str = r#"{"token":"work","subject":"w-1","raw":{"tenantId":"acme"}}"#;
@@ -23,19 +24,21 @@ struct Server {
 impl Server {
     /// Starts a server on a directory, and returns once it listens.
     fn start(dir: &Path) -> Self {
-        // Another process can take the port between the moment it is found free and the start.
         (0..5)
             .find_map(|_| Self::try_start(dir))
-            .expect("the server has ended five times")
+            .expect("five ports in a row were taken")
     }
 
-    /// Returns none if the server ends before it listens.
+    /// Returns none if another process has taken the port since it was found free. Any other end
+    /// of the server fails the test.
     fn try_start(dir: &Path) -> Option<Self> {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
+        // A file, because the server waits for whoever does not read a pipe.
+        let said = NamedTempFile::new().unwrap();
         let process = Command::new(env!("CARGO_BIN_EXE_codeq-server"))
             .env("PORT", port.to_string())
             .env(
@@ -44,20 +47,28 @@ impl Server {
             )
             .env("PRODUCER_AUTH_CONFIG", PRODUCER)
             .env("WORKER_AUTH_CONFIG", WORKER)
+            .stderr(said.reopen().unwrap())
             .spawn()
             .unwrap();
         let mut server = Self { process, port };
         let deadline = Instant::now() + Duration::from_secs(30);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if server.process.try_wait().unwrap().is_some() {
+        loop {
+            let ended = server.process.try_wait().unwrap();
+            let text = std::fs::read_to_string(said.path()).unwrap();
+            // A connection would prove only that somebody listens.
+            if text.contains("the server listens on") {
+                return Some(server);
+            }
+            if let Some(status) = ended {
+                assert!(text.contains("Address already in use"), "{status}: {text}");
                 return None;
             }
-            assert!(Instant::now() < deadline, "the server does not listen");
+            assert!(
+                Instant::now() < deadline,
+                "the server does not listen: {text}"
+            );
             thread::sleep(Duration::from_millis(5));
         }
-        // Whoever has taken the port would have answered as well.
-        let is_ours = server.process.try_wait().unwrap().is_none();
-        is_ours.then_some(server)
     }
 
     fn client(&self) -> Client {
