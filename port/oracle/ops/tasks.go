@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/rand"
 
+	"github.com/bytedance/sonic"
+
 	"github.com/osvaldoandrade/codeq/internal/backoff"
 	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -12,10 +14,16 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// task returns a field that holds a task as JSON.
+// task returns a field that holds a task as the store has it. Its strings keep bytes that are no
+// UTF-8.
 func (a Args) task(i int) *domain.Task {
-	task := decoded[domain.Task](a, i)
+	task := decodedBy[domain.Task](a, i, sonic.Unmarshal)
 	return &task
+}
+
+// outcome returns a field that holds the record of a result. Its numbers keep their digits.
+func (a Args) outcome(i int) domain.ResultRecord {
+	return decodedBy[domain.ResultRecord](a, i, recordJSON.Unmarshal)
 }
 
 var taskOps = []Op{
@@ -60,7 +68,7 @@ var taskOps = []Op{
 	{
 		Name: "task.settled_result", In: "task result", Out: "result", From: "internal/core/task.SettledResult",
 		Do: func(in Args) Answer {
-			return ok(encoded(coretask.SettledResult(in.task(0), decoded[domain.ResultRecord](in, 1))))
+			return ok(encoded(coretask.SettledResult(in.task(0), in.outcome(1))))
 		},
 	},
 	{

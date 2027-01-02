@@ -15,6 +15,7 @@ import (
 
 // subjects are the files, in the order of their names.
 var subjects = []subject{
+	{"access", "Whom the routes let in: how the header of a token is read, what the validators can say about it, and what each scope opens.", accessCases},
 	{"archives", "The framing of a stream with the state of a store, and the file of a backup.", archiveCases},
 	{"audit", "What an administrative action leaves in the trail, and how records are selected.", auditCases},
 	{"backoff", "The seconds before the next attempt of a task, with the number that is drawn given.", backoffCases},
@@ -37,7 +38,7 @@ var subjects = []subject{
 	{"rates", "What a token bucket answers in a series of calls.", rateCases},
 	{"record-keys", "The keys of every other record.", recordKeyCases},
 	{"records", "The JSON of every stored and answered record, and the trace context of a task.", recordCases},
-	{"requests", "How the handlers read a request, what they ask the service for, and the JSON they answer.", requestCases},
+	{"requests", "How a request is read, what the services and the storage are asked for, and the answer.", requestCases},
 	{"rules", "The rules about metadata, states, results and sizes, and the limits of an operator.", ruleCases},
 	{"schedules", "How a schedule is made, what it does when it is late, and how it is read from storage.", scheduleCases},
 	{"streams", "What a producer and a worker can say over gRPC, what the server makes of it, and how it answers.", streamCases},

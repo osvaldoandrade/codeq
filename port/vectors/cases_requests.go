@@ -8,7 +8,7 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Tokens of requests. What middleware refuses does not reach the handlers.
+// Tokens of requests.
 const (
 	// #nosec G101 -- the claims of a token that nobody signed
 	tenantToken = `{"sub":"w1","tid":"acme","scope":"codeq:claim"}`
@@ -16,6 +16,10 @@ const (
 	adminToken = `{"sub":"root","tid":"acme","role":"ADMIN"}`
 	strangers  = `{"sub":"w9","tid":"other"}`
 	reserved   = `{"sub":"w1","tid":"acme","eventTypes":["cf-build"]}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	otherWorker = `{"sub":"w2","tid":"acme","eventTypes":["*"],"scope":"codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result"}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	operatorToken = `{"sub":"ops","tid":"acme","scope":"codeq:operator"}`
 )
 
 func post(path, body string) question {
@@ -24,6 +28,11 @@ func post(path, body string) question {
 
 func admin(method, path, body string) question {
 	return ask("http.request", method, "/v1/codeq/admin"+path, adminToken, body)
+}
+
+// work is a request of a worker that may do everything with the tasks of a queue.
+func work(path, body string) question {
+	return ask("http.request", "POST", "/v1/codeq"+path, workerToken, body)
 }
 
 // brokenBodies are bodies that are no object, or that have something odd around them.
@@ -115,9 +124,16 @@ func workerRequests() []question {
 			tried = append(brokenBodies(bodies[0]), bodies...) // the three ways to read a body
 		}
 		for _, body := range tried {
-			questions = append(questions, post(path, body))
+			questions = append(questions, work(path, body))
 		}
-		questions = append(questions, ask("http.request", "POST", "/v1/codeq"+path, strangers, bodies[0]), ask("http.request", "POST", "/v1/codeq"+path, subscribeClaims, bodies[0]), ask("http.request", "POST", "/v1/codeq"+path, reserved, bodies[0]))
+		for _, token := range []string{tenantToken, strangers, subscribeClaims, reserved, otherWorker} {
+			questions = append(questions, ask("http.request", "POST", "/v1/codeq"+path, token, bodies[0]))
+		}
+		for _, id := range []string{"t2", "t3", "t9", "a%20b"} {
+			if other := strings.Replace(path, "/t1/", "/"+id+"/", 1); other != path {
+				questions = append(questions, work(other, bodies[0]))
+			}
+		}
 	}
 	return questions
 }
@@ -125,19 +141,23 @@ func workerRequests() []question {
 func resultRequests() []question {
 	var questions []question
 	for _, body := range brokenBodies(`{"status":"COMPLETED","result":{"a":1}}`) {
-		questions = append(questions, post("/tasks/t1/result", body))
+		questions = append(questions, work("/tasks/t1/result", body))
 	}
 	values := outcomes()
 	for _, body := range append(values, `{"status":"COMPLETED","result":[]}`, `{"status":"COMPLETED","result":"x"}`, `{"status":"COMPLETED","result":{"n":12345678901234567890,"f":1.0,"e":1e2}}`, `{"status":"COMPLETED","result":{"n":1e400}}`, `{"status":"COMPLETED","result":{"s":"\ud83d","s":"<"}}`, `{"Status":"COMPLETED","RESULT":{"a":1}}`, `{"status":5}`, `{"status":"COMPLETED","artifacts":{}}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"PGI+","contentType":"text/html"}]}`, `{"status":"COMPLETED","artifacts":[{"name":"a","contentBase64":"!"}]}`) {
-		questions = append(questions, post("/tasks/t1/result", body), post("/tasks/batch/results", `{"results":[{"taskId":"t1",`+strings.TrimPrefix(body, "{")+`]}`))
+		questions = append(questions, work("/tasks/t1/result", body), work("/tasks/batch/results", `{"results":[{"taskId":"t1",`+strings.TrimPrefix(body, "{")+`]}`))
 	}
 	one := `{"taskId":"t1","status":"COMPLETED","result":{}}`
 	for _, body := range brokenBodies(`{"results":[` + one + `]}`) {
-		questions = append(questions, post("/tasks/batch/results", body))
+		questions = append(questions, work("/tasks/batch/results", body))
 	}
 	for _, items := range []string{``, one + `,` + one, one + `,` + one + `,` + one + `,` + one, `null`, `{"status":"COMPLETED"}`, `{"taskId":"","status":"COMPLETED"}`, `{"taskId":"t1"}`} {
-		questions = append(questions, post("/tasks/batch/results", `{"results":[`+items+`]}`))
+		questions = append(questions, work("/tasks/batch/results", `{"results":[`+items+`]}`))
 	}
+	for _, id := range []string{"t2", "t3", "t9"} {
+		questions = append(questions, work("/tasks/"+id+"/result", `{"status":"COMPLETED"}`), work("/tasks/batch/results", `{"results":[`+one+`,{"taskId":"`+id+`","status":"COMPLETED"}]}`), work("/tasks/"+id+"/result", `{"status":"FAILED"}`))
+	}
+	questions = append(questions, ask("http.request", "POST", "/v1/codeq/tasks/batch/results", otherWorker, `{"results":[`+one+`]}`), ask("http.request", "POST", "/v1/codeq/tasks/t1/result", otherWorker, `{"status":"COMPLETED"}`))
 	return append(questions, ask("http.request", "POST", "/v1/codeq/tasks/batch/results", subscribeClaims, `{"results":[`+one+`]}`))
 }
 
@@ -159,7 +179,10 @@ func queueRequests() []question {
 	for _, command := range []string{"Render", "%20render%20", "%20", "a%2Fb", "orders:mail", "é", "a+b"} {
 		questions = append(questions, admin("POST", "/queues/"+command+"/pause", ""), admin("GET", "/queues/"+command, ""), admin("GET", "/queues/"+command+"/tasks", ""))
 	}
-	return append(questions, admin("POST", "/tasks/t1/requeue", ""), admin("DELETE", "/tasks/t1", ""), ask("http.request", "DELETE", "/v1/codeq/admin/tasks/t1", strangers, ""))
+	for _, id := range []string{"t1", "t2", "t3", "t9", "a%20b"} {
+		questions = append(questions, admin("POST", "/tasks/"+id+"/requeue", ""), admin("DELETE", "/tasks/"+id, ""))
+	}
+	return append(questions, ask("http.request", "DELETE", "/v1/codeq/admin/tasks/t1", strangers, ""))
 }
 
 func administrationRequests() []question {
@@ -174,10 +197,24 @@ func administrationRequests() []question {
 	for _, body := range append(brokenBodies(specs[3]), specs...) {
 		questions = append(questions, admin("PUT", "/schedules/nightly", body))
 	}
-	for _, query := range []string{"", "?purge=true", "?purge=false", "?purge=1", "?purge=x", "?purge=", "?purge", "?Purge=true", "?purge=true&purge=false", "?x=1"} {
-		questions = append(questions, admin("DELETE", "/topics/orders/subscriptions/mail"+query, ""))
+	for _, query := range []string{"", "&purge=true", "&purge=false", "&purge=1", "&purge=x", "&purge=", "&purge", "&Purge=true", "&purge=true&purge=false", "&x=1"} {
+		questions = append(questions, admin("DELETE", "/topics/orders/subscriptions/mail?deletionPolicy=Delete"+query, ""))
 	}
-	return append(questions, admin("DELETE", "/topics/orders", ""), admin("DELETE", "/schedules/nightly", ""), admin("GET", "/schedules/nightly", ""), admin("POST", "/schedules/nightly/run", ""), admin("POST", "/schedules/nightly/run", "x"), admin("POST", "/callbacks/evt-0011223344556677-t1/redeliver", ""), admin("POST", "/callbacks/x/redeliver", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/nightly/run", reserved, ""))
+	for _, query := range []string{"", "?purge=true", "?deletionPolicy=delete", "?deletionPolicy=", "?deletionpolicy=Delete", "?deletionPolicy=Delete&deletionPolicy=x", "?deletionPolicy=Delete"} {
+		for _, path := range []string{"/topics/orders", "/topics/none", "/topics/Orders", "/topics/orders/subscriptions/none", "/topics/none/subscriptions/mail", "/topics/orders/subscriptions/A"} {
+			questions = append(questions, admin("DELETE", path+query, ""))
+		}
+	}
+	for _, scope := range []string{"codeq:topics:manage", "codeq:topics:manage codeq:queues:manage"} {
+		for _, query := range []string{"?deletionPolicy=Delete", "?deletionPolicy=Delete&purge=true"} {
+			questions = append(questions, ask("http.request", "DELETE", "/v1/codeq/admin/topics/orders/subscriptions/mail"+query, `{"sub":"w1","tid":"acme","scope":"`+scope+`"}`, ""))
+		}
+	}
+	for _, path := range []string{"/topics/none", "/topics/orders/subscriptions/mail", "/topics/orders/subscriptions/none", "/topics/none/subscriptions", "/schedules/none", "/schedules/build"} {
+		questions = append(questions, admin("GET", path, ""))
+	}
+	questions = append(questions, admin("POST", "/schedules/none/run", ""), admin("POST", "/schedules/build/run", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/build/run", `{"sub":"root","tid":"acme","scope":"codeq:schedules:manage","eventTypes":["cf-build"]}`, ""))
+	return append(questions, admin("DELETE", "/schedules/nightly", ""), admin("GET", "/schedules/nightly", ""), admin("POST", "/schedules/nightly/run", ""), admin("POST", "/schedules/nightly/run", "x"), admin("POST", "/callbacks/evt-0011223344556677-t1/redeliver", ""), admin("POST", "/callbacks/x/redeliver", ""), ask("http.request", "POST", "/v1/codeq/admin/schedules/nightly/run", reserved, ""))
 }
 
 func listRequests() []question {
@@ -196,12 +233,15 @@ func listRequests() []question {
 			questions = append(questions, admin("GET", path+query, ""))
 		}
 	}
-	for _, token := range []string{tenantToken, adminToken, strangers, publishClaims, subscribeClaims, reserved} {
-		for _, path := range []string{"/tasks/t1", "/tasks/t1/result", "/whoami", "/admin/audit", "/admin/audit?tenant=*", "/admin/queues"} {
+	for _, token := range []string{tenantToken, adminToken, strangers, publishClaims, subscribeClaims, reserved, operatorToken} {
+		for _, path := range []string{"/tasks/t1", "/tasks/t2", "/tasks/t1/result", "/tasks/t2/result", "/tasks/t3/result", "/tasks/t9/result", "/whoami", "/raft/status", "/admin/audit", "/admin/audit?tenant=*", "/admin/queues", "/admin/queues?allTenants=true", "/admin/queues?allTenants=false", "/admin/queues?allTenants=x", "/admin/audit?allTenants=true", "/admin/audit?allTenants="} {
 			questions = append(questions, ask("http.request", "GET", "/v1/codeq"+path, token, ""))
 		}
 	}
-	return questions
+	for _, claims := range []string{`{"sub":"w1","email":"w1@acme.example","tid":"acme","role":"admin","scope":"codeq:claim x","eventTypes":["*","cf-build"],"exp":1792411500.5}`, `{"sub":"Single"}`, `{"tid":"acme","eventTypes":[]}`, `{"tid":"Not Valid"}`} {
+		questions = append(questions, ask("http.request", "GET", "/v1/codeq/whoami", claims, ""))
+	}
+	return append(questions, strangeRoutes()...)
 }
 
 func errorCases() []question {
@@ -213,4 +253,15 @@ func errorCases() []question {
 		questions = append(questions, ask("error.answer", "rate_limited", fmt.Sprintf("wait %d", wait), wait, ""))
 	}
 	return questions
+}
+
+// strangeRoutes are paths and methods that the API does not have, or writes in another way.
+func strangeRoutes() []question {
+	var questions []question
+	for _, path := range []string{"", "/", "/v1", "/v1/codeq", "/v1/codeq/", "/v1/codeq/tasks", "/v1/codeq/tasks/", "/v1/codeq/Tasks", "/v1/codeq//tasks", "/v1/codeq/tasks/t1/", "/v1/codeq/tasks//result", "/v1/codeq/admin", "/v1/codeq/admin/queues/", "/v1/codeq/tasks/a%2Fb", "/v1/codeq/tasks/%2e%2e", "/v1/codeq/tasks/../whoami", "/v2/codeq/tasks"} {
+		for _, method := range []string{"GET", "POST", "PATCH"} {
+			questions = append(questions, ask("http.request", method, path, adminToken, ""))
+		}
+	}
+	return append(questions, ask("http.request", "HEAD", "/v1/codeq/whoami", adminToken, ""), ask("http.request", "OPTIONS", "/v1/codeq/tasks", adminToken, ""), ask("http.request", "DELETE", "/v1/codeq/tasks/t1", adminToken, ""))
 }

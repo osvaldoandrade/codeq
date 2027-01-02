@@ -10,6 +10,9 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// aLargeNumber is the record of a result whose numbers no double can hold as they are written.
+const aLargeNumber = `{"taskId":"t1","status":"COMPLETED","result":{"n":12345678901234567890,"f":1.0,"e":1e21},"completedAt":"2026-10-19T12:00:00Z"}`
+
 func recordCases() []question {
 	tasks := someTasks()
 	var questions []question
@@ -17,8 +20,8 @@ func recordCases() []question {
 		questions = append(questions, ask("record.task", tasks[kind]))
 	}
 	texts := map[string][]string{
-		"record.task":         {`{}`, `null`, `{"id":"a\u2028<b>&\b\f\u007f","payload":"\ud83d","error":"😀"}`, `{"metadata":{},"recipients":[],"attemptLog":[],"progress":null}`, `{"progress":{ "a" : [ 1.0, "<b>" ] }}`, `{"recipients":[[],["a"]],"deadLetter":{}}`, `{"createdAt":"2026-10-19T12:30:59.100000000-03:00"}`},
-		"record.result":       {`{}`, `{"taskId":"t1","status":"COMPLETED","result":{"b":1,"a":{"d":1e21,"c":[null,true,0.1]}},"completedAt":"2026-10-19T12:00:00Z"}`, `{"status":"FAILED","error":"a<b>\u2028","artifacts":[{"name":"a","url":"u?a&b"}]}`, `{"result":{}}`, `{"artifacts":[]}`, `{"artifacts":[{}]}`},
+		"record.task":         {`{}`, `null`, `{"id":"a\u2028<b>&\b\f\u007f","payload":"\ud83d","error":"😀"}`, `{"metadata":{},"recipients":[],"attemptLog":[],"progress":null}`, `{"progress":{ "a" : [ 1.0, "<b>" ] }}`, `{"recipients":[[],["a"]],"deadLetter":{}}`, `{"createdAt":"2026-10-19T12:30:59.100000000-03:00"}`, "{\"id\":\"t1\",\"payload\":\"\\\"\xff\\\"\",\"metadata\":{\"k\":\"\xc3\"},\"error\":\"a\xe2\x80\"}"},
+		"record.result":       {`{}`, `{"taskId":"t1","status":"COMPLETED","result":{"b":1,"a":{"d":1e21,"c":[null,true,0.1]}},"completedAt":"2026-10-19T12:00:00Z"}`, `{"status":"FAILED","error":"a<b>\u2028","artifacts":[{"name":"a","url":"u?a&b"}]}`, aLargeNumber, `{"result":{}}`, "{\"result\":{\"\xff\":\"\xfe\"}}", `{"artifacts":[]}`, `{"artifacts":[{}]}`},
 		"record.queue_stats":  {`{}`, `{"command":"render","tenantId":"acme","ready":1,"delayed":2,"inProgress":3,"dlq":4,"readyByPriority":[{"priority":9,"count":1}],"inFlight":3,"maxInFlight":0,"tenantInFlight":0,"maxDispatchPerSecond":0.5,"throttled":true,"parked":1,"held":2,"paused":true,"pausedAt":"2026-10-19T12:00:00Z","pausedBy":"root"}`, `{"inFlight":0}`, `{"readyByPriority":[]}`},
 		"record.pause":        {`{}`, `{"paused":true,"pausedAt":"2026-10-19T12:00:00.5Z","pausedBy":"<root>","pauseReason":"a&b"}`, `{"paused":false,"pausedBy":"x"}`},
 		"record.topic":        {`{}`, `{"topicId":"acme.orders","tenantId":"acme","topicName":"orders","version":1}`, `{"policy":{"priorityTiers":[2,1],"retry":{},"visibilityFloor":"2026-10-19T12:00:00Z","absoluteExpiry":true,"maxConsumers":3,"retentionSeconds":1,"dlqRetentionSeconds":2,"maxDispatchPerSecond":0.5,"dispatchBurst":2,"maxInFlightPerKey":1,"ordered":true}}`, `{"policy":{"priorityTiers":[],"maxDispatchPerSecond":100000.0}}`, `{"policy":{"maxDispatchPerSecond":1e-7}}`},

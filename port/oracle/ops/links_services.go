@@ -6,6 +6,9 @@ import (
 	"time"
 	_ "unsafe" // for go:linkname
 
+	"github.com/bytedance/sonic"
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -17,11 +20,16 @@ import (
 //go:linkname canonicalPayload github.com/osvaldoandrade/codeq/internal/server/http/tasks.canonicalPayload
 func canonicalPayload(raw json.RawMessage) (string, error)
 
+//go:linkname bindResults github.com/osvaldoandrade/codeq/internal/server/http/tasks.bindResults
+func bindResults(c *gin.Context, req any) error
+
+// resultJSON reads a result that a stream brings.
+//
+//go:linkname resultJSON github.com/osvaldoandrade/codeq/internal/server/grpc/worker.resultJSON
+var resultJSON sonic.API
+
 //go:linkname samePayload github.com/osvaldoandrade/codeq/internal/core/fanout.samePayload
 func samePayload(left, right string) bool
-
-//go:linkname fitsDouble github.com/osvaldoandrade/codeq/internal/services.fitsDouble
-func fitsDouble(value any) bool
 
 //go:linkname errInvalidResultJSON github.com/osvaldoandrade/codeq/internal/server/grpc/worker.errInvalidResultJSON
 var errInvalidResultJSON *domain.Error

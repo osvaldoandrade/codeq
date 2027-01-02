@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 // TestFiles is go run ./port/vectors -check.
 func TestFiles(t *testing.T) {
 	if err := checkToolchain(filepath.Join("..", "..", ".go-version")); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal(err)
+		}
 		t.Skip("nothing was compared: ", err)
 	}
 	if err := run(".", true, subjects); err != nil {

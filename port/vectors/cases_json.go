@@ -17,8 +17,7 @@ func jsonCases() []question {
 		each("json.progress", short(notJSON())...),
 		each("json.text", jsonTexts()...),
 		each("json.number", jsonDoubles()...),
-		each("json.result", jsonObjects()...),
-		each("json.result_grpc", jsonObjects()...),
+		resultCases(),
 		samePayloadCases(),
 	)
 }
@@ -81,11 +80,35 @@ func jsonDoubles() []float64 {
 	return append(doubles, some(60, func() float64 { return math.Ldexp(d.Float64()-0.5, d.IntN(160)-80) })...)
 }
 
+// resultCases are results in the body of a request and in an event of a stream.
+func resultCases() []question {
+	var questions []question
+	// The store cannot write a result that is nested too deep. Where that begins depends on the
+	// processor: there is a difference of one between the two that the server is built for.
+	lists := func(depth int) string { return `{"a":` + nested(depth) + `}` }
+	for _, result := range append(jsonObjects(), lists(200), lists(4000), lists(4200), nestedObject(200), nestedObject(2000), nestedObject(2100)) {
+		questions = append(questions, ask("json.result", `{"status":"COMPLETED","result":`+result+`}`), ask("json.result_grpc", result))
+	}
+	for _, body := range []string{
+		``, ` `, `null`, `{}`, `[]`, `{"status":""}`, `{"status":"completed"}`, `{"status":"PENDING"}`, `{"status":5}`, `{"STATUS":"COMPLETED"}`, `{"status":"COMPLETED"}`, ` {"status":"COMPLETED"} x`, `{"status":"COMPLETED"}{"status":5}`, `{"status":"COMPLETED","result":{"a":1} x}`,
+		`{"status":"FAILED"}`, `{"status":"FAILED","error":" "}`, `{"status":"FAILED","error":"a\ud800<b>"}`, "{\"status\":\"FAILED\",\"error\":\"\xff\"}", `{"status":"CANCELLED","result":{"n":1e5}}`, `{"status":"COMPLETED","workerId":"w2","tenantId":"other","more":1}`,
+		`{"status":"COMPLETED","artifacts":[{"name":"a","url":"https://x/?a&b"},{"name":"b"}]}`, `{"status":"COMPLETED","artifacts":[{"url":"https://x"}]}`, `{"status":"COMPLETED","artifacts":[]}`, `{"status":"COMPLETED","artifacts":{}}`,
+	} {
+		questions = append(questions, ask("json.result", body))
+	}
+	return questions
+}
+
+// nestedObject is an object in an object, and so on.
+func nestedObject(depth int) string {
+	return strings.Repeat(`{"a":`, depth-1) + "{}" + strings.Repeat("}", depth-1)
+}
+
 func jsonObjects() []string {
 	d := seeded(4)
 	objects := []string{
-		`{"b":1,"a":9007199254740993}`, `{"a":1e400}`, `{"a":[1,-1e400]}`, `{"a":{"b":1e309}}`, `{"a":1e308}`, `{"a":1.0}`, `{"a":"<&>"}`, `{}`, `null`,
-		`[]`, `1`, `"a"`, `{"a":1,"a":2}`, `{"a":1`, `{"a":1} x`, `{"a":1}{"b":2}`, `{"a":{"z":1,"y":[{"b":1,"a":2}]}}`, `{"a":"é\u00e9"}`, `{"a":"\ud800"}`, ``,
+		`{"b":1,"a":9007199254740993}`, `{"n":12345678901234567890,"f":1.0,"e":1e21}`, `{"a":1e400}`, `{"a":[1,-1e400]}`, `{"a":{"b":1e309}}`, `{"a":1e308}`, `{"a":1.0}`, `{"a":"<&>"}`, `{}`, `null`,
+		`[]`, `1`, `"a"`, `{"a":1,"a":2}`, `{"a":1`, `{"a":1} x`, `{"a":1}{"b":2}`, `{"a":{"z":1,"y":[{"b":1,"a":2}]}}`, `{"a":"é\u00e9"}`, `{"a":"\ud800"}`, ``, "{\"a\":\"\xff\"}", "{\"\xff\":\"\xe2\x80\"}",
 	}
 	return append(objects, some(60, func() string { return `{"k":` + d.json(3) + `,"a":` + d.json(2) + `}` })...)
 }

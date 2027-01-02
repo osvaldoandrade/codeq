@@ -132,6 +132,7 @@ func settledCases(tasks map[string]domain.Task) []question {
 		for _, result := range results {
 			questions = append(questions, ask("task.settled_result", tasks[kind], result))
 		}
+		questions = append(questions, ask("task.settled_result", tasks[kind], aLargeNumber))
 	}
 	return questions
 }

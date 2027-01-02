@@ -5,6 +5,8 @@ import (
 	"time"
 	_ "unsafe" // for go:linkname
 
+	"github.com/bytedance/sonic"
+
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -51,6 +53,11 @@ type absoluteIdentity struct {
 	RetiredAt   *time.Time `json:"retiredAt,omitempty"`
 	ReplayUntil time.Time  `json:"replayUntil"`
 }
+
+// recordJSON reads the record of a result.
+//
+//go:linkname recordJSON github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.recordJSON
+var recordJSON sonic.API
 
 //go:linkname noteEncode github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.entryNote.encode
 func noteEncode(n entryNote) []byte
@@ -217,3 +224,9 @@ type shardedTasks struct {
 
 //go:linkname shardOfKey github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.(*ShardedTaskRepository).shardOfKey
 func shardOfKey(s *shardedTasks, cmd domain.Command, tenantID, concurrencyKey string) int
+
+//go:linkname errExpiryNeedsPolicy github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.errExpiryNeedsPolicy
+var errExpiryNeedsPolicy *domain.Error
+
+//go:linkname errNoResult github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.errNoResult
+var errNoResult *domain.Error

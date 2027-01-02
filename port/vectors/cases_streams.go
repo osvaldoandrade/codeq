@@ -93,7 +93,7 @@ func producerCases() []question {
 
 func publishCases() []question {
 	changes := []func(*producerv1.Publish){
-		func(*producerv1.Publish) {}, func(p *producerv1.Publish) { p.Topic = "" }, func(p *producerv1.Publish) { p.Topic = "cf-build" }, func(p *producerv1.Publish) { p.Payload = nil }, func(p *producerv1.Publish) { p.Payload = []byte("x") }, func(p *producerv1.Publish) { p.MessageId = "a b" }, func(p *producerv1.Publish) { p.DelaySeconds = -1 }, func(p *producerv1.Publish) { p.RunAt = timestamppb.New(noon.Add(time.Hour)) },
+		func(*producerv1.Publish) {}, func(p *producerv1.Publish) { p.Topic = "" }, func(p *producerv1.Publish) { p.Topic = "cf-build" }, func(p *producerv1.Publish) { p.Payload = nil }, func(p *producerv1.Publish) { p.Payload = []byte("x") }, func(p *producerv1.Publish) { p.Payload = []byte("\"\xff\"") }, func(p *producerv1.Publish) { p.MessageId = "a b" }, func(p *producerv1.Publish) { p.DelaySeconds = -1 }, func(p *producerv1.Publish) { p.RunAt = timestamppb.New(noon.Add(time.Hour)) },
 		func(p *producerv1.Publish) {
 			p.Priority, p.Webhook, p.Metadata, p.MaxAttempts, p.MaxDeferrals, p.ConcurrencyKey, p.ConcurrencyLimit = 3, "https://x", map[string]string{"a": "b"}, 2, 1, "c", 1
 		},
@@ -124,7 +124,7 @@ func workerCases() []question {
 	for _, back := range []*workerv1.Defer{{TaskId: "t1"}, {TaskId: "t1", DelaySeconds: 5, Reason: "later"}, {TaskId: "t1", DelaySeconds: -5}} {
 		events = append(events, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: back}})
 	}
-	results := []*workerv1.Result{{TaskId: "t1", Status: "COMPLETED", ResultJson: []byte(`{"b":1.0,"a":"<b>"}`)}, {TaskId: "t1", Status: "COMPLETED"}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("x")}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("null")}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("[]")}, {TaskId: "t1", Status: "FAILED", Error: "boom"}, {TaskId: "t1", Status: "FAILED"}, {TaskId: "t1", Status: "completed"}, {TaskId: "t1"}, {Status: "COMPLETED", ResultJson: []byte("{}")}}
+	results := []*workerv1.Result{{TaskId: "t1", Status: "COMPLETED", ResultJson: []byte(`{"b":1.0,"a":"<b>"}`)}, {TaskId: "t1", Status: "COMPLETED"}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("x")}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("{\"a\":\"\xff\"}")}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("null")}, {TaskId: "t1", Status: "COMPLETED", ResultJson: []byte("[]")}, {TaskId: "t1", Status: "FAILED", Error: "boom"}, {TaskId: "t1", Status: "FAILED"}, {TaskId: "t1", Status: "completed"}, {TaskId: "t1"}, {Status: "COMPLETED", ResultJson: []byte("{}")}}
 	for _, result := range results {
 		events = append(events, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: result}})
 	}
@@ -135,6 +135,9 @@ func workerCases() []question {
 	for _, event := range events {
 		questions = append(questions, said("grpc.worker", workerToken, "good", event))
 	}
+	// #nosec G101 -- the claims of a token that nobody signed
+	const everything = `{"sub":"w1","tid":"acme","eventTypes":["*"],"scope":"codeq:claim"}`
+	questions = append(questions, said("grpc.worker", everything, "good", &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"bytes"}}}}))
 	for _, event := range []*workerv1.WorkerEvent{events[2], events[4], events[6]} {
 		questions = append(questions, said("grpc.worker", `{"sub":"w1","tid":"acme","eventTypes":["*"],"scope":"codeq:nack"}`, "good", event), said("grpc.worker", adminToken, "good", event))
 	}

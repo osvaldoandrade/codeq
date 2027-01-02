@@ -22,24 +22,23 @@ func recordOp[T any](name, from string) Op {
 }
 
 // storedRecordOp is recordOp for a record that the store has in another form than an
-// answer.
-func storedRecordOp[T any](name, from string) Op {
+// answer, and reads in another way.
+func storedRecordOp[T any](name, from string, record func(a Args, i int) T) Op {
 	return Op{
-		Name: name, In: "json", Out: "answered stored", From: "the fields of " + from + ", written by encoding/json and by sonic, here with sorted keys of maps",
+		Name: name, In: "json", Out: "answered stored", From: "the fields of " + from + ", read by sonic, and written by encoding/json and by sonic, here with sorted keys of maps",
 		Do: func(in Args) Answer {
-			record := decoded[T](in, 0)
-			stored, err := storedJSON.Marshal(record)
+			stored, err := storedJSON.Marshal(record(in, 0))
 			if err != nil {
 				return refused(err)
 			}
-			return ok(encoded(record), stored)
+			return ok(encoded(record(in, 0)), stored)
 		},
 	}
 }
 
 var recordOps = []Op{
-	storedRecordOp[domain.Task]("record.task", "pkg/domain.Task"),
-	storedRecordOp[domain.ResultRecord]("record.result", "pkg/domain.ResultRecord"),
+	storedRecordOp[*domain.Task]("record.task", "pkg/domain.Task", Args.task),
+	storedRecordOp[domain.ResultRecord]("record.result", "pkg/domain.ResultRecord", Args.outcome),
 	recordOp[domain.QueueStats]("record.queue_stats", "pkg/domain.QueueStats"),
 	recordOp[domain.QueuePause]("record.pause", "pkg/domain.QueuePause"),
 	recordOp[queuetopic.Topic]("record.topic", "internal/core/queuetopic.Topic"),

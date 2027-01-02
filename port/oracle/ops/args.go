@@ -67,10 +67,13 @@ func number[T any](a Args, i int, parse func(string) (T, error)) T {
 	return value
 }
 
-// decoded returns a field that holds JSON.
-func decoded[T any](a Args, i int) T {
+// decoded returns a field that holds JSON. The server reads most records this way, and a task
+// and a result in ways of their own, which Args.task and Args.outcome have.
+func decoded[T any](a Args, i int) T { return decodedBy[T](a, i, json.Unmarshal) }
+
+func decodedBy[T any](a Args, i int, unmarshal func([]byte, any) error) T {
 	var value T
-	if err := json.Unmarshal(a[i], &value); err != nil {
+	if err := unmarshal(a[i], &value); err != nil {
 		panic(badQuestion(fmt.Sprintf("field %d: %v", i, err)))
 	}
 	return value

@@ -11,7 +11,7 @@ import (
 func callbackCases() []question {
 	reasons := append([]string{"", "UNDELIVERED", "MAX_ATTEMPTS_LEASE_EXPIRED", "failed_result", "max_attempts", "x"}, failureReasons...)
 	tasks := someTasks()
-	results := []string{"", `{}`, `{"taskId":"t1","status":"COMPLETED","result":{"z":"<b>&","a":[1e21,0.1,"\u2028"]},"completedAt":"2026-10-19T12:00:00Z","artifacts":[{"name":"log","url":"https://x/?a&b"}],"workerId":"w1"}`, `{"status":"FAILED","error":"late\n<x>"}`}
+	results := []string{"", `{}`, aLargeNumber, `{"taskId":"t1","status":"COMPLETED","result":{"z":"<b>&","a":[1e21,0.1,"\u2028"]},"completedAt":"2026-10-19T12:00:00Z","artifacts":[{"name":"log","url":"https://x/?a&b"}],"workerId":"w1"}`, `{"status":"FAILED","error":"late\n<x>"}`}
 	var questions []question
 	for _, status := range someStatuses {
 		for _, reason := range reasons {

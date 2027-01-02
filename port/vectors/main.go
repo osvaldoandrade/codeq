@@ -27,9 +27,13 @@ import (
 )
 
 const (
-	// maxFile and maxAll keep the files readable, and the repository small.
+	// maxFile lets GitHub show the differences of a file, which it does not for a larger one.
 	maxFile = 1_000_000
-	maxAll  = 5_000_000
+	// maxAll is a tenth of it for each of the subjects, and as much again for the few that
+	// need more. Whoever clones the repository gets the files, compressed to a tenth, and every
+	// change of an answer adds to its history. More cases than that belong into a comparison
+	// with the oracle, which stores none.
+	maxAll = 8_000_000
 )
 
 func main() {

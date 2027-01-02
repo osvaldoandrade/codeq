@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -57,29 +56,34 @@ func answers(t *testing.T, stream []byte) (all []answer) {
 }
 
 func TestEachQuestionHasItsAnswer(t *testing.T) {
-	in := slices.Concat(
-		question("json.payload", "{\"b\" : 1.0, \"a\": \"\xff\"}"),
-		question("json.payload", "{"),
-		question("callback.read_due", "x"),
-		question("no.such"),
-		question("json.payload"),
-		question("time.truncate", "no time"),
-		question("json.text", ""),
-	)
+	asked := []struct {
+		question []string
+		kind     byte
+		first    string
+	}{
+		{[]string{"json.payload", "{\"b\" : 1.0, \"a\": \"\xff\"}"}, kindResults, `{"a":"` + "\ufffd" + `","b":1.0}`},
+		{[]string{"json.payload", "{"}, kindRefusal, "invalid_request"},
+		{[]string{"no.such"}, kindNonsense, `there is no operation "no.such"`},
+		{[]string{"json.payload"}, kindNonsense, "json.payload takes the fields [raw] and got 0"},
+		{[]string{"time.whole_second", "no time"}, kindNonsense, `time.whole_second: field 0: parsing time "no time"`},
+		{[]string{"json.text", ""}, kindResults, `""`},
+	}
+	var in []byte
+	for _, each := range asked {
+		in = append(in, question(each.question...)...)
+	}
 	var out bytes.Buffer
 	if err := serve(bytes.NewReader(in), &out); err != nil {
 		t.Fatal(err)
 	}
 	got := answers(t, out.Bytes())
-	kinds := make([]byte, len(got))
-	for i, a := range got {
-		kinds[i] = a.kind
+	if len(got) != len(asked) {
+		t.Fatalf("there are %d answers to %d questions", len(got), len(asked))
 	}
-	if want := []byte{kindResults, kindRefusal, kindNonsense, kindNonsense, kindNonsense, kindNonsense, kindResults}; !bytes.Equal(kinds, want) {
-		t.Fatalf("the kinds are %v, want %v: %q", kinds, want, got)
-	}
-	if want := `{"a":"` + "\ufffd" + `","b":1.0}`; got[0].fields[0] != want {
-		t.Errorf("the payload is %s, want %s", got[0].fields[0], want)
+	for i, want := range asked {
+		if got[i].kind != want.kind || !strings.HasPrefix(got[i].fields[0], want.first) {
+			t.Errorf("the answer to %q is %d %q, want %d %q", want.question, got[i].kind, got[i].fields, want.kind, want.first)
+		}
 	}
 	if refusal := got[1].fields; len(refusal) != 3 || refusal[1] == "" {
 		t.Errorf("the refusal is %q, want a code, a message and a field", refusal)

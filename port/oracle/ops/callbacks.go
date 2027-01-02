@@ -33,8 +33,12 @@ var callbackOps = []Op{
 	{
 		Name: "callback.event", In: "id task reason result at", Out: "body body_without_content delivery", From: "internal/core/callback.NewEvent, Event.Body, Event.WithoutContent, internal/core/callback.NewDelivery; result is empty for a task that ended without one",
 		Do: func(in Args) Answer {
-			task := in.task(1)
-			event := callback.NewEvent(in.Text(0), task, in.Text(2), optional[domain.ResultRecord](in, 3), in.Time(4))
+			task, outcome := in.task(1), (*domain.ResultRecord)(nil)
+			if len(in.Bytes(3)) > 0 {
+				stored := in.outcome(3)
+				outcome = &stored
+			}
+			event := callback.NewEvent(in.Text(0), task, in.Text(2), outcome, in.Time(4))
 			return ok(body(event), body(event.WithoutContent()), encoded(callback.NewDelivery(event, task, in.Time(4))))
 		},
 	},

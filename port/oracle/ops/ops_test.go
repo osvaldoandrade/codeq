@@ -20,33 +20,46 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestVectors asks the questions of port/vectors, all subjects at the same time and in
-// another order than the one in which they were written.
-func TestVectors(t *testing.T) {
+// stored returns the cases of port/vectors, by their subjects.
+func stored(t *testing.T) map[string][]vector {
+	t.Helper()
 	version, err := os.ReadFile(filepath.Join("..", "..", "..", ".go-version"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := "go" + strings.TrimSpace(string(version)); runtime.Version() != want {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("this is %s, and the vectors are of %s", runtime.Version(), want)
+		}
 		t.Skipf("nothing was compared: this is %s, and the vectors are of %s", runtime.Version(), want)
 	}
 	paths, err := filepath.Glob(filepath.Join("..", "..", "vectors", "*.json"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("there are no vectors: %v", err)
 	}
+	subjects := make(map[string][]vector, len(paths))
 	for _, path := range paths {
-		t.Run(strings.TrimSuffix(filepath.Base(path), ".json"), func(t *testing.T) {
-			content, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var file struct {
-				Cases []vector `json:"cases"`
-			}
-			if err := json.Unmarshal(content, &file); err != nil {
-				t.Fatal(err)
-			}
-			for _, v := range slices.Backward(file.Cases) {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file struct {
+			Cases []vector `json:"cases"`
+		}
+		if err := json.Unmarshal(content, &file); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		subjects[strings.TrimSuffix(filepath.Base(path), ".json")] = file.Cases
+	}
+	return subjects
+}
+
+// TestVectors asks the questions of port/vectors, all subjects at the same time and in
+// another order than the one in which they were written.
+func TestVectors(t *testing.T) {
+	for subject, cases := range stored(t) {
+		t.Run(subject, func(t *testing.T) {
+			for _, v := range slices.Backward(cases) {
 				v.check(t)
 			}
 		})

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -17,7 +16,6 @@ import (
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The tokens that the validator of a stream does not take. It takes every other one.
@@ -29,24 +27,28 @@ const (
 var streamOps = []Op{
 	{
 		Name: "grpc.producer", In: "claims events...", Out: "calls status message code text wait_ns answers...",
-		From: "internal/server/grpc/producer.Server.Stream, in front of a service that writes down what it is asked for; an event is a ProducerEvent and an answer a ServerEvent, and the token that the first event has gives claims, unless it is refused or unchecked",
+		From: "internal/server/grpc/producer.Server.Stream with the services of the server, in front of the storage of http.request; an event is a ProducerEvent and an answer a ServerEvent, and the token that the first event has gives claims, unless it is refused or unchecked",
 		Do: func(in Args) Answer {
-			service := &asked{calls: []call{}}
-			server := producer.New(service, tokenOf{in.claims(0)}, slog.Default())
-			server.Limits, server.MaxMessageBytes, server.Messages = declared, 1<<20, service
+			storage, tokens := &asked{calls: []call{}}, tokenOf{in.claims(0)}
+			app := newApplication(validators{tokens, tokens}, storage)
+			server := producer.New(app.Scheduler, app.ProducerValidator, app.Logger)
+			server.Messages, server.Limits, server.RateLimits, server.Audit = app.Messages, declaredLimits(app.Config), app.RateLimits, app.Audit
+			server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
 			stream := newTalk[producerv1.ProducerEvent, producerv1.ServerEvent](in, 1)
-			return stream.answer(service, server.Stream(stream))
+			return stream.answer(storage, server.Stream(stream))
 		},
 	},
 	{
 		Name: "grpc.worker", In: "claims events...", Out: "calls status message code text wait_ns answers...",
-		From: "internal/server/grpc/worker.Server.Stream, like grpc.producer with a WorkerEvent, and a lease of 60 seconds for a Ready that names none",
+		From: "internal/server/grpc/worker.Server.Stream, like grpc.producer with a WorkerEvent; both validators give the claims, and a Ready that names no lease has one of 60 seconds",
 		Do: func(in Args) Answer {
-			service := &asked{calls: []call{}}
-			server := worker.New(service, service, tokenOf{in.claims(0)}, slog.Default(), 60)
-			server.Limits, server.MaxMessageBytes = declared, 1<<20
+			storage, tokens := &asked{calls: []call{}}, tokenOf{in.claims(0)}
+			app := newApplication(validators{tokens, tokens}, storage)
+			server := worker.New(app.Scheduler, app.Results, app.WorkerValidator, app.Logger, app.Config.DefaultLeaseSeconds)
+			server.ProducerValidator, server.Limits, server.RateLimits = app.ProducerValidator, declaredLimits(app.Config), app.RateLimits
+			server.MaxMessageBytes, server.Sessions = maxStreamMessageBytes(server.Limits), worker.NewSessions()
 			stream := newTalk[workerv1.WorkerEvent, workerv1.ServerEvent](in, 1)
-			return stream.answer(service, server.Stream(stream))
+			return stream.answer(storage, server.Stream(stream))
 		},
 	},
 }
@@ -152,16 +154,4 @@ func (t *talk[In, Out]) answer(service *asked, ended error) Answer {
 		out = append(out, content)
 	}
 	return ok(out...)
-}
-
-// AwaitTask is how a worker stream claims one task.
-func (a *asked) AwaitTask(_, _ context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error) {
-	a.record("AwaitTask", "workerId", workerID, "commands", commands, "leaseSeconds", leaseSeconds, "tenantId", tenantID)
-	return theTask("t1"), nil
-}
-
-// AwaitManyTasks is AwaitTask for a Ready with a count.
-func (a *asked) AwaitManyTasks(_, _ context.Context, workerID string, commands []domain.Command, leaseSeconds, most int, tenantID string) ([]*domain.Task, error) {
-	a.record("AwaitManyTasks", "workerId", workerID, "commands", commands, "leaseSeconds", leaseSeconds, "count", most, "tenantId", tenantID)
-	return []*domain.Task{theTask("t1")}, nil
 }

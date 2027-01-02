@@ -4,15 +4,19 @@ package ops
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 
 	"github.com/bytedance/sonic"
+	"github.com/gin-gonic/gin"
 
 	// What the links name.
 	_ "github.com/osvaldoandrade/codeq/internal/core/fanout"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	_ "github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	_ "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	_ "github.com/osvaldoandrade/codeq/internal/services"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 var jsonOps = []Op{
@@ -37,13 +41,13 @@ var jsonOps = []Op{
 		Do:   jsonText,
 	},
 	{
-		Name: "json.result", In: "raw", Out: "answered stored fits",
-		From: "internal/server/http/tasks.bindResults, internal/services.fitsDouble, and the encoders of records",
+		Name: "json.result", In: "body", Out: "answered stored",
+		From: "internal/server/http/tasks.bindResults for the body of a request, internal/services.validateOutcome, and the encoders of records",
 		Do:   jsonResult,
 	},
 	{
-		Name: "json.result_grpc", In: "raw", Out: "answered stored",
-		From: "internal/server/grpc/worker.resultJSON and errInvalidResultJSON, and the encoders of records",
+		Name: "json.result_grpc", In: "result_json", Out: "answered stored",
+		From: "internal/server/grpc/worker.resultJSON and errInvalidResultJSON for a result of a stream, internal/services.validateOutcome, and the encoders of records",
 		Do:   jsonResultOfStream,
 	},
 	{
@@ -58,9 +62,6 @@ var jsonOps = []Op{
 // of the metadata and of a result in the store is another one each time. Nothing
 // reads the order, and an answer has to be the same each time.
 var storedJSON = sonic.Config{SortMapKeys: true}.Froze()
-
-// numbersJSON reads results as the storage and the worker stream do.
-var numbersJSON = sonic.Config{UseNumber: true}.Froze()
 
 // jsonText writes one string in the three ways that the server has.
 func jsonText(in Args) Answer {
@@ -83,30 +84,38 @@ func unescaped(value any) []byte {
 	return bytes.TrimSuffix(body.Bytes(), []byte("\n"))
 }
 
-// jsonResult reads the field result of a request, and writes it into the store and
-// into an answer.
+// jsonResult reads the body of a request that brings a result.
 func jsonResult(in Args) Answer {
-	decoder := json.NewDecoder(bytes.NewReader(in.Bytes(0)))
-	decoder.UseNumber()
-	var value map[string]any
-	if err := decoder.Decode(&value); err != nil {
-		return refused(err)
+	var request domain.SubmitResultRequest
+	c := &gin.Context{Request: newRequest("POST", "/", http.Header{}, in.Bytes(0))}
+	if err := bindResults(c, &request); err != nil {
+		return refused(apierror.Body(err))
 	}
-	stored, err := storedJSON.Marshal(value)
-	if err != nil {
-		return refused(err)
-	}
-	return ok(encoded(value), stored, fitsDouble(value))
+	return finished(request)
 }
 
+// jsonResultOfStream reads the field result_json of an event.
 func jsonResultOfStream(in Args) Answer {
-	var value map[string]any
-	if numbersJSON.Unmarshal(in.Bytes(0), &value) != nil {
+	request := domain.SubmitResultRequest{Status: domain.StatusCompleted}
+	if resultJSON.Unmarshal(in.Bytes(0), &request.Result) != nil {
 		return refused(errInvalidResultJSON)
 	}
-	stored, err := storedJSON.Marshal(value)
-	if err != nil {
+	return finished(request)
+}
+
+// finished is the record of a result, as it is answered and as it is stored, unless the server
+// does not take it or fails to write it.
+func finished(request domain.SubmitResultRequest) Answer {
+	if err := validateOutcome(request); err != nil {
 		return refused(err)
 	}
-	return ok(encoded(value), stored)
+	record := domain.ResultRecord{TaskID: taskHeld, Status: request.Status, Result: request.Result, Error: request.Error, Artifacts: keptArtifacts(request.Artifacts), CompletedAt: theTime}
+	if _, err := sonic.Marshal(record); err != nil {
+		return refused(domain.ErrInternal)
+	}
+	stored, err := storedJSON.Marshal(record)
+	if err != nil {
+		panic(badQuestion(err.Error()))
+	}
+	return ok(encoded(record), stored)
 }
