@@ -1,0 +1,74 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+)
+
+// The port for producers is taken, so the start has to fail. The port for workers is open
+// by then, and a worker that gets in keeps the start from ending: its stream is neither
+// told to leave nor cut. The window is less than a millisecond, so run.sh makes it wider.
+func TestDefectAFailedStartDoesNotEnd(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	cfg := staticForwardConfig(t)
+	cfg.PersistenceProvider = topicTestStorageProvider
+	cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir()})
+	cfg.WorkerStreamAddr = "127.0.0.1:" + pickThreeFreePorts(t)[0]
+	cfg.ProducerStreamAddr = taken.Addr().String()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go waitingWorker(ctx, cfg.WorkerStreamAddr)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := NewApplication(cfg)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		t.Logf("the start failed as it should: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Error("the start has neither succeeded nor failed after 15 seconds")
+		cancel()
+		<-ended
+	}
+}
+
+// waitingWorker opens a stream as soon as the port listens, and waits for tasks.
+func waitingWorker(ctx context.Context, addr string) {
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			for {
+				if c, err := net.Dial("tcp", addr); err == nil || ctx.Err() != nil {
+					return c, err
+				}
+				time.Sleep(20 * time.Microsecond)
+			}
+		}))
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	stream, err := workerv1.NewWorkerStreamClient(conn).Stream(ctx, grpc.WaitForReady(true))
+	if err != nil {
+		return
+	}
+	hello := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: fwdToken, WorkerId: "w"}}}
+	for err = stream.Send(hello); err == nil; {
+		_, err = stream.Recv()
+	}
+}

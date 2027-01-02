@@ -1,0 +1,24 @@
+package schedules
+
+import (
+	"testing"
+	"time"
+)
+
+// "Local" is no timezone of the IANA. It is the one of the machine, so a schedule fires at
+// another time after the leader has changed.
+func TestDefectTheTimezoneLocalIsTaken(t *testing.T) {
+	if _, err := ParseCron("0 9 * * *", "Local"); err == nil {
+		t.Error(`the timezone "Local" is accepted`)
+	}
+}
+
+// A schedule cannot fire every minus five minutes. It fires every second.
+func TestDefectAnIntervalThatIsNone(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, rule := range []string{"@every -5m", "@every 0s", "@every 500ms"} {
+		if e, err := ParseCron(rule, ""); err == nil {
+			t.Errorf("%q is accepted, and fires %s after noon", rule, e.Next(now).Sub(now))
+		}
+	}
+}

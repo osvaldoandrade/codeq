@@ -1,0 +1,77 @@
+package pebble
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// A delayed task is past its deadline and its identity cannot be decoded. The move of the
+// delayed tasks fails with it, and a claim runs that move first: nobody gets any task of
+// the queue any more, although one is ready.
+func TestDefectOneDelayedRowStopsEveryClaim(t *testing.T) {
+	db, repo, _, clock := absoluteFixture(t)
+	now := func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	repo.clock = now
+	base := now()
+	add := func(id string, deadline, visible time.Time) {
+		t.Helper()
+		ctx := task.WithExpiry(context.Background(), deadline)
+		if _, err := repo.Enqueue(ctx, absoluteTestTopic, `{}`, 3, "", 100, "", "", id, visible, "tenant-a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("unreadable", base.Add(time.Minute), base.Add(30*time.Second))
+	add("ready", base.Add(10*time.Minute), time.Time{})
+	if err := db.Set(absoluteKey("unreadable"), []byte(`{`)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Store(base.Add(90 * time.Second).UnixNano())
+	for range 3 {
+		if got, ok, err := claimLogs(context.Background(), repo, defaultInspectLimit); err != nil || !ok || got.ID != "ready" {
+			t.Errorf("the claim returned %v, %v; want the ready task", got, err)
+		}
+	}
+}
+
+// One identity cannot be decoded. Every sweep of the deadlines stops at it, so the
+// payloads of all tasks behind it stay.
+func TestDefectOneIdentityStopsTheSweepOfDeadlines(t *testing.T) {
+	db, repo, _, clock := absoluteFixture(t)
+	seedExpiredHeads(t, repo, clock, 5)
+	ids := expiredIDs(5)
+	if err := db.Set(absoluteKey(ids[1]), []byte(`{`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_, err := db.sweepAbsolute(context.Background(), 512)
+		t.Logf("sweep: %v", err)
+	}
+	for _, id := range ids[2:] {
+		if stored, err := db.Has(KeyTask(id)); stored || err != nil {
+			t.Errorf("%s is past its deadline, and its payload is still stored (%v)", id, err)
+		}
+	}
+}
+
+// The task of an idempotency key is there and cannot be read. The create that comes again
+// takes it for one that is gone, and makes a second task.
+func TestDefectASecondTaskForOneIdempotencyKey(t *testing.T) {
+	db, repo, _, _ := absoluteFixture(t)
+	create := func() (*domain.Task, error) {
+		return repo.Enqueue(context.Background(), "email", `{"n":1}`, 0, "", 5, "order-7", "", "", time.Time{}, "tenant-a")
+	}
+	first, err := create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Set(KeyTask(first.ID), []byte(`{`)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := create(); err == nil && again.ID != first.ID {
+		t.Errorf("the key made task %s, and now task %s as well", first.ID, again.ID)
+	}
+}

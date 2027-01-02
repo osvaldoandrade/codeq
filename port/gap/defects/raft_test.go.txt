@@ -1,0 +1,41 @@
+package raft
+
+import "testing"
+
+// Without fsyncOnCommit a power cut can take entries from a majority that a third node has
+// applied. The next leader replaces them, and that node drops its record, so that its next
+// start builds the state again. A regular snapshot before that start makes the state with
+// the lost writes a valid one: Capture refuses such a state (ErrStateInDoubt), and the
+// snapshot of Raft does not.
+func TestDefectAStateInDoubtBecomesASnapshot(t *testing.T) {
+	for name, snapshot := range map[string]bool{"without a snapshot": false, "with a snapshot": true} {
+		t.Run(name, func(t *testing.T) {
+			voters := startVoters(t, 1, false)
+			write(t, voters, 1, 3)
+			v := leaderOf(t, voters)
+			if err := v.raft.Snapshot().Error(); err != nil {
+				t.Fatal(err)
+			}
+			write(t, voters, 4, 6)
+			lost := []byte("codeq/lost")
+			if err := v.pebble.Set(lost, []byte("x"), nil); err != nil { // an entry that the cluster has lost
+				t.Fatal(err)
+			}
+			if err := v.fsm.cutLog(4, 1<<20); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot {
+				if err := v.raft.Snapshot().Error(); err != nil {
+					t.Skipf("Raft took no snapshot, as it should not: %v", err)
+				}
+			}
+			v.stop(t)
+			v.start(t)
+			leaderOf(t, voters)
+			if _, err := v.Get(lost); err == nil {
+				t.Error("the lost write is in the state after the next start")
+			}
+			v.stop(t)
+		})
+	}
+}
