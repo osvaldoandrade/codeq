@@ -37,6 +37,10 @@ files = ["pkg/config/", "internal/memlimit/", "internal/cgroup/", "internal/memb
 name = "engine"
 wave = 1
 crates = ["codeq-engine"]
+also = [
+  "A server whose disk was full starts again: the Go server frees a reserve file for that.",
+  "A failure of eben in the background, while nobody commits, reaches the owner of the store at once. Find out first which of them eben repeats by itself.",
+]
 tests = [
   "internal/storage/adapter/pebble/broken_write_test.go",
   "internal/storage/adapter/pebble/close_test.go",
@@ -212,6 +216,9 @@ files = [
 
 [[unit]]
 name = "store-tasks"
+also = [
+  "Records are encoded with codeq_encoding::json::to_stored, and not with serde_json.",
+]
 wave = 4
 crates = ["codeq-store"]
 tests = [
@@ -310,5 +317,8 @@ files = ["internal/leaderforward/"]
 name = "server"
 wave = 5
 crates = ["codeq-server"]
+also = [
+  "The process ends after a lost log even if nobody reads its standard error: neither its own message nor the log of eben may block.",
+]
 # The benchmarks start a whole server.
 files = ["internal/bootstrap/server/", "cmd/server/", "pkg/server/", "internal/bench/"]

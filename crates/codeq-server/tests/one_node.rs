@@ -1,6 +1,6 @@
 //! A server as a process of its own: the life of a task over HTTP, and what is left after a kill.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,6 +23,14 @@ struct Server {
 impl Server {
     /// Starts a server on a directory, and returns once it listens.
     fn start(dir: &Path) -> Self {
+        // Another process can take the port between the moment it is found free and the start.
+        (0..5)
+            .find_map(|_| Self::try_start(dir))
+            .expect("the server has ended five times")
+    }
+
+    /// Returns none if the server ends before it listens.
+    fn try_start(dir: &Path) -> Option<Self> {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -41,15 +49,15 @@ impl Server {
         let mut server = Self { process, port };
         let deadline = Instant::now() + Duration::from_secs(30);
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert_eq!(
-                server.process.try_wait().unwrap(),
-                None,
-                "the server has ended"
-            );
+            if server.process.try_wait().unwrap().is_some() {
+                return None;
+            }
             assert!(Instant::now() < deadline, "the server does not listen");
             thread::sleep(Duration::from_millis(5));
         }
-        server
+        // Whoever has taken the port would have answered as well.
+        let is_ours = server.process.try_wait().unwrap().is_none();
+        is_ours.then_some(server)
     }
 
     fn client(&self) -> Client {

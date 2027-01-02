@@ -16,7 +16,7 @@ port/matrix/<unit>.csv has a row for every Go file and test that a unit of port/
   matrix.py --check             every row is there once, and its evidence exists
   matrix.py --compiled          as --check, and Cargo runs every test in Rust that is evidence
   matrix.py --complete [UNIT]   as --check, and no row is open
-  matrix.py --list UNIT         the open rows of a unit
+  matrix.py --list UNIT         the open rows of a unit, and what reviews have left to it
   matrix.py --shared            the tests that more than five rows name as evidence
   matrix.py --status            how many rows of each unit are open
 
@@ -292,6 +292,8 @@ def main(arguments):
             status()
         case ["--list", name]:
             print("\n".join(row[0] for row in read(name) if row[1] == "open"))
+            left = next((unit.get("also", []) for unit in units() if unit["name"] == name), [])
+            print("".join(f"\nalso: {task}" for task in left))
         case ["--check"] | ["--compiled"] | ["--complete"] | ["--complete", _]:
             complete = "".join(arguments[1:]) if arguments[0] == "--complete" else None
             found = check(complete, compiled() if arguments[0] == "--compiled" else None)
