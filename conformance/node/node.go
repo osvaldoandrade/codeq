@@ -84,6 +84,7 @@ var binary = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "codeq-server")
+	// #nosec G204 -- path is a new directory and a fixed name.
 	build := exec.CommandContext(context.Background(), "go", "build", "-o", path, "./cmd/server")
 	build.Dir = shipped.Path()
 	if out, err := build.CombinedOutput(); err != nil {
@@ -152,7 +153,8 @@ func (n *Node) Start() {
 func (n *Node) Launch() {
 	n.tb.Helper()
 	n.log = &log{}
-	n.process = exec.CommandContext(context.Background(), n.binary) //nolint:gosec // it is the server that the test is for
+	// #nosec G204 -- it is the server that the one who runs the test has chosen.
+	n.process = exec.CommandContext(context.Background(), n.binary)
 	n.process.Dir = n.tb.TempDir()
 	n.process.Stdout, n.process.Stderr = n.log, n.log
 	// A server that was built with -cover writes its counters there.
