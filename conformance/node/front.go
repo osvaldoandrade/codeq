@@ -1,0 +1,149 @@
+package node
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+)
+
+// front stands before the HTTP API of a server and holds every request and every answer to
+// the OpenAPI document. It has an address of its own, which the clients and the other nodes
+// of a cluster use, and listens there while the server runs.
+type front struct {
+	node    *Node
+	address string
+	checked *openapi.Checked
+	meddle  atomic.Pointer[Middleware]
+	down    atomic.Pointer[http.Handler]
+
+	mu     sync.Mutex
+	server *httptest.Server
+}
+
+// Middleware answers a request in the place of a server, or passes it on to next.
+type Middleware func(w http.ResponseWriter, r *http.Request, next http.Handler)
+
+func newFront(n *Node, address string) *front {
+	f := &front{node: n, address: address}
+	target := &url.URL{Scheme: "http", Host: n.Address}
+	transport := &http.Transport{MaxIdleConnsPerHost: 64, DisableCompression: true}
+	n.tb.Cleanup(transport.CloseIdleConnections)
+	proxy := &httputil.ReverseProxy{
+		Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = r.In.Host },
+		Transport:     transport,
+		FlushInterval: -1,
+		// Every HTTP server adds the date below the handlers, where the checker does not see
+		// it in Go. Here it does, and the document is right to say nothing about it.
+		ModifyResponse: func(answer *http.Response) error {
+			if answer.Header.Get("Date") == "" {
+				n.tb.Errorf("%s %s: the answer has no date", answer.Request.Method, answer.Request.URL.Path)
+			}
+			answer.Header.Del("Date")
+			return nil
+		},
+		// The server can be down on purpose. Whoever asked sees a connection that breaks.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if down := f.down.Load(); down != nil && errors.Is(err, syscall.ECONNREFUSED) {
+				(*down).ServeHTTP(w, r)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		},
+	}
+	f.checked = openapi.Check(n.tb, proxy)
+	return f
+}
+
+func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if meddle := f.meddle.Load(); meddle != nil {
+		(*meddle)(w, r, f.checked)
+		return
+	}
+	f.checked.ServeHTTP(w, r)
+}
+
+// open has the front listen, unless it does already.
+func (f *front) open() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.server != nil {
+		return
+	}
+	var listener net.Listener
+	if !wait.Poll(wait.DefaultTimeout, func() (ok bool) {
+		var err error
+		listener, err = net.Listen("tcp", f.address) //nolint:noctx // it is the address of this test
+		return err == nil
+	}) {
+		f.node.tb.Fatalf("nobody can listen at %s", f.address)
+	}
+	f.server = &httptest.Server{Listener: listener, Config: &http.Server{Handler: f, ReadHeaderTimeout: time.Minute}}
+	f.server.Start()
+}
+
+// close ends the front and its connections. Whoever connects is refused then.
+func (f *front) close() {
+	if f.down.Load() != nil {
+		return
+	}
+	f.end()
+}
+
+func (f *front) end() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.server == nil {
+		return
+	}
+	// The listener first: a request that is ended here may be sent again at once.
+	_ = f.server.Listener.Close()
+	f.server.CloseClientConnections()
+	f.server.Close()
+	f.server = nil
+}
+
+// URL returns the address of the API through a proxy that fails the test for a request or an
+// answer that is not as the OpenAPI document says. It stays the same when the server is
+// started again. While the server is down nobody listens there, as at its own address.
+func (n *Node) URL() string { return "http://" + n.front.address }
+
+// Allow lets the requests have parameters and fields with these names, which the document
+// does not mention.
+func (n *Node) Allow(names ...string) { n.front.checked.Allow(names...) }
+
+// Saw reports whether an operation of the document was answered with this status.
+func (n *Node) Saw(o *openapi.Operation, status int) bool { return n.front.checked.Saw(o, status) }
+
+// Meddle puts a middleware before the server, or takes it away when it is nil. It sees what
+// reaches the server through URL, which is also how the nodes of a cluster call each other.
+func (n *Node) Meddle(with Middleware) {
+	if with == nil {
+		n.front.meddle.Store(nil)
+		return
+	}
+	n.front.meddle.Store(&with)
+}
+
+// WhileDown answers the requests to URL while the server is down. Without it they are refused.
+func (n *Node) WhileDown(answer http.Handler) {
+	n.front.down.Store(&answer)
+	n.front.open()
+}
+
+// Unavailable is how a node answers that knows no leader. A follower that still takes this
+// node for the leader passes it on, so it is an answer that a client may get.
+var Unavailable http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte(`{"error":"leader_unavailable","message":"down"}`))
+})

@@ -6,16 +6,15 @@ package node
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -43,25 +41,36 @@ const (
 
 	// stopTimeout is longer than a server takes to drain by default.
 	stopTimeout = time.Minute
+	// lookTimeout is for a question that a server answers from its memory.
+	lookTimeout = 5 * time.Second
+	// startTimeout is for a server that opens its stores and asks the others of its cluster.
+	startTimeout = 30 * time.Second
+	// loopback is where the servers of a test listen.
+	loopback = "127.0.0.1"
 )
 
 // Node is a server that runs as a process.
 type Node struct {
-	// Env is the environment of the process, and nothing else is in it. Change it while
-	// the server is down.
-	Env map[string]string
+	// Settings become its configuration file, if there are any. Env is the environment of
+	// the process, and nothing else is in it. Change them while the server is down.
+	Settings *Settings
+	Env      map[string]string
 	// Data is its data directory.
 	Data string
 	// Address is that of its HTTP API, Worker and Producer are those of its streams.
 	Address, Worker, Producer string
+	// Token is what the test asks for the state of the node with, and Client how, if that
+	// takes a certificate.
+	Token  string
+	Client *http.Client
 
 	tb      testing.TB
 	binary  string
 	process *exec.Cmd
 	ended   chan struct{}
 	log     *log
-	checked *openapi.Checked
-	front   *httptest.Server
+	front   *front
+	ending  sync.Once
 }
 
 // Binary returns the path of the server to test.
@@ -105,18 +114,14 @@ func Start(tb testing.TB, change ...func(env map[string]string)) *Node {
 // New returns a server that is not running yet.
 func New(tb testing.TB, change ...func(env map[string]string)) *Node {
 	tb.Helper()
-	free, err := ports.Free(3)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	address := func(i int) string { return fmt.Sprintf("127.0.0.1:%d", free[i]) }
-	n := &Node{tb: tb, binary: Binary(tb), Data: tb.TempDir(), Address: address(0), Worker: address(1), Producer: address(2)}
+	n := newNode(tb, tb.TempDir())
+	_, port, _ := net.SplitHostPort(n.Address)
 	n.Env = map[string]string{
 		"CODEQ_ENV":              "dev",
 		"LOG_LEVEL":              "warn",
 		"LOG_FORMAT":             "json",
-		"BIND_ADDR":              "127.0.0.1",
-		"PORT":                   strconv.Itoa(free[0]),
+		"BIND_ADDR":              loopback,
+		"PORT":                   port,
 		"WORKER_STREAM_ADDR":     n.Worker,
 		"PRODUCER_STREAM_ADDR":   n.Producer,
 		"PERSISTENCE_CONFIG":     fmt.Sprintf(`{"path":%q}`, n.Data),
@@ -128,28 +133,91 @@ func New(tb testing.TB, change ...func(env map[string]string)) *Node {
 	for _, apply := range change {
 		apply(n.Env)
 	}
+	return n
+}
+
+// Configured returns a server that is not running yet and has these settings and no others.
+// It gets a place for its HTTP API, and has streams only if the settings say so.
+func Configured(tb testing.TB, settings *Settings) *Node {
+	tb.Helper()
+	var persistence struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(settings.PersistenceConfig, &persistence); err != nil {
+		tb.Fatalf("persistenceConfig %s: %v", settings.PersistenceConfig, err)
+	}
+	n := newNode(tb, persistence.Path)
+	n.Settings, n.Env = settings, map[string]string{}
+	n.Worker, n.Producer = settings.WorkerStreamAddr, settings.ProducerStreamAddr
+	return n
+}
+
+func newNode(tb testing.TB, data string) *Node {
+	tb.Helper()
+	addresses := Addresses(tb, 4)
+	n := &Node{tb: tb, binary: Binary(tb), Data: data, Token: Token, Address: addresses[0], Worker: addresses[1], Producer: addresses[2]}
+	n.front = newFront(n, addresses[3])
 	tb.Cleanup(n.end)
 	return n
+}
+
+// Addresses returns addresses where a server can listen, also one that starts later.
+func Addresses(tb testing.TB, count int) []string {
+	tb.Helper()
+	free, err := ports.Free(count)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	addresses := make([]string, count)
+	for i, port := range free {
+		addresses[i] = net.JoinHostPort(loopback, strconv.Itoa(port))
+	}
+	return addresses
 }
 
 // Start runs the server, also one that was stopped or killed: it has the same addresses and
 // its data.
 func (n *Node) Start() {
 	n.tb.Helper()
-	n.Launch()
+	if err := n.Begin(); err != nil {
+		n.tb.Fatal(err)
+	}
 	wait.Until(n.tb, wait.DefaultTimeout, "the server to be ready", func() bool {
 		if !n.Running() {
-			n.tb.Fatalf("the server has ended: %v\n%s", n.process.ProcessState, n.log)
+			n.tb.Fatal(n.failure())
 		}
-		answer, err := http.Get("http://" + n.Address + "/readyz") //nolint:noctx // it is on this machine
-		if err != nil {
-			return false
-		}
-		return answer.Body.Close() == nil && answer.StatusCode == http.StatusOK
+		return n.Ready()
 	})
 }
 
-// Launch runs the server and does not wait until it is ready.
+// Begin runs the server and returns once its HTTP API answers, which is before a node of a
+// cluster knows a leader. The error is an *EndedError when the server ends instead.
+func (n *Node) Begin() error {
+	n.tb.Helper()
+	n.Launch()
+	wait.Until(n.tb, startTimeout, "the server to listen", func() bool {
+		return !n.Running() || n.look("/livez", nil) == nil
+	})
+	if !n.Running() {
+		return n.failure()
+	}
+	n.front.open()
+	return nil
+}
+
+// EndedError is a server that has ended although nobody has asked it to.
+type EndedError struct {
+	Status int
+	Log    string
+}
+
+func (e *EndedError) Error() string {
+	return fmt.Sprintf("the server has ended with %d\n%s", e.Status, e.Log)
+}
+
+func (n *Node) failure() error { return &EndedError{Status: n.Wait(), Log: n.Log()} }
+
+// Launch runs the server and does not wait until it listens.
 func (n *Node) Launch() {
 	n.tb.Helper()
 	n.log = &log{}
@@ -161,6 +229,9 @@ func (n *Node) Launch() {
 	env := map[string]string{"GOCOVERDIR": os.Getenv("GOCOVERDIR")}
 	if env["GOCOVERDIR"] == "" {
 		env["GOCOVERDIR"] = n.tb.TempDir()
+	}
+	if n.Settings != nil {
+		env["CODEQ_CONFIG_PATH"] = n.configure()
 	}
 	maps.Copy(env, n.Env)
 	n.process.Env = []string{}
@@ -174,8 +245,29 @@ func (n *Node) Launch() {
 	n.ended = ended
 	go func() {
 		_ = process.Wait() // its state says how it has ended
+		n.front.close()
 		close(ended)
 	}()
+}
+
+// configure writes the configuration file and returns its path.
+func (n *Node) configure() string {
+	n.tb.Helper()
+	settings := *n.Settings
+	host, port, _ := net.SplitHostPort(n.Address)
+	if settings.Port == 0 {
+		settings.Port, _ = strconv.Atoi(port)
+	}
+	settings.BindAddr = cmp.Or(settings.BindAddr, host)
+	text, err := settings.YAML()
+	if err != nil {
+		n.tb.Fatal(err)
+	}
+	path := filepath.Join(n.tb.TempDir(), "codeq.yaml")
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		n.tb.Fatal(err)
+	}
+	return path
 }
 
 // Running reports whether the process runs.
@@ -202,13 +294,35 @@ func (n *Node) Kill() {
 	n.Signal(syscall.SIGKILL)
 }
 
+// Halt is Stop for a test that has nothing to do with how a node leaves. The second signal
+// ends every wait: for load balancers, for workers, and for the node that takes over.
+func (n *Node) Halt() {
+	n.tb.Helper()
+	n.Send(syscall.SIGTERM)
+	// Two signals at once are one to the process.
+	wait.Poll(time.Second, func() bool { return !n.Running() || n.draining() })
+	n.Stop()
+}
+
+// draining reports whether the node says that it stops. One that no longer answers does.
+func (n *Node) draining() bool {
+	err := n.look("/readyz", nil)
+	return err != nil && (strings.Contains(err.Error(), `"status":"draining"`) || errors.Is(err, syscall.ECONNREFUSED))
+}
+
 // Signal sends a signal that ends the server, and returns its exit code: -1 after a kill.
 func (n *Node) Signal(signal syscall.Signal) (status int) {
+	n.tb.Helper()
+	n.Send(signal)
+	return n.Wait()
+}
+
+// Send sends a signal and does not wait for what the server makes of it.
+func (n *Node) Send(signal syscall.Signal) {
 	n.tb.Helper()
 	if err := n.process.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		n.tb.Fatal(err)
 	}
-	return n.Wait()
 }
 
 // Wait waits until the server has ended by itself, and returns its exit code.
@@ -226,53 +340,28 @@ func (n *Node) Wait() (status int) {
 
 // end is the end of the test.
 func (n *Node) end() {
-	if n.Running() {
-		n.Stop()
+	n.ending.Do(func() {
+		if n.Running() {
+			n.Halt()
+		}
+		n.front.end()
+		if n.tb.Failed() && n.log != nil {
+			n.tb.Logf("the log of the server:\n%s", n.log)
+		}
+	})
+}
+
+// End ends several servers at once, as the end of the test does one by one.
+func End(nodes ...*Node) {
+	var all sync.WaitGroup
+	for _, n := range nodes {
+		all.Go(n.end)
 	}
-	if n.front != nil {
-		n.front.Close()
-	}
-	if n.tb.Failed() && n.log != nil {
-		n.tb.Logf("the log of the server:\n%s", n.log)
-	}
+	all.Wait()
 }
 
 // Log returns what the server has written since it was started last.
 func (n *Node) Log() string { return n.log.String() }
-
-// URL returns the address of the API through a proxy that fails the test for a request or an
-// answer that is not as the OpenAPI document says.
-func (n *Node) URL() string {
-	n.tb.Helper()
-	if n.front == nil {
-		target := &url.URL{Scheme: "http", Host: n.Address}
-		proxy := &httputil.ReverseProxy{
-			Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = r.In.Host },
-			FlushInterval: -1,
-			// Every HTTP server adds the date below the handlers, where the checker does not see
-			// it in Go. Here it does, and the document is right to say nothing about it.
-			ModifyResponse: func(answer *http.Response) error {
-				if answer.Header.Get("Date") == "" {
-					n.tb.Errorf("%s %s: the answer has no date", answer.Request.Method, answer.Request.URL.Path)
-				}
-				answer.Header.Del("Date")
-				return nil
-			},
-			// The server can be down on purpose. Whoever asked sees a connection that breaks.
-			ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
-		}
-		n.checked = openapi.Check(n.tb, proxy)
-		n.front = httptest.NewServer(n.checked)
-	}
-	return n.front.URL
-}
-
-// Allow lets the requests have parameters and fields with these names, which the document
-// does not mention.
-func (n *Node) Allow(names ...string) {
-	n.URL()
-	n.checked.Allow(names...)
-}
 
 // Call sends a request to the API and reads the answer into v, which can be nil. path begins
 // after /v1/codeq.
