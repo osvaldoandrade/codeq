@@ -22,6 +22,17 @@ Read [conventions.md](conventions.md) first.
 
 - Never change a Go file to make a comparison pass.
 
+## Go
+
+What the port adds in Go lies in `conformance/`: tests that talk to a server from the outside, and
+so can judge both. `conformance/node` runs the server, `CODEQ_SERVER_BIN` says which one. Lint with
+the Go version of the repository:
+
+```sh
+make tools-lint
+GOTOOLCHAIN=go$(cat .go-version) bin/tools/golangci-lint run --timeout=5m ./conformance/...
+```
+
 ## Before the pull request
 
 ```sh
