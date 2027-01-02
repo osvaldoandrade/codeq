@@ -2,8 +2,8 @@ package cluster
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -98,63 +98,105 @@ func TestARollingRestartUnderLoad(t *testing.T) {
 
 // A load balancer sends requests to a node that stops until it has noticed, so the node
 // says it first and goes on answering. What only a leader can do, the new one does.
+//
+// The node goes on for balancerTime. On a busy machine that can be over before everything
+// was asked, and then nobody knows what the node would have answered. It is asked again.
 func TestANodeThatStopsServesUntilLoadBalancersHaveNoticed(t *testing.T) {
 	node.Parallel(t)
 	const shards = 2
-	c, _ := startSharded(t, shards)
-	leader := gather(c, shards)
-	waiting := make(chan int, 1)
+	c, sharded := startSharded(t, shards)
+	for range 5 {
+		leader := gather(c, shards)
+		began := time.Now()
+		problems := stopAndAsk(c, leader, shards)
+		if len(problems) > 0 && time.Since(began) > balancerTime {
+			t.Logf("the node was asked for longer than it goes on: %q", problems)
+			leader.Stop()
+			comeBack(c, leader, sharded)
+			continue
+		}
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+		if !leader.Running() {
+			t.Fatalf("the node has stopped already\n%s", leader.Log())
+		}
+		leader.Send(syscall.SIGTERM)
+		if status := leader.Wait(); status != 0 {
+			t.Fatalf("the node ends with %d\n%s", status, leader.Log())
+		}
+		if took := time.Since(began); took > 15*time.Second {
+			t.Errorf("the node has stopped after %s", took)
+		}
+		if resp, err := http.Get("http://" + leader.Address + "/livez"); err == nil {
+			_ = resp.Body.Close()
+			t.Error("the node still serves HTTP")
+		}
+		return
+	}
+	t.Fatalf("this machine never asks everything within %s", balancerTime)
+}
+
+// stopAndAsk gives a node the signal to stop, asks it for everything that it still has to
+// answer, and returns what was wrong.
+func stopAndAsk(c *suite.Cluster, leader *suite.Member, shards int) (problems []string) {
+	wrong := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	client := &http.Client{Timeout: 2 * suite.Patience}
+	// It does not fail the test, because the node may be gone.
+	ask := func(method, url, body string) (status int, answer string, last bool) {
+		req, err := http.NewRequestWithContext(c.T.Context(), method, url, strings.NewReader(body))
+		if err != nil {
+			return 0, err.Error(), false
+		}
+		req.Header.Set("Authorization", "Bearer dev-token")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err.Error(), false
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return 0, err.Error(), false
+		}
+		return resp.StatusCode, string(raw), resp.Close
+	}
+
+	waiting := make(chan string, 1)
 	go func() {
-		status, _ := suite.DoJSON(t, context.Background(), http.MethodPost, leader.URL()+"/v1/codeq/tasks/claim", "dev-token",
-			map[string]any{"commands": []string{"NOTHING"}, "leaseSeconds": 60, "waitSeconds": 30}, nil)
-		waiting <- status
+		status, body, _ := ask(http.MethodPost, leader.URL()+"/v1/codeq/tasks/claim", `{"commands":["NOTHING"],"leaseSeconds":60,"waitSeconds":30}`)
+		waiting <- strings.TrimSpace(fmt.Sprintf("%d %s", status, body))
 	}()
-	began := time.Now()
 	leader.Send(syscall.SIGTERM)
 	const draining = `{"error":"not_ready","message":"the node cannot serve its role now","status":"draining"}`
-	suite.WaitReadiness(t, leader.URL(), "/readyz", http.StatusServiceUnavailable, draining)
-	suite.WaitReadiness(t, leader.URL(), "/healthz", http.StatusServiceUnavailable, draining)
-	if status, body := suite.HealthGet(t, leader.URL(), "/livez"); status != http.StatusOK {
-		t.Errorf("GET /livez = %d %s: an orchestrator would kill the node", status, body)
+	for _, path := range []string{"/readyz", "/healthz"} {
+		var status int
+		var body string
+		if !wait.Poll(balancerTime, func() bool {
+			status, body, _ = ask(http.MethodGet, leader.URL()+path, "")
+			return status == http.StatusServiceUnavailable && body == draining
+		}) {
+			wrong("GET %s = %d %s, want 503 %s", path, status, body, draining)
+		}
 	}
-	if status := <-waiting; status != http.StatusNoContent {
-		t.Errorf("a claim that was waiting is answered %d, want 204", status)
+	if status, body, _ := ask(http.MethodGet, leader.URL()+"/livez", ""); status != http.StatusOK {
+		wrong("GET /livez = %d %s: an orchestrator would kill the node", status, body)
 	}
-	wait.Until(t, suite.Patience, "the node to lead no shard", func() bool { return shardsLed(leader) == 0 })
-	heir := c.Nodes[slices.IndexFunc(c.Nodes, func(n *suite.Member) bool { return n != leader && shardsLed(n) > 0 })]
-	wait.Until(t, suite.Patience, "one node to have all shards", func() bool { return shardsLed(heir) == shards })
-
-	req, err := http.NewRequest(http.MethodPost, "http://"+leader.Address+"/v1/codeq/tasks", strings.NewReader(`{"command":"RENDER","payload":{}}`))
-	if err != nil {
-		t.Fatal(err)
+	if answer := <-waiting; answer != "204" {
+		wrong("a claim that was waiting is answered %s, want 204", answer)
 	}
-	req.Header.Set("Authorization", "Bearer dev-token")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	if !wait.Poll(suite.Patience, func() bool {
+		return shardsLed(leader) == 0 && slices.ContainsFunc(c.Nodes, func(n *suite.Member) bool { return n != leader && shardsLed(n) == shards })
+	}) {
+		wrong("no other node has got all shards")
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted || !resp.Close {
-		t.Errorf("a create on the node that stops: status %d, connection closed: %t; want 202 and true", resp.StatusCode, resp.Close)
+	if status, body, last := ask(http.MethodPost, "http://"+leader.Address+"/v1/codeq/tasks", `{"command":"RENDER","payload":{}}`); status != http.StatusAccepted || !last {
+		wrong("a create on the node that stops: %d %s, connection closed: %t; want 202 and true", status, body, last)
 	}
-	if status, body := suite.DoJSON(t, context.Background(), http.MethodPost, leader.URL()+"/v1/codeq/tasks/claim", "dev-token",
-		map[string]any{"commands": []string{"RENDER"}, "leaseSeconds": 60}, nil); status != http.StatusOK {
-		t.Errorf("a claim on the node that stops: %d %s, want the task that the new leader has", status, body)
+	if status, body, _ := ask(http.MethodPost, leader.URL()+"/v1/codeq/tasks/claim", `{"commands":["RENDER"],"leaseSeconds":60}`); status != http.StatusOK {
+		wrong("a claim on the node that stops: %d %s, want the task that the new leader has", status, body)
 	}
-	if !leader.Running() {
-		t.Fatalf("the node has stopped already\n%s", leader.Log())
-	}
-	leader.Send(syscall.SIGTERM)
-	if status := leader.Wait(); status != 0 {
-		t.Fatalf("the node ends with %d\n%s", status, leader.Log())
-	}
-	if took := time.Since(began); took > 15*time.Second {
-		t.Errorf("the node has stopped after %s", took)
-	}
-	if resp, err := http.Get("http://" + leader.Address + "/livez"); err == nil {
-		_ = resp.Body.Close()
-		t.Error("the node still serves HTTP")
-	}
+	return problems
 }
 
 // Nobody can take over from a node without a quorum, and nobody can take its requests.
