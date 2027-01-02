@@ -1,0 +1,181 @@
+{
+  "subject": "stores",
+  "about": "What a node writes into a store besides the state of the queues: its marker, its part in the cluster, its vote, and the count of the tasks with a deadline.",
+  "operations": {
+    "count.add": {
+      "in": [
+        "before",
+        "added"
+      ],
+      "out": [
+        "key",
+        "value"
+      ],
+      "from": "internal/storage/adapter/pebble.DB.stageAbsoluteReservation, for a store that has room for 1000"
+    },
+    "count.read": {
+      "in": [
+        "value"
+      ],
+      "out": [
+        "count"
+      ],
+      "from": "internal/storage/adapter/pebble.DB.absoluteCount, for what codeq/absolute-count holds"
+    },
+    "local.history": {
+      "in": [
+        "recovery",
+        "history"
+      ],
+      "out": [
+        "keys_and_values..."
+      ],
+      "from": "internal/storage/datadir.PlanRecovery, and then internal/storage/datadir.BeginRecovery"
+    },
+    "local.holds_tasks": {
+      "in": [
+        "keys..."
+      ],
+      "out": [
+        "holds"
+      ],
+      "from": "internal/storage/datadir.HoldsTasks for a store with these keys"
+    },
+    "local.joining": {
+      "in": [
+        "was",
+        "empty",
+        "join"
+      ],
+      "out": [
+        "joins",
+        "keys_and_values..."
+      ],
+      "from": "internal/storage/datadir.Joining; was says whether the mark was there"
+    },
+    "local.marker": {
+      "in": [
+        "shards",
+        "index",
+        "created_by",
+        "cluster"
+      ],
+      "out": [
+        "keys_and_values..."
+      ],
+      "from": "internal/storage/datadir.Directory.Claim for a new store, internal/storage/datadir.SetCluster when there is a cluster"
+    },
+    "local.recovery": {
+      "in": [
+        "recovery"
+      ],
+      "out": [
+        "keys_and_values..."
+      ],
+      "from": "internal/storage/datadir.PlanRecovery"
+    },
+    "raft.read_stable": {
+      "in": [
+        "value"
+      ],
+      "out": [
+        "number"
+      ],
+      "from": "internal/raft.stableStore.GetUint64"
+    },
+    "raft.vote": {
+      "in": [
+        "term",
+        "id",
+        "address"
+      ],
+      "out": [
+        "keys_and_values..."
+      ],
+      "from": "the stable store of internal/raft under a node of github.com/hashicorp/raft, after the request of a member for a vote"
+    }
+  },
+  "cases": [
+    {"op":"local.marker","in":["1","0","1.0.0",""],"out":["local/marker","{\"formatVersion\":3,\"numShards\":1,\"shardIndex\":0,\"createdBy\":\"1.0.0\"}"]},
+    {"op":"local.marker","in":["1","0","1.0.0","c1"],"out":["local/marker","{\"formatVersion\":3,\"numShards\":1,\"shardIndex\":0,\"clusterId\":\"c1\",\"createdBy\":\"1.0.0\"}"]},
+    {"op":"local.marker","in":["8","7","1.0.0-rc.1+<a>&b","c1"],"out":["local/marker","{\"formatVersion\":3,\"numShards\":8,\"shardIndex\":7,\"clusterId\":\"c1\",\"createdBy\":\"1.0.0-rc.1+\\u003ca\\u003e\\u0026b\"}"]},
+    {"op":"local.marker","in":["3","1","","6f3c8f0e-0000-4000-8000-000000000001"],"out":["local/marker","{\"formatVersion\":3,\"numShards\":3,\"shardIndex\":1,\"clusterId\":\"6f3c8f0e-0000-4000-8000-000000000001\",\"createdBy\":\"\"}"]},
+    {"op":"local.marker","in":["0","0","x",""],"out":["local/marker","{\"formatVersion\":3,\"numShards\":0,\"shardIndex\":0,\"createdBy\":\"x\"}"]},
+    {"op":"local.recovery","in":["{}"],"out":["local/recovery","{\"lost\":null}"]},
+    {"op":"local.recovery","in":["{\"lost\":[]}"],"out":["local/recovery","{\"lost\":[]}"]},
+    {"op":"local.recovery","in":["{\"lost\":[\"<b>\",\"c\"]}"],"out":["local/recovery","{\"lost\":[\"\\u003cb\\u003e\",\"c\"]}"]},
+    {"op":"local.holds_tasks","in":[],"out":["false"]},
+    {"op":"local.joining","in":["false","false","false"],"out":["false"]},
+    {"op":"local.joining","in":["false","false","true"],"out":["false"]},
+    {"op":"local.joining","in":["false","true","false"],"out":["false"]},
+    {"op":"local.joining","in":["false","true","true"],"out":["true","local/joining","true"]},
+    {"op":"local.joining","in":["true","false","false"],"out":["true","local/joining","true"]},
+    {"op":"local.joining","in":["true","false","true"],"out":["true","local/joining","true"]},
+    {"op":"local.joining","in":["true","true","false"],"out":["false"]},
+    {"op":"local.joining","in":["true","true","true"],"out":["true","local/joining","true"]},
+    {"op":"local.recovery","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}"],"out":["local/recovery","{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}"]},
+    {"op":"local.history","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}","{}"],"out":["local/history","{}"]},
+    {"op":"local.history","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}","{\"began\":7}"],"out":["local/history","{\"began\":7}"]},
+    {"op":"local.history","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}","{\"began\":0,\"losses\":[\"b\",\"c\",\"b\"],\"stayed\":[\"a\"],\"phase\":\"recovering\"}"],"out":["local/history","{\"losses\":[\"b\",\"c\",\"b\"],\"stayed\":[\"a\"],\"phase\":\"recovering\"}"]},
+    {"op":"local.history","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}","{\"losses\":[\"b\"],\"phase\":\"awaiting\"}"],"out":["local/history","{\"losses\":[\"b\"],\"phase\":\"awaiting\"}"]},
+    {"op":"local.history","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2},{\"index\":70000,\"term\":3}],\"at\":\"2026-10-19T12:00:00.000000001Z\"}","{\"losses\":[]}"],"out":["local/history","{}"]},
+    {"op":"local.holds_tasks","in":["local/marker"],"out":["false"]},
+    {"op":"local.holds_tasks","in":["raft/log/12345678"],"out":["false"]},
+    {"op":"local.holds_tasks","in":["local/marker","raft/log/12345678"],"out":["false"]},
+    {"op":"local.holds_tasks","in":["local/marker","codeq/tasks/t1"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["codeq/tasks/t1"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["a"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["local"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["local0"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["local/"],"out":["false"]},
+    {"op":"local.holds_tasks","in":["raft"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["raft0"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["raft/"],"out":["false"]},
+    {"op":"local.holds_tasks","in":["raft/stable/CurrentTerm","zzz"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["local/marker","raft/x","raft0"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["m"],"out":["true"]},
+    {"op":"local.holds_tasks","in":["local/a","m","raft/b"],"out":["true"]},
+    {"op":"raft.vote","in":["1","node-2","node-2.codeq.internal:7000"],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000001"},"raft/stable/LastVoteCand","node-2.codeq.internal:7000","raft/stable/LastVoteTerm",{"hex":"0000000000000001"}]},
+    {"op":"raft.vote","in":["2","node-2","node-2.codeq.internal:7000"],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000002"},"raft/stable/LastVoteCand","node-2.codeq.internal:7000","raft/stable/LastVoteTerm",{"hex":"0000000000000002"}]},
+    {"op":"raft.vote","in":["255","node-2","node-2.codeq.internal:7000"],"out":["raft/stable/CurrentTerm",{"hex":"00000000000000ff"},"raft/stable/LastVoteCand","node-2.codeq.internal:7000","raft/stable/LastVoteTerm",{"hex":"00000000000000ff"}]},
+    {"op":"raft.vote","in":["1099511627776","node-2","node-2.codeq.internal:7000"],"out":["raft/stable/CurrentTerm",{"hex":"0000010000000000"},"raft/stable/LastVoteCand","node-2.codeq.internal:7000","raft/stable/LastVoteTerm",{"hex":"0000010000000000"}]},
+    {"op":"raft.vote","in":["18446744073709551615","node-2","node-2.codeq.internal:7000"],"out":["raft/stable/CurrentTerm",{"hex":"ffffffffffffffff"},"raft/stable/LastVoteCand","node-2.codeq.internal:7000","raft/stable/LastVoteTerm",{"hex":"ffffffffffffffff"}]},
+    {"op":"raft.vote","in":["0","b","b:1"],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000000"},"raft/stable/LastVoteCand","b:1","raft/stable/LastVoteTerm",{"hex":"0000000000000000"}]},
+    {"op":"raft.vote","in":["7","b",""],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000007"},"raft/stable/LastVoteCand","","raft/stable/LastVoteTerm",{"hex":"0000000000000007"}]},
+    {"op":"raft.vote","in":["7","","b:1"],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000007"},"raft/stable/LastVoteCand","b:1","raft/stable/LastVoteTerm",{"hex":"0000000000000007"}]},
+    {"op":"raft.vote","in":["7",{"hex":"ff"},"[::1]:7000"],"out":["raft/stable/CurrentTerm",{"hex":"0000000000000007"},"raft/stable/LastVoteCand","[::1]:7000","raft/stable/LastVoteTerm",{"hex":"0000000000000007"}]},
+    {"op":"raft.read_stable","in":[""],"refusal":["","stableStore.GetUint64: key \"CurrentTerm\" value len=0, want 8"]},
+    {"op":"raft.read_stable","in":["\u0000"],"refusal":["","stableStore.GetUint64: key \"CurrentTerm\" value len=1, want 8"]},
+    {"op":"raft.read_stable","in":[{"hex":"0000000000000000"}],"out":["0"]},
+    {"op":"raft.read_stable","in":[{"hex":"0000000000000007"}],"out":["7"]},
+    {"op":"raft.read_stable","in":[{"hex":"ffffffffffffffff"}],"out":["18446744073709551615"]},
+    {"op":"raft.read_stable","in":[{"hex":"000000000000000700"}],"refusal":["","stableStore.GetUint64: key \"CurrentTerm\" value len=9, want 8"]},
+    {"op":"raft.read_stable","in":[{"hex":"00000000000007"}],"refusal":["","stableStore.GetUint64: key \"CurrentTerm\" value len=7, want 8"]},
+    {"op":"count.read","in":[""],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["0"],"out":["0"]},
+    {"op":"count.read","in":["1"],"out":["1"]},
+    {"op":"count.read","in":["42"],"out":["42"]},
+    {"op":"count.read","in":["+5"],"out":["5"]},
+    {"op":"count.read","in":["-1"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["-0"],"out":["0"]},
+    {"op":"count.read","in":["007"],"out":["7"]},
+    {"op":"count.read","in":[" 5"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["5\n"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["1_000"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["0x10"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["5.0"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["9223372036854775807"],"out":["9223372036854775807"]},
+    {"op":"count.read","in":["9223372036854775808"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.read","in":["٣"],"refusal":["","invalid absolute identity count"]},
+    {"op":"count.add","in":["0","1"],"out":["codeq/absolute-count","1"]},
+    {"op":"count.add","in":["0","0"],"out":[]},
+    {"op":"count.add","in":["5","0"],"out":[]},
+    {"op":"count.add","in":["5","3"],"out":["codeq/absolute-count","8"]},
+    {"op":"count.add","in":["999","1"],"out":["codeq/absolute-count","1000"]},
+    {"op":"count.add","in":["999","2"],"refusal":["absolute_expiry_capacity","the metadata budget for tasks with a deadline is used up; review the configured budget per shard and the health of the cleanup"]},
+    {"op":"count.add","in":["1000","0"],"out":[]},
+    {"op":"count.add","in":["0","1000"],"out":["codeq/absolute-count","1000"]},
+    {"op":"count.add","in":["0","1001"],"refusal":["absolute_expiry_capacity","the metadata budget for tasks with a deadline is used up; review the configured budget per shard and the health of the cleanup"]},
+    {"op":"count.add","in":["1500","1"],"refusal":["absolute_expiry_capacity","the metadata budget for tasks with a deadline is used up; review the configured budget per shard and the health of the cleanup"]}
+  ]
+}

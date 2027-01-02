@@ -17,3 +17,6 @@ workspace = true
 [dependencies]
 codeq-domain.workspace = true
 codeq-encoding.workspace = true
+
+[dev-dependencies]
+codeq-testkit.workspace = true

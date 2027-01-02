@@ -222,6 +222,7 @@ dependencies = [
 name = "codeq-encoding"
 version = "0.0.0"
 dependencies = [
+ "codeq-testkit",
  "jiff",
  "serde",
  "serde_json",
@@ -295,6 +296,7 @@ version = "0.0.0"
 dependencies = [
  "codeq-domain",
  "codeq-encoding",
+ "codeq-testkit",
 ]
 
 [[package]]

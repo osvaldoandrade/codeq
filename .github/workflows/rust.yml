@@ -55,9 +55,21 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
       - run: cargo test --locked --workspace --all-features --no-fail-fast
       - name: Cargo runs every test that the matrix names
         run: python3 port/matrix.py --compiled
+      - name: The vectors say what the Go server says
+        run: go run ./port/vectors -check
+      - run: go build -o "$RUNNER_TEMP/oracle" ./port/oracle
+      # These tests are ignored where there is no Go.
+      - name: The Rust code says what the Go server says, whatever it is asked
+        env:
+          CODEQ_ORACLE_BIN: ${{ runner.temp }}/oracle
+        run: cargo test --locked --workspace --all-features --no-fail-fast --tests -- --ignored
 
   dependencies:
     name: rust-dependencies
