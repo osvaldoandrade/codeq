@@ -43,25 +43,25 @@ func (r *running) events(t *testing.T, prefix string) (found []record) {
 
 func TestDevelopmentShortcutWarnsOnceWhenOn(t *testing.T) {
 	t.Parallel()
-	for _, on := range []bool{false, true} {
+	said := func(env string, on bool) []record {
 		cfg := basic(t)
-		cfg.LogLevel, cfg.DevAllowRoleHeader = "info", on
+		cfg.LogLevel, cfg.Env, cfg.DevAllowRoleHeader = "info", env, on
 		r := start(t, cfg)
 		r.Stop()
-		warnings := r.events(t, "codeq_dev_shortcut_enabled")
-		if !on {
-			// Nothing to announce.
-			if len(warnings) != 0 {
-				t.Errorf("a warning was logged with the shortcut off: %+v", warnings)
-			}
-			continue
+		return r.events(t, "codeq_dev_shortcut_enabled")
+	}
+	// Off, whatever the environment is called: nothing to announce.
+	for _, env := range []string{"dev", "prod", ""} {
+		if warnings := said(env, false); len(warnings) != 0 {
+			t.Errorf("a warning was logged with the shortcut off in the environment %q: %+v", env, warnings)
 		}
-		if len(warnings) != 1 {
-			t.Fatalf("%d warnings, want one: %+v", len(warnings), warnings)
-		}
-		if got := warnings[0]; got.Level != "WARN" || got.Setting != "devAllowRoleHeader" || !strings.Contains(got.Msg, "X-Role") {
-			t.Errorf("warning %+v, want one about devAllowRoleHeader and the header X-Role", got)
-		}
+	}
+	warnings := said("prod", true)
+	if len(warnings) != 1 {
+		t.Fatalf("%d warnings, want one: %+v", len(warnings), warnings)
+	}
+	if got := warnings[0]; got.Level != "WARN" || got.Setting != "devAllowRoleHeader" || !strings.Contains(got.Msg, "X-Role") {
+		t.Errorf("warning %+v, want one about devAllowRoleHeader and the header X-Role", got)
 	}
 }
 
