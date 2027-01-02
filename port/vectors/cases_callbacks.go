@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -21,8 +22,9 @@ func callbackCases() []question {
 		task := tasks[kind]
 		questions = append(questions, ask("callback.id", task))
 		for _, result := range results {
-			questions = append(questions, ask("callback.event", "evt-0011223344556677-t1", task, failureReasons[0], result, noon), ask("callback.event", "evt-x", task, "", result, noon.In(time.FixedZone("", -3*3600))))
+			questions = append(questions, ask("callback.event", "evt-0011223344556677-t1", task, failureReasons[0], result, noon))
 		}
+		questions = append(questions, ask("callback.event", "evt-x", task, "", "", noon.In(time.FixedZone("", -3*3600))))
 	}
 	questions = append(questions, each("callback.task_of", "", "evt-", "evt-0011223344556677", "evt-0011223344556677-", "evt-0011223344556677-t1", "evt-0011223344556677-orders:m1", "evt-001122334455667g-t1", "EVT-0011223344556677-t1", "evt-AABBCCDDEEFF0011-t1", "evt-0011223344556677_t1", "evt-0011223344556677-a b", "evt-0011223344556677-"+repeated(256), "evt-0011223344556677-"+repeated(257), "0011223344556677-t1")...)
 	return concat(questions, each("callback.state", "", "pending", "failed", "Pending", "delivered", " failed"), deliveryCases(tasks["full"]), signatureCases())
@@ -42,14 +44,16 @@ func deliveryCases(task domain.Task) []question {
 			questions = append(questions, ask("callback.sent_in", delivery, parent, "a=b"))
 		}
 		questions = append(questions, ask("callback.again", delivery, noon.Add(time.Hour).In(time.FixedZone("", 3600))))
-		for _, most := range []int{0, delivery.RoundAttempts + 1, delivery.RoundAttempts + 2} {
-			for _, final := range []bool{false, true} {
-				for _, later := range []time.Duration{time.Hour, 24*time.Hour - time.Minute, 24*time.Hour + time.Nanosecond} {
-					if delivery.TraceParent == "" {
-						continue
-					}
-					questions = append(questions, ask("callback.after", delivery, most, int64(24*time.Hour), "status 500 <x>", final, noon.Add(later), int64(time.Minute)))
-				}
+	}
+	return append(questions, append(failedDeliveries(first), failedDeliveries(tried)...)...)
+}
+
+func failedDeliveries(delivery callback.Delivery) []question {
+	var questions []question
+	for _, most := range []int{0, delivery.RoundAttempts + 1, delivery.RoundAttempts + 2} {
+		for _, final := range []bool{false, true} {
+			for _, later := range []time.Duration{time.Hour, 24*time.Hour - time.Minute, 24*time.Hour + time.Nanosecond} {
+				questions = append(questions, ask("callback.after", delivery, most, int64(24*time.Hour), "status 500 <x>", final, noon.Add(later), int64(time.Minute)))
 			}
 		}
 	}
@@ -73,8 +77,27 @@ func webhookCases() []question {
 		schemes, hosts []string
 		private        bool
 	}{
-		{nil, nil, false}, {nil, nil, true}, {[]string{"https"}, nil, false}, {[]string{"HTTPS", " http "}, nil, false}, {[]string{"ftp"}, nil, false}, {[]string{""}, nil, false}, {nil, []string{"hooks.example"}, false}, {nil, []string{"*.hooks.example"}, false}, {nil, []string{".hooks.example"}, false}, {nil, []string{"*"}, false},
-		{nil, []string{"10.0.0.0/8"}, false}, {nil, []string{"10.0.0.1/33"}, false}, {nil, []string{"10.1.2.3"}, true}, {nil, []string{"::1"}, false}, {nil, []string{"::ffff:0:0/96"}, false}, {nil, []string{"hooks.example:443"}, false}, {nil, []string{"a b"}, false}, {nil, []string{""}, false}, {nil, []string{"*.*.example"}, false}, {nil, []string{"é.example"}, false}, {[]string{"https"}, []string{"Hooks.Example.", "127.0.0.1"}, true},
+		{nil, nil, false},
+		{nil, nil, true},
+		{[]string{"https"}, nil, false},
+		{[]string{"HTTPS", " http "}, nil, false},
+		{[]string{"ftp"}, nil, false},
+		{[]string{""}, nil, false},
+		{nil, []string{"hooks.example"}, false},
+		{nil, []string{"*.hooks.example"}, false},
+		{nil, []string{".hooks.example"}, false},
+		{nil, []string{"*"}, false},
+		{nil, []string{"10.0.0.0/8"}, false},
+		{nil, []string{"10.0.0.1/33"}, false},
+		{nil, []string{"10.1.2.3"}, true},
+		{nil, []string{"::1"}, false},
+		{nil, []string{"::ffff:0:0/96"}, false},
+		{nil, []string{"hooks.example:443"}, false},
+		{nil, []string{"a b"}, false},
+		{nil, []string{""}, false},
+		{nil, []string{"*.*.example"}, false},
+		{nil, []string{"é.example"}, false},
+		{[]string{"https"}, []string{"Hooks.Example.", "127.0.0.1"}, true},
 	}
 	for _, list := range lists {
 		for _, host := range hosts {

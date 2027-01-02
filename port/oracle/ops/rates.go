@@ -1,3 +1,4 @@
+//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
@@ -11,7 +12,7 @@ import (
 var rateOps = []Op{
 	{
 		Name: "rate.bucket", In: "rate burst calls", Out: "answers...",
-		From: "internal/ratelimit.TokenBucket; calls are [what, nanoseconds after the start, rate, burst] with what one of take, wait, return, full and configure",
+		From: "internal/ratelimit.TokenBucket; calls are [what, nanoseconds after the start, rate, burst] with what one of take, wait, return, full and configure; a wait that no time.Duration holds, as with a rate of 0, is another one on each architecture",
 		Do:   bucketCalls,
 	},
 }

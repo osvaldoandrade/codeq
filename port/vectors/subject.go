@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -16,9 +15,13 @@ import (
 
 // subjects are the files, in the order of their names.
 var subjects = []subject{
+	{"archives", "The framing of a stream with the state of a store, and the file of a backup.", archiveCases},
+	{"audit", "What an administrative action leaves in the trail, and how records are selected.", auditCases},
 	{"backoff", "The seconds before the next attempt of a task, with the number that is drawn given.", backoffCases},
 	{"callbacks", "The events of ended tasks, their IDs, bodies and deliveries, and when a delivery is tried again.", callbackCases},
 	{"canonical-json", "The JSON of payloads, results and progress reports, and how strings and numbers are written.", jsonCases},
+	{"cluster", "The members of a cluster: their records, what may be changed, and what a node does when it starts or has lost the others.", memberCases},
+	{"configuration", "What the file and the environment make of the settings, and everything that is wrong with them.", configCases},
 	{"cron", "The slots of rules in time zones, also when the clocks change, and the rules that are refused.", cronCases},
 	{"cursors", "The cursors of listings, and how a page goes on from one.", cursorCases},
 	{"dead-letters", "Where a dead task comes from and goes to, and the identity of a task with a deadline.", deadLetterCases},
@@ -26,14 +29,18 @@ var subjects = []subject{
 	{"forwarding", "Which node a request is sent on to, and its address.", forwardCases},
 	{"hashes", "The shard of a key, the ID of a topic and of a schedule, and the signature of a callback.", hashCases},
 	{"idempotency-keys", "The stored forms of an idempotency key, and the keys of the slots of a schedule.", idempotencyCases},
+	{"memory", "The memory limit of a container and what the server makes of it.", memoryCases},
 	{"messages", "The tasks that a message becomes, and when a stored one is a copy of it.", messageCases},
 	{"names", "Which names are valid, and how a message quotes a text.", nameCases},
 	{"queue-keys", "The keys of the queue index, their ranges, how they are read, and the note of an entry.", queueKeyCases},
+	{"raft", "The records of the Raft log, their keys, the applied record, the greeting, and the batch in an entry.", raftCases},
 	{"rates", "What a token bucket answers in a series of calls.", rateCases},
 	{"record-keys", "The keys of every other record.", recordKeyCases},
+	{"records", "The JSON of every stored and answered record, and the trace context of a task.", recordCases},
 	{"requests", "How the handlers read a request, what they ask the service for, and the JSON they answer.", requestCases},
 	{"rules", "The rules about metadata, states, results and sizes, and the limits of an operator.", ruleCases},
 	{"schedules", "How a schedule is made, what it does when it is late, and how it is read from storage.", scheduleCases},
+	{"streams", "What a producer and a worker can say over gRPC, what the server makes of it, and how it answers.", streamCases},
 	{"tasks", "What happens to the record of a task: attempts, cancels, results and replays.", taskCases},
 	{"times", "How times are read, written and rounded.", timeCases},
 	{"tokens", "What the claims of a token give: a tenant, a role, scopes, a grant or a binding.", tokenCases},
@@ -117,15 +124,19 @@ type vector struct {
 }
 
 // value is a string of bytes: a JSON string, or {"hex": "…"} when the bytes are no
-// UTF-8.
+// UTF-8, or when that is shorter.
 type value []byte
 
 // MarshalJSON writes the bytes.
 func (v value) MarshalJSON() ([]byte, error) {
-	if utf8.Valid(v) {
-		return readable(string(v))
+	coded := fmt.Appendf(nil, `{"hex":"%x"}`, []byte(v))
+	if !utf8.Valid(v) {
+		return coded, nil
 	}
-	return readable(map[string]string{"hex": hex.EncodeToString(v)})
+	if text, err := readable(string(v)); err != nil || len(text) <= len(coded) {
+		return text, err
+	}
+	return coded, nil
 }
 
 // readable is JSON without the escapes for HTML.

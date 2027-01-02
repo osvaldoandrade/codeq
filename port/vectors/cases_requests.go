@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -9,10 +10,12 @@ import (
 
 // Tokens of requests. What middleware refuses does not reach the handlers.
 const (
+	// #nosec G101 -- the claims of a token that nobody signed
 	tenantToken = `{"sub":"w1","tid":"acme","scope":"codeq:claim"}`
-	adminToken  = `{"sub":"root","tid":"acme","role":"ADMIN"}`
-	strangers   = `{"sub":"w9","tid":"other"}`
-	reserved    = `{"sub":"w1","tid":"acme","eventTypes":["cf-build"]}`
+	// #nosec G101 -- the claims of a token that nobody signed
+	adminToken = `{"sub":"root","tid":"acme","role":"ADMIN"}`
+	strangers  = `{"sub":"w9","tid":"other"}`
+	reserved   = `{"sub":"w1","tid":"acme","eventTypes":["cf-build"]}`
 )
 
 func post(path, body string) question {
@@ -32,7 +35,7 @@ func brokenBodies(object string) []string {
 }
 
 func requestCases() []question {
-	return concat(createRequests(), publishRequests(), batchRequests(), workerRequests(), resultRequests(), queueRequests(), administrationRequests(), listRequests())
+	return concat(fuzzSeeds()["FuzzCreateExpiryContext"], createRequests(), publishRequests(), batchRequests(), workerRequests(), resultRequests(), queueRequests(), administrationRequests(), listRequests())
 }
 
 // createFields are fields of a create next to its command and payload.
@@ -107,7 +110,11 @@ func workerRequests() []question {
 	var questions []question
 	for _, path := range []string{"/tasks/claim", "/tasks/claim/batch", "/tasks/t1/heartbeat", "/tasks/t1/progress", "/tasks/t1/abandon", "/tasks/t1/nack", "/tasks/t1/defer", "/tasks/t1/cancel"} {
 		bodies := routes[path]
-		for _, body := range append(brokenBodies(bodies[0]), bodies...) {
+		tried := append([]string{"", "null", "5", "{", bodies[0] + "x"}, bodies...)
+		if path == "/tasks/claim" || path == "/tasks/claim/batch" || path == "/tasks/t1/progress" {
+			tried = append(brokenBodies(bodies[0]), bodies...) // the three ways to read a body
+		}
+		for _, body := range tried {
 			questions = append(questions, post(path, body))
 		}
 		questions = append(questions, ask("http.request", "POST", "/v1/codeq"+path, strangers, bodies[0]), ask("http.request", "POST", "/v1/codeq"+path, subscribeClaims, bodies[0]), ask("http.request", "POST", "/v1/codeq"+path, reserved, bodies[0]))

@@ -28,8 +28,8 @@ import (
 
 const (
 	// maxFile and maxAll keep the files readable, and the repository small.
-	maxFile = 1 << 20
-	maxAll  = 5 << 20
+	maxFile = 1_000_000
+	maxAll  = 5_000_000
 )
 
 func main() {
@@ -39,7 +39,7 @@ func main() {
 	flag.Parse()
 	err := checkToolchain(filepath.Join(*dir, "..", "..", ".go-version"))
 	if err == nil {
-		err = run(*dir, *check)
+		err = run(*dir, *check, subjects)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vectors:", err)
@@ -60,11 +60,11 @@ func checkToolchain(path string) error {
 	return nil
 }
 
-// run writes or checks the file of every subject.
-func run(dir string, check bool) error {
+// run writes or checks the files of some subjects, which are all that dir may hold.
+func run(dir string, check bool, some []subject) error {
 	var problems []error
 	known, total := map[string]bool{}, 0
-	for _, s := range subjects {
+	for _, s := range some {
 		content, cases, err := s.render()
 		if err != nil {
 			return fmt.Errorf("%s: %w", s.name, err)

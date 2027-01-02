@@ -1,0 +1,249 @@
+{
+  "subject": "records",
+  "about": "The JSON of every stored and answered record, and the trace context of a task.",
+  "operations": {
+    "record.absolute": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/storage/adapter/pebble.absoluteIdentity, written by encoding/json"
+    },
+    "record.audit": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/audit.Record, written by encoding/json"
+    },
+    "record.delivery": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/callback.Delivery, written by encoding/json"
+    },
+    "record.history": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/membership.History, written by encoding/json"
+    },
+    "record.marker": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/storage/datadir.Marker, written by encoding/json"
+    },
+    "record.pause": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of pkg/domain.QueuePause, written by encoding/json"
+    },
+    "record.queue_stats": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of pkg/domain.QueueStats, written by encoding/json"
+    },
+    "record.recovery": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/membership.Recovery, written by encoding/json"
+    },
+    "record.result": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "answered",
+        "stored"
+      ],
+      "from": "the fields of pkg/domain.ResultRecord, written by encoding/json and by sonic, here with sorted keys of maps"
+    },
+    "record.schedule": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/schedule.Schedule, written by encoding/json"
+    },
+    "record.subscription": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/queuetopic.Subscription, written by encoding/json"
+    },
+    "record.task": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "answered",
+        "stored"
+      ],
+      "from": "the fields of pkg/domain.Task, written by encoding/json and by sonic, here with sorted keys of maps"
+    },
+    "record.topic": {
+      "in": [
+        "json"
+      ],
+      "out": [
+        "json"
+      ],
+      "from": "the fields of internal/core/queuetopic.Topic, written by encoding/json"
+    },
+    "trace.parent": {
+      "in": [
+        "trace_parent",
+        "trace_state"
+      ],
+      "out": [
+        "trace_parent",
+        "trace_state"
+      ],
+      "from": "internal/observability/tracing.ContextWithRemoteParent, internal/observability/tracing.TraceContextStrings"
+    }
+  },
+  "cases": [
+    {"op":"record.task","in":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"attempts\":2,\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T12:31:59.123456789Z\",\"cancelReason\":\"not wanted\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T12:31:59.123456789Z\",\"cancelReason\":\"not wanted\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T12:31:59.123456789Z\",\"cancelReason\":\"not wanted\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"COMPLETED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"COMPLETED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"COMPLETED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"FAILED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"error\":\"boom \\u003cb\\u003e\",\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"FAILED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"error\":\"boom \\u003cb\\u003e\",\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"FAILED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"error\":\"boom <b>\",\"resultKey\":\"codeq/result/t1\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"CANCELLED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"cancelReason\":\"late\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"CANCELLED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"cancelReason\":\"late\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"CANCELLED\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"tenantId\":\"acme\",\"cancelRequestedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"cancelReason\":\"late\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"finishedAt\":\"2026-10-19T13:30:59.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\",\"expiresAt\":\"2026-10-19T13:30:59.123456789Z\"}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\",\"expiresAt\":\"2026-10-19T13:30:59.123456789Z\"}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"n\\\":1}\",\"status\":\"PENDING\",\"lastKnownLocation\":\"PENDING_LIST\",\"tenantId\":\"acme\",\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:30:59.123456789Z\",\"expiresAt\":\"2026-10-19T13:30:59.123456789Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"html\\\":\\\"\\\\u003cb\\\\u003e\\\",\\\"z\\\":[1e21,\\u2028]}\",\"priority\":9,\"webhook\":\"https://hooks.example/a?b=c\\u0026d=e\",\"metadata\":{\"a\\u003cb\":\"é\\u0026\",\"order\":\"42\",\"z\":\"last\"},\"traceParent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\",\"traceState\":\"k=v\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"maxAttempts\":5,\"deferrals\":1,\"maxDeferrals\":3,\"tenantId\":\"acme\",\"deduplicationKey\":\"order-42\",\"concurrencyKey\":\"customer-7\",\"concurrencyLimit\":2,\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"progress\":{\"percent\":50},\"deadLetter\":{\"sourceCommand\":\"parse\",\"taskId\":\"t0\",\"attempts\":3,\"error\":\"x \\u0026 y\",\"failedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"path\":[\"parse\",\"first\"]},\"messageId\":\"m1\",\"subscription\":\"mail\",\"recipients\":[[\"mail\",\"search\"],[\"late\"]],\"attemptLog\":[{\"n\":1,\"workerId\":\"w0\",\"claimedAt\":\"2026-10-19T12:30:59.123456789Z\",\"endedAt\":\"2026-10-19T12:31:01.123456789Z\",\"outcome\":\"nack\",\"error\":\"again\"}]}"],"out":["{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"html\\\":\\\"\\\\u003cb\\\\u003e\\\",\\\"z\\\":[1e21,\\u2028]}\",\"priority\":9,\"webhook\":\"https://hooks.example/a?b=c\\u0026d=e\",\"metadata\":{\"a\\u003cb\":\"é\\u0026\",\"order\":\"42\",\"z\":\"last\"},\"traceParent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\",\"traceState\":\"k=v\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"maxAttempts\":5,\"deferrals\":1,\"maxDeferrals\":3,\"tenantId\":\"acme\",\"deduplicationKey\":\"order-42\",\"concurrencyKey\":\"customer-7\",\"concurrencyLimit\":2,\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"progress\":{\"percent\":50},\"deadLetter\":{\"sourceCommand\":\"parse\",\"taskId\":\"t0\",\"attempts\":3,\"error\":\"x \\u0026 y\",\"failedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"path\":[\"parse\",\"first\"]},\"messageId\":\"m1\",\"subscription\":\"mail\",\"recipients\":[[\"mail\",\"search\"],[\"late\"]],\"attemptLog\":[{\"n\":1,\"workerId\":\"w0\",\"claimedAt\":\"2026-10-19T12:30:59.123456789Z\",\"endedAt\":\"2026-10-19T12:31:01.123456789Z\",\"outcome\":\"nack\",\"error\":\"again\"}]}","{\"id\":\"t1\",\"command\":\"render\",\"payload\":\"{\\\"html\\\":\\\"\\\\u003cb\\\\u003e\\\",\\\"z\\\":[1e21,\u2028]}\",\"priority\":9,\"webhook\":\"https://hooks.example/a?b=c&d=e\",\"metadata\":{\"a<b\":\"é&\",\"order\":\"42\",\"z\":\"last\"},\"traceParent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\",\"traceState\":\"k=v\",\"status\":\"IN_PROGRESS\",\"lastKnownLocation\":\"INPROG_SET\",\"workerId\":\"w1\",\"leaseUntil\":\"2026-10-19T12:32:02Z\",\"claimedAt\":\"2026-10-19T12:31:01.123456789Z\",\"attempts\":2,\"maxAttempts\":5,\"deferrals\":1,\"maxDeferrals\":3,\"tenantId\":\"acme\",\"deduplicationKey\":\"order-42\",\"concurrencyKey\":\"customer-7\",\"concurrencyLimit\":2,\"createdAt\":\"2026-10-19T12:30:59.123456789Z\",\"updatedAt\":\"2026-10-19T12:31:01.123456789Z\",\"progress\":{\"percent\":50},\"deadLetter\":{\"sourceCommand\":\"parse\",\"taskId\":\"t0\",\"attempts\":3,\"error\":\"x & y\",\"failedAt\":\"2026-10-19T09:30:59.123456789-03:00\",\"path\":[\"parse\",\"first\"]},\"messageId\":\"m1\",\"subscription\":\"mail\",\"recipients\":[[\"mail\",\"search\"],[\"late\"]],\"attemptLog\":[{\"n\":1,\"workerId\":\"w0\",\"claimedAt\":\"2026-10-19T12:30:59.123456789Z\",\"endedAt\":\"2026-10-19T12:31:01.123456789Z\",\"outcome\":\"nack\",\"error\":\"again\"}]}"]},
+    {"op":"record.task","in":["{}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.task","in":["null"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.task","in":["{\"id\":\"a\\u2028<b>&\\b\\f\\u007f\",\"payload\":\"\\ud83d\",\"error\":\"😀\"}"],"out":["{\"id\":\"a\\u2028\\u003cb\\u003e\\u0026\\b\\f\",\"command\":\"\",\"payload\":\"�\",\"status\":\"\",\"error\":\"😀\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}","{\"id\":\"a\u2028<b>&\\u0008\\u000c\",\"command\":\"\",\"payload\":\"�\",\"status\":\"\",\"error\":\"😀\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.task","in":["{\"metadata\":{},\"recipients\":[],\"attemptLog\":[],\"progress\":null}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"progress\":null}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"progress\":null}"]},
+    {"op":"record.task","in":["{\"progress\":{ \"a\" : [ 1.0, \"<b>\" ] }}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"progress\":{\"a\":[1.0,\"\\u003cb\\u003e\"]}}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"progress\":{ \"a\" : [ 1.0, \"<b>\" ] }}"]},
+    {"op":"record.task","in":["{\"recipients\":[[],[\"a\"]],\"deadLetter\":{}}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"deadLetter\":{\"sourceCommand\":\"\",\"taskId\":\"\",\"attempts\":0,\"failedAt\":\"0001-01-01T00:00:00Z\"},\"recipients\":[[],[\"a\"]]}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\",\"deadLetter\":{\"sourceCommand\":\"\",\"taskId\":\"\",\"attempts\":0,\"failedAt\":\"0001-01-01T00:00:00Z\"},\"recipients\":[[],[\"a\"]]}"]},
+    {"op":"record.task","in":["{\"createdAt\":\"2026-10-19T12:30:59.100000000-03:00\"}"],"out":["{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"2026-10-19T12:30:59.1-03:00\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}","{\"id\":\"\",\"command\":\"\",\"payload\":\"\",\"status\":\"\",\"createdAt\":\"2026-10-19T12:30:59.1-03:00\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.result","in":["{}"],"out":["{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}","{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.result","in":["{\"taskId\":\"t1\",\"status\":\"COMPLETED\",\"result\":{\"b\":1,\"a\":{\"d\":1e21,\"c\":[null,true,0.1]}},\"completedAt\":\"2026-10-19T12:00:00Z\"}"],"out":["{\"taskId\":\"t1\",\"status\":\"COMPLETED\",\"result\":{\"a\":{\"c\":[null,true,0.1],\"d\":1e+21},\"b\":1},\"completedAt\":\"2026-10-19T12:00:00Z\"}","{\"taskId\":\"t1\",\"status\":\"COMPLETED\",\"result\":{\"a\":{\"c\":[null,true,0.1],\"d\":1e+21},\"b\":1},\"completedAt\":\"2026-10-19T12:00:00Z\"}"]},
+    {"op":"record.result","in":["{\"status\":\"FAILED\",\"error\":\"a<b>\\u2028\",\"artifacts\":[{\"name\":\"a\",\"url\":\"u?a&b\"}]}"],"out":["{\"taskId\":\"\",\"status\":\"FAILED\",\"error\":\"a\\u003cb\\u003e\\u2028\",\"artifacts\":[{\"name\":\"a\",\"url\":\"u?a\\u0026b\"}],\"completedAt\":\"0001-01-01T00:00:00Z\"}","{\"taskId\":\"\",\"status\":\"FAILED\",\"error\":\"a<b>\u2028\",\"artifacts\":[{\"name\":\"a\",\"url\":\"u?a&b\"}],\"completedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.result","in":["{\"result\":{}}"],"out":["{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}","{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.result","in":["{\"artifacts\":[]}"],"out":["{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}","{\"taskId\":\"\",\"status\":\"\",\"completedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.result","in":["{\"artifacts\":[{}]}"],"out":["{\"taskId\":\"\",\"status\":\"\",\"artifacts\":[{\"name\":\"\",\"url\":\"\"}],\"completedAt\":\"0001-01-01T00:00:00Z\"}","{\"taskId\":\"\",\"status\":\"\",\"artifacts\":[{\"name\":\"\",\"url\":\"\"}],\"completedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.queue_stats","in":["{}"],"out":["{\"command\":\"\",\"ready\":0,\"delayed\":0,\"inProgress\":0,\"dlq\":0,\"paused\":false}"]},
+    {"op":"record.queue_stats","in":["{\"command\":\"render\",\"tenantId\":\"acme\",\"ready\":1,\"delayed\":2,\"inProgress\":3,\"dlq\":4,\"readyByPriority\":[{\"priority\":9,\"count\":1}],\"inFlight\":3,\"maxInFlight\":0,\"tenantInFlight\":0,\"maxDispatchPerSecond\":0.5,\"throttled\":true,\"parked\":1,\"held\":2,\"paused\":true,\"pausedAt\":\"2026-10-19T12:00:00Z\",\"pausedBy\":\"root\"}"],"out":["{\"command\":\"render\",\"tenantId\":\"acme\",\"ready\":1,\"delayed\":2,\"inProgress\":3,\"dlq\":4,\"readyByPriority\":[{\"priority\":9,\"count\":1}],\"paused\":true,\"pausedAt\":\"2026-10-19T12:00:00Z\",\"pausedBy\":\"root\",\"inFlight\":3,\"tenantInFlight\":0,\"maxDispatchPerSecond\":0.5,\"throttled\":true,\"parked\":1,\"held\":2}"]},
+    {"op":"record.queue_stats","in":["{\"inFlight\":0}"],"out":["{\"command\":\"\",\"ready\":0,\"delayed\":0,\"inProgress\":0,\"dlq\":0,\"paused\":false,\"inFlight\":0}"]},
+    {"op":"record.queue_stats","in":["{\"readyByPriority\":[]}"],"out":["{\"command\":\"\",\"ready\":0,\"delayed\":0,\"inProgress\":0,\"dlq\":0,\"paused\":false}"]},
+    {"op":"record.pause","in":["{}"],"out":["{\"paused\":false}"]},
+    {"op":"record.pause","in":["{\"paused\":true,\"pausedAt\":\"2026-10-19T12:00:00.5Z\",\"pausedBy\":\"<root>\",\"pauseReason\":\"a&b\"}"],"out":["{\"paused\":true,\"pausedAt\":\"2026-10-19T12:00:00.5Z\",\"pausedBy\":\"\\u003croot\\u003e\",\"pauseReason\":\"a\\u0026b\"}"]},
+    {"op":"record.pause","in":["{\"paused\":false,\"pausedBy\":\"x\"}"],"out":["{\"paused\":false,\"pausedBy\":\"x\"}"]},
+    {"op":"record.topic","in":["{}"],"out":["{\"topicId\":\"\",\"tenantId\":\"\",\"topicName\":\"\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\"},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.topic","in":["{\"topicId\":\"acme.orders\",\"tenantId\":\"acme\",\"topicName\":\"orders\",\"version\":1}"],"out":["{\"topicId\":\"acme.orders\",\"tenantId\":\"acme\",\"topicName\":\"orders\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\"},\"version\":1,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.topic","in":["{\"policy\":{\"priorityTiers\":[2,1],\"retry\":{},\"visibilityFloor\":\"2026-10-19T12:00:00Z\",\"absoluteExpiry\":true,\"maxConsumers\":3,\"retentionSeconds\":1,\"dlqRetentionSeconds\":2,\"maxDispatchPerSecond\":0.5,\"dispatchBurst\":2,\"maxInFlightPerKey\":1,\"ordered\":true}}"],"out":["{\"topicId\":\"\",\"tenantId\":\"\",\"topicName\":\"\",\"policy\":{\"priorityTiers\":[2,1],\"maxAttempts\":0,\"retry\":{\"policy\":\"\",\"baseSeconds\":0,\"maxSeconds\":0},\"deadLetterTopicRef\":\"\",\"retentionSeconds\":1,\"dlqRetentionSeconds\":2,\"maxConsumers\":3,\"absoluteExpiry\":true,\"visibilityFloor\":\"2026-10-19T12:00:00Z\",\"maxDispatchPerSecond\":0.5,\"dispatchBurst\":2,\"maxInFlightPerKey\":1,\"ordered\":true},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.topic","in":["{\"policy\":{\"priorityTiers\":[],\"maxDispatchPerSecond\":100000.0}}"],"out":["{\"topicId\":\"\",\"tenantId\":\"\",\"topicName\":\"\",\"policy\":{\"priorityTiers\":[],\"maxAttempts\":0,\"deadLetterTopicRef\":\"\",\"maxDispatchPerSecond\":100000},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.topic","in":["{\"policy\":{\"maxDispatchPerSecond\":1e-7}}"],"out":["{\"topicId\":\"\",\"tenantId\":\"\",\"topicName\":\"\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\",\"maxDispatchPerSecond\":1e-7},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.subscription","in":["{}"],"out":["{\"tenantId\":\"\",\"topicName\":\"\",\"name\":\"\",\"command\":\"\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\"},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.subscription","in":["{\"name\":\"mail\",\"command\":\"orders:mail\",\"filter\":{\"metadata\":{\"z\":\"1\",\"a\":\"<2>\"}},\"version\":2}"],"out":["{\"tenantId\":\"\",\"topicName\":\"\",\"name\":\"mail\",\"command\":\"orders:mail\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\"},\"filter\":{\"metadata\":{\"a\":\"\\u003c2\\u003e\",\"z\":\"1\"}},\"version\":2,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.subscription","in":["{\"filter\":{}}"],"out":["{\"tenantId\":\"\",\"topicName\":\"\",\"name\":\"\",\"command\":\"\",\"policy\":{\"priorityTiers\":null,\"maxAttempts\":0,\"deadLetterTopicRef\":\"\"},\"filter\":{},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.schedule","in":["{}"],"out":["{\"scheduleId\":\"\",\"tenantId\":\"\",\"name\":\"\",\"spec\":{\"cron\":\"\",\"command\":\"\"},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.schedule","in":["{\"scheduleId\":\"acme.nightly\",\"spec\":{\"cron\":\"* * * * *\",\"timezone\":\"UTC\",\"command\":\"render\",\"payload\":{\"b\":\"<1>\", \"a\":2.0},\"priority\":1,\"maxAttempts\":2,\"webhook\":\"https://x?a&b\",\"paused\":true,\"jitterSeconds\":3,\"catchUp\":{\"policy\":\"all\"},\"overlap\":\"skip\"},\"version\":1,\"nextRunAt\":\"2026-10-19T12:00:00Z\",\"lastRunAt\":\"2026-10-19T11:00:00Z\",\"lastTaskId\":\"t1\",\"catchUpRuns\":1,\"recentRuns\":[{\"slot\":\"2026-10-19T12:00:00Z\",\"firedAt\":\"2026-10-19T12:00:01Z\",\"taskId\":\"t1\",\"outcome\":\"fired\"},{\"outcome\":\"refused\",\"error\":\"<x>\"}]}"],"out":["{\"scheduleId\":\"acme.nightly\",\"tenantId\":\"\",\"name\":\"\",\"spec\":{\"cron\":\"* * * * *\",\"timezone\":\"UTC\",\"command\":\"render\",\"payload\":{\"b\":\"\\u003c1\\u003e\",\"a\":2.0},\"priority\":1,\"maxAttempts\":2,\"webhook\":\"https://x?a\\u0026b\",\"paused\":true,\"jitterSeconds\":3,\"catchUp\":{\"policy\":\"all\"},\"overlap\":\"skip\"},\"version\":1,\"nextRunAt\":\"2026-10-19T12:00:00Z\",\"lastRunAt\":\"2026-10-19T11:00:00Z\",\"lastTaskId\":\"t1\",\"catchUpRuns\":1,\"recentRuns\":[{\"slot\":\"2026-10-19T12:00:00Z\",\"firedAt\":\"2026-10-19T12:00:01Z\",\"taskId\":\"t1\",\"outcome\":\"fired\"},{\"outcome\":\"refused\",\"error\":\"\\u003cx\\u003e\"}],\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.schedule","in":["{\"nextRunAt\":\"0001-01-01T00:00:00Z\",\"recentRuns\":[],\"spec\":{\"payload\":null,\"catchUp\":{}}}"],"out":["{\"scheduleId\":\"\",\"tenantId\":\"\",\"name\":\"\",\"spec\":{\"cron\":\"\",\"command\":\"\",\"payload\":null,\"catchUp\":{\"policy\":\"\"}},\"version\":0,\"createdAt\":\"0001-01-01T00:00:00Z\",\"updatedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.delivery","in":["{}"],"out":["{\"id\":\"\",\"type\":\"\",\"taskId\":\"\",\"taskCreatedAt\":\"0001-01-01T00:00:00Z\",\"command\":\"\",\"webhook\":\"\",\"occurredAt\":\"0001-01-01T00:00:00Z\",\"dueAt\":\"0001-01-01T00:00:00Z\",\"roundStartedAt\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.delivery","in":["{\"id\":\"evt-1\",\"contentUntil\":\"0001-01-01T00:00:00Z\",\"lastAttemptAt\":\"2026-10-19T12:00:00Z\",\"lastError\":\"<x>\",\"attempts\":1,\"roundAttempts\":1,\"traceParent\":\"p\",\"traceState\":\"s\",\"tenantId\":\"acme\"}"],"out":["{\"id\":\"evt-1\",\"type\":\"\",\"tenantId\":\"acme\",\"taskId\":\"\",\"taskCreatedAt\":\"0001-01-01T00:00:00Z\",\"command\":\"\",\"webhook\":\"\",\"traceParent\":\"p\",\"traceState\":\"s\",\"occurredAt\":\"0001-01-01T00:00:00Z\",\"dueAt\":\"0001-01-01T00:00:00Z\",\"attempts\":1,\"lastAttemptAt\":\"2026-10-19T12:00:00Z\",\"lastError\":\"\\u003cx\\u003e\",\"roundStartedAt\":\"0001-01-01T00:00:00Z\",\"roundAttempts\":1}"]},
+    {"op":"record.audit","in":["{}"],"out":["{\"id\":\"\",\"at\":\"0001-01-01T00:00:00Z\",\"tenantId\":\"\",\"actor\":\"\",\"action\":\"\",\"target\":\"\",\"requestId\":\"\",\"outcome\":\"\"}"]},
+    {"op":"record.audit","in":["{\"id\":\"e1\",\"at\":\"2026-10-19T12:00:00Z\",\"tenantId\":\"acme\",\"actor\":\"<root>\",\"action\":\"topic.upsert\",\"target\":\"orders\",\"requestId\":\"r\",\"outcome\":\"refused\",\"code\":\"x\",\"versionBefore\":1,\"versionAfter\":2,\"detail\":{\"z\":1,\"a\":\"<b>\",\"m\":true}}"],"out":["{\"id\":\"e1\",\"at\":\"2026-10-19T12:00:00Z\",\"tenantId\":\"acme\",\"actor\":\"\\u003croot\\u003e\",\"action\":\"topic.upsert\",\"target\":\"orders\",\"requestId\":\"r\",\"outcome\":\"refused\",\"code\":\"x\",\"versionBefore\":1,\"versionAfter\":2,\"detail\":{\"a\":\"\\u003cb\\u003e\",\"m\":true,\"z\":1}}"]},
+    {"op":"record.audit","in":["{\"detail\":{}}"],"out":["{\"id\":\"\",\"at\":\"0001-01-01T00:00:00Z\",\"tenantId\":\"\",\"actor\":\"\",\"action\":\"\",\"target\":\"\",\"requestId\":\"\",\"outcome\":\"\"}"]},
+    {"op":"record.absolute","in":["{}"],"out":["{\"id\":\"\",\"tenantId\":\"\",\"topicId\":\"\",\"hash\":\"\",\"createdAt\":\"0001-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\",\"replayUntil\":\"0001-01-01T00:00:00Z\"}"]},
+    {"op":"record.absolute","in":["{\"id\":\"t1\",\"tenantId\":\"acme\",\"topicId\":\"acme.render\",\"hash\":\"00\",\"createdAt\":\"2026-10-19T12:00:00Z\",\"expiresAt\":\"2026-10-19T13:00:00Z\",\"retiredAt\":\"2026-10-19T13:00:00Z\",\"replayUntil\":\"2026-10-20T13:00:00Z\"}"],"out":["{\"id\":\"t1\",\"tenantId\":\"acme\",\"topicId\":\"acme.render\",\"hash\":\"00\",\"createdAt\":\"2026-10-19T12:00:00Z\",\"expiresAt\":\"2026-10-19T13:00:00Z\",\"retiredAt\":\"2026-10-19T13:00:00Z\",\"replayUntil\":\"2026-10-20T13:00:00Z\"}"]},
+    {"op":"record.marker","in":["{}"],"out":["{\"formatVersion\":0,\"numShards\":0,\"shardIndex\":0,\"createdBy\":\"\"}"]},
+    {"op":"record.marker","in":["{\"formatVersion\":3,\"numShards\":2,\"shardIndex\":0,\"clusterId\":\"c1\",\"createdBy\":\"v1 <x>\",\"restored\":{\"clusterId\":\"c0\",\"index\":5,\"term\":2}}"],"out":["{\"formatVersion\":3,\"numShards\":2,\"shardIndex\":0,\"clusterId\":\"c1\",\"createdBy\":\"v1 \\u003cx\\u003e\",\"restored\":{\"clusterId\":\"c0\",\"index\":5,\"term\":2}}"]},
+    {"op":"record.marker","in":["{\"restored\":{}}"],"out":["{\"formatVersion\":0,\"numShards\":0,\"shardIndex\":0,\"createdBy\":\"\",\"restored\":{\"clusterId\":\"\"}}"]},
+    {"op":"record.history","in":["{}"],"out":["{}"]},
+    {"op":"record.history","in":["{\"began\":7,\"losses\":[\"l1\"],\"stayed\":[\"a\"],\"phase\":\"recovering\"}"],"out":["{\"began\":7,\"losses\":[\"l1\"],\"stayed\":[\"a\"],\"phase\":\"recovering\"}"]},
+    {"op":"record.history","in":["{\"losses\":[]}"],"out":["{}"]},
+    {"op":"record.recovery","in":["{}"],"out":["{\"lost\":null}"]},
+    {"op":"record.recovery","in":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2}],\"at\":\"2026-10-19T12:00:00Z\"}"],"out":["{\"lost\":[\"b\"],\"ends\":[{\"index\":1,\"term\":2}],\"at\":\"2026-10-19T12:00:00Z\"}"]},
+    {"op":"record.recovery","in":["{\"lost\":[]}"],"out":["{\"lost\":[]}"]},
+    {"op":"record.delivery","in":["{\"id\":\"evt-0011223344556677-t1\",\"type\":\"task.dead_lettered\",\"tenantId\":\"acme\",\"taskId\":\"t1\",\"taskCreatedAt\":\"2026-10-19T12:30:59.123456789Z\",\"command\":\"render\",\"webhook\":\"https://hooks.example/a?b=c\\u0026d=e\",\"traceParent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\",\"traceState\":\"k=v\",\"occurredAt\":\"2026-10-19T12:30:59.123456789Z\",\"dueAt\":\"2026-10-19T12:30:59.123456789Z\",\"roundStartedAt\":\"2026-10-19T12:30:59.123456789Z\"}"],"out":["{\"id\":\"evt-0011223344556677-t1\",\"type\":\"task.dead_lettered\",\"tenantId\":\"acme\",\"taskId\":\"t1\",\"taskCreatedAt\":\"2026-10-19T12:30:59.123456789Z\",\"command\":\"render\",\"webhook\":\"https://hooks.example/a?b=c\\u0026d=e\",\"traceParent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\",\"traceState\":\"k=v\",\"occurredAt\":\"2026-10-19T12:30:59.123456789Z\",\"dueAt\":\"2026-10-19T12:30:59.123456789Z\",\"roundStartedAt\":\"2026-10-19T12:30:59.123456789Z\"}"]},
+    {"op":"trace.parent","in":["",""],"out":["",""]},
+    {"op":"trace.parent","in":["","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["x",""],"out":["",""]},
+    {"op":"trace.parent","in":["x","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-03",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-03","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-ff",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-ff","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":[" 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01 ",""],"out":["",""]},
+    {"op":"trace.parent","in":[" 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01 ","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0AF7651916CD43DD8448EB211C80319C-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0AF7651916CD43DD8448EB211C80319C-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-00000000000000000000000000000000-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-00000000000000000000000000000000-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more",""],"out":["",""]},
+    {"op":"trace.parent","in":["01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00_0af7651916cd43dd8448eb211c80319c_b7ad6b7169203331_01",""],"out":["",""]},
+    {"op":"trace.parent","in":["00_0af7651916cd43dd8448eb211c80319c_b7ad6b7169203331_01","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-1",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-1","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-0g",""],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-0g","k=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a=1,b=2"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a=1,a=2"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"," a=1 , b=2 "],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","x"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","K=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a="],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","=v"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","t@v=1"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a=b=c"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a=é"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","a=1,,b=2"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","k=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","kaa=1,kba=1,kca=1,kda=1,kea=1,kfa=1,kga=1,kha=1,kia=1,kja=1,kka=1,kla=1,kma=1,kna=1,koa=1,kpa=1,kqa=1,kra=1,ksa=1,kta=1,kua=1,kva=1,kwa=1,kxa=1,kya=1,kza=1,kab=1,kbb=1,kcb=1,kdb=1,keb=1,kfb=1"],"out":["",""]},
+    {"op":"trace.parent","in":["00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","kaa=1,kba=1,kca=1,kda=1,kea=1,kfa=1,kga=1,kha=1,kia=1,kja=1,kka=1,kla=1,kma=1,kna=1,koa=1,kpa=1,kqa=1,kra=1,ksa=1,kta=1,kua=1,kva=1,kwa=1,kxa=1,kya=1,kza=1,kab=1,kbb=1,kcb=1,kdb=1,keb=1,kfb=1,kgb=1"],"out":["",""]}
+  ]
+}

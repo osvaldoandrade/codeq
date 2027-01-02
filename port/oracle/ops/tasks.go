@@ -1,3 +1,4 @@
+//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
@@ -196,8 +197,11 @@ var backoffOps = []Op{
 // constant is a source of random numbers that gives the same one each time.
 type constant int64
 
+// Int63 returns the number.
 func (c constant) Int63() int64 { return int64(c) }
-func (constant) Seed(int64)     {}
+
+// Seed changes nothing.
+func (constant) Seed(int64) {}
 
 func backoffSeconds(in Args) Answer {
 	policy, base, most, attempts := in.Text(0), in.Int(1), in.Int(2), in.Int(3)

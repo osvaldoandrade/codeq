@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -33,7 +34,7 @@ func someClaims() []string {
 
 func tokenCases() []question {
 	commands := []any{someCommand, "RENDER", "parse", "cf-build", "CF-build", ""}
-	var questions []question
+	questions := fuzzSeeds()["FuzzResolveTenantID"]
 	for _, claims := range someClaims() {
 		for _, op := range []string{"token.claims", "token.tenant", "token.role", "token.worker", "token.stream"} {
 			questions = append(questions, ask(op, claims))
@@ -48,13 +49,64 @@ func tokenCases() []question {
 
 // changes are a claim of a binding token and what takes its place.
 var changes = [][2]string{
-	{`"uid":"u1"`, `"uid":""`}, {`"uid":"u1"`, `"uid":5`}, {`"uid":"u1"`, `"uid":"a b"`}, {`"uid":"u1"`, `"uid":"a\u0085"`}, {`"uid":"u1"`, `"uid":"é"`}, {`"uid":"u1",`, ``}, {`"uid":"u1"`, `"uid":"u1","more":1`}, {`"uid":"u1"`, `"UID":"u1"`}, {`"uid":"u1"`, `"uid":"` + repeated(128) + `"`}, {`"uid":"u1"`, `"uid":"` + repeated(129) + `"`},
-	{`"generation":3`, `"generation":0`}, {`"generation":3`, `"generation":1`}, {`"generation":3`, `"generation":1.5`}, {`"generation":3`, `"generation":3.0`}, {`"generation":3`, `"generation":"3"`}, {`"generation":3`, `"generation":9007199254740992`}, {`"generation":3`, `"generation":9007199254740993`}, {`"generation":3`, `"generation":9007199254740994`}, {`"generation":3`, `"generation":-1`},
-	{`"topicId":"acme.orders"`, `"topicId":"acme.Orders"`}, {`"topicId":"acme.orders"`, `"topicId":"other.orders"`}, {`"topicId":"acme.orders"`, `"topicId":null`}, {`"tid":"acme"`, `"tid":"other"`}, {`"tid":"acme"`, `"tid":" acme"`}, {`"tid":"acme"`, `"tenantId":"acme"`}, {`"tid":"acme"`, `"tid":"acme","tenantId":"acme"`}, {`"tid":"acme",`, ``},
-	{`["orders"]`, `["orders","x"]`}, {`["orders"]`, `["orders",5]`}, {`["orders"]`, `"orders"`}, {`["orders"]`, `[]`}, {`["orders"]`, `["*"]`}, {`["orders"]`, `["Orders"]`}, {`"exp":1792411500`, `"exp":1792411501`}, {`"exp":1792411500`, `"exp":1792411200`}, {`"exp":1792411500`, `"exp":"x"`}, {`"exp":1792411500`, `"exp":1792411500.9`}, {`,"exp":1792411500`, ``}, {`"iat":1792411200,`, ``},
-	{`"sub":"codefoundry:workload:w1"`, `"sub":"w1"`}, {`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:"`}, {`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:a b"`}, {`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:` + repeated(491) + `"`}, {`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:` + repeated(492) + `"`},
-	{`"sub":`, `"role":"x","sub":`}, {`"sub":`, `"tenant_epoch":1,"sub":`}, {`"sub":`, `"topic_controller":false,"sub":`}, {`"Publish"`, `"publish"`}, {`"Publish"`, `"Subscribe"`}, {`"aud":"codeq-producer"`, `"aud":["codeq-producer"]`}, {`"aud":"codeq-producer"`, `"aud":["codeq-producer","codeq-worker"]`}, {`"aud":"codeq-producer"`, `"aud":"codeq-worker"`},
-	{`"scope":"codeq:publish"`, `"scope":"codeq:publish codeq:publish"`}, {`"scope":"codeq:publish"`, `"scope":"codeq:publish codeq:claim"`}, {`"scope":"codeq:publish"`, `"scope":" codeq:publish "`}, {`"scope":"codeq:publish"`, `"scope":["codeq:publish"]`}, {`"codeq_binding":{`, `"codeq_binding":5,"x":{`}, {`"codeq_binding":{`, `"x":{`},
+	{`"uid":"u1"`, `"uid":""`},
+	{`"uid":"u1"`, `"uid":5`},
+	{`"uid":"u1"`, `"uid":"a b"`},
+	{`"uid":"u1"`, `"uid":"a\u0085"`},
+	{`"uid":"u1"`, `"uid":"é"`},
+	{`"uid":"u1",`, ``},
+	{`"uid":"u1"`, `"uid":"u1","more":1`},
+	{`"uid":"u1"`, `"UID":"u1"`},
+	{`"uid":"u1"`, `"uid":"` + repeated(128) + `"`},
+	{`"uid":"u1"`, `"uid":"` + repeated(129) + `"`},
+	{`"generation":3`, `"generation":0`},
+	{`"generation":3`, `"generation":1`},
+	{`"generation":3`, `"generation":1.5`},
+	{`"generation":3`, `"generation":3.0`},
+	{`"generation":3`, `"generation":"3"`},
+	{`"generation":3`, `"generation":9007199254740992`},
+	{`"generation":3`, `"generation":9007199254740993`},
+	{`"generation":3`, `"generation":9007199254740994`},
+	{`"generation":3`, `"generation":-1`},
+	{`"topicId":"acme.orders"`, `"topicId":"acme.Orders"`},
+	{`"topicId":"acme.orders"`, `"topicId":"other.orders"`},
+	{`"topicId":"acme.orders"`, `"topicId":null`},
+	{`"tid":"acme"`, `"tid":"other"`},
+	{`"tid":"acme"`, `"tid":" acme"`},
+	{`"tid":"acme"`, `"tenantId":"acme"`},
+	{`"tid":"acme"`, `"tid":"acme","tenantId":"acme"`},
+	{`"tid":"acme",`, ``},
+	{`["orders"]`, `["orders","x"]`},
+	{`["orders"]`, `["orders",5]`},
+	{`["orders"]`, `"orders"`},
+	{`["orders"]`, `[]`},
+	{`["orders"]`, `["*"]`},
+	{`["orders"]`, `["Orders"]`},
+	{`"exp":1792411500`, `"exp":1792411501`},
+	{`"exp":1792411500`, `"exp":1792411200`},
+	{`"exp":1792411500`, `"exp":"x"`},
+	{`"exp":1792411500`, `"exp":1792411500.9`},
+	{`,"exp":1792411500`, ``},
+	{`"iat":1792411200,`, ``},
+	{`"sub":"codefoundry:workload:w1"`, `"sub":"w1"`},
+	{`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:"`},
+	{`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:a b"`},
+	{`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:` + repeated(491) + `"`},
+	{`"sub":"codefoundry:workload:w1"`, `"sub":"codefoundry:workload:` + repeated(492) + `"`},
+	{`"sub":`, `"role":"x","sub":`},
+	{`"sub":`, `"tenant_epoch":1,"sub":`},
+	{`"sub":`, `"topic_controller":false,"sub":`},
+	{`"Publish"`, `"publish"`},
+	{`"Publish"`, `"Subscribe"`},
+	{`"aud":"codeq-producer"`, `"aud":["codeq-producer"]`},
+	{`"aud":"codeq-producer"`, `"aud":["codeq-producer","codeq-worker"]`},
+	{`"aud":"codeq-producer"`, `"aud":"codeq-worker"`},
+	{`"scope":"codeq:publish"`, `"scope":"codeq:publish codeq:publish"`},
+	{`"scope":"codeq:publish"`, `"scope":"codeq:publish codeq:claim"`},
+	{`"scope":"codeq:publish"`, `"scope":" codeq:publish "`},
+	{`"scope":"codeq:publish"`, `"scope":["codeq:publish"]`},
+	{`"codeq_binding":{`, `"codeq_binding":5,"x":{`},
+	{`"codeq_binding":{`, `"x":{`},
 }
 
 func bindingCases() []question {

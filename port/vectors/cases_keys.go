@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -222,8 +223,22 @@ func idempotencyCases() []question {
 	d := seeded(13)
 	var questions []question
 	for _, seed := range [][3]string{
-		{"acme", "invoices", "order-42"}, {"a", "b-c", "d"}, {"a-b", "c", "d"}, {"acme", "k", "k"}, {"acme-k", "k", "k"}, {"conveste", "topic-a", "order-42"}, {"conveste", "topic-b", "order-42"}, {"t", "e", "x"},
-		{"", "", ""}, {"acme", "", "k"}, {"", "invoices", "k"}, {"acme", "invoices", ""}, {"acme", "invoices", "a\x00b"}, {"acme", "invoices", "é\xff"}, {"acme\x00", "x", "y"}, {"ACME", "Invoices", "Key"},
+		{"acme", "invoices", "order-42"},
+		{"a", "b-c", "d"},
+		{"a-b", "c", "d"},
+		{"acme", "k", "k"},
+		{"acme-k", "k", "k"},
+		{"acme", "topic-a", "order-42"},
+		{"acme", "topic-b", "order-42"},
+		{"t", "e", "x"},
+		{"", "", ""},
+		{"acme", "", "k"},
+		{"", "invoices", "k"},
+		{"acme", "invoices", ""},
+		{"acme", "invoices", "a\x00b"},
+		{"acme", "invoices", "é\xff"},
+		{"acme\x00", "x", "y"},
+		{"ACME", "Invoices", "Key"},
 	} {
 		questions = append(questions, ask("idempotency.tenant", seed[0], seed[2]), ask("idempotency.binding", seed[0], seed[1], seed[2]), ask("idempotency.keyed", seed[1], seed[0], seed[2]),
 			ask("idempotency.keyed", strings.ToUpper(seed[1]), seed[2], "acme\x00"+seed[0]), ask("idempotency.valid", seed[2]))

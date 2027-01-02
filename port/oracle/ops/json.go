@@ -1,3 +1,4 @@
+//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
@@ -6,10 +7,9 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-
 	// What the links name.
 	_ "github.com/osvaldoandrade/codeq/internal/core/fanout"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	_ "github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	_ "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	_ "github.com/osvaldoandrade/codeq/internal/services"

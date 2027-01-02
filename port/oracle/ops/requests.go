@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -97,7 +98,11 @@ func answerRequest(in Args) Answer {
 	routes(engine, service)
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, request)
-	return ok(recorder.Code, recorder.Body.Bytes(), encoded(service.calls))
+	answered := recorder.Body.String()
+	if service.now != "" {
+		answered = strings.ReplaceAll(answered, service.now, "now")
+	}
+	return ok(recorder.Code, answered, encoded(service.calls))
 }
 
 // declared are limits that a request can pass.
@@ -158,8 +163,10 @@ func administration(admin *gin.RouterGroup, service *asked) {
 }
 
 // Quiet keeps the code of the server from writing into the standard output, where the
-// answers go, and from logging what it refuses.
+// answers go, and from logging what it refuses. It also makes UTC the zone of the
+// process, so that the answers are the same on every machine.
 func Quiet() {
+	time.Local = time.UTC
 	gin.SetMode(gin.ReleaseMode)
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 }

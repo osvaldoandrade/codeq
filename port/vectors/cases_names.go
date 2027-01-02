@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -29,14 +30,11 @@ func nameCases() []question {
 	for _, op := range []string{"name.task_id", "name.command", "name.worker", "name.message", "name.takes_messages", "name.split_subscription", "grant.reserved", "text.quote"} {
 		questions = append(questions, each(op, names...)...)
 	}
-	for _, op := range []string{"name.schedule", "name.topic", "name.message_topic"} {
-		for _, name := range names {
-			questions = append(questions, ask(op, "acme", name), ask(op, name, "nightly"))
-		}
-	}
 	for _, name := range names {
-		questions = append(questions, ask("name.subscription", "acme", "orders", name), ask("name.subscription", "acme", name, "mail"), ask("name.subscription", name, "orders", "mail"))
+		questions = append(questions, ask("name.schedule", someTenant, name), ask("name.schedule", name, "nightly"), ask("name.topic", someTenant, name), ask("name.topic", name, "orders"), ask("name.message_topic", someTenant, name),
+			ask("name.subscription", someTenant, "orders", name), ask("name.subscription", someTenant, name, "mail"))
 	}
+	questions = append(questions, ask("name.message_topic", "Acme", "orders"), ask("name.subscription", "Acme", "orders", "mail"))
 	for _, text := range []string{"\a\b\f\n\r\t\v", "\u00a0", "\u00ad", "\u200b", "\u2028", "\ufeff", "\ufffd", "\U000e0001", "\U0010ffff", `"\`, "'", "`", "\x7f\x80\xc3", "é" + repeated(64), strings.Repeat("é", 65), repeated(63) + "é", repeated(64) + "\xff"} {
 		questions = append(questions, ask("text.quote", text))
 	}

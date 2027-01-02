@@ -1,0 +1,290 @@
+{
+  "subject": "raft",
+  "about": "The records of the Raft log, their keys, the applied record, the greeting, and the batch in an entry.",
+  "operations": {
+    "raft.greeting": {
+      "in": [
+        "format"
+      ],
+      "out": [
+        "greeting"
+      ],
+      "from": "internal/raft.(*greetingLayer).own"
+    },
+    "raft.log_key": {
+      "in": [
+        "index"
+      ],
+      "out": [
+        "key"
+      ],
+      "from": "internal/raft.logKey"
+    },
+    "raft.read_applied": {
+      "in": [
+        "record"
+      ],
+      "out": [
+        "index",
+        "term",
+        "opener",
+        "through",
+        "counts"
+      ],
+      "from": "internal/raft.decodeAppliedRecord"
+    },
+    "raft.read_batch": {
+      "in": [
+        "data"
+      ],
+      "out": [
+        "writes",
+        "sequence"
+      ],
+      "from": "github.com/cockroachdb/pebble.ReadBatch and its BatchReader"
+    },
+    "raft.read_log": {
+      "in": [
+        "record"
+      ],
+      "out": [
+        "index",
+        "term",
+        "type",
+        "data",
+        "extensions",
+        "appended_at"
+      ],
+      "from": "internal/raft.decodeLog"
+    },
+    "raft.read_log_key": {
+      "in": [
+        "key"
+      ],
+      "out": [
+        "index",
+        "is_one"
+      ],
+      "from": "internal/raft.indexFromKey"
+    },
+    "raft.stable_key": {
+      "in": [
+        "name"
+      ],
+      "out": [
+        "key"
+      ],
+      "from": "internal/raft.stableKey"
+    },
+    "raft.write_applied": {
+      "in": [
+        "index",
+        "term",
+        "opener",
+        "through"
+      ],
+      "out": [
+        "record"
+      ],
+      "from": "internal/raft.appliedRecord.encode"
+    },
+    "raft.write_batch": {
+      "in": [
+        "writes"
+      ],
+      "out": [
+        "data"
+      ],
+      "from": "github.com/cockroachdb/pebble.Batch.Repr, which is the data of a log entry; writes are [what, key, value] with what one of set, delete, and delete_range, whose value is the end"
+    },
+    "raft.write_log": {
+      "in": [
+        "index",
+        "term",
+        "type",
+        "data",
+        "extensions",
+        "appended_at"
+      ],
+      "out": [
+        "record"
+      ],
+      "from": "internal/raft.encodeLog"
+    }
+  },
+  "cases": [
+    {"op":"raft.write_log","in":["0","255","0","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e64657800a45465726dccffa45479706500"}]},
+    {"op":"raft.log_key","in":["0"],"out":[{"hex":"726166742f6c6f672f0000000000000000"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000000000"}],"out":["0","true"]},
+    {"op":"raft.write_applied","in":["0","1","2","127"],"out":[{"hex":"02000000000000000000000000000000010000000000000002000000000000007f"}]},
+    {"op":"raft.write_applied","in":["0","1","2","0"],"out":[{"hex":"01000000000000000000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["1","256","1","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e64657801a45465726dcd0100a45479706501"}]},
+    {"op":"raft.log_key","in":["1"],"out":[{"hex":"726166742f6c6f672f0000000000000001"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000000001"}],"out":["1","true"]},
+    {"op":"raft.write_applied","in":["1","2","127","128"],"out":[{"hex":"0200000000000000010000000000000002000000000000007f0000000000000080"}]},
+    {"op":"raft.write_applied","in":["1","1","2","0"],"out":[{"hex":"01000000000000000100000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["2","65535","2","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e64657802a45465726dcdffffa45479706502"}]},
+    {"op":"raft.log_key","in":["2"],"out":[{"hex":"726166742f6c6f672f0000000000000002"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000000002"}],"out":["2","true"]},
+    {"op":"raft.write_applied","in":["2","127","128","255"],"out":[{"hex":"020000000000000002000000000000007f000000000000008000000000000000ff"}]},
+    {"op":"raft.write_applied","in":["2","1","2","0"],"out":[{"hex":"01000000000000000200000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["127","65536","3","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e6465787fa45465726dce00010000a45479706503"}]},
+    {"op":"raft.log_key","in":["127"],"out":[{"hex":"726166742f6c6f672f000000000000007f"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f000000000000007f"}],"out":["127","true"]},
+    {"op":"raft.write_applied","in":["127","128","255","256"],"out":[{"hex":"02000000000000007f000000000000008000000000000000ff0000000000000100"}]},
+    {"op":"raft.write_applied","in":["127","1","2","0"],"out":[{"hex":"01000000000000007f00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["128","4294967295","4","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cc80a45465726dceffffffffa45479706504"}]},
+    {"op":"raft.log_key","in":["128"],"out":[{"hex":"726166742f6c6f672f0000000000000080"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000000080"}],"out":["128","true"]},
+    {"op":"raft.write_applied","in":["128","255","256","65535"],"out":[{"hex":"02000000000000008000000000000000ff0000000000000100000000000000ffff"}]},
+    {"op":"raft.write_applied","in":["128","1","2","0"],"out":[{"hex":"01000000000000008000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["255","4294967296","5","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578ccffa45465726dcf0000000100000000a45479706505"}]},
+    {"op":"raft.log_key","in":["255"],"out":[{"hex":"726166742f6c6f672f00000000000000ff"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f00000000000000ff"}],"out":["255","true"]},
+    {"op":"raft.write_applied","in":["255","256","65535","65536"],"out":[{"hex":"0200000000000000ff0000000000000100000000000000ffff0000000000010000"}]},
+    {"op":"raft.write_applied","in":["255","1","2","0"],"out":[{"hex":"0100000000000000ff00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["256","9007199254740993","0","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cd0100a45465726dcf0020000000000001a45479706500"}]},
+    {"op":"raft.log_key","in":["256"],"out":[{"hex":"726166742f6c6f672f0000000000000100"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000000100"}],"out":["256","true"]},
+    {"op":"raft.write_applied","in":["256","65535","65536","4294967295"],"out":[{"hex":"020000000000000100000000000000ffff000000000001000000000000ffffffff"}]},
+    {"op":"raft.write_applied","in":["256","1","2","0"],"out":[{"hex":"01000000000000010000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["65535","9223372036854775807","1","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cdffffa45465726dcf7fffffffffffffffa45479706501"}]},
+    {"op":"raft.log_key","in":["65535"],"out":[{"hex":"726166742f6c6f672f000000000000ffff"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f000000000000ffff"}],"out":["65535","true"]},
+    {"op":"raft.write_applied","in":["65535","65536","4294967295","4294967296"],"out":[{"hex":"02000000000000ffff000000000001000000000000ffffffff0000000100000000"}]},
+    {"op":"raft.write_applied","in":["65535","1","2","0"],"out":[{"hex":"01000000000000ffff00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["65536","9223372036854775808","2","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578ce00010000a45465726dcf8000000000000000a45479706502"}]},
+    {"op":"raft.log_key","in":["65536"],"out":[{"hex":"726166742f6c6f672f0000000000010000"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000000010000"}],"out":["65536","true"]},
+    {"op":"raft.write_applied","in":["65536","4294967295","4294967296","9007199254740993"],"out":[{"hex":"02000000000001000000000000ffffffff00000001000000000020000000000001"}]},
+    {"op":"raft.write_applied","in":["65536","1","2","0"],"out":[{"hex":"01000000000001000000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["4294967295","18446744073709551615","3","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578ceffffffffa45465726dcfffffffffffffffffa45479706503"}]},
+    {"op":"raft.log_key","in":["4294967295"],"out":[{"hex":"726166742f6c6f672f00000000ffffffff"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f00000000ffffffff"}],"out":["4294967295","true"]},
+    {"op":"raft.write_applied","in":["4294967295","4294967296","9007199254740993","9223372036854775807"],"out":[{"hex":"0200000000ffffffff000000010000000000200000000000017fffffffffffffff"}]},
+    {"op":"raft.write_applied","in":["4294967295","1","2","0"],"out":[{"hex":"0100000000ffffffff00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["4294967296","0","4","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cf0000000100000000a45465726d00a45479706504"}]},
+    {"op":"raft.log_key","in":["4294967296"],"out":[{"hex":"726166742f6c6f672f0000000100000000"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0000000100000000"}],"out":["4294967296","true"]},
+    {"op":"raft.write_applied","in":["4294967296","9007199254740993","9223372036854775807","9223372036854775808"],"out":[{"hex":"02000000010000000000200000000000017fffffffffffffff8000000000000000"}]},
+    {"op":"raft.write_applied","in":["4294967296","1","2","0"],"out":[{"hex":"01000000010000000000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["9007199254740993","1","5","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cf0020000000000001a45465726d01a45479706505"}]},
+    {"op":"raft.log_key","in":["9007199254740993"],"out":[{"hex":"726166742f6c6f672f0020000000000001"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f0020000000000001"}],"out":["9007199254740993","true"]},
+    {"op":"raft.write_applied","in":["9007199254740993","9223372036854775807","9223372036854775808","18446744073709551615"],"out":[{"hex":"0200200000000000017fffffffffffffff8000000000000000ffffffffffffffff"}]},
+    {"op":"raft.write_applied","in":["9007199254740993","1","2","0"],"out":[{"hex":"01002000000000000100000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["9223372036854775807","2","0","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cf7fffffffffffffffa45465726d02a45479706500"}]},
+    {"op":"raft.log_key","in":["9223372036854775807"],"out":[{"hex":"726166742f6c6f672f7fffffffffffffff"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f7fffffffffffffff"}],"out":["9223372036854775807","true"]},
+    {"op":"raft.write_applied","in":["9223372036854775807","9223372036854775808","18446744073709551615","0"],"out":[{"hex":"017fffffffffffffff8000000000000000ffffffffffffffff"}]},
+    {"op":"raft.write_applied","in":["9223372036854775807","1","2","0"],"out":[{"hex":"017fffffffffffffff00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["9223372036854775808","127","1","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cf8000000000000000a45465726d7fa45479706501"}]},
+    {"op":"raft.log_key","in":["9223372036854775808"],"out":[{"hex":"726166742f6c6f672f8000000000000000"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672f8000000000000000"}],"out":["9223372036854775808","true"]},
+    {"op":"raft.write_applied","in":["9223372036854775808","18446744073709551615","0","1"],"out":[{"hex":"028000000000000000ffffffffffffffff00000000000000000000000000000001"}]},
+    {"op":"raft.write_applied","in":["9223372036854775808","1","2","0"],"out":[{"hex":"01800000000000000000000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["18446744073709551615","128","2","","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a0aa457874656e73696f6e73a0a5496e646578cfffffffffffffffffa45465726dcc80a45479706502"}]},
+    {"op":"raft.log_key","in":["18446744073709551615"],"out":[{"hex":"726166742f6c6f672fffffffffffffffff"}]},
+    {"op":"raft.read_log_key","in":[{"hex":"726166742f6c6f672fffffffffffffffff"}],"out":["18446744073709551615","true"]},
+    {"op":"raft.write_applied","in":["18446744073709551615","0","1","2"],"out":[{"hex":"02ffffffffffffffff000000000000000000000000000000010000000000000002"}]},
+    {"op":"raft.write_applied","in":["18446744073709551615","1","2","0"],"out":[{"hex":"01ffffffffffffffff00000000000000010000000000000002"}]},
+    {"op":"raft.write_log","in":["7","2","0","a","","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a161aa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaa","aaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461af616161616161616161616161616161aa457874656e73696f6e73a761616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaaa","aaaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461b061616161616161616161616161616161aa457874656e73696f6e73a86161616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","aaaaaaaaaaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461bf61616161616161616161616161616161616161616161616161616161616161aa457874656e73696f6e73af616161616161616161616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","aaaaaaaaaaaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461da00206161616161616161616161616161616161616161616161616161616161616161aa457874656e73696f6e73b061616161616161616161616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461da00ff616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161aa457874656e73696f6e73da007f61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","2026-10-19T12:30:59.123456789Z"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461da010061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161aa457874656e73696f6e73da00806161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","0001-01-01T00:00:00Z"],"out":[{"hex":"86aa417070656e6465644174c0a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","1970-01-01T00:00:00Z"],"out":[{"hex":"86aa417070656e6465644174a400000000a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","2026-10-19T12:00:00Z"],"out":[{"hex":"86aa417070656e6465644174a46ad60640a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","1969-12-31T23:59:59Z"],"out":[{"hex":"86aa417070656e6465644174ac00000000ffffffffffffffffa444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","2106-02-07T06:28:16.000000005Z"],"out":[{"hex":"86aa417070656e6465644174a80000001500000000a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","2514-05-30T01:53:04.000000005Z"],"out":[{"hex":"86aa417070656e6465644174ac000000050000000400000000a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.write_log","in":["7","2","0",{"hex":"00ff"},"","2026-10-19T09:30:59.123456789-03:00"],"out":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a200ffaa457874656e73696f6e73a0a5496e64657807a45465726d02a45479706500"}]},
+    {"op":"raft.read_log","in":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a464617461aa457874656e73696f6e73a46d6f7265a5496e64657807a45465726d02a45479706501"}],"out":["7","2","1","data","more","2026-10-19T12:30:59.123456789Z"]},
+    {"op":"raft.read_applied","in":[{"hex":"01000000000000000700000000000000020000000000000003"}],"out":["7","2","3","0","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"020000000000000007000000000000000200000000000000030000000000000009"}],"out":["7","2","3","9","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"01000000000000000000000000000000020000000000000003"}],"out":["0","2","3","0","false"]},
+    {"op":"raft.read_applied","in":[""],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"010000000000000007000000"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"010000000000000007000000000000000200000000000000"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"0100000000000000070000000000000002000000000000000300"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"40000000000000000700000000000000020000000000000003"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"01410000000000000700000000000000020000000000000003"}],"out":["4683743612465315847","2","3","0","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"01000000000000000700000041000000020000000000000003"}],"out":["7","279172874242","3","0","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"01000000000000000700000000000000020000000000000042"}],"out":["7","2","66","0","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"02000000000000000700000000000000"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"0200000000000000070000000000000002000000000000000300000000000000"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"02000000000000000700000000000000020000000000000003000000000000000900"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"430000000000000007000000000000000200000000000000030000000000000009"}],"out":["0","0","0","0","false"]},
+    {"op":"raft.read_applied","in":[{"hex":"024100000000000007000000000000000200000000000000030000000000000009"}],"out":["4683743612465315847","2","3","9","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"020000000000000007000000000000004300000000000000030000000000000009"}],"out":["7","67","3","9","true"]},
+    {"op":"raft.read_applied","in":[{"hex":"020000000000000007000000000000000200000000000000030000000000000048"}],"out":["7","2","3","72","true"]},
+    {"op":"raft.read_log","in":[""],"refusal":["","decode log: EOF"]},
+    {"op":"raft.read_log","in":[{"hex":"86aa417070656e6465644174a81d6f34546ad60d83a444617461a464617461aa45"}],"refusal":["","decode log: EOF"]},
+    {"op":"raft.read_log","in":[{"hex":"80"}],"out":["0","0","0","","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log","in":[{"hex":"81a5496e64657807"}],"out":["7","0","0","","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log","in":[{"hex":"81a54f7468657207"}],"out":["0","0","0","","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log","in":[{"hex":"c0"}],"out":["0","0","0","","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log","in":[{"hex":"81a444617461c40161"}],"out":["0","0","0","a","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log","in":[{"hex":"81a444617461d90161"}],"out":["0","0","0","a","","0001-01-01T00:00:00Z"]},
+    {"op":"raft.read_log_key","in":[""],"out":["0","false"]},
+    {"op":"raft.read_log_key","in":["raft/log/"],"out":["0","false"]},
+    {"op":"raft.read_log_key","in":["raft/log/1234567"],"out":["0","false"]},
+    {"op":"raft.read_log_key","in":["raft/log/12345678"],"out":["3544952156018063160","true"]},
+    {"op":"raft.read_log_key","in":["raft/log/123456789"],"out":["0","false"]},
+    {"op":"raft.read_log_key","in":["raft/stable/CurrentTerm"],"out":["0","false"]},
+    {"op":"raft.stable_key","in":[""],"out":["raft/stable/"]},
+    {"op":"raft.stable_key","in":["CurrentTerm"],"out":["raft/stable/CurrentTerm"]},
+    {"op":"raft.stable_key","in":["LastVoteTerm"],"out":["raft/stable/LastVoteTerm"]},
+    {"op":"raft.stable_key","in":["LastVoteCand"],"out":["raft/stable/LastVoteCand"]},
+    {"op":"raft.stable_key","in":[{"hex":"ff"}],"out":[{"hex":"726166742f737461626c652fff"}]},
+    {"op":"raft.greeting","in":["0"],"out":[{"hex":"c064667600000000"}]},
+    {"op":"raft.greeting","in":["1"],"out":[{"hex":"c064667600000001"}]},
+    {"op":"raft.greeting","in":["2"],"out":[{"hex":"c064667600000002"}]},
+    {"op":"raft.greeting","in":["3"],"out":[{"hex":"c064667600000003"}]},
+    {"op":"raft.greeting","in":["256"],"out":[{"hex":"c064667600000100"}]},
+    {"op":"raft.greeting","in":["4294967295"],"out":[{"hex":"c0646676ffffffff"}]},
+    {"op":"raft.write_batch","in":["[]"],"out":[{"hex":"000000000000000000000000"}]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000000000000"}],"out":["[]","0"]},
+    {"op":"raft.write_batch","in":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]"],"out":[{"hex":"0000000000000000010000000101610162"}]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000101610162"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[""],"refusal":["","invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000"}],"refusal":["","invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"00000000000000000100000001016101"}],"refusal":["","decoding SET value: pebble: invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000001000000010161016200"}],"panic":"runtime error: index out of range [0] with length 0"},
+    {"op":"raft.read_batch","in":[{"hex":"4100000000000000010000000101610162"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0041000000000000010000000101610162"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000400000000101610162"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","64"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000101610123"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Iw==\"}]","1"]},
+    {"op":"raft.write_batch","in":["[{\"what\":\"set\",\"key\":null}]"],"out":[{"hex":"000000000000000001000000010000"}]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000001000000010000"}],"out":["[{\"what\":\"set\",\"key\":\"\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"00000000000000"}],"refusal":["","invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000100"}],"panic":"runtime error: index out of range [0] with length 0"},
+    {"op":"raft.read_batch","in":[{"hex":"00000000000000000100000001000000"}],"panic":"runtime error: index out of range [0] with length 0"},
+    {"op":"raft.read_batch","in":[{"hex":"410000000000000001000000010000"}],"out":["[{\"what\":\"set\",\"key\":\"\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"004100000000000001000000010000"}],"out":["[{\"what\":\"set\",\"key\":\"\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000004101000000010000"}],"out":["[{\"what\":\"set\",\"key\":\"\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000001000000010041"}],"refusal":["","decoding SET value: pebble: invalid batch"]},
+    {"op":"raft.write_batch","in":["[{\"what\":\"delete\",\"key\":\"YQ==\"}]"],"out":[{"hex":"000000000000000001000000000161"}]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000001000000000161"}],"out":["[{\"what\":\"delete\",\"key\":\"YQ==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000001"}],"refusal":["","decoding user key: pebble: invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"00000000000000000100000000016100"}],"panic":"runtime error: index out of range [0] with length 0"},
+    {"op":"raft.read_batch","in":[{"hex":"410000000000000001000000000161"}],"out":["[{\"what\":\"delete\",\"key\":\"YQ==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"004100000000000001000000000161"}],"out":["[{\"what\":\"delete\",\"key\":\"YQ==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000004101000000000161"}],"out":["[{\"what\":\"delete\",\"key\":\"YQ==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000001000000000120"}],"out":["[{\"what\":\"delete\",\"key\":\"IA==\"}]","1"]},
+    {"op":"raft.write_batch","in":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]"],"out":[{"hex":"0000000000000000010000000f01610162"}]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000f01610162"}],"out":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000f016101"}],"refusal":["","decoding RANGEDEL value: pebble: invalid batch"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000f0161016200"}],"panic":"runtime error: index out of range [0] with length 0"},
+    {"op":"raft.read_batch","in":[{"hex":"4100000000000000010000000f01610162"}],"out":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0041000000000000010000000f01610162"}],"out":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","1"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000400000000f01610162"}],"out":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Yg==\"}]","64"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000010000000f01610123"}],"out":["[{\"what\":\"delete_range\",\"key\":\"YQ==\",\"value\":\"Iw==\"}]","1"]},
+    {"op":"raft.write_batch","in":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"MQ==\"},{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Mg==\"},{\"what\":\"delete\",\"key\":\"YQ==\"},{\"what\":\"delete_range\",\"key\":\"YQA=\",\"value\":\"ev8=\"},{\"what\":\"set\",\"key\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==\",\"value\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=\"},{\"what\":\"set\",\"key\":\"bG9uZw==\",\"value\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\"}]"],"out":[{"hex":"000000000000000006000000010161013101016101320001610f026100027aff017f616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161618001616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616101046c6f6e67ac02616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"}]},
+    {"op":"raft.read_batch","in":[{"hex":"000000000000000006000000010161013101016101320001610f026100027aff017f616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161618001616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616101046c6f6e67ac02616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"}],"out":["[{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"MQ==\"},{\"what\":\"set\",\"key\":\"YQ==\",\"value\":\"Mg==\"},{\"what\":\"delete\",\"key\":\"YQ==\"},{\"what\":\"delete_range\",\"key\":\"YQA=\",\"value\":\"ev8=\"},{\"what\":\"set\",\"key\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==\",\"value\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=\"},{\"what\":\"set\",\"key\":\"bG9uZw==\",\"value\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\"}]","6"]},
+    {"op":"raft.read_batch","in":[{"hex":"0000000000000000000000"}],"refusal":["","invalid batch"]}
+  ]
+}

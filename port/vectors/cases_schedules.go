@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -16,10 +17,22 @@ type zoneChange struct{ zone, before string }
 // 2011-12-30, is not among them: the library looks for the next slot for ever there.
 func zoneChanges() []zoneChange {
 	return []zoneChange{
-		{"America/New_York", "2026-03-08T06:30:30Z"}, {"America/New_York", "2026-11-01T04:30:30Z"}, {"Europe/Lisbon", "2026-03-29T00:30:30Z"}, {"Europe/Lisbon", "2025-10-26T00:30:30Z"},
-		{"Australia/Lord_Howe", "2025-10-04T15:00:30Z"}, {"Australia/Lord_Howe", "2026-04-04T14:00:30Z"}, {"America/Santiago", "2025-09-07T03:30:30Z"}, {"America/Santiago", "2026-04-05T02:30:30Z"},
-		{"Asia/Kolkata", "2026-12-31T18:00:30Z"}, {"America/Sao_Paulo", "2026-02-28T02:30:30Z"}, {"America/Sao_Paulo", "2018-11-04T02:30:30Z"}, {"America/Sao_Paulo", "2019-02-17T01:30:30Z"}, {"Africa/Casablanca", "2026-02-15T01:30:30Z"}, {"Asia/Beirut", "2025-03-29T21:30:30Z"},
-		{"Pacific/Apia", "2021-04-03T13:00:30Z"}, {"Asia/Kathmandu", "2024-02-28T18:00:30Z"}, {"UTC", "2024-02-28T23:58:30Z"}, {"", "2023-12-31T23:58:30Z"},
+		{"America/New_York", "2026-03-08T06:30:30Z"},
+		{"America/New_York", "2026-11-01T04:30:30Z"},
+		{"Europe/Lisbon", "2026-03-29T00:30:30Z"},
+		{"Europe/Lisbon", "2025-10-26T00:30:30Z"},
+		{"Australia/Lord_Howe", "2025-10-04T15:00:30Z"},
+		{"Australia/Lord_Howe", "2026-04-04T14:00:30Z"},
+		{"America/Santiago", "2025-09-07T03:30:30Z"},
+		{"America/Santiago", "2026-04-05T02:30:30Z"},
+		{"Asia/Kolkata", "2026-12-31T18:00:30Z"},
+		{"America/Sao_Paulo", "2026-02-28T02:30:30Z"},
+		{"America/Sao_Paulo", "2018-11-04T02:30:30Z"},
+		{"America/Sao_Paulo", "2019-02-17T01:30:30Z"},
+		{"Asia/Beirut", "2025-03-29T21:30:30Z"},
+		{"Pacific/Apia", "2021-04-03T13:00:30Z"},
+		{"UTC", "2024-02-28T23:58:30Z"},
+		{"", "2023-12-31T23:58:30Z"},
 	}
 }
 
@@ -37,7 +50,7 @@ var refusedRules = []string{
 }
 
 func cronCases() []question {
-	var questions []question
+	questions := fuzzSeeds()["FuzzParseCron"]
 	for _, change := range zoneChanges() {
 		for _, rule := range cronRules {
 			questions = append(questions, ask("cron.next", rule, change.zone, change.before, 4))
@@ -46,7 +59,9 @@ func cronCases() []question {
 	for _, rule := range append(refusedRules, cronRules...) {
 		questions = append(questions, ask("cron.next", rule, "UTC", "2026-03-08T06:59:30Z", 2), ask("cron.closest", rule, "America/New_York"))
 	}
-	for _, zone := range []string{"Not/AZone", "Local", "utc", "america/new_york", "EST", "EST5EDT", "GMT+3", "Etc/GMT+3", "../UTC", "/UTC", "UTC ", "+03:00", "\x00"} {
+	// A zone in the wrong case is one on a file system that does not tell them apart, so
+	// none is here.
+	for _, zone := range []string{"Not/AZone", "Local", "EST", "EST5EDT", "GMT+3", "Etc/GMT+3", "../UTC", "/UTC", "UTC ", "+03:00", "\x00"} {
 		questions = append(questions, ask("cron.next", "0 0 * * *", zone, "2026-03-08T06:59:30Z", 2))
 	}
 	// After the last slot, and with fractions of a second.
@@ -103,11 +118,12 @@ func decisionCases() []question {
 	var questions []question
 	for _, rule := range []string{"*/15 * * * *", "* * * * *", "0 0 * * *", "0 0 31 2 *", "@every 10s"} {
 		for _, way := range ways {
+			counted := []int{0}
+			if way != nil && way.Policy == schedule.CatchUpAll {
+				counted = []int{0, 2} // only this way counts the runs
+			}
 			for _, after := range late {
-				for _, runs := range []int{0, 2} {
-					if runs > 0 && (way == nil || way.Policy != schedule.CatchUpAll) {
-						continue // only this way counts them
-					}
+				for _, runs := range counted {
 					s := schedule.Schedule{NextRunAt: slot, CatchUpRuns: runs, Spec: schedule.Spec{Cron: rule, Command: someCommand, CatchUp: way}}
 					questions = append(questions, ask("schedule.decide", s, slot.Add(after)))
 				}

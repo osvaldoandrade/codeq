@@ -1,3 +1,4 @@
+//nolint:goconst // the fields of an operation are a table.
 package ops
 
 import (
@@ -19,8 +20,9 @@ func (a Args) claims(i int) *auth.Claims { return buildClaims(decoded[jwt.MapCla
 
 // commands returns the fields from i on as commands.
 func (a Args) commands(i int) []domain.Command {
-	commands := []domain.Command{}
-	for _, name := range a.Rest(i) {
+	names := a.Rest(i)
+	commands := make([]domain.Command, 0, len(names))
+	for _, name := range names {
 		commands = append(commands, domain.Command(name))
 	}
 	return commands
@@ -157,7 +159,7 @@ func staticToken(in Args) Answer {
 
 func keysOfDocument(in Args) Answer {
 	keys, outcome := parseKeySet(in.Bytes(0))
-	out := []any{outcome}
+	out := append(make([]any, 0, 1+4*len(keys)), outcome)
 	for _, kid := range sortedKeys(keys) {
 		key := keys[kid]
 		out = append(out, kid, key.alg, key.key.N.Bytes(), key.key.E)

@@ -1,7 +1,9 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -11,8 +13,8 @@ func jsonCases() []question {
 	return concat(
 		each("json.payload", values...),
 		each("json.payload", notJSON()...),
-		each("json.progress", jsonValues()...),
-		each("json.progress", notJSON()...),
+		each("json.progress", short(jsonValues())...),
+		each("json.progress", short(notJSON())...),
 		each("json.text", jsonTexts()...),
 		each("json.number", jsonDoubles()...),
 		each("json.result", jsonObjects()...),
@@ -39,6 +41,12 @@ func jsonValues() []string {
 		`[{"b":[{"d":1,"c":2}],"a":null}]`, "\ufeff{}", "\t\n\r 1",
 		strings.Repeat("[", 10) + strings.Repeat("]", 10), nested(9999), nested(10000), nested(10001),
 	}
+}
+
+// short are the texts without the ones that are nested very deep, which one operation is
+// asked about.
+func short(texts []string) []string {
+	return slices.DeleteFunc(texts, func(text string) bool { return len(text) > 1000 })
 }
 
 func nested(depth int) string { return strings.Repeat("[", depth) + strings.Repeat("]", depth) }

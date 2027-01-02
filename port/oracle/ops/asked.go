@@ -1,8 +1,10 @@
+//nolint:revive,goconst // the interfaces of the handlers say what the methods do, and the names of their arguments are a table.
 package ops
 
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
@@ -18,7 +20,12 @@ import (
 // asked is a service behind the handlers of the API. It writes down what it is
 // asked for, which is how a handler has read the request, and answers the same each
 // time.
-type asked struct{ calls []call }
+type asked struct {
+	calls []call
+	// now is the text of the time at which the request came, when a handler has asked
+	// with it. The oracle answers "now" in its place.
+	now string
+}
 
 // call is one call of a service: its name, and its arguments by theirs.
 type call struct {
@@ -29,8 +36,8 @@ type call struct {
 // with is a list of names and values.
 func (a *asked) record(name string, with ...any) {
 	values := make(map[string]any, len(with)/2)
-	for i := 0; i < len(with); i += 2 {
-		values[with[i].(string)] = with[i+1] //nolint:forcetypeassert // the names are constants here.
+	for pair := range slices.Chunk(with, 2) {
+		values[pair[0].(string)] = pair[1] //nolint:forcetypeassert // the names are constants here.
 	}
 	a.calls = append(a.calls, call{name, values})
 }
@@ -182,11 +189,10 @@ func (a *asked) DeleteTask(_ context.Context, taskID string) error {
 	return nil
 }
 
-// CleanupExpired leaves the time out of the record when it is the one of now.
 func (a *asked) CleanupExpired(_ context.Context, tenantID string, limit int, before time.Time) (int, error) {
 	shown := before.Format(time.RFC3339Nano)
-	if time.Since(before) < time.Hour {
-		shown = "now"
+	if time.Since(before).Abs() < time.Hour {
+		shown, a.now = "now", before.Format(time.RFC3339)
 	}
 	a.record("CleanupExpired", "tenantId", tenantID, "limit", limit, "before", shown)
 	return 3, nil

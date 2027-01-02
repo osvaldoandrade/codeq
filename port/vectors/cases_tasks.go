@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // the cases are a table.
 package main
 
 import (
@@ -82,10 +83,14 @@ func oneTask(task domain.Task) []question {
 	if task.AttemptLog != nil {
 		return append(questions[:9], ask("task.end_attempt", task, "nack", "why <b>", later), ask("task.end_attempt", task, "completed", "", later), ask("task.undo_delivery", task, 5, 1))
 	}
-	for _, outcome := range []string{"completed", "failed", "nack", "deferred", "abandoned", "lease_expired", "cancelled"} {
+	outcomes := []string{"lease_expired"}
+	if task.Status == domain.StatusInProgress {
+		outcomes = []string{"completed", "failed", "nack", "deferred", "abandoned", "lease_expired", "cancelled"}
+	}
+	for _, outcome := range outcomes {
 		questions = append(questions, ask("task.end_attempt", task, outcome, "why <b>", later))
 	}
-	questions = append(questions, ask("task.end_attempt", task, "completed", "", later), ask("task.end_attempt", task, "failed", strings.Repeat("é", 1500), later), ask("task.end_attempt", task, "failed", repeated(1023)+"é", later), ask("task.end_attempt", task, "failed", "a\xffb", later))
+	questions = append(questions, ask("task.end_attempt", task, "completed", "", later), ask("task.end_attempt", task, "failed", "a\xffb", later))
 	for _, status := range someStatuses {
 		questions = append(questions, ask("task.outcome_may", task, status))
 	}
@@ -100,7 +105,11 @@ func oneTask(task domain.Task) []question {
 
 // longLogCases end the attempt of a task whose log is almost, just and more than full.
 func longLogCases() []question {
+	running := someTasks()["running"]
 	var questions []question
+	for _, text := range []string{strings.Repeat("é", 1500), repeated(1023) + "é", repeated(1024), repeated(1025)} {
+		questions = append(questions, ask("task.end_attempt", running, "failed", text, noon.Add(time.Hour)))
+	}
 	for _, length := range []int{8, 9, 10, 11, 19, 20, 21} {
 		task := someTasks()["running"]
 		task.Attempts = length + 1
@@ -114,7 +123,8 @@ func longLogCases() []question {
 
 func settledCases(tasks map[string]domain.Task) []question {
 	results := []domain.ResultRecord{
-		{}, {TaskID: "t1", Status: domain.StatusCompleted, CompletedAt: noon, Result: map[string]any{"z": 1, "a": "<b>"}},
+		{},
+		{TaskID: "t1", Status: domain.StatusCompleted, CompletedAt: noon, Result: map[string]any{"z": 1, "a": "<b>"}},
 		{TaskID: "t1", Status: domain.StatusFailed, CompletedAt: noon, Error: "boom", Artifacts: []domain.ArtifactOut{{Name: "log", URL: "https://x/a?b&c"}}},
 	}
 	var questions []question

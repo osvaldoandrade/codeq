@@ -38,6 +38,7 @@ type owedKey struct {
 
 type auditSpan struct{ lower, upper []byte }
 
+//nolint:unused // the fields make the layout of the type there.
 type keyRange struct{ lower, upper []byte }
 
 type absoluteIdentity struct {
@@ -211,7 +212,7 @@ func absoluteIdentityCheck(identity *absoluteIdentity, task *domain.Task) error
 // shards.
 type shardedTasks struct {
 	shards []*pebble.TaskRepository
-	next   atomic.Uint64
+	next   atomic.Uint64 //nolint:unused // a part of the layout.
 }
 
 //go:linkname shardOfKey github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble.(*ShardedTaskRepository).shardOfKey
