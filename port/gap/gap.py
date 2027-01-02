@@ -4,6 +4,12 @@
 port/gap/<unit>.md lists them for the units of port/units.toml, in words, and is written by
 hand. Each rule is one line that begins with "- " and names in backquotes where it is, as
 `file.go::Type.Method`, and the tests of the inside that protect it, as `file_test.go::Test`.
+Whoever ports the unit adds to the end of the line the tests in Rust that protect the rule
+there, as in the matrix, or says why there is nothing to test:
+
+  ... `file_test.go::Test` Rust: `crates/name/src/file/tests.rs::test`
+  ... `file_test.go::Test` Rust: none -- the reason
+
 This program finds the places, and keeps the lists true:
 
   gap.py --inside PACKAGE...   run every test of a package by itself, and note what it reaches
@@ -11,12 +17,15 @@ This program finds the places, and keeps the lists true:
                                which tests of the inside do; needs the profile of measure.sh
   gap.py --reached [UNIT]      the rules whose code such a suite reaches by now, as the named
                                tests do. It says that the code ran, not that somebody looked
-  gap.py --check               every place and every test that a list names exists
+  gap.py --check               every place and every test that a list names exists, and a unit with
+                               `done = true` in units.toml has a test in Rust for every rule
+  gap.py --compiled            as --check, and Cargo runs every test in Rust that a list names
   gap.py --status              how many rules each list has, by heading
 
 The profiles are in $GAP_DIR, target/gap by default.
 """
 
+import collections
 import concurrent.futures
 import json
 import os
@@ -39,6 +48,11 @@ import matrix  # noqa: E402
 FUNCTION = re.compile(r"^func (?:\((?:\w+ )?\*?(\w+)(?:\[[^\]]*\])?\) )?(\w+)")
 BLOCK = re.compile(r"^(\S+?\.go):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)$")
 ANCHOR = re.compile(r"`([\w/.-]+\.go)::([\w.]+)`")
+RUST = re.compile(r"`([\w/.-]+\.rs::\w+)`")
+# A file of Go or Rust, in whatever form. Shown defects are no Go for the compiler.
+FILE = re.compile(r"[\w/.-]*\.(?:go|rs)\b(?!\.txt)[:\w.]*")
+# What looks like a rule to a reader, and not to rules().
+ALMOST = re.compile(r"\s+[-*+] |[*+] |-\S|\s*\d+[.)] ")
 # What only passes an error on, as it is or with words around it.
 PASSED_ON = re.compile(r"^\{?\s*(?:return (?:[\w.{}\[\]\"&]+, )*(?:\w*[eE]rr|fmt\.Errorf\(.*%w.*\))\s*)\}?$", re.S)
 
@@ -181,36 +195,70 @@ def rules(unit=None):
                 yield path, number, heading, line, ANCHOR.findall(line)
 
 
-def check():
-    names = {unit["name"] for unit in matrix.units()}
-    problems = [f"{path.name} belongs to no unit" for path in HERE.glob("*.md") if path.stem not in names]
-    look, known = matrix.Evidence(), {}
+def ported(line):
+    """Splits a rule into what it says of Go, and what the one who ports it has added, or None."""
+    go, added, rust = line.partition(" Rust: ")
+    return go, rust if added else None
+
+
+def missing_in_rust(rust, done, look):
+    """Yields what is wrong with the part of a rule about Rust. `done` is whether the unit is."""
+    if rust is None:
+        if done:
+            yield "the unit is done, and the rule names no test in Rust"
+        return
+    items, (none, _, why) = RUST.findall(rust), rust.partition(" -- ")
+    if none.strip() == "none":
+        if len(why.strip()) < 10:
+            yield "say after 'Rust: none -- ' why there is nothing to test"
+        return
+    if not items:
+        yield "names no test after 'Rust:'"
+    yield from filter(None, (look.problem(item, "ported") for item in items))
+
+
+def check(targets=None):
+    """Returns what is wrong. `targets` is what Cargo runs, if somebody has asked for it."""
+    units = {unit["name"]: unit for unit in matrix.units()}
+    found = [f"{path.name} belongs to no unit" for path in sorted(HERE.glob("*.md")) if path.stem not in units]
+    look, known = matrix.Evidence(targets), {}
+
+    def names(file):
+        if file not in known:
+            known[file] = {name for _, _, name in functions(file)} if (ROOT / file).is_file() else None
+        return known[file]
+
+    numbers = set()
     for path, number, _, line, anchors in rules():
         where = f"{path.name}:{number}"
-        places = [(file, name) for file, name in anchors if not file.endswith("_test.go")]
-        if not places:
-            problems.append(f"{where}: says not where the rule is")
-        if len(places) == len(anchors) and "no test" not in line:
-            problems.append(f"{where}: names no test, and does not say that there is none")
+        numbers.add((path, number))
+        go, rust = ported(line)
+        for other in FILE.findall(RUST.sub("", ANCHOR.sub("", line))):
+            found.append(f"{where}: {other} is written in another form than `file.go::Name`")
+        tests = [file for file, _ in anchors if file.endswith("_test.go")]
+        if len(tests) == len(anchors):
+            found.append(f"{where}: says not where the rule is")
+        if not tests and "no test" not in go:
+            found.append(f"{where}: names no test, and does not say that there is none")
         for file, name in anchors:
-            if file.endswith("_test.go"):
-                wrong = look.problem(f"{file}::{name}", (".go",))
-                problems += [f"{where}: {wrong}"] if wrong else []
-                continue
-            if file not in known:
-                known[file] = {n for _, _, n in functions(file)} if (ROOT / file).is_file() else None
-            if known[file] is None:
-                problems.append(f"{where}: {file} does not exist")
-            elif name not in known[file]:
-                problems.append(f"{where}: {file} has no function {name}")
-    print("\n".join(problems) or "the lists are in order")
-    return 1 if problems else 0
+            if names(file) is None:
+                found.append(f"{where}: {file} does not exist")
+            elif name not in names(file):
+                found.append(f"{where}: {file} has no {'test' if file in tests else 'function'} {name}")
+        done = units.get(path.stem, {}).get("done")
+        found += [f"{where}: {problem}" for problem in missing_in_rust(rust, done, look)]
+    for path in sorted(HERE.glob("*.md")):
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if (path, number) not in numbers and (ALMOST.match(line) or any(":" in file for file in FILE.findall(line))):
+                found.append(f"{path.name}:{number}: a rule is one line that begins with '- '")
+    return found
 
 
 def reached_rules(unit=None):
     """Compares, in the functions that a rule names, what its tests reach with what the suites reach."""
     hit, tests = outside(), inside_tests()
-    counted = {"reached": 0, "in part": 0, "not": 0}
+    # Of some code the profile knows nothing: it is not built here, or it has no statement.
+    counted = {"reached": 0, "in part": 0, "not": 0, "unknown": 0}
     for path, number, _, line, anchors in rules(unit):
         named = {f"{file.rpartition('/')[0]}::{test}" for file, test in anchors if file.endswith("_test.go")}
         blocks = set()
@@ -221,20 +269,22 @@ def reached_rules(unit=None):
             blocks |= {b for b in hit if b[0] == file and any(first <= b[1] <= last for first, last in spans)}
         wanted = {b for b in blocks if named & set(tests.get(b, []))} or blocks
         got = sum(hit[b] for b in wanted)
-        verdict = "reached" if got == len(wanted) else "in part" if got else "not"
+        verdict = "unknown" if not wanted else "reached" if got == len(wanted) else "in part" if got else "not"
         counted[verdict] += 1
-        print(f"{verdict:8} {got:3} of {len(wanted):3}  {path.name}:{number}  {ANCHOR.sub('', line)[2:112]}")
+        print(f"{verdict:8} {got:3} of {len(wanted):3}  {path.name}:{number}  {ANCHOR.sub('', ported(line)[0])[2:112]}")
     print(", ".join(f"{verdict}: {n}" for verdict, n in counted.items()))
 
 
 def status():
-    counted = {}
-    for path, _, heading, _, _ in rules():
+    counted, in_rust = {}, collections.Counter()
+    for path, _, heading, line, _ in rules():
         counted.setdefault(path.stem, {}).setdefault(heading, 0)
         counted[path.stem][heading] += 1
+        in_rust[path.stem] += ported(line)[1] is not None
     for unit, headings in counted.items():
-        print(f"{unit:20} {sum(headings.values()):4}  " + ", ".join(f"{h}: {n}" for h, n in headings.items()))
-    print(f"{'total':20} {sum(sum(h.values()) for h in counted.values()):4}")
+        by = ", ".join(f"{h}: {n}" for h, n in headings.items())
+        print(f"{unit:20} {sum(headings.values()):4}, in Rust {in_rust[unit]:4}  {by}")
+    print(f"{'total':20} {sum(sum(h.values()) for h in counted.values()):4}, in Rust {in_rust.total():4}")
 
 
 def main(arguments):
@@ -246,8 +296,10 @@ def main(arguments):
             uncovered(unit)
         case ["--reached", *unit] if len(unit) < 2:
             reached_rules(*unit)
-        case ["--check"]:
-            return check()
+        case ["--check"] | ["--compiled"]:
+            found = check(matrix.compiled() if arguments == ["--compiled"] else None)
+            print("\n".join(found) or "the lists are in order")
+            return 1 if found else 0
         case ["--status"]:
             status()
         case _:

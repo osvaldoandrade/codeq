@@ -57,7 +57,7 @@ jobs:
           eben-key: ${{ secrets.EBEN_DEPLOY_KEY }}
       - run: cargo test --locked --workspace --all-features --no-fail-fast
       - name: Cargo runs every test that the matrix names
-        run: python3 port/matrix.py --compiled
+        run: python3 port/matrix.py --compiled && python3 port/gap/gap.py --compiled
 
   dependencies:
     name: rust-dependencies
@@ -83,3 +83,5 @@ jobs:
       - run: cargo deny check
       - name: Every rule of the Go server has a place
         run: python3 port/matrix_test.py && python3 port/matrix.py --check
+      - name: Every rule that no test from the outside sees is written down
+        run: python3 port/gap/gap_test.py && python3 port/gap/gap.py --check
