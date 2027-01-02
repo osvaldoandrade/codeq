@@ -385,6 +385,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "uuid",

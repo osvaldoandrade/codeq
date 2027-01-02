@@ -1,6 +1,7 @@
 //! One store: a directory of the engine, with the thread that commits to it.
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Builder, JoinHandle};
@@ -71,13 +72,13 @@ impl Store {
             Arc::clone(&options.on_loss),
         ));
         let (commits, requests) = Commits::channel();
-        let mut threads = vec![spawn("codeq-commit", {
-            let writer = Arc::clone(&writer);
-            move || commit::run(&writer, requests)
+        let mut threads = vec![spawn("codeq-commit", &writer, |writer| {
+            commit::run(writer, requests);
         })?];
         if let Durability::Within(interval) = options.durability {
-            let writer = Arc::clone(&writer);
-            threads.push(spawn("codeq-sync", move || writer.run(interval))?);
+            threads.push(spawn("codeq-sync", &writer, move |writer| {
+                writer.run(interval);
+            })?);
         }
         Ok(Self {
             db,
@@ -105,14 +106,17 @@ impl Store {
             bounds,
             ..IterOptions::default()
         };
-        let mut iter = self.db.with(|db| db.iter(options))?;
-        let mut found = Vec::new();
-        let mut is_valid = iter.first()?;
-        while is_valid {
-            found.push((iter.key().to_vec(), iter.value()?.to_vec()));
-            is_valid = iter.next()?;
-        }
-        Ok(found)
+        // The store closes after the walk, which would keep the engine from coming to rest.
+        self.db.with(|db| {
+            let mut iter = db.iter(options)?;
+            let mut found = Vec::new();
+            let mut is_valid = iter.first()?;
+            while is_valid {
+                found.push((iter.key().to_vec(), iter.value()?.to_vec()));
+                is_valid = iter.next()?;
+            }
+            Ok(found)
+        })
     }
 
     /// Writes a batch, and returns when it is visible and as durable as the store makes it.
@@ -124,24 +128,23 @@ impl Store {
     }
 
     /// Commits what is in line, writes it to the disk, and closes the store. Later operations
-    /// fail with [`EngineError::Closed`]. Blocks until the engine has come to rest.
+    /// fail with [`EngineError::Closed`]. Does nothing the second time, and then says only
+    /// whether the log was lost.
+    ///
+    /// Blocks until the engine has come to rest. The commits in line have to go on meanwhile, so
+    /// call it where blocking is allowed, and not on the only thread of a runtime.
     pub fn close(&self) -> Result<()> {
         self.commits.close();
         self.writer.close();
         // Held until the end, so that a second caller returns no sooner than the first.
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
-        let ended = threads
-            .drain(..)
-            .map(JoinHandle::join)
-            .filter(std::result::Result::is_err);
-        let panicked = ended.count() > 0;
+        for thread in threads.drain(..) {
+            // The writer knows of a panic already.
+            thread.join().ok();
+        }
         let synced = self.writer.sync();
         let closed = self.db.close();
-        if panicked {
-            Err(EngineError::Panicked)
-        } else {
-            synced.and(closed)
-        }
+        synced.and(closed)
     }
 }
 
@@ -155,14 +158,36 @@ fn engine_options(options: &StoreOptions) -> DatabaseOptions {
     }
 }
 
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>> {
+/// Starts a thread of a store. If it panics, commits may be lost and later ones would be, so the
+/// owner of the store is told.
+fn spawn(
+    name: &str,
+    writer: &Arc<Writer>,
+    work: impl FnOnce(&Writer) + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    let writer = Arc::clone(writer);
+    let guarded = move || {
+        // What the thread leaves behind is not used any more, except for closing the store.
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&writer))) {
+            writer.lose(&EngineError::Panicked);
+            resume_unwind(panic);
+        }
+    };
     Builder::new()
         .name(name.into())
-        .spawn(work)
+        .spawn(guarded)
         .map_err(|source| EngineError::Io {
             doing: "start a thread",
             source: Arc::new(source),
         })
+}
+
+impl Drop for Store {
+    /// Closes the store if nobody has. Who wants to know whether that went well calls
+    /// [`close`](Store::close), and a lost log is reported anyway.
+    fn drop(&mut self) {
+        self.close().ok();
+    }
 }
 
 #[cfg(test)]

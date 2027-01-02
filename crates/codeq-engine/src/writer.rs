@@ -3,24 +3,31 @@
 //! A commit that waits for no sync is in the log only in name. The engine keeps the end of the
 //! log in the memory of the process until later commits fill a block, and a process that is
 //! killed takes it along. So a store that does not sync each commit notes that it has unsynced
-//! ones, and a thread syncs them after a short while.
+//! ones, and a thread syncs them.
+//!
+//! The first of them is synced at once. The next sync begins an interval later at the earliest,
+//! or ten times what this one took if that is longer: the disk has the tables of the engine to
+//! sync as well, and when they fall behind, the engine stops every write.
 
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use eben::{Database, WriteOptions};
+use eben::WriteOptions;
 
 use crate::batch::Batch;
 use crate::error::{EngineError, Result};
 use crate::handle::Handle;
+
+/// How many times as long as a sync takes the time to the next one is at least.
+const PERIOD_FACTOR: u32 = 10;
 
 /// What a commit waits for before it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Durability {
     /// The commit is on the disk.
     EachCommit,
-    /// The commit is visible. It is on the disk after about this time.
+    /// The commit is visible. Syncs begin at least this time after each other.
     Within(Duration),
 }
 
@@ -44,6 +51,8 @@ struct State {
     /// cleared before the sync: a commit whose mark was cleared is in the log by then.
     unsynced: bool,
     closing: bool,
+    /// Why the log is lost.
+    lost: Option<EngineError>,
 }
 
 impl fmt::Debug for Writer {
@@ -65,38 +74,69 @@ impl Writer {
         }
     }
 
-    /// Commits a batch, and waits for the disk if each commit has to be on it.
+    /// Commits a batch, and waits for the disk if each commit has to be on it. Refuses everything
+    /// once the log is lost.
     pub(crate) fn commit(&self, batch: &mut Batch) -> Result<()> {
-        if self.durability == Durability::EachCommit {
-            return self.checked(|db| db.apply(&mut batch.0, WriteOptions::SYNC));
+        if let Some(loss) = &self.lock().lost {
+            return Err(loss.clone());
         }
-        let outcome = self.checked(|db| db.apply(&mut batch.0, WriteOptions::NO_SYNC));
-        if !std::mem::replace(&mut self.lock().unsynced, true) {
+        let is_durable = self.durability == Durability::EachCommit;
+        let options = if is_durable {
+            WriteOptions::SYNC
+        } else {
+            WriteOptions::NO_SYNC
+        };
+        let outcome = self.db.with(|db| db.apply(&mut batch.0, options)).map(drop);
+        if !is_durable && !std::mem::replace(&mut self.lock().unsynced, true) {
             self.changed.notify_one();
         }
-        outcome
+        outcome.inspect_err(|error| {
+            if !error.is_refusal() {
+                self.lose(error);
+            }
+        })
     }
 
-    /// Writes everything committed so far to the disk.
-    pub(crate) fn sync(&self) -> Result<()> {
-        if !std::mem::take(&mut self.lock().unsynced) {
-            return Ok(());
+    /// Writes everything committed so far to the disk, and returns how long the disk took. Any
+    /// failure means that the log is lost: the engine cannot tell what of it has reached the disk.
+    pub(crate) fn sync(&self) -> Result<Duration> {
+        let mut state = self.lock();
+        if let Some(loss) = &state.lost {
+            return Err(loss.clone());
         }
-        // An empty record changes no key, and the engine syncs its log only for a write.
-        self.checked(|db| db.log_data(&[], WriteOptions::SYNC))
+        if !std::mem::take(&mut state.unsynced) {
+            return Ok(Duration::ZERO);
+        }
+        drop(state);
+        let took = self.db.with(|db| {
+            // An empty record changes no key, and the engine syncs its log only for a write.
+            let mut record = eben::Batch::new();
+            record.log_data(&[])?;
+            let pending = db.apply_no_sync_wait(&mut record)?;
+            // The engine may have held the record back until its tables had caught up, for as long
+            // as that takes. Only what comes now is the disk at work for the log.
+            let began = Instant::now();
+            pending.wait()?;
+            Ok(began.elapsed())
+        });
+        took.inspect_err(|error| self.lose(error))
     }
 
-    /// Syncs unsynced commits after `interval` each, until the writer closes or a sync fails.
+    /// Syncs unsynced commits until the writer closes or a sync fails.
     pub(crate) fn run(&self, interval: Duration) {
         loop {
             let idle = |state: &mut State| !state.unsynced && !state.closing;
             let state = self.changed.wait_while(self.lock(), idle);
-            let open = |state: &mut State| !state.closing;
-            let state = state.unwrap_or_else(PoisonError::into_inner);
-            let waited = self.changed.wait_timeout_while(state, interval, open);
-            if waited.unwrap_or_else(PoisonError::into_inner).0.closing || self.sync().is_err() {
+            if state.unwrap_or_else(PoisonError::into_inner).closing {
                 return;
             }
+            let Ok(took) = self.sync() else {
+                return;
+            };
+            let pause = interval.max(took * PERIOD_FACTOR).saturating_sub(took);
+            let open = |state: &mut State| !state.closing;
+            // It ends early when the writer closes, which the next round sees.
+            drop(self.changed.wait_timeout_while(self.lock(), pause, open));
         }
     }
 
@@ -106,19 +146,19 @@ impl Writer {
         self.changed.notify_all();
     }
 
-    /// Writes to the database, and tells the owner if that shows that the log is lost.
-    fn checked<T>(&self, write: impl FnOnce(&Database) -> eben::Result<T>) -> Result<()> {
-        let outcome = self.db.with(write).map(drop);
-        if let Err(error) = &outcome
-            && error.is_loss()
-        {
+    /// Takes no more commits, and tells the owner once that the log is lost.
+    pub(crate) fn lose(&self, error: &EngineError) {
+        let mut state = self.lock();
+        let is_known = state.lost.is_some();
+        state.lost.get_or_insert_with(|| error.clone());
+        drop(state);
+        if !is_known {
             (self.on_loss)(error);
         }
-        outcome
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Two flags that are set on their own: a panic leaves nothing half done.
+        // Each field is set on its own: a panic leaves nothing half done.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
