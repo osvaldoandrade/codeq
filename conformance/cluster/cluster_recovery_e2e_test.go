@@ -31,10 +31,7 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	three.Stop()
 
 	// Nobody can tell a lost node from one that is cut off, so it is asked again.
-	cluster := one.Report().ClusterID
-	isBack := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"nodeId":"node-2","clusterId":%q}`, cluster)
-	})
+	isBack := answersAs(two, one.Report().ClusterID)
 	two.WhileDown(isBack)
 	unwritten := unwrittenRecords(one)
 	if status, answer, _ := c.leaveBehind(one, two.ID); status != http.StatusConflict || !strings.Contains(answer, "it answers at "+two.URL()) {
@@ -185,10 +182,16 @@ func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
 			t.Errorf("%s while node-1 waits = %d %s", request, status, answer)
 		}
 	}
+	// node-2 has ended by then, so that somebody starts it again. Whoever answers in its
+	// place is a node that is not lost.
+	if said := awaitEnd(t, two); !says(said, "the cluster has gone on without "+three.ID+", "+four.ID+" after") {
+		t.Errorf("node-2 stops: %s", said)
+	}
+	two.WhileDown(answersAs(two, one.Report().ClusterID))
 	if status, answer, _ := c.leaveBehind(one, two.ID); status != http.StatusConflict || !strings.Contains(answer, "it answers at "+two.URL()) {
 		t.Errorf("a node that answers is given up: %d %s", status, answer)
 	}
-	two.Stop()
+	two.WhileDown(node.Unavailable)
 	if status, answer, outcome := c.leaveBehind(one, two.ID); status != http.StatusAccepted || !slices.Equal(outcome.Recovery.Stay, []string{one.ID}) {
 		t.Fatalf("leave node-2 behind: %d %s", status, answer)
 	}
@@ -318,6 +321,13 @@ func (c *memberCluster) leaveBehind(through *suite.Member, id string) (status in
 		return status != http.StatusServiceUnavailable
 	})
 	return status, answer, outcome
+}
+
+// answersAs is a node that runs, as far as one can see who asks who it is.
+func answersAs(n *suite.Member, cluster string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"nodeId":%q,"clusterId":%q}`, n.ID, cluster)
+	})
 }
 
 // unwrittenRecords counts the audit records that a node could not store.

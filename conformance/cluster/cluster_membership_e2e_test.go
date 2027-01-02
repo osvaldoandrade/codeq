@@ -399,7 +399,7 @@ func TestARemovedNodeSendsItsClientsAway(t *testing.T) {
 	ask := func() (answer string, kept bool) {
 		t.Helper()
 		trace := &httptrace.ClientTrace{GotConn: func(conn httptrace.GotConnInfo) { kept = conn.Reused }}
-		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, removed.URL()+"/v1/codeq/admin/cluster/members", nil)
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, "http://"+removed.Address+"/v1/codeq/admin/cluster/members", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -152,7 +152,7 @@ func TestAnOperatorWithTheAdminClient(t *testing.T) {
 	}
 	slices.Reverse(did)
 	want := []string{
-		"cluster.transfer node-2", "cluster.backup", "cluster.member_add node-4", // the second one has changed nothing
+		"cluster.transfer " + second.ID, "cluster.backup", "cluster.member_add node-4", // the second one has changed nothing
 		"cluster.member_remove node-3", "cluster.member_remove node-4", "cluster.member_remove node-2",
 	}
 	for i := range did {

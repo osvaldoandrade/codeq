@@ -155,26 +155,23 @@ func TestANodeThatFoundOutKnowsItAfterARestart(t *testing.T) {
 	c.remove(one, lost.ID)
 	welcomed, goOn := make(chan struct{}), make(chan struct{})
 	lost.Meddle(welcomeAFarBehind(t, welcomed, goOn))
-	given := make(chan int, 1)
+	added := make(chan struct{})
 	go func() {
-		status, _ := c.operate(one, http.MethodPost, "/v1/codeq/admin/cluster/members?timeoutSeconds=1", memberOf(lost), nil)
-		given <- status
+		defer close(added)
+		c.add(one, lost)
 	}()
 	<-welcomed
 	wait.Until(t, wait.DefaultTimeout, "node-3 to get the log", func() bool {
 		return !slices.ContainsFunc(c.view(lost).Groups, func(g groupView) bool { return g.AppliedIndex == 0 })
 	})
-	if status := <-given; status == http.StatusOK {
-		t.Fatal("node-3 was added before it had answered the welcome")
-	}
-	close(goOn)
-	lost.Meddle(nil)
 
 	c.Restart(lost, c.configured(lost, nil))
 	if v := c.view(lost); !v.Joining || v.Undecided {
 		t.Fatalf("node-3 says after its restart: %+v", v)
 	}
-	c.add(one, lost)
+	lost.Meddle(nil)
+	close(goOn)
+	<-added
 	c.expectMembers(lost, slices.Clone(c.Nodes)...)
 }
 

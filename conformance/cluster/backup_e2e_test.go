@@ -345,6 +345,12 @@ func (c *memberCluster) split() {
 	for range 20 {
 		first := c.leaderOf(0, c.Nodes...)
 		if first != c.leaderOf(1, c.Nodes...) {
+			wait.Until(c.T, wait.DefaultTimeout, "every node to know both leaders", func() bool {
+				return !slices.ContainsFunc(c.Nodes, func(n *suite.Member) bool {
+					groups := n.Status().Groups
+					return len(groups) != c.shards || slices.ContainsFunc(groups, func(g node.Standing) bool { return !g.HasLeader })
+				})
+			})
 			return
 		}
 		first.Kill()

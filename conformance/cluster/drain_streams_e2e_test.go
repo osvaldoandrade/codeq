@@ -283,6 +283,11 @@ type closingStream struct {
 	closed func()
 }
 
+func (s closingStream) CloseSend() error {
+	s.closed()
+	return s.ClientStream.CloseSend()
+}
+
 // TestAResultWaitsForTheNextLeader: a client that does not leave holds a node that stops
 // until its time is over. A worker of the SDK has left by then, and no node stores its
 // result before the next one leads. It keeps the result until then, and does not warn of a
